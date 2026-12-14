@@ -1,0 +1,10 @@
+# Categories for the release notes GitHub generates from merged pull requests (GoReleaser's changelog uses
+# github-native, .goreleaser.yml). Each pull request's title is one line of the notes.
+changelog:
+  categories:
+    - title: Dependencies
+      labels:
+        - dependencies
+    - title: Changes
+      labels:
+        - "*"

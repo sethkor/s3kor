@@ -1,5 +1,5 @@
-# GoReleaser v2 (https://goreleaser.com). Run by .github/workflows/release.yml on a v* tag;
-# `make publish-test` makes a local snapshot build.
+# GoReleaser v2 (https://goreleaser.com). Run by .github/workflows/release.yml (Run workflow on master), on a tag it
+# makes locally on the checked commit; `make snapshot` makes a local build, nothing published.
 version: 2
 
 before:
@@ -49,12 +49,20 @@ brews:
     repository:
       owner: sethkor
       name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     directory: Formula
+    # Written to dist/homebrew/Formula/ only: release.yml pushes it to the tap after the release is published, so the
+    # formula never points at a draft's downloads.
+    skip_upload: true
     homepage: https://github.com/sethkor/s3kor
     description: "Fast S3 Tools built in GoLang Using Multiparts and Concurrency"
     test: |
       system "#{bin}/s3kor", "--version"
+
+# A draft on the commit the checks ran on: release.yml attaches the attestation, then publishes it (immutable after).
+release:
+  draft: true
+  replace_existing_draft: true   # a failed run's draft of the same version is replaced, not duplicated
+  target_commitish: "{{ .Commit }}"
 
 checksum:
   name_template: "checksums.txt"
@@ -62,9 +70,7 @@ checksum:
 snapshot:
   version_template: "{{ incpatch .Version }}-next"
 
+# Release notes are GitHub's, generated from the merged pull requests' titles (categories in .github/release.yml),
+# not a raw commit list.
 changelog:
-  sort: asc
-  filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
+  use: github-native

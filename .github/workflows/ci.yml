@@ -9,14 +9,15 @@ on:
   pull_request:
   schedule:
     - cron: "23 5 * * 1"
-  workflow_call:   # release.yml runs it on the tag before releasing
+  workflow_call:   # release.yml runs it on the commit it's about to release
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A run release.yml calls gets its own group, so a push to master can't cancel or queue the release's checks.
+  group: ci-${{ github.workflow_ref != format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref) && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
