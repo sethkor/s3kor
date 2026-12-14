@@ -1,6 +1,6 @@
 package main
 
-///Some semaphore components to be used
+// /Some semaphore components to be used
 type empty struct{}
 type semaphore chan empty
 

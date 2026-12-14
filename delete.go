@@ -228,7 +228,7 @@ func NewBucketDeleter(detectRegion bool, source string, quite bool, threads int,
 			}
 		}
 		if invalidPath {
-			return nil, errors.New("Must pass an object in the bucket to remove, not just the bucket name or use --recursive instead")
+			return nil, errors.New("must pass an object in the bucket to remove, not just the bucket name or use --recursive instead")
 		}
 	}
 
@@ -256,7 +256,7 @@ func NewBucketDeleter(detectRegion bool, source string, quite bool, threads int,
 		bd.lister.objects = bd.objects
 	}
 
-	bd.svc, err = checkBucket(sess, detectRegion, sourceURL.Host, nil)
+	bd.svc, err = checkBucket(sess, detectRegion, sourceURL.Host)
 	if err != nil {
 		return nil, err
 	}

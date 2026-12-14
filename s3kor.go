@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io/ioutil"
 	"net/url"
 	"os"
 	"runtime"
@@ -19,7 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/session"
 )
 
-///Command line flags
+// /Command line flags
 var (
 	app = kingpin.New("s3kor", "s3 tools using golang concurency")
 
@@ -94,14 +93,14 @@ var (
 	syncAccelerate  = syncOp.Flag("accelerate", "Use S3 Acceleration").Default("false").Bool()
 )
 
-//version variable which can be overidden at compile time
+// version variable which can be overidden at compile time
 var (
 	version = "dev-local-version"
 	commit  = "none"
 	date    = "unknown"
 )
 
-///Needed to workaround abug with zap logger and daft windows file paths/names
+// /Needed to workaround abug with zap logger and daft windows file paths/names
 func newWinFileSink(u *url.URL) (zap.Sink, error) {
 	// Remove leading slash left by url.Parse()
 	return os.OpenFile(u.Path[1:], os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0644) //nolint:gosec
@@ -118,7 +117,7 @@ func setUpLogger() {
 
 	}
 
-	logFile, err := ioutil.TempFile(os.TempDir(), "s3kor")
+	logFile, err := os.CreateTemp(os.TempDir(), "s3kor")
 
 	if err == nil {
 		//defer logFile.Close()
@@ -248,7 +247,7 @@ func switchCommand(command string) error {
 		}
 		var syncer *BucketSyncer
 
-		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, *syncQuiet, sess, inputTemplate, *syncDestProfile, *cpAccelerate)
+		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, *syncQuiet, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
 		if err == nil {
 			err = syncer.sync()
 		}

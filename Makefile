@@ -1,22 +1,22 @@
-all: linux windows mac
+.PHONY: build test lint vuln snapshot clean
 
-mac:
-	env GOOS=darwin GOARCH=amd64 go build -o s3kor.mac
-	gzip -fk9 s3kor.mac
+build:
+	go build -trimpath -o s3kor .
 
-linux:
-	env GOOS=linux GOARCH=amd64 go build -o s3kor.linux
-	gzip -fk9 s3kor.linux
+test:
+	go vet ./...
+	go test -race -count=1 ./...
 
-windows:
-	env GOOS=windows GOARCH=amd64 go build -o s3kor.exe
-	gzip -fk9 s3kor.exe
+lint:
+	golangci-lint run ./...
+
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+# A local release build into dist/, nothing published. Releases are made by pushing a v* tag
+# (.github/workflows/release.yml).
+snapshot:
+	goreleaser release --snapshot --clean --skip=publish
 
 clean:
-	rm -f s3kor.linux s3kor.linux.gz s3kor.exe s3kor.exe.gz s3kor.mac s3kor.mac.gz
-
-publish-test:
-	goreleaser --snapshot --rm-dist
-
-publish:
-	goreleaser --rm-dist --skip-validate
+	rm -rf s3kor s3kor.exe dist/

@@ -266,7 +266,7 @@ func NewBucketLister(detectRegion bool, source string, versions bool, threads in
 	bl, err := initBucketLister(source, versions, threads)
 
 	if err == nil {
-		bl.svc, err = checkBucket(sess, detectRegion, bl.source.Host, nil)
+		bl.svc, err = checkBucket(sess, detectRegion, bl.source.Host)
 	}
 
 	return bl, err

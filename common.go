@@ -2,7 +2,8 @@ package main
 
 import (
 	"fmt"
-	"sync"
+	"net/url"
+	"strings"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
@@ -14,10 +15,7 @@ import (
 
 // checkBucket checks a buckets region.  We use the HeadObject function as this is can be used anonymously and is not
 // subject to the buckets policy like GetBucketRegion.  The region is returned in the header of the HTTP response.
-func checkBucket(sess *session.Session, detectRegion bool, bucket string, wg *sync.WaitGroup) (svc *s3.S3, err error) {
-	if wg != nil {
-		defer wg.Done()
-	}
+func checkBucket(sess *session.Session, detectRegion bool, bucket string) (svc *s3.S3, err error) {
 	var logger = zap.S()
 
 	svc = s3.New(sess)
@@ -81,4 +79,14 @@ func checkBucket(sess *session.Session, detectRegion bool, bucket string, wg *sy
 	}
 
 	return svc, err
+}
+
+// parseLocation parses a command's source or destination argument. An s3:// URI is parsed as a URL; anything else
+// is a local path, taken as is. (url.Parse would read a Windows path such as C:\data as the scheme "c" with an
+// empty path, and would mangle a local name containing ?, # or %.)
+func parseLocation(location string) (*url.URL, error) {
+	if strings.HasPrefix(strings.ToLower(location), "s3://") {
+		return url.Parse(location)
+	}
+	return &url.URL{Path: location}, nil
 }

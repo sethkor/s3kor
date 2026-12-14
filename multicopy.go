@@ -42,18 +42,17 @@ const DefaultCopyConcurrency = 5
 //
 // Example:
 //
-//     u := s3manager.NewCopyer(opts)
-//     output, err := u.copy(input)
-//     if err != nil {
-//         if multierr, ok := err.(s3manager.MultiCopyFailure); ok {
-//             // Process error and its associated uploadID
-//             fmt.Println("Error:", multierr.Code(), multierr.Message(), multierr.CopyID())
-//         } else {
-//             // Process error generically
-//             fmt.Println("Error:", err.Error())
-//         }
-//     }
-//
+//	u := s3manager.NewCopyer(opts)
+//	output, err := u.copy(input)
+//	if err != nil {
+//	    if multierr, ok := err.(s3manager.MultiCopyFailure); ok {
+//	        // Process error and its associated uploadID
+//	        fmt.Println("Error:", multierr.Code(), multierr.Message(), multierr.CopyID())
+//	    } else {
+//	        // Process error generically
+//	        fmt.Println("Error:", err.Error())
+//	    }
+//	}
 type MultiCopyFailure interface {
 	awserr.Error
 
@@ -79,7 +78,7 @@ type multiCopyError struct {
 
 // Error returns the string representation of the error.
 //
-// See apierr.BaseError ErrorWithExtra for output format
+// # See apierr.BaseError ErrorWithExtra for output format
 //
 // Satisfies the error interface.
 func (m multiCopyError) Error() string {
@@ -172,16 +171,17 @@ type Copyer struct {
 // satisfies the client.ConfigProvider interface.
 //
 // Example:
-//     // The session the S3 Copyer will use
-//     sess := session.Must(session.NewSession())
 //
-//     // Create an copyer with the session and default options
-//     copyer := s3manager.NewCopyer(sess)
+//	// The session the S3 Copyer will use
+//	sess := session.Must(session.NewSession())
 //
-//     // Create an copyer with the session and custom options
-//     copyer := s3manager.NewCopyer(session, func(u *s3manager.Copyer) {
-//          u.PartSize = 64 * 1024 * 1024 // 64MB per part
-//     })
+//	// Create an copyer with the session and default options
+//	copyer := s3manager.NewCopyer(sess)
+//
+//	// Create an copyer with the session and custom options
+//	copyer := s3manager.NewCopyer(session, func(u *s3manager.Copyer) {
+//	     u.PartSize = 64 * 1024 * 1024 // 64MB per part
+//	})
 func NewCopyer(c client.ConfigProvider, options ...func(*Copyer)) *Copyer {
 	u := &Copyer{
 		S3:                s3.New(c),
@@ -203,19 +203,20 @@ func NewCopyer(c client.ConfigProvider, options ...func(*Copyer)) *Copyer {
 // a S3 service client to make S3 API calls.
 //
 // Example:
-//     // The session the S3 Copyer will use
-//     sess := session.Must(session.NewSession())
 //
-//     // S3 service client the Copy manager will use.
-//     s3Svc := s3.New(sess)
+//	// The session the S3 Copyer will use
+//	sess := session.Must(session.NewSession())
 //
-//     // Create an copyer with S3 client and default options
-//     copyer := s3manager.NewCopyerWithClient(s3Svc)
+//	// S3 service client the Copy manager will use.
+//	s3Svc := s3.New(sess)
 //
-//     // Create an copyer with S3 client and custom options
-//     copyer := s3manager.NewCopyerWithClient(s3Svc, func(u *s3manager.Copyer) {
-//          u.PartSize = 64 * 1024 * 1024 // 64MB per part
-//     })
+//	// Create an copyer with S3 client and default options
+//	copyer := s3manager.NewCopyerWithClient(s3Svc)
+//
+//	// Create an copyer with S3 client and custom options
+//	copyer := s3manager.NewCopyerWithClient(s3Svc, func(u *s3manager.Copyer) {
+//	     u.PartSize = 64 * 1024 * 1024 // 64MB per part
+//	})
 func NewCopyerWithClient(svc s3iface.S3API, options ...func(*Copyer)) *Copyer {
 	u := &Copyer{
 		S3:                svc,
@@ -246,21 +247,22 @@ func NewCopyerWithClient(svc s3iface.S3API, options ...func(*Copyer)) *Copyer {
 // It is safe to call this method concurrently across goroutines.
 //
 // Example:
-//     // Copy input parameters
-//     upParams := &s3manager.MultiCopyInput{
-//         Bucket: &bucketName,
-//         Key:    &keyName,
-//         Body:   file,
-//     }
 //
-//     // Perform an copy.
-//     result, err := copyer.Copy(upParams)
+//	// Copy input parameters
+//	upParams := &s3manager.MultiCopyInput{
+//	    Bucket: &bucketName,
+//	    Key:    &keyName,
+//	    Body:   file,
+//	}
 //
-//     // Perform copy with options different than the those in the Copyer.
-//     result, err := copyer.Copy(upParams, func(u *s3manager.Copyer) {
-//          u.PartSize = 10 * 1024 * 1024 // 10MB part size
-//          u.LeavePartsOnError = true    // Don't delete the parts if the copy fails.
-//     })
+//	// Perform an copy.
+//	result, err := copyer.Copy(upParams)
+//
+//	// Perform copy with options different than the those in the Copyer.
+//	result, err := copyer.Copy(upParams, func(u *s3manager.Copyer) {
+//	     u.PartSize = 10 * 1024 * 1024 // 10MB part size
+//	     u.LeavePartsOnError = true    // Don't delete the parts if the copy fails.
+//	})
 func (c Copyer) Copy(input *MultiCopyInput, options ...func(*Copyer)) (*CopyOutput, error) {
 	return c.CopyWithContext(aws.BackgroundContext(), input, options...)
 }
@@ -356,9 +358,7 @@ type copyer struct {
 
 	in *MultiCopyInput
 
-	readerPos int64 // current reader position
-	totalSize int64 // set to -1 if the size is not known
-	parts     int64
+	parts int64
 
 	head *s3.HeadObjectOutput
 
@@ -464,7 +464,7 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 	var num int64 = 1
 	//ch <- chunk{buf: firstBuf, part: firstPart, num: num}
 	var first int64
-	last := u.copyer.cfg.PartSize
+	last := u.cfg.PartSize
 	for i := int64(0); i < u.copyer.parts; i++ {
 
 		// This copy exceeded maximum number of supported parts, error now.
@@ -486,7 +486,7 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 		}
 		ch <- copyChunk{start: first, finish: last, num: i + 1}
 		first = last + 1
-		last = last + u.copyer.cfg.PartSize
+		last = last + u.cfg.PartSize
 	}
 
 	// Close the channel, wait for workers, and complete copy

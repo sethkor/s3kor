@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -53,7 +54,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	defer sy.wg.Done()
 
 	// Start listing the destination bucket first thing.  drop the results into a map so we can compare later
-	go sy.destLister.listObjects(false)
+	go listObjectsReported(sy.destLister, false, "destination")
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go sy.obj2Map(&wg)
@@ -64,7 +65,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	}
 
 	//list the source objects now, these drive the UI
-	go sy.srcLister.listObjects(true)
+	go listObjectsReported(sy.srcLister, true, "source")
 
 	copyObjectsFunc := sy.copyObjects()
 
@@ -109,7 +110,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 	defer sy.wg.Done()
 
 	// Start listing the destination bucket first thing.  Drop the results into a map so we can compare later
-	go sy.destLister.listObjects(false)
+	go listObjectsReported(sy.destLister, false, "destination")
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go sy.obj2Map(&wg)
@@ -161,14 +162,6 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup) func(item []*s3.Object
 
 	downloadFileFunc := sy.downloadObjects()
 
-	var basePath string
-	if len(sy.dest.Path) != 0 {
-		basePath = sy.dest.Path
-		if sy.dest.Path[len(sy.dest.Path)-1:] != "/" {
-			basePath = basePath + "/"
-		}
-	}
-
 	return func(item []*s3.Object) {
 		defer wg.Done()
 
@@ -212,7 +205,7 @@ func (sy *BucketSyncer) syncS3ToFile() {
 	}
 
 	// List Objects
-	go sy.srcLister.listObjects(false)
+	go listObjectsReported(sy.srcLister, false, "source")
 
 	var total int64 = 1
 
@@ -307,14 +300,27 @@ func NewSync(detectRegion bool, source string, dest string, threads int, quiet b
 		destMap: make(map[string]objDateSize),
 	}
 
-	var err error
-	sy.BucketCopier, err = NewBucketCopier(detectRegion, source, dest, threads, quiet, sess, template, destProfile, true, accelerate)
-
+	sourceURL, err := parseLocation(source)
 	if err != nil {
-		if sy.source.Scheme != "s3" && sy.dest.Scheme != "s3" {
-			return nil, errors.New("usage: aws s3 sync <LocalPath> <S3Uri> or <S3Uri> <LocalPath> or <S3Uri> <S3Uri>")
+		return nil, err
+	}
+	destURL, err := parseLocation(dest)
+	if err != nil {
+		return nil, err
+	}
+	if sourceURL.Scheme != "s3" && destURL.Scheme != "s3" {
+		return nil, errors.New("usage: s3kor sync <LocalPath> <S3Uri> or <S3Uri> <LocalPath> or <S3Uri> <S3Uri>")
+	}
 
+	// Like aws s3 sync, a local destination directory that doesn't exist yet is created.
+	if sourceURL.Scheme == "s3" && destURL.Scheme != "s3" && destURL.Path != "" {
+		if err = os.MkdirAll(destURL.Path, 0o755); err != nil {
+			return nil, err
 		}
+	}
+
+	sy.BucketCopier, err = NewBucketCopier(detectRegion, source, dest, threads, quiet, sess, template, destProfile, true, accelerate)
+	if err != nil {
 		return nil, err
 	}
 

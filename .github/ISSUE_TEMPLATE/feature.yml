@@ -1,0 +1,11 @@
+name: Feature request
+description: Something s3kor (or aws s3) should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you'd like
+      description: If aws s3 already does it, say which command and flag.
+    validations:
+      required: true

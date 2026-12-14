@@ -1,63 +1,70 @@
-# This is an example goreleaser.yaml file with some sane defaults.
-# Make sure to check the documentation at http://goreleaser.com
+# GoReleaser v2 (https://goreleaser.com). Run by .github/workflows/release.yml on a v* tag;
+# `make publish-test` makes a local snapshot build.
+version: 2
+
 before:
   hooks:
-    # you may remove this if you don't use vgo
-    # - go mod download
-    # you may remove this if you don't need go generate
-    # - go generate ./...
+    - go mod download
+
 builds:
-- env:
-  - CGO_ENABLED=0
-  goos:
-    - darwin
-    - linux
-    - windows
-  goarch:
-    - amd64
-    - 386
-    - arm64
-    - arm
-  goarm:
-    - 6
-    - 7
-  ignore:
-    - goos: darwin
-      goarch: 386
-    - goos: darwin
-      goarch: arm
-    - goos: windows
-      goarch: arm64
-    - goos: windows
-      goarch: 386
+  - env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.CommitDate}}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - "386"
+      - arm64
+      - arm
+    goarm:
+      - "6"
+      - "7"
+    ignore:
+      - goos: darwin
+        goarch: "386"
+      - goos: darwin
+        goarch: arm
+      - goos: windows
+        goarch: arm64
+      - goos: windows
+        goarch: "386"
+
 archives:
-  -
-    replacements:
-      darwin: Darwin
-      linux: Linux
-      windows: Windows
+  - # The same names as before v2 removed `replacements`: s3kor_<version>_Darwin_amd64.tar.gz
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ title .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
 
 brews:
-  -
-    name: s3kor
-    tap:
+  - name: s3kor
+    repository:
       owner: sethkor
       name: homebrew-tap
-    folder: Formula
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    directory: Formula
+    homepage: https://github.com/sethkor/s3kor
     description: "Fast S3 Tools built in GoLang Using Multiparts and Concurrency"
-
-
+    test: |
+      system "#{bin}/s3kor", "--version"
 
 checksum:
-  name_template: 'checksums.txt'
+  name_template: "checksums.txt"
+
 snapshot:
-  name_template: "{{ .Tag }}-next"
+  version_template: "{{ incpatch .Version }}-next"
+
 changelog:
   sort: asc
   filters:
     exclude:
-    - '^docs:'
-    - '^test:'
+      - "^docs:"
+      - "^test:"
