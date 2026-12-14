@@ -61,7 +61,6 @@ brews:
 # A draft on the commit the checks ran on (release.yml has already made its tag on GitHub): release.yml attaches the attestation, then publishes it (immutable after).
 release:
   draft: true
-  replace_existing_draft: true   # a failed run's draft of the same version is replaced, not duplicated
   target_commitish: "{{ .Commit }}"
 
 checksum:

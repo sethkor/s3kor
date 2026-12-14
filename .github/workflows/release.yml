@@ -52,6 +52,10 @@ jobs:
           tag=$VERSION
           [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "'$tag' isn't a version like v1.2.3"
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then fail "$tag already exists"; fi
+          last=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          if [ -n "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$tag" | sort -V | tail -1)" != "$tag" ]; then
+            fail "$tag isn't above the last tag, $last"
+          fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
 
   checks:

@@ -39,7 +39,7 @@ Let me know if you would like a particular os/arch binary regularly built.
 
 ### Verifying a download
 
-Each release has `checksums.txt` (SHA-256 of every archive) and a signed build provenance attestation, made by the
+Each release from the one after v0.0.37 on has `checksums.txt` (SHA-256 of every archive) and a signed build provenance attestation, made by the
 release workflow on `master`. To check an archive, with the [GitHub CLI](https://cli.github.com/):
 
 ```
