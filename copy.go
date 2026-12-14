@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -113,26 +114,37 @@ func (cp *BucketCopier) updateBars(count int64, size int64, timeSince time.Durat
 	}
 }
 
-func (cp BucketCopier) optimizeStorageClass(size int64) string {
-	switch *cp.optimize {
+func (cp *BucketCopier) optimizeStorageClass(size int64) string {
+	return optimizedStorageClass(*cp.optimize, size)
+}
+
+// optimizedStorageClass maps one of the s3kor optimisation classes and an object size to a real S3 storage class.
+func optimizedStorageClass(class string, size int64) string {
+	switch class {
 	case StorageClassOptimizeIA:
 		if size > StorageClassOptimizeIASize {
 			return s3.StorageClassStandardIa
 		}
-		break
 	case StorageClassOptimizeGlacier:
 		if size > StorageClassOptimizeGlacierSize {
 			return s3.StorageClassGlacier
 		}
-		break
 	case StorageClassOptimizeDeepArchive:
 		if size > StorageClassOptimizeDeepArchiveSize {
 			return s3.StorageClassDeepArchive
 		}
-		break
 	}
 
 	return s3.StorageClassStandard
+}
+
+// listObjectsReported runs a bucket listing and reports a listing failure, which would otherwise be lost in the
+// goroutine the listing runs in.
+func listObjectsReported(lister *BucketLister, withSize bool, what string) {
+	if err := lister.listObjects(withSize); err != nil {
+		fmt.Fprintf(os.Stderr, "error listing %s objects: %v\n", what, err)
+		zap.S().Error(err)
+	}
 }
 
 func (cp *BucketCopier) copyFile(file fileJob) {
@@ -474,7 +486,7 @@ func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {
 		go cp.bars.updateBarListObjects(cp.srcLister.sizeChan)
 	}
 	// List Objects
-	go cp.srcLister.listObjects(true)
+	go listObjectsReported(cp.srcLister, true, "source")
 
 	//check to see if src and dest bucket are using the same credentials
 	if cp.destSvc == cp.svc {
@@ -553,7 +565,7 @@ func (cp *BucketCopier) copyS3ToFile() {
 		close(cp.sizeChan)
 	}
 	// List Objects
-	go cp.srcLister.listObjects(withSize)
+	go listObjectsReported(cp.srcLister, withSize, "source")
 	cp.downloadAllObjects()
 	cp.ewg.Wait()
 }
@@ -658,12 +670,16 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		}
 	}
 
+	// Each bucket is checked in its own goroutine, so each gets its own error: a shared one is a data race and can
+	// lose the error of the bucket that failed.
 	var destSvc *s3.S3
+	var srcErr, destErr error
 	var wg sync.WaitGroup
 	if sourceURL.Scheme == "s3" {
 		wg.Add(1)
 		go func() {
-			cp.svc, err = checkBucket(sess, detectRegion, cp.source.Host, &wg)
+			defer wg.Done() // after the results are assigned, so wg.Wait() sees them
+			cp.svc, srcErr = checkBucket(sess, detectRegion, cp.source.Host)
 		}()
 	}
 
@@ -683,13 +699,17 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 		wg.Add(1)
 		go func() {
-			destSvc, err = checkBucket(sess, detectRegion, cp.dest.Host, &wg)
+			defer wg.Done()
+			destSvc, destErr = checkBucket(sess, detectRegion, cp.dest.Host)
 		}()
 	}
 
 	wg.Wait()
-	if err != nil {
-		return nil, err
+	if srcErr != nil {
+		return nil, srcErr
+	}
+	if destErr != nil {
+		return nil, destErr
 	}
 
 	if cp.svc == nil {
@@ -709,6 +729,9 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	if cp.source.Scheme == "s3" {
 		cp.downloadManager = *s3manager.NewDownloaderWithClient(cp.svc)
 		cp.srcLister, err = NewBucketListerWithSvc(source, false, threads, cp.svc)
+		if err != nil {
+			return nil, err
+		}
 		cp.srcObjects = make(chan []*s3.Object, threads)
 		cp.srcLister.objects = cp.srcObjects
 		cp.srcLister.threads = threads

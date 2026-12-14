@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"sync"
 
 	"github.com/aws/aws-sdk-go/aws/awsutil"
@@ -77,7 +76,7 @@ func (rp *remoteCopy) uploadChunk(input *s3.UploadPartInput, chunk chunk, cmu *s
 	defer wg.Done()
 	defer rp.chunkThreads.release(1)
 
-	buffer, err := ioutil.ReadAll(chunk.buffer)
+	buffer, err := io.ReadAll(chunk.buffer)
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		if !rp.quiet && rp.bars.fileSize != nil {

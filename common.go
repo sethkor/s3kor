@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"sync"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
@@ -14,10 +13,7 @@ import (
 
 // checkBucket checks a buckets region.  We use the HeadObject function as this is can be used anonymously and is not
 // subject to the buckets policy like GetBucketRegion.  The region is returned in the header of the HTTP response.
-func checkBucket(sess *session.Session, detectRegion bool, bucket string, wg *sync.WaitGroup) (svc *s3.S3, err error) {
-	if wg != nil {
-		defer wg.Done()
-	}
+func checkBucket(sess *session.Session, detectRegion bool, bucket string) (svc *s3.S3, err error) {
 	var logger = zap.S()
 
 	svc = s3.New(sess)
