@@ -1,0 +1,8 @@
+# golangci-lint v2: the default linters (errcheck, govet, ineffassign, staticcheck, unused).
+version: "2"
+linters:
+  exclusions:
+    rules:
+      # aws-sdk-go v1 is end of support; every import of it is flagged until the move to aws-sdk-go-v2.
+      - linters: [staticcheck]
+        text: "SA1019: github.com/aws/aws-sdk-go"

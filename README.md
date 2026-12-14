@@ -1,4 +1,12 @@
 # s3kor
+
+[![CI](https://github.com/sethkor/s3kor/actions/workflows/ci.yml/badge.svg)](https://github.com/sethkor/s3kor/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/sethkor/s3kor/actions/workflows/codeql.yml/badge.svg)](https://github.com/sethkor/s3kor/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sethkor/s3kor/badge)](https://scorecard.dev/viewer/?uri=github.com/sethkor/s3kor)
+[![Go Report Card](https://goreportcard.com/badge/github.com/sethkor/s3kor)](https://goreportcard.com/report/github.com/sethkor/s3kor)
+[![Go Reference](https://pkg.go.dev/badge/github.com/sethkor/s3kor.svg)](https://pkg.go.dev/github.com/sethkor/s3kor)
+[![Release](https://img.shields.io/github/v/release/sethkor/s3kor)](https://github.com/sethkor/s3kor/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a seperate set of credentials which is not a feature of the aws cli.  It's intended as a drop in replacement for the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) set of commands so all flags, values and args should be the same with the exception of a few new ones.
 
 Easiest way to install if you're on a Mac or Linux (amd64 or arm64)  is to use [Homebrew](https://brew.sh/)
@@ -16,13 +24,13 @@ For other platforms take a look at the releases in Github.  I build binaries for
 |:------------ |:-------------------------------------- |
 |Mac (Darwin)  | amd64 (aka x86_64)                     |
 |Linux         | amd64, arm64, 386 (32 bit) |
-|Windows       | amd64                   |
+|Windows       | amd64, arm (v6, v7)     |
 
 Let me know if you would like a particular os/arch binary regularly built.
 
-Or build it yourself by go getting it:
+Or build it yourself (Go 1.26 or later):
 ```
-go get github.com/sethkor/s3kor
+go install github.com/sethkor/s3kor@latest
 ```
 
 
@@ -35,7 +43,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 
 Use `--help` on the command line to help you along the way.
 
-```cassandraql
+```
 usage: s3kor [<flags>] <command> [<args> ...]
 
 s3 tools using golang concurency
@@ -69,7 +77,7 @@ Commands:
 `--profile` will always look in the usual place for your aws `credentials` or `config` file.
 
 ### Automatic region detection for your buckets
-All commands can take the `--auto-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
+All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
 ### Custom Endpoints
 
@@ -94,7 +102,7 @@ Please raise an issue if theres a specific feature you. would like considered or
 ```
   -q, --quiet                   Does not display the operations performed from the specified command.
   -r, --recursive               Recursively copy
-  -c, --concurrent=50           Maximum number of concurrent uploads to S3.
+  -c, --concurrent=30           Maximum number of concurrent uploads to S3.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3.
@@ -149,7 +157,7 @@ Sets the ACL for the object when the command is performed. If you use this param
 Defaults to `private`
 
 ### Storage Class
-The type of storage to use for the object. Valid choices are: `STANDARD`, `EDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`.
+The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`.
 
 Defaults to `STANDARD`
 
@@ -188,7 +196,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
 
 ```
   -q, --quiet                   Does not display the operations performed from the specified command.
-  -c, --concurrent=50           Maximum number of concurrent uploads to S3.
+  -c, --concurrent=20           Maximum number of concurrent uploads to S3.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3.
