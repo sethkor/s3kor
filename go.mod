@@ -11,5 +11,5 @@ require (
 	github.com/vbauerster/mpb/v5 v5.0.4
 	go.uber.org/zap v1.15.0
 	golang.org/x/crypto v0.0.0-20200427165652-729f1e841bcc // indirect
-	golang.org/x/sys v0.0.0-20200428200454-593003d681fa // indirect
+	golang.org/x/sys v0.0.0-20220412211240-33da011f77ad // indirect
 )
