@@ -1,7 +1,7 @@
 # Release: only by the repository owner, only from master: Actions → Release → Run workflow on master, with a version
 # such as v0.1.0 (works from the GitHub mobile app too). Never on a pushed tag: the README's verify pins
 # --source-ref refs/heads/master, which a tag-push release's provenance (refs/tags/…) wouldn't match.
-# The CI checks run again on that commit, then GoReleaser tags it, builds the binaries, archives and checksums, and
+# The CI checks run again on that commit, then the workflow tags it and GoReleaser builds the binaries, archives and checksums, and
 # makes a draft release with notes generated from the merged pull requests (.github/release.yml). A signed build
 # provenance attestation of every archive goes to GitHub's attestation store and is attached as s3kor.sigstore.json
 # (OpenSSF Scorecard's Signed-Releases looks for it); then the draft is published, after which immutable releases keep
@@ -77,10 +77,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false     # a release is built from a clean module cache
-      - name: Tag the commit the checks ran on (locally; publishing the release creates it on GitHub)
+      - name: Tag the commit the checks ran on
+        # On GitHub too, before GoReleaser: its github-native notes need a tag GitHub knows. A run that fails after
+        # this leaves the tag, so release again with the next version (the release tags ruleset keeps tags in place).
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
-        run: git tag "$TAG" "$GITHUB_SHA"
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --jq .ref
+          git tag "$TAG" "$GITHUB_SHA"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -109,7 +114,9 @@ jobs:
         run: |
           f=dist/homebrew/Formula/s3kor.rb
           [ -s "$f" ] || { echo "::error::GoReleaser wrote no formula at $f"; exit 1; }
-          api=repos/sethkor/homebrew-tap/contents/Formula/s3kor.rb
-          sha=$(gh api "$api?ref=master" --jq .sha 2>/dev/null || true)
+          # In the log, so a failed push can be finished by hand (CONTRIBUTING.md, Releases).
+          echo "::group::$f"; cat "$f"; echo "::endgroup::"
+          api=repos/sethkor/homebrew-tap/contents/Formula/s3kor.rb   # the tap's default branch is master
+          if out=$(gh api "$api?ref=master" --jq .sha 2>/dev/null); then sha=$out; else sha=; fi
           gh api -X PUT "$api" -f branch=master -f message="s3kor $TAG" -f content="$(base64 -w0 "$f")" \
             ${sha:+-f sha="$sha"} --jq '.commit.html_url'
