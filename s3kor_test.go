@@ -82,3 +82,25 @@ func TestNewBucketCopierRejectsMissingLocalSource(t *testing.T) {
 		t.Fatal("NewBucketCopier with a missing local source: want an error, got nil")
 	}
 }
+
+func TestParseLocation(t *testing.T) {
+	tests := []struct {
+		in, scheme, host, path string
+	}{
+		{"s3://bucket/some/key", "s3", "bucket", "/some/key"},
+		{"S3://bucket", "s3", "bucket", ""},
+		{`C:\Users\me\data`, "", "", `C:\Users\me\data`},
+		{"/tmp/data dir/file#1?.txt", "", "", "/tmp/data dir/file#1?.txt"},
+		{"relative/dir/", "", "", "relative/dir/"},
+	}
+	for _, tt := range tests {
+		u, err := parseLocation(tt.in)
+		if err != nil {
+			t.Fatalf("parseLocation(%q): %v", tt.in, err)
+		}
+		if u.Scheme != tt.scheme || u.Host != tt.host || u.Path != tt.path {
+			t.Errorf("parseLocation(%q) = scheme %q host %q path %q, want %q %q %q",
+				tt.in, u.Scheme, u.Host, u.Path, tt.scheme, tt.host, tt.path)
+		}
+	}
+}

@@ -2,6 +2,8 @@ module github.com/sethkor/s3kor
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/alecthomas/kingpin v2.2.6+incompatible
 	github.com/aws/aws-sdk-go v1.55.8

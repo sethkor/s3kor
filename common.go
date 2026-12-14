@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
@@ -77,4 +79,14 @@ func checkBucket(sess *session.Session, detectRegion bool, bucket string) (svc *
 	}
 
 	return svc, err
+}
+
+// parseLocation parses a command's source or destination argument. An s3:// URI is parsed as a URL; anything else
+// is a local path, taken as is. (url.Parse would read a Windows path such as C:\data as the scheme "c" with an
+// empty path, and would mangle a local name containing ?, # or %.)
+func parseLocation(location string) (*url.URL, error) {
+	if strings.HasPrefix(strings.ToLower(location), "s3://") {
+		return url.Parse(location)
+	}
+	return &url.URL{Path: location}, nil
 }

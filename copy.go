@@ -618,12 +618,12 @@ func (cp *BucketCopier) copy() error {
 // a bucket
 func NewBucketCopier(detectRegion bool, source string, dest string, threads int, quiet bool, sess *session.Session, template s3manager.UploadInput, destProfile string, recursive bool, accelerate bool) (*BucketCopier, error) {
 
-	sourceURL, err := url.Parse(source)
+	sourceURL, err := parseLocation(source)
 	if err != nil {
 		return nil, err
 	}
 
-	destURL, err := url.Parse(dest)
+	destURL, err := parseLocation(dest)
 	if err != nil {
 		return nil, err
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"net/url"
 	"os"
 	"sync"
 	"time"
@@ -301,11 +300,11 @@ func NewSync(detectRegion bool, source string, dest string, threads int, quiet b
 		destMap: make(map[string]objDateSize),
 	}
 
-	sourceURL, err := url.Parse(source)
+	sourceURL, err := parseLocation(source)
 	if err != nil {
 		return nil, err
 	}
-	destURL, err := url.Parse(dest)
+	destURL, err := parseLocation(dest)
 	if err != nil {
 		return nil, err
 	}
