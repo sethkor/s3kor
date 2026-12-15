@@ -524,7 +524,7 @@ func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {
 }
 
 func (cp *BucketCopier) copyFileToS3() {
-	isDir, err := cp.checkPath(cp.source.Path)
+	_, err := cp.checkPath(cp.source.Path)
 
 	if err != nil {
 		cp.errors <- copyError{error: err}
@@ -545,24 +545,21 @@ func (cp *BucketCopier) copyFileToS3() {
 		cp.processFiles()
 
 	} else {
-		if !isDir {
-			// single file copy
+		// A single file: NewBucketCopier refuses a directory without -r.
+		info, err := os.Lstat(cp.source.Path)
+		if err != nil {
+			cp.errors <- copyError{error: err}
+		} else {
+			cp.copyFile(fileJob{
+				path: cp.source.Path,
+				info: info,
+			})
+		}
 
-			info, err := os.Lstat(cp.source.Path)
-			if err != nil {
-				cp.errors <- copyError{error: err}
-			} else {
-				cp.copyFile(fileJob{
-					path: cp.source.Path,
-					info: info,
-				})
-			}
-
-			if !cp.quiet {
-				cp.bars.count.SetTotal(1, true)
-				if cp.bars.fileSize != nil && info != nil {
-					cp.bars.fileSize.SetTotal(info.Size(), true)
-				}
+		if !cp.quiet {
+			cp.bars.count.SetTotal(1, true)
+			if cp.bars.fileSize != nil && info != nil {
+				cp.bars.fileSize.SetTotal(info.Size(), true)
 			}
 		}
 		close(cp.errors)
@@ -724,14 +721,14 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	}
 
 	if cp.source.Scheme != "s3" {
-		var isDir bool
-		isDir, err = cp.checkPath(cp.source.Path)
+		_, err = cp.checkPath(cp.source.Path)
 
 		if err != nil {
 			return nil, err
 		}
-		// aws s3 cp refuses a directory without --recursive too; s3kor once copied nothing and exited 0.
-		if isDir && !recursive {
+		// aws s3 cp refuses a directory without --recursive too; s3kor once copied nothing and exited 0. Stat, not
+		// checkPath's Lstat, so a symlink to a directory is refused the same way.
+		if info, statErr := os.Stat(cp.source.Path); statErr == nil && info.IsDir() && !recursive {
 			return nil, fmt.Errorf("%s is a directory: add -r (--recursive) to copy it", source)
 		}
 	}
@@ -758,8 +755,11 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	}
 
 	if accelerate && !quiet && accelerateIgnored(sourceURL.Scheme == "s3", destURL.Scheme == "s3", destProfile) {
-		fmt.Fprintln(os.Stderr, "s3kor: --accelerate has no effect here: it speeds up uploads to the destination bucket only, "+
-			"and an S3 to S3 copy without --dest-profile runs inside AWS")
+		why := "it speeds up uploads to the destination bucket only, not downloads"
+		if destURL.Scheme == "s3" {
+			why = "an S3 to S3 copy without --dest-profile runs inside AWS"
+		}
+		fmt.Fprintln(os.Stderr, "s3kor: --accelerate has no effect here:", why)
 	}
 
 	if destURL.Scheme == "s3" {
