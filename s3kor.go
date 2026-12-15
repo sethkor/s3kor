@@ -366,7 +366,7 @@ func main() {
 
 	//Parse args and flags passed to us
 	app.Version(version + " " + commit + " " + date)
-	kingpin.CommandLine.HelpFlag.Short('h')
+	app.HelpFlag.Short('h')
 	command, err := app.Parse(os.Args[1:])
 	if err != nil {
 		app.Errorf("%s, try --help", err)

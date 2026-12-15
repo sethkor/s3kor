@@ -71,7 +71,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] List - ls
 - [X] Syncronize - sync
 
-Use `--help` on the command line to help you along the way.
+Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`).
 
 ```
 usage: s3kor [<flags>] <command> [<args> ...]
@@ -79,13 +79,15 @@ usage: s3kor [<flags>] <command> [<args> ...]
 s3 tools using golang concurency
 
 Flags:
-  --help                                    Show context-sensitive help (also try --help-long and --help-man).
-  --custom-endpoint-url=CUSTOM-ENDPOINT-URL AWS S3 Custom Endpoint URL
-  --profile=PROFILE                         AWS credentials/config file profile to use
-  --region=REGION                           AWS region
-  --verbose                                 Verbose logging to a log file (a new one in the temp folder unless --log-file is given)
-  --log-file=PATH                           Write a log to this file (appended to; debug level with --verbose, info level without)
-  --version                                 Show application version.
+  -h, --help             Show context-sensitive help (also try --help-long and --help-man).
+      --custom-endpoint-url=CUSTOM-ENDPOINT-URL
+                         AWS S3 Custom Endpoint URL
+      --profile=PROFILE  AWS credentials/config file profile to use
+      --region=REGION    AWS region
+      --detect-region    Auto detect region for the buckets
+      --verbose          Verbose logging to a log file (a new one in the temp folder unless --log-file is given)
+      --log-file=PATH    Write a log to this file (appended to; debug level with --verbose, info level without)
+      --version          Show application version.
 
 Commands:
   help [<command>...]
@@ -102,7 +104,6 @@ Commands:
 
   sync [<flags>] <source> <destination>
     sync
-
 ```
 
 `--profile` will always look in the usual place for your aws `credentials` or `config` file. SSO (IAM Identity Center)
@@ -193,8 +194,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
-      --accelerate              Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must
-                                have enabled
+      --accelerate              Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
 
 Args:
   <source>       file or s3 location
@@ -231,7 +231,7 @@ effect there; with `--dest-profile` the objects are downloaded and uploaded agai
 
 ### Supports different AWS account credentials for source and destination buckets
 
-If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once per object, so it can hold up to 5 parts in memory.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
+If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
 
 ### Multiparts
 Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object.
@@ -255,10 +255,13 @@ Defaults to `STANDARD`
 ## Remove - rm
 ```
   -q, --quiet            Does not display the operations performed from the specified command.
-  -c, --concurrent=30    Maximum number of objects or files to work on at once.
   -r, --recursive        Recurisvley delete
-      --all-versions     Delete all versions
+      --all-versions     Delete all versions and delete markers
       --multi-part       Abort all inprogress multipart uploads
+  -c, --concurrent=30    Maximum number of objects or files to work on at once.
+
+Args:
+  <S3Uri>  S3 URL
 ```
 
 It is possible to remove all versions of an object recursivley in a single command which is not possible with the AWS cli.
@@ -273,8 +276,11 @@ Nothing special here.  Just remember S3 has prefixes, not directory paths.
 You can list all versions if you like, the version id is outputted first:
 
 ```
-  -c, --concurrent=30    Maximum number of objects or files to work on at once.
       --all-versions     List all versions
+  -c, --concurrent=30    Maximum number of objects or files to work on at once.
+
+Args:
+  <S3Uri>  S3 URL
 ```
 
 ## Sync
@@ -297,8 +303,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
-      --accelerate              Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must
-                                have enabled
+      --accelerate              Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
 
 Args:
   <source>       file or s3 location
