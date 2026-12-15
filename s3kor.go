@@ -294,6 +294,12 @@ const (
 	transferConcurrency = 5
 )
 
+// init gives the help flag its short name. It is set on app, not kingpin.CommandLine (which s3kor doesn't parse,
+// so -h was once refused), and here rather than in main so the tests see it.
+func init() {
+	app.HelpFlag.Short('h')
+}
+
 // switchCommand runs the command. An error found before any object is touched is a setupError (exit 2); any other
 // error means some or all objects failed (exit 1).
 func switchCommand(command string) error {
@@ -365,7 +371,6 @@ func main() {
 
 	//Parse args and flags passed to us
 	app.Version(version + " " + commit + " " + date)
-	kingpin.CommandLine.HelpFlag.Short('h')
 	command, err := app.Parse(os.Args[1:])
 	if err != nil {
 		app.Errorf("%s, try --help", err)

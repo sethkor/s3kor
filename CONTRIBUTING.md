@@ -29,8 +29,8 @@ When they do open:
 - **Compatible with `aws s3`:** where s3kor mirrors an `aws s3` command, its flags and output stay the same. A new or
   changed flag goes in README.md in the same PR.
 - **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint and govulncheck are required to merge to
-  `master`, and the integration tests run too; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run. Locally: `make test`, `make lint` and
-  `make vuln`.
+  `master`, and the integration tests run too; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run.
+  Locally: `make test`, `make lint` and `make vuln`.
 - **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
 - **A code owner review** ([.github/CODEOWNERS](.github/CODEOWNERS)).
 
