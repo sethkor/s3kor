@@ -11,6 +11,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -305,6 +306,16 @@ func checkHeaders(t *testing.T, bucket, key string) {
 		t.Errorf("%s: metadata %v, Content-Type %q, Cache-Control %q; want owner=s3kor, image/png, max-age=60",
 			key, h.Metadata, h.ContentType, h.CacheControl)
 	}
+}
+
+// putObjectArgs puts body with extra put-object arguments.
+func putObjectArgs(t *testing.T, bucket, key string, body []byte, args ...string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "body")
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awsCLI(t, append([]string{"s3api", "put-object", "--bucket", bucket, "--key", key, "--body", file}, args...)...)
 }
 
 type listedObject struct {
@@ -667,6 +678,40 @@ func TestIntegrationDestProfile(t *testing.T) {
 		checkHeaders(t, dest, "meta/big.bin")
 	})
 
+	// sethkor/s3kor#64's follow-ups: tags and Expires reach the new objects, and a gzip body stays gzip, as stored.
+	t.Run("tags, Expires and Content-Encoding", func(t *testing.T) {
+		var gz bytes.Buffer
+		zw := gzip.NewWriter(&gz)
+		_, _ = zw.Write([]byte("compressed body"))
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		const expires = "Wed, 02 Jan 2030 03:04:05 GMT"
+		extra := []string{"--tagging", "team=s3kor", "--expires", expires}
+		putObjectArgs(t, src, "tags/small.txt.gz", gz.Bytes(), append(extra, "--content-encoding", "gzip")...)
+		putObjectArgs(t, src, "tags/big.bin", big, extra...)
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/tags/", "s3://"+dest+"/tags")
+
+		for _, key := range []string{"tags/small.txt.gz", "tags/big.bin"} {
+			var tags struct{ TagSet []struct{ Key, Value string } }
+			awsJSON(t, &tags, "s3api", "get-object-tagging", "--bucket", dest, "--key", key)
+			if len(tags.TagSet) != 1 || tags.TagSet[0].Key != "team" || tags.TagSet[0].Value != "s3kor" {
+				t.Errorf("%s: tags %+v, want team=s3kor", key, tags.TagSet)
+			}
+			var h struct{ Expires, ExpiresString, ContentEncoding string }
+			awsJSON(t, &h, "s3api", "head-object", "--bucket", dest, "--key", key)
+			if got, ok := cliTime(h.ExpiresString, h.Expires); !ok || !got.Equal(mustParseTime(t, expires)) {
+				t.Errorf("%s: Expires %q%q, want %s", key, h.ExpiresString, h.Expires, expires)
+			}
+			if key == "tags/small.txt.gz" && h.ContentEncoding != "gzip" {
+				t.Errorf("%s: Content-Encoding %q, want gzip", key, h.ContentEncoding)
+			}
+		}
+		if got := getObject(t, dest, "tags/small.txt.gz"); !bytes.Equal(got, gz.Bytes()) {
+			t.Errorf("tags/small.txt.gz: %d bytes, want the %d gzip bytes as stored", len(got), gz.Len())
+		}
+	})
+
 	t.Run("source without one keeps its prefix", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
 		checkBig(t, "whole/orig/")
@@ -674,6 +719,29 @@ func TestIntegrationDestProfile(t *testing.T) {
 			t.Errorf("whole/orig/a.txt: %q", got)
 		}
 	})
+}
+
+// cliTime is the first of the aws CLI's values that parses: an HTTP date (ExpiresString) or an ISO 8601 time (the
+// CLI's own rendering of Expires).
+func cliTime(values ...string) (time.Time, bool) {
+	for _, v := range values {
+		if tm, err := http.ParseTime(v); err == nil {
+			return tm, true
+		}
+		if tm, err := time.Parse(time.RFC3339, v); err == nil {
+			return tm, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func mustParseTime(t *testing.T, v string) time.Time {
+	t.Helper()
+	tm, err := http.ParseTime(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tm
 }
 
 // bigBody is bigSize bytes of fixed pseudo-random data.

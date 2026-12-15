@@ -186,6 +186,7 @@ type CopyAPIClient interface {
 	UploadPartCopy(context.Context, *s3.UploadPartCopyInput, ...func(*s3.Options)) (*s3.UploadPartCopyOutput, error)
 	CompleteMultipartUpload(context.Context, *s3.CompleteMultipartUploadInput, ...func(*s3.Options)) (*s3.CompleteMultipartUploadOutput, error)
 	AbortMultipartUpload(context.Context, *s3.AbortMultipartUploadInput, ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error)
+	GetObjectTagging(context.Context, *s3.GetObjectTaggingInput, ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error)
 }
 
 // NewCopyer creates a new Copyer instance to copy srcObjects to S3. Pass In
@@ -401,8 +402,9 @@ func (c *copyer) copy() (*CopyOutput, error) {
 
 	// The source object, not the destination key, which doesn't exist yet.
 	ho := s3.HeadObjectInput{
-		Bucket: c.in.Bucket,
-		Key:    c.in.Key,
+		Bucket:  c.in.Bucket,
+		Key:     c.in.Key,
+		IfMatch: c.in.Input.CopySourceIfMatch, // the listed version, as the parts are then pinned to it
 	}
 
 	// do a head object to get all information we need to copy in parts
@@ -478,8 +480,14 @@ func copyParts(size, partSize int64) int64 {
 func (u *multicopyer) copy() (*CopyOutput, error) {
 
 	params := createMultipartUploadInput(u.in.Input)
-	// CopyObject would copy the source's metadata itself; a multipart upload is a new object, so it's set here.
+	// CopyObject would copy the source's metadata and tags itself; a multipart upload is a new object, so they're set
+	// here.
 	headersFromHead(u.head).toMultipart(params)
+	tagging, err := sourceTagging(u.ctx, u.cfg.S3, aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount)
+	if err != nil {
+		return nil, err
+	}
+	params.Tagging = tagging
 
 	// Create the multipart
 	resp, err := u.cfg.S3.CreateMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
@@ -556,6 +564,7 @@ func (u *multicopyer) send(c copyChunk) error {
 		Bucket:               u.in.Input.Bucket,
 		Key:                  u.in.Input.Key,
 		CopySource:           u.in.Input.CopySource,
+		CopySourceIfMatch:    u.head.ETag, // every part from the version copyer.copy headed
 		CopySourceRange:      aws.String(fmt.Sprintf("bytes=%d-%d", c.start, c.finish)),
 		UploadId:             &u.uploadID,
 		SSECustomerAlgorithm: u.in.Input.SSECustomerAlgorithm,

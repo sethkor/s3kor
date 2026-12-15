@@ -90,10 +90,12 @@ type stubCopyClient struct {
 	size int64
 	meta objectHeaders // the source object's, as HeadObject returns them
 
-	mu     sync.Mutex
-	head   *s3.HeadObjectInput
-	create *s3.CreateMultipartUploadInput
-	ranges []string
+	mu      sync.Mutex
+	head    *s3.HeadObjectInput
+	create  *s3.CreateMultipartUploadInput
+	ranges  []string
+	ifMatch []string
+	tagged  *s3.GetObjectTaggingInput
 }
 
 func (s *stubCopyClient) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
@@ -103,6 +105,8 @@ func (s *stubCopyClient) HeadObject(_ context.Context, in *s3.HeadObjectInput, _
 		Metadata:      s.meta.Metadata,
 		ContentType:   s.meta.ContentType,
 		CacheControl:  s.meta.CacheControl,
+		ETag:          aws.String(`"v1"`),
+		TagCount:      aws.Int32(1),
 	}, nil
 }
 
@@ -115,6 +119,7 @@ func (s *stubCopyClient) UploadPartCopy(_ context.Context, in *s3.UploadPartCopy
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ranges = append(s.ranges, aws.ToString(in.CopySourceRange))
+	s.ifMatch = append(s.ifMatch, aws.ToString(in.CopySourceIfMatch))
 	return &s3.UploadPartCopyOutput{CopyPartResult: &types.CopyPartResult{ETag: aws.String(fmt.Sprint(*in.PartNumber))}}, nil
 }
 
@@ -124,6 +129,11 @@ func (s *stubCopyClient) CompleteMultipartUpload(context.Context, *s3.CompleteMu
 
 func (s *stubCopyClient) AbortMultipartUpload(context.Context, *s3.AbortMultipartUploadInput, ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error) {
 	return &s3.AbortMultipartUploadOutput{}, nil
+}
+
+func (s *stubCopyClient) GetObjectTagging(_ context.Context, in *s3.GetObjectTaggingInput, _ ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
+	s.tagged = in
+	return &s3.GetObjectTaggingOutput{TagSet: []types.Tag{{Key: aws.String("team"), Value: aws.String("a")}}}, nil
 }
 
 // sethkor/s3kor#59: the multipart server-side copy once headed the destination key in the source bucket, asked for
@@ -152,9 +162,13 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 	in := copyObjectTemplate(kmsTemplate(), "dest")
 	in.Key = aws.String("copy/big.bin")
 	in.CopySource = aws.String("src%2Forig%2Fbig.bin")
+	in.CopySourceIfMatch = aws.String(`"v1"`) // the listed ETag
 	c := NewCopyerWithClient(stub, func(c *Copyer) { c.PartSize = part })
 	if _, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/big.bin")}); err != nil {
 		t.Fatalf("Copy: %v", err)
+	}
+	if got := aws.ToString(stub.head.IfMatch); got != `"v1"` {
+		t.Errorf("HeadObject IfMatch %q, want the listed ETag", got)
 	}
 	if got := aws.ToString(stub.head.Bucket) + "/" + aws.ToString(stub.head.Key); got != "src/orig/big.bin" {
 		t.Errorf("headed %s, want the source src/orig/big.bin", got)
@@ -163,6 +177,18 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 	want := []string{fmt.Sprintf("bytes=0-%d", part-1), fmt.Sprintf("bytes=%d-%d", part, 2*part-1)}
 	if !slices.Equal(stub.ranges, want) {
 		t.Errorf("ranges %q, want %q", stub.ranges, want)
+	}
+	// sethkor/s3kor#64: the source's tags reach the new object, and every part comes from the headed version.
+	if got := aws.ToString(stub.tagged.Bucket) + "/" + aws.ToString(stub.tagged.Key); got != "src/orig/big.bin" {
+		t.Errorf("read the tags of %s, want the source src/orig/big.bin", got)
+	}
+	if got := aws.ToString(stub.create.Tagging); got != "team=a" {
+		t.Errorf("CreateMultipartUpload Tagging %q, want team=a", got)
+	}
+	for _, m := range stub.ifMatch {
+		if m != `"v1"` {
+			t.Errorf("a part's CopySourceIfMatch is %q, want the headed ETag", m)
+		}
 	}
 	// sethkor/s3kor#64: the new object once got the user metadata only, not Content-Type and the other headers.
 	if stub.create.Metadata["owner"] != "me" || aws.ToString(stub.create.ContentType) != "image/png" ||

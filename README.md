@@ -221,9 +221,12 @@ For optimal throughput consider using a S3 VPC Gateway endpoint if you are execu
 
 And remember the performance of the source storage device is important, you don't want to choke it reading lots of data at once.  Use an optimized iops device or SAN.
 
-An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`) and its Content-Type, Cache-Control,
-Content-Disposition, Content-Encoding and Content-Language, with or without `--dest-profile`. Its Expires header and
-tags are kept only by a same-credential copy of 5 GiB or less, which S3 does in one CopyObject.
+An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
+Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
+Tags need `s3:GetObjectTagging` on the source: without it S3 doesn't say an object has tags, so they're skipped
+silently. Setting them needs `s3:PutObjectTagging` on the destination. Each object is copied from the version that was
+listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
+versions or copying a newer one; copy it again.
 
 As well as the usualy S3 storage classes, you can specify some additional classes:
 * `S3KOR_OPT_IA`: optimize to `STANDARD_IA` for files greater than 128K
