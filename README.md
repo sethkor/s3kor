@@ -4,7 +4,6 @@
 [![CodeQL](https://github.com/sethkor/s3kor/actions/workflows/codeql.yml/badge.svg)](https://github.com/sethkor/s3kor/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sethkor/s3kor/badge)](https://scorecard.dev/viewer/?uri=github.com/sethkor/s3kor)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18184/badge)](https://www.bestpractices.dev/projects/18184)
-[![Go Report Card](https://goreportcard.com/badge/github.com/sethkor/s3kor)](https://goreportcard.com/report/github.com/sethkor/s3kor)
 [![Go Reference](https://pkg.go.dev/badge/github.com/sethkor/s3kor.svg)](https://pkg.go.dev/github.com/sethkor/s3kor)
 [![Release](https://img.shields.io/github/v/release/sethkor/s3kor)](https://github.com/sethkor/s3kor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
