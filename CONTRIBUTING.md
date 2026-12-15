@@ -1,0 +1,57 @@
+# Contributing
+
+Thanks for your interest. Bug reports and feature requests are welcome; this page says how, and why pull requests
+are narrower for now.
+
+## Issues
+
+- **Bugs** and **feature requests**: through the [issue forms](https://github.com/sethkor/s3kor/issues/new/choose)
+  only (blank issues are off). Include the s3kor version (`s3kor --version`), your OS, the command you ran and what
+  happened. Redact credentials, bucket names, account IDs and endpoints from anything you paste.
+- **Vulnerabilities**: privately, never in an issue: [SECURITY.md](SECURITY.md).
+
+## Pull requests
+
+For now, **pull requests are limited to collaborators**. Outside pull requests will open up once the review setup
+below is settled; until then, an issue is the way to propose a change.
+
+Why: changes here are reviewed with the help of an AI agent, and an outside diff is untrusted input to that reviewer
+(prompt injection) until its review setup is settled. s3kor runs with your AWS credentials against your S3 data, so
+the review has to be trustworthy before outside code goes through it.
+
+When they do open:
+
+- **One change per pull request**, from a branch off `master`, with its tests and docs in the same PR.
+- **Tests come with the change:** new behaviour comes with automated tests that exercise it, and a bug fix with a test
+  that fails without the fix. They go in `*_test.go` beside the code and must pass with `go test -race ./...`.
+- **Go that the linters accept:** `gofmt`-formatted, every error handled, and clean under golangci-lint
+  (`.golangci.yml`). Fix a warning rather than silencing it; a `//nolint` says why on the same line.
+- **Compatible with `aws s3`:** where s3kor mirrors an `aws s3` command, its flags and output stay the same. A new or
+  changed flag goes in README.md in the same PR.
+- **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint and govulncheck are required to merge to
+  `master`; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run. Locally: `make test`, `make lint` and
+  `make vuln`.
+- **A code owner review** ([.github/CODEOWNERS](.github/CODEOWNERS)).
+
+## Releases (maintainers)
+
+Releases come only from `master`, and only the repository owner makes one: **Actions → Release → Run workflow** on
+`master` with a version such as `v0.1.0`. A tag push on its own releases nothing, and the workflow refuses anyone
+else, any other branch, or a version that isn't above the last tag. It runs the CI checks again on that commit, then
+the workflow tags it and GoReleaser builds the binaries, archives and `checksums.txt`, writes the release notes from the merged
+pull requests' titles (grouped by `.github/release.yml`). A signed build provenance attestation is attached as
+`s3kor.sigstore.json` (README.md, "Verifying a download", says how to check it), the release is published, and only
+then is the Homebrew formula updated.
+
+A run that fails after tagging leaves the tag (and perhaps an unpublished draft: delete the draft): release again
+with the next version. If only the Homebrew step
+failed (the release is out), copy the formula from that step's log into `Formula/s3kor.rb` in sethkor/homebrew-tap.
+
+So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
+editing the release: with immutable releases on, a published release can't be changed. The Homebrew token is a secret
+of the `release` environment, which only `master` can deploy to.
+
+## Licence of contributions
+
+s3kor is under the [GNU General Public License v3.0](LICENSE). By contributing, you agree your contribution is licensed
+under it; there's no separate contributor agreement.

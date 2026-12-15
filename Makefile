@@ -13,8 +13,8 @@ lint:
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
-# A local release build into dist/, nothing published. Releases are made by pushing a v* tag
-# (.github/workflows/release.yml).
+# A local release build into dist/, nothing published. Releases are made with Actions → Release → Run workflow on
+# master (CONTRIBUTING.md).
 snapshot:
 	goreleaser release --snapshot --clean --skip=publish
 

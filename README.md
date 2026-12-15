@@ -3,11 +3,20 @@
 [![CI](https://github.com/sethkor/s3kor/actions/workflows/ci.yml/badge.svg)](https://github.com/sethkor/s3kor/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/sethkor/s3kor/actions/workflows/codeql.yml/badge.svg)](https://github.com/sethkor/s3kor/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sethkor/s3kor/badge)](https://scorecard.dev/viewer/?uri=github.com/sethkor/s3kor)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18184/badge)](https://www.bestpractices.dev/projects/18184)
 [![Go Report Card](https://goreportcard.com/badge/github.com/sethkor/s3kor)](https://goreportcard.com/report/github.com/sethkor/s3kor)
 [![Go Reference](https://pkg.go.dev/badge/github.com/sethkor/s3kor.svg)](https://pkg.go.dev/github.com/sethkor/s3kor)
 [![Release](https://img.shields.io/github/v/release/sethkor/s3kor)](https://github.com/sethkor/s3kor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a seperate set of credentials which is not a feature of the aws cli.  It's intended as a drop in replacement for the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) set of commands so all flags, values and args should be the same with the exception of a few new ones.
+
+## Requirements
+
+- AWS credentials s3kor can find the usual way: the `aws` CLI's `credentials` and `config` files (`--profile`),
+  environment variables, or an instance or task role.
+- To build it yourself, Go 1.26 or later.
+
+A read-only first check, once installed: `s3kor ls s3://<a bucket you can read>/` lists it without changing anything.
 
 Easiest way to install if you're on a Mac or Linux (amd64 or arm64)  is to use [Homebrew](https://brew.sh/)
 
@@ -27,6 +36,20 @@ For other platforms take a look at the releases in Github.  I build binaries for
 |Windows       | amd64, arm (v6, v7)     |
 
 Let me know if you would like a particular os/arch binary regularly built.
+
+### Verifying a download
+
+Each release from the one after v0.0.37 on has `checksums.txt` (SHA-256 of every archive) and a signed build provenance attestation, made by the
+release workflow on `master`. To check an archive, with the [GitHub CLI](https://cli.github.com/):
+
+```
+sha256sum --ignore-missing -c checksums.txt        # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+gh attestation verify s3kor_1.2.3_Linux_amd64.tar.gz --repo sethkor/s3kor \
+  --signer-workflow sethkor/s3kor/.github/workflows/release.yml --source-ref refs/heads/master
+```
+
+The same attestation is attached to the release as `s3kor.sigstore.json`, for checking offline with
+`gh attestation verify --bundle s3kor.sigstore.json …`.
 
 Or build it yourself (Go 1.26 or later):
 ```
@@ -211,9 +234,23 @@ Args:
   <destination>  file or s3 location
 ```
 
+## Tested with
 
+CI runs the tests on Linux, macOS and Windows. s3kor has been used against AWS S3, AWS Snowball and S3 through a VPC
+endpoint (see Custom Endpoints). If you run it against another S3-compatible store, an issue saying whether it worked
+helps others.
 
+## Contributing
 
+Bug reports and feature requests are welcome (pull requests are limited to collaborators for now): see
+[CONTRIBUTING.md](CONTRIBUTING.md). Report
+security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
+## AI assistance
 
+AI tools have helped write this repo, its code and tests included. Every change is reviewed and tested before it's
+merged.
 
+## Sponsoring
+
+If it's useful to you, you can [sponsor me on GitHub](https://github.com/sponsors/sethkor). Thank you.
