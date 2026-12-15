@@ -119,20 +119,29 @@ jobs:
         run: |
           fail() { echo "::error::$*"; exit 1; }
           tap=repos/sethkor/homebrew-tap/contents
+          # The blob sha of a file in the tap, empty if it isn't there; any other error fails the step, rather than
+          # being read as "not there" (which would skip the migration below).
+          sha_of() {
+            local out
+            if out=$(gh api "$tap/$1?ref=master" --jq .sha 2>&1); then echo "$out"
+            elif ! grep -q 'HTTP 404' <<<"$out"; then echo "reading $1 from the tap: $out" >&2; return 1
+            fi
+          }
           f=dist/homebrew/Casks/s3kor.rb
           [ -s "$f" ] || fail "GoReleaser wrote no cask at $f"
           # In the log, so a failed push can be finished by hand (CONTRIBUTING.md, Releases).
           echo "::group::$f"; cat "$f"; echo "::endgroup::"
-          if out=$(gh api "$tap/Casks/s3kor.rb?ref=master" --jq .sha 2>/dev/null); then sha=$out; else sha=; fi
+          sha=$(sha_of Casks/s3kor.rb)
           gh api -X PUT "$tap/Casks/s3kor.rb" -f branch=master -f message="s3kor $TAG" \
             -f content="$(base64 -w0 "$f")" ${sha:+-f sha="$sha"} --jq '.commit.html_url'
           # The formula from before GoReleaser deprecated brews would shadow the cask (brew prefers a formula to a
           # cask of the same name), leaving its installs on its last version. Now that the cask is there: add s3kor to
-          # the tap's tap_migrations.json (so `brew upgrade` moves formula installs to the cask), then delete the
-          # formula. Each step is skipped once done, so a re-run or a later release changes nothing more.
-          if out=$(gh api "$tap/Formula/s3kor.rb?ref=master" --jq .sha 2>/dev/null); then old=$out; else old=; fi
+          # the tap's tap_migrations.json (so `brew update` moves formula installs to the cask, where the user
+          # trusts the cask), then delete the formula. Each step is skipped once done, so a re-run or a later release
+          # changes nothing more.
+          old=$(sha_of Formula/s3kor.rb)
           [ -n "$old" ] || exit 0
-          if out=$(gh api "$tap/tap_migrations.json?ref=master" --jq .sha 2>/dev/null); then msha=$out; else msha=; fi
+          msha=$(sha_of tap_migrations.json)
           if [ -n "$msha" ]; then
             gh api -H "Accept: application/vnd.github.raw" "$tap/tap_migrations.json?ref=master" >migrations.json
           else

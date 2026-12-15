@@ -23,12 +23,16 @@ Easiest way to install if you're on a Mac or Linux (amd64 or arm64)  is to use [
 Type:
 
 ```
+brew update
+brew trust --cask sethkor/tap/s3kor
 brew install --cask sethkor/tap/s3kor
 ```
 
-It's a cask (GoReleaser no longer makes formulas), which needs a recent Homebrew: `brew update` first. Installed it
-before as a formula? `brew update && brew upgrade` moves it to the cask. The macOS binary isn't notarised, so the cask
-clears its quarantine flag on install.
+It's a cask (GoReleaser deprecated formulas). Homebrew loads a cask from a tap outside Homebrew's own only once you
+trust it, hence `brew trust` (for this cask only; `--tap sethkor/tap` trusts the whole tap). Installed it before as a
+formula? Trust the cask as above and the next `brew update` moves it to the cask; if it has already run without the
+trust, `brew uninstall s3kor` and install the cask as above. The macOS binary isn't notarised, so the cask clears its
+quarantine flag on install.
 
 For other platforms take a look at the releases in Github.  I build binaries for:
 
