@@ -414,6 +414,11 @@ func (c *copyer) copy() (*CopyOutput, error) {
 	}
 
 	c.parts = copyParts(aws.ToInt64(c.head.ContentLength), c.cfg.PartSize)
+	// Checked before the upload is created: S3 would refuse only the part past its limit, after the others copied.
+	if limit := int64(min(c.cfg.MaxCopyParts, MaxCopyParts)); c.parts > limit {
+		msg := fmt.Sprintf("the copy needs %d parts, more than the limit of %d: adjust PartSize to fit", c.parts, limit)
+		return nil, codedError{code: "TotalPartsExceeded", message: msg}
+	}
 
 	mu := multicopyer{copyer: c}
 	return mu.copy()
@@ -473,7 +478,8 @@ func copyParts(size, partSize int64) int64 {
 func (u *multicopyer) copy() (*CopyOutput, error) {
 
 	params := createMultipartUploadInput(u.in.Input)
-	params.Metadata = u.head.Metadata
+	// CopyObject would copy the source's metadata itself; a multipart upload is a new object, so it's set here.
+	headersFromHead(u.head).toMultipart(params)
 
 	// Create the multipart
 	resp, err := u.cfg.S3.CreateMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
@@ -489,26 +495,10 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 		go u.readChunk(ch)
 	}
 
-	// Send part 1 to the workers
-	var num int32 = 1
-	//ch <- chunk{buf: firstBuf, part: firstPart, num: num}
+	// Send the parts to the workers (copyer.copy checked their count against MaxCopyParts)
 	var first int64
 	last := u.cfg.PartSize - 1 // ranges are inclusive: each part is bytes first..first+PartSize-1
 	for i := int32(0); int64(i) < u.copyer.parts; i++ {
-
-		// This copy exceeded maximum number of supported parts, error now.
-		if num > int32(u.cfg.MaxCopyParts) || num > int32(MaxCopyParts) {
-			var msg string
-			if num > int32(u.cfg.MaxCopyParts) {
-				msg = fmt.Sprintf("exceeded total allowed configured MaxCopyParts (%d). Adjust PartSize to fit in this limit",
-					u.cfg.MaxCopyParts)
-			} else {
-				msg = fmt.Sprintf("exceeded total allowed S3 limit MaxCopyParts (%d). Adjust PartSize to fit in this limit",
-					MaxCopyParts)
-			}
-			u.seterr(codedError{code: "TotalPartsExceeded", message: msg})
-			break
-		}
 
 		if last >= aws.ToInt64(u.head.ContentLength) {
 			last = aws.ToInt64(u.head.ContentLength) - 1

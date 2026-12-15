@@ -38,7 +38,8 @@ type BucketLister struct {
 	cancel context.CancelFunc //
 }
 
-// stop ends the object listing early: it stops after the page in flight, with no error. Its channel is still closed.
+// stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
+// channel is still closed.
 func (bl *BucketLister) stop() {
 	bl.cancel()
 }

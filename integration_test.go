@@ -281,6 +281,32 @@ func getObject(t *testing.T, bucket, key string) []byte {
 	return body
 }
 
+// putObjectWithHeaders puts body with user metadata and a Content-Type and Cache-Control.
+func putObjectWithHeaders(t *testing.T, bucket, key string, body []byte) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "body")
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awsCLI(t, "s3api", "put-object", "--bucket", bucket, "--key", key, "--body", file,
+		"--metadata", "owner=s3kor", "--content-type", "image/png", "--cache-control", "max-age=60")
+}
+
+// checkHeaders fails unless the object has putObjectWithHeaders' metadata and headers.
+func checkHeaders(t *testing.T, bucket, key string) {
+	t.Helper()
+	var h struct {
+		Metadata     map[string]string
+		ContentType  string
+		CacheControl string
+	}
+	awsJSON(t, &h, "s3api", "head-object", "--bucket", bucket, "--key", key)
+	if h.Metadata["owner"] != "s3kor" || h.ContentType != "image/png" || h.CacheControl != "max-age=60" {
+		t.Errorf("%s: metadata %v, Content-Type %q, Cache-Control %q; want owner=s3kor, image/png, max-age=60",
+			key, h.Metadata, h.ContentType, h.CacheControl)
+	}
+}
+
 type listedObject struct {
 	Key          string
 	StorageClass string
@@ -632,6 +658,15 @@ func TestIntegrationDestProfile(t *testing.T) {
 		}
 	})
 
+	// sethkor/s3kor#64: the new objects once got none of the source's metadata.
+	t.Run("metadata, single part and multipart", func(t *testing.T) {
+		putObjectWithHeaders(t, src, "meta/small.txt", []byte("small"))
+		putObjectWithHeaders(t, src, "meta/big.bin", big)
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/meta/", "s3://"+dest+"/meta")
+		checkHeaders(t, dest, "meta/small.txt")
+		checkHeaders(t, dest, "meta/big.bin")
+	})
+
 	t.Run("source without one keeps its prefix", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
 		checkBig(t, "whole/orig/")
@@ -947,6 +982,16 @@ func TestIntegrationErrors(t *testing.T) {
 		res := runS3kor(t, nil, "cp", filepath.Join(t.TempDir(), "missing"), "s3://"+bucket+"/")
 		if res.code != exitUsage {
 			t.Errorf("exit %d, want %d\nstderr: %s", res.code, exitUsage, res.stderr)
+		}
+		if w := writes(res.reqs); len(w) > 0 {
+			t.Errorf("wrote %v", w)
+		}
+	})
+	t.Run("directory without -r exits 2", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		res := runS3kor(t, nil, "cp", t.TempDir(), "s3://"+bucket+"/")
+		if res.code != exitUsage || !strings.Contains(res.stderr, "--recursive") {
+			t.Errorf("exit %d, want %d and a hint to use --recursive\nstderr: %s", res.code, exitUsage, res.stderr)
 		}
 		if w := writes(res.reqs); len(w) > 0 {
 			t.Errorf("wrote %v", w)
