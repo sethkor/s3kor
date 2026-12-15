@@ -157,6 +157,31 @@ func (cp *BucketCopier) uploadPaths(file fileJob) (local string, key string) {
 	return filepath.Join(cp.source.Path, file.path), cp.dest.Path + "/" + filepath.ToSlash(file.path)
 }
 
+// s3DestKey gives the destination key for a source object's key in an S3 to S3 copy or sync, with or without
+// --dest-profile (sethkor/s3kor#56). A source ending in "/" copies what is under it; any other source path keeps its
+// prefix under the destination. A source with no path at all (s3://bucket) copies each key as it is, ignoring the
+// destination's path, as it always has. The key has no leading "/" and no "//" where the parts join (aws-sdk-go v1
+// removed those from the request path anyway).
+func (cp *BucketCopier) s3DestKey(key string) string {
+	switch {
+	case cp.source.Path == "":
+		return key
+	case strings.HasSuffix(cp.source.Path, "/"):
+		key = key[len(cp.source.Path)-1:]
+	}
+	return joinKey(cp.dest.Path, key)
+}
+
+// joinKey joins an S3 URI's path (with or without a leading or trailing "/") and a key below it.
+func joinKey(destPath, key string) string {
+	destPath = strings.Trim(destPath, "/")
+	key = strings.TrimLeft(key, "/")
+	if destPath == "" {
+		return key
+	}
+	return destPath + "/" + key
+}
+
 // listingErrors turns the listing failures of the given listers into copy errors.
 func listingErrors(listers ...*BucketLister) []copyError {
 	var errs []copyError
@@ -383,14 +408,7 @@ func (cp *BucketCopier) copyObjects() func(object *s3.Object) {
 		copyInput := copyTemplate
 
 		copyInput.CopySource = aws.String(url.QueryEscape(cp.source.Host + "/" + *object.Key))
-
-		if len(cp.source.Path) == 0 {
-			copyInput.Key = object.Key
-		} else if cp.source.Path[len(cp.source.Path)-1:] == "/" {
-			copyInput.Key = aws.String(cp.dest.Path + "/" + (*object.Key)[len(cp.source.Path)-1:])
-		} else {
-			copyInput.Key = aws.String(cp.dest.Path + "/" + (*object.Key))
-		}
+		copyInput.Key = aws.String(cp.s3DestKey(*object.Key))
 
 		if cp.optimize != nil {
 			copyInput.StorageClass = aws.String(cp.optimizeStorageClass(*object.Size))
@@ -636,18 +654,25 @@ func (cp *BucketCopier) copy() error {
 // else sess. accelerate (--accelerate) applies to this session only, never to the source's: requests to the accelerate
 // endpoint fail for a bucket without Transfer Acceleration, and only uploads gain from it (sethkor/s3kor#38). It is
 // also left off when sourceIsS3 and there is no destProfile: that copy runs server-side through the source's client,
-// so the destination's client is only used to check the bucket.
+// so the destination's client is only used to check the bucket. A destProfile session keeps --custom-endpoint-url
+// (sethkor/s3kor#56), with --region if given, else the profile's region, else customEndpointRegion.
 func destinationSession(sess *session.Session, destProfile string, accelerate bool, sourceIsS3 bool) (*session.Session, error) {
 	if destProfile != "" {
-		return session.NewSessionWithOptions(session.Options{
+		config := aws.Config{
+			CredentialsChainVerboseErrors: aws.Bool(true),
+			MaxRetries:                    aws.Int(30),
+			S3UseAccelerate:               aws.Bool(accelerate),
+		}
+		withCustomEndpoint(&config)
+		destSess, err := session.NewSessionWithOptions(session.Options{
 			Profile:           destProfile,
 			SharedConfigState: session.SharedConfigEnable,
-			Config: aws.Config{
-				CredentialsChainVerboseErrors: aws.Bool(true),
-				MaxRetries:                    aws.Int(30),
-				S3UseAccelerate:               aws.Bool(accelerate),
-			},
+			Config:            config,
 		})
+		if err == nil && config.Endpoint != nil && aws.StringValue(destSess.Config.Region) == "" {
+			destSess.Config.Region = aws.String(customEndpointRegion)
+		}
+		return destSess, err
 	}
 	if accelerate && !sourceIsS3 {
 		return sess.Copy(&aws.Config{S3UseAccelerate: aws.Bool(true)}), nil

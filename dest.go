@@ -184,7 +184,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object *s3.Objec
 
 	// Upload the file to S3.
 	input := rp.template
-	input.Key = aws.String(rp.dest.Path + "/" + (*object.Key)[len(rp.source.Path):])
+	input.Key = aws.String(rp.s3DestKey(*object.Key))
 	input.Body = bytes.NewReader(writeBuffer.Bytes())
 	_, err = rp.uploadManager.Upload(&input)
 
@@ -218,7 +218,7 @@ func (rp *remoteCopy) remoteCopyObject(object *s3.Object) {
 	params := &s3.CreateMultipartUploadInput{}
 	awsutil.Copy(params, object)
 	params.Bucket = aws.String(rp.dest.Host)
-	params.Key = aws.String(rp.dest.Path + "/" + (*object.Key)[len(rp.source.Path):])
+	params.Key = aws.String(rp.s3DestKey(*object.Key))
 
 	// Create the multipart
 	resp, err := rp.uploadManager.S3.CreateMultipartUpload(params)
@@ -233,7 +233,7 @@ func (rp *remoteCopy) remoteCopyObject(object *s3.Object) {
 
 	go rp.downloadChunks(object, chunks)
 
-	rp.uploadChunks(params.Bucket, aws.String(rp.dest.Path+"/"+(*object.Key)[len(rp.source.Path):]), resp.UploadId, chunks, parts)
+	rp.uploadChunks(params.Bucket, params.Key, resp.UploadId, chunks, parts)
 
 }
 

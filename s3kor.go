@@ -181,16 +181,28 @@ func getAwsConfig() aws.Config {
 	}
 
 	fmt.Fprintf(os.Stderr, "Using custom endpoint [%+v] on region [%+v]\n", *pCustomEndpointURL, *pRegion)
-	config.Endpoint = aws.String(*pCustomEndpointURL)
-	config.S3ForcePathStyle = aws.Bool(true)
-
-	if pRegion != nil && *pRegion != "" {
-		config.Region = aws.String(*pRegion)
-	} else {
-		config.Region = aws.String("customendpoint")
+	withCustomEndpoint(&config)
+	if config.Region == nil {
+		config.Region = aws.String(customEndpointRegion)
 	}
 
 	return config
+}
+
+// customEndpointRegion is the region signed for with --custom-endpoint-url when none is given or configured.
+const customEndpointRegion = "customendpoint"
+
+// withCustomEndpoint sets --custom-endpoint-url, with path-style addressing, and --region if given, on config. It
+// changes nothing without --custom-endpoint-url.
+func withCustomEndpoint(config *aws.Config) {
+	if pCustomEndpointURL == nil || *pCustomEndpointURL == "" {
+		return
+	}
+	config.Endpoint = aws.String(*pCustomEndpointURL)
+	config.S3ForcePathStyle = aws.Bool(true)
+	if pRegion != nil && *pRegion != "" {
+		config.Region = aws.String(*pRegion)
+	}
 }
 
 func getAwsSession() (*session.Session, error) {

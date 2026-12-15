@@ -528,7 +528,6 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 // TestIntegrationDestProfile copies between buckets with a second profile, which downloads and uploads again.
 func TestIntegrationDestProfile(t *testing.T) {
 	needServer(t)
-	t.Skip("--dest-profile ignores --custom-endpoint-url: sethkor/s3kor#56")
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
 	putFixture(t, src, "orig/")
@@ -541,15 +540,42 @@ func TestIntegrationDestProfile(t *testing.T) {
 	if err := os.WriteFile(config, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res := runS3kor(t, []string{"AWS_CONFIG_FILE=" + config}, "cp", "-r", "--dest-profile", "dest",
-		"s3://"+src+"/orig/", "s3://"+dest+"/viaprofile")
-	if res.code != 0 {
-		t.Fatalf("exit %d\nstderr: %s", res.code, res.stderr)
+	withProfile := func(t *testing.T, args ...string) result {
+		t.Helper()
+		res := runS3kor(t, []string{"AWS_CONFIG_FILE=" + config}, args...)
+		if res.code != 0 {
+			t.Fatalf("s3kor %s: exit %d\nstderr: %s", strings.Join(args, " "), res.code, res.stderr)
+		}
+		return res
 	}
-	if got := getObject(t, dest, "viaprofile/big.bin"); !bytes.Equal(got, big) {
-		t.Errorf("viaprofile/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s",
-			len(got), sum(got), len(big), sum(big))
+	checkBig := func(t *testing.T, key string) {
+		t.Helper()
+		if got := getObject(t, dest, key); !bytes.Equal(got, big) {
+			t.Errorf("%s: %d bytes, sha256 %s; want %d bytes, sha256 %s", key, len(got), sum(got), len(big), sum(big))
+		}
 	}
+
+	// The keys match a same-credential copy's (TestIntegrationCpS3ToS3).
+	t.Run("source with a trailing slash copies its contents", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "--dest-profile", "dest", "s3://"+src+"/orig/", "s3://"+dest+"/viaprofile")
+		want := append(fixtureKeys("viaprofile/"), "viaprofile/big.bin")
+		slices.Sort(want)
+		if got := keys(t, dest, "viaprofile/"); !slices.Equal(got, want) {
+			t.Fatalf("keys %q, want %q", got, want)
+		}
+		checkBig(t, "viaprofile/big.bin")
+		if got := string(getObject(t, dest, "viaprofile/sub/b.txt")); got != fixture["sub/b.txt"] {
+			t.Errorf("viaprofile/sub/b.txt: %q", got)
+		}
+	})
+
+	t.Run("source without one keeps its prefix", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
+		checkBig(t, "whole/orig/big.bin")
+		if got := string(getObject(t, dest, "whole/orig/a.txt")); got != fixture["a.txt"] {
+			t.Errorf("whole/orig/a.txt: %q", got)
+		}
+	})
 }
 
 // bigBody is bigSize bytes of fixed pseudo-random data.

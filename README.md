@@ -159,6 +159,9 @@ Example with a Snowball:
 
 `s3kor --custom-endpoint-url=http://10.20.30.40:8080 --profile=snowball ls s3://name-of-the-snowball-bucket/`
 
+With `--dest-profile`, the destination bucket is reached through the same endpoint, in `--region` if given, otherwise
+the destination profile's region.
+
 
 
 ## Copy - cp
