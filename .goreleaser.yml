@@ -44,19 +44,28 @@ archives:
       - goos: windows
         formats: [zip]
 
-brews:
+homebrew_casks:
   - name: s3kor
+    binaries: [s3kor]
     repository:
       owner: sethkor
       name: homebrew-tap
-    directory: Formula
-    # Written to dist/homebrew/Formula/ only: release.yml pushes it to the tap after the release is published, so the
-    # formula never points at a draft's downloads.
+    directory: Casks   # the default; release.yml pushes from dist/homebrew/Casks/ to the tap's Casks/
+    # Written to dist/homebrew/Casks/ only: release.yml pushes it to the tap after the release is published, so the
+    # cask never points at a draft's downloads. (A cask replaced the old Formula/s3kor.rb, which GoReleaser deprecated:
+    # https://goreleaser.com/deprecations#brews; release.yml adds s3kor to the tap's tap_migrations.json, which moves formula installs to it.)
     skip_upload: true
     homepage: https://github.com/sethkor/s3kor
     description: "Fast S3 Tools built in GoLang Using Multiparts and Concurrency"
-    test: |
-      system "#{bin}/s3kor", "--version"
+    # The macOS binaries aren't notarised, so Gatekeeper would refuse a quarantined one ("is damaged"). This is
+    # GoReleaser's documented answer short of paying for notarisation: drop the quarantine bit of the binary the cask
+    # installed, nothing else. Uses Homebrew's declarative steps (GoReleaser v2.19+).
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/s3kor"]
+          end
 
 # A draft on the commit the checks ran on (release.yml has already made its tag on GitHub): release.yml attaches the attestation, then publishes it (immutable after).
 release:

@@ -41,11 +41,13 @@ else, any other branch, or a version that isn't above the last tag. It runs the 
 the workflow tags it and GoReleaser builds the binaries, archives and `checksums.txt`, writes the release notes from the merged
 pull requests' titles (grouped by `.github/release.yml`). A signed build provenance attestation is attached as
 `s3kor.sigstore.json` (README.md, "Verifying a download", says how to check it), the release is published, and only
-then is the Homebrew formula updated.
+then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homebrew-tap) updated. While the tap still has the old
+`Formula/s3kor.rb`, that step then adds `"s3kor": "s3kor"` to the tap's `tap_migrations.json` (which moves formula
+installs to the cask on their next `brew upgrade`) and deletes the formula, once.
 
 A run that fails after tagging leaves the tag (and perhaps an unpublished draft: delete the draft): release again
-with the next version. If only the Homebrew step
-failed (the release is out), copy the formula from that step's log into `Formula/s3kor.rb` in sethkor/homebrew-tap.
+with the next version. If only the Homebrew step failed (the release is out), copy the cask
+from that step's log into `Casks/s3kor.rb` in sethkor/homebrew-tap.
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token is a secret

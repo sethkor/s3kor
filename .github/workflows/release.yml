@@ -5,7 +5,8 @@
 # makes a draft release with notes generated from the merged pull requests (.github/release.yml). A signed build
 # provenance attestation of every archive goes to GitHub's attestation store and is attached as s3kor.sigstore.json
 # (OpenSSF Scorecard's Signed-Releases looks for it); then the draft is published, after which immutable releases keep
-# it as it is, and only then is the Homebrew formula GoReleaser wrote pushed to sethkor/homebrew-tap.
+# it as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
+# (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask).
 #
 # Needs HOMEBREW_TAP_TOKEN, a fine-grained token with contents: write on sethkor/homebrew-tap only, as a secret of the
 # `release` environment, which only master may deploy to: no workflow on any other branch can read it.
@@ -111,16 +112,36 @@ jobs:
           cp "$BUNDLE" s3kor.sigstore.json
           gh release upload "$TAG" s3kor.sigstore.json --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
-      - name: Update the Homebrew formula
+      - name: Update the Homebrew cask
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          f=dist/homebrew/Formula/s3kor.rb
-          [ -s "$f" ] || { echo "::error::GoReleaser wrote no formula at $f"; exit 1; }
+          fail() { echo "::error::$*"; exit 1; }
+          tap=repos/sethkor/homebrew-tap/contents
+          f=dist/homebrew/Casks/s3kor.rb
+          [ -s "$f" ] || fail "GoReleaser wrote no cask at $f"
           # In the log, so a failed push can be finished by hand (CONTRIBUTING.md, Releases).
           echo "::group::$f"; cat "$f"; echo "::endgroup::"
-          api=repos/sethkor/homebrew-tap/contents/Formula/s3kor.rb   # the tap's default branch is master
-          if out=$(gh api "$api?ref=master" --jq .sha 2>/dev/null); then sha=$out; else sha=; fi
-          gh api -X PUT "$api" -f branch=master -f message="s3kor $TAG" -f content="$(base64 -w0 "$f")" \
-            ${sha:+-f sha="$sha"} --jq '.commit.html_url'
+          if out=$(gh api "$tap/Casks/s3kor.rb?ref=master" --jq .sha 2>/dev/null); then sha=$out; else sha=; fi
+          gh api -X PUT "$tap/Casks/s3kor.rb" -f branch=master -f message="s3kor $TAG" \
+            -f content="$(base64 -w0 "$f")" ${sha:+-f sha="$sha"} --jq '.commit.html_url'
+          # The formula from before GoReleaser deprecated brews would shadow the cask (brew prefers a formula to a
+          # cask of the same name), leaving its installs on its last version. Now that the cask is there: add s3kor to
+          # the tap's tap_migrations.json (so `brew upgrade` moves formula installs to the cask), then delete the
+          # formula. Each step is skipped once done, so a re-run or a later release changes nothing more.
+          if out=$(gh api "$tap/Formula/s3kor.rb?ref=master" --jq .sha 2>/dev/null); then old=$out; else old=; fi
+          [ -n "$old" ] || exit 0
+          if out=$(gh api "$tap/tap_migrations.json?ref=master" --jq .sha 2>/dev/null); then msha=$out; else msha=; fi
+          if [ -n "$msha" ]; then
+            gh api -H "Accept: application/vnd.github.raw" "$tap/tap_migrations.json?ref=master" >migrations.json
+          else
+            echo '{}' >migrations.json
+          fi
+          if ! jq -e 'has("s3kor")' migrations.json >/dev/null; then
+            jq '. + {"s3kor": "s3kor"}' migrations.json >migrations.new
+            gh api -X PUT "$tap/tap_migrations.json" -f branch=master -f message="s3kor $TAG: formula installs move to the cask" \
+              -f content="$(base64 -w0 migrations.new)" ${msha:+-f sha="$msha"} --jq '.commit.html_url'
+          fi
+          gh api -X DELETE "$tap/Formula/s3kor.rb" -f branch=master -f sha="$old" \
+            -f message="s3kor $TAG: the cask replaces the formula" --jq '.commit.html_url'
