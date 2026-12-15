@@ -71,7 +71,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] List - ls
 - [X] Syncronize - sync
 
-Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`).
+Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above.
 
 ```
 usage: s3kor [<flags>] <command> [<args> ...]

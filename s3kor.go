@@ -362,11 +362,16 @@ func switchCommand(command string) error {
 	return err
 }
 
+// init gives the help flag its short name. It is set on app, not kingpin.CommandLine (which s3kor doesn't parse,
+// so -h was once refused), and here rather than in main so the tests see it.
+func init() {
+	app.HelpFlag.Short('h')
+}
+
 func main() {
 
 	//Parse args and flags passed to us
 	app.Version(version + " " + commit + " " + date)
-	app.HelpFlag.Short('h')
 	command, err := app.Parse(os.Args[1:])
 	if err != nil {
 		app.Errorf("%s, try --help", err)

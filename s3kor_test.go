@@ -111,3 +111,16 @@ func TestParseLocation(t *testing.T) {
 		}
 	}
 }
+
+// sethkor/s3kor#46: -h was set on kingpin.CommandLine, not app, so s3kor refused it.
+func TestHelpShortFlag(t *testing.T) {
+	for _, f := range app.Model().Flags {
+		if f.Name == "help" {
+			if f.Short != 'h' {
+				t.Errorf("--help's short flag is %q, want 'h'", f.Short)
+			}
+			return
+		}
+	}
+	t.Fatal("no --help flag")
+}
