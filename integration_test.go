@@ -517,6 +517,12 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 		checkObjects(t, dest, "whole/orig/")
 	})
 
+	// A source with no path once ignored the destination's path (sethkor/s3kor#58's review).
+	t.Run("whole bucket under a prefix", func(t *testing.T) {
+		s3kor(t, "cp", "-r", "-q", "s3://"+src, "s3://"+dest+"/all")
+		checkObjects(t, dest, "all/orig/")
+	})
+
 	t.Run("single object to the bucket root", func(t *testing.T) {
 		s3kor(t, "cp", "s3://"+src+"/orig/a.txt", "s3://"+dest)
 		if got := string(getObject(t, dest, "orig/a.txt")); got != fixture["a.txt"] {
@@ -528,12 +534,15 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 // TestIntegrationDestProfile copies between buckets with a second profile, which downloads and uploads again.
 func TestIntegrationDestProfile(t *testing.T) {
 	needServer(t)
-	t.Skip("--dest-profile ignores --custom-endpoint-url: sethkor/s3kor#56")
+	t.Skip("the dest profile reaches a custom endpoint only through its endpoint_url, read from aws-sdk-go-v2 on: " +
+		"sethkor/s3kor#34")
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
 	putFixture(t, src, "orig/")
 	big := bigBody()
 	putObject(t, src, "orig/big.bin", big)
+	exact := big[:2*chunkSize] // a whole number of parts: the last range used to run past the end
+	putObject(t, src, "orig/exact.bin", exact)
 
 	config := filepath.Join(t.TempDir(), "config")
 	profile := fmt.Sprintf("[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\n",
@@ -541,15 +550,50 @@ func TestIntegrationDestProfile(t *testing.T) {
 	if err := os.WriteFile(config, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res := runS3kor(t, []string{"AWS_CONFIG_FILE=" + config}, "cp", "-r", "--dest-profile", "dest",
-		"s3://"+src+"/orig/", "s3://"+dest+"/viaprofile")
-	if res.code != 0 {
-		t.Fatalf("exit %d\nstderr: %s", res.code, res.stderr)
+	withProfile := func(t *testing.T, args ...string) result {
+		t.Helper()
+		res := runS3kor(t, []string{"AWS_CONFIG_FILE=" + config}, args...)
+		if res.code != 0 {
+			t.Fatalf("s3kor %s: exit %d\nstderr: %s", strings.Join(args, " "), res.code, res.stderr)
+		}
+		return res
 	}
-	if got := getObject(t, dest, "viaprofile/big.bin"); !bytes.Equal(got, big) {
-		t.Errorf("viaprofile/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s",
-			len(got), sum(got), len(big), sum(big))
+	checkBig := func(t *testing.T, prefix string) {
+		t.Helper()
+		for name, want := range map[string][]byte{"big.bin": big, "exact.bin": exact} {
+			if got := getObject(t, dest, prefix+name); !bytes.Equal(got, want) {
+				t.Errorf("%s%s: %d bytes, sha256 %s; want %d bytes, sha256 %s",
+					prefix, name, len(got), sum(got), len(want), sum(want))
+			}
+		}
 	}
+
+	// The keys match a same-credential copy's (TestIntegrationCpS3ToS3).
+	t.Run("source with a trailing slash copies its contents", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "--dest-profile", "dest", "s3://"+src+"/orig/", "s3://"+dest+"/viaprofile")
+		want := append(fixtureKeys("viaprofile/"), "viaprofile/big.bin", "viaprofile/exact.bin")
+		slices.Sort(want)
+		if got := keys(t, dest, "viaprofile/"); !slices.Equal(got, want) {
+			t.Fatalf("keys %q, want %q", got, want)
+		}
+		checkBig(t, "viaprofile/")
+		if got := string(getObject(t, dest, "viaprofile/sub/b.txt")); got != fixture["sub/b.txt"] {
+			t.Errorf("viaprofile/sub/b.txt: %q", got)
+		}
+	})
+
+	t.Run("whole bucket under a prefix", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src, "s3://"+dest+"/all")
+		checkBig(t, "all/orig/")
+	})
+
+	t.Run("source without one keeps its prefix", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
+		checkBig(t, "whole/orig/")
+		if got := string(getObject(t, dest, "whole/orig/a.txt")); got != fixture["a.txt"] {
+			t.Errorf("whole/orig/a.txt: %q", got)
+		}
+	})
 }
 
 // bigBody is bigSize bytes of fixed pseudo-random data.

@@ -15,6 +15,15 @@ import (
 
 const chunkSize int64 = 5 * 1024 * 1024
 
+// maxParts is S3's limit on the parts of one multipart upload.
+const maxParts = 10000
+
+// partSize is the part size for a --dest-profile multipart copy of size bytes: chunkSize, or larger where that many
+// parts would pass maxParts (objects over about 48.8 GiB).
+func partSize(size int64) int64 {
+	return max(chunkSize, (size+maxParts-1)/maxParts)
+}
+
 type chunk struct {
 	buffer io.ReadCloser
 	start  int64
@@ -28,23 +37,21 @@ type remoteCopy struct {
 	progress     *mpb.Progress
 }
 
-func (rp *remoteCopy) downloadChunks(object *s3.Object, chunks chan chunk) {
+func (rp *remoteCopy) downloadChunks(object *s3.Object, part int64, chunks chan chunk) {
 
-	var first int64
-	last := chunkSize
+	// Always closed, on an error too: uploadChunks waits for it, then aborts the upload if a part is missing.
+	defer close(chunks)
 
 	downloadInput := s3.GetObjectInput{
 		Bucket: aws.String(rp.source.Host),
 		Key:    object.Key,
 	}
 
-	parts := ((*object.Size) / chunkSize) + 1
-
-	for num := int64(1); num < parts+1; num++ {
-		if last >= *object.Size {
-			last = *object.Size - 1
-		}
-
+	// Parts of part bytes, the last one shorter (ranges are inclusive).
+	size := *object.Size
+	num := int64(1)
+	for first := int64(0); first < size; first += part {
+		last := min(first+part, size) - 1
 		downloadInput.Range = aws.String(fmt.Sprintf("bytes=%d-%d", first, last))
 
 		rp.chunkThreads.acquire(1)
@@ -52,6 +59,7 @@ func (rp *remoteCopy) downloadChunks(object *s3.Object, chunks chan chunk) {
 		resp, err := rp.downloadManager.S3.GetObject(&downloadInput)
 
 		if err != nil {
+			rp.chunkThreads.release(1)
 			rp.errors <- copyError{error: err}
 			return
 		}
@@ -62,19 +70,16 @@ func (rp *remoteCopy) downloadChunks(object *s3.Object, chunks chan chunk) {
 			finish: last,
 			num:    num,
 		}
-
-		first = last + 1
-		last = first + chunkSize
+		num++
 	}
-
-	close(chunks)
-
 }
 
-func (rp *remoteCopy) uploadChunk(input *s3.UploadPartInput, chunk chunk, cmu *s3.CompletedMultipartUpload, wg *sync.WaitGroup) {
+// uploadChunk uploads one part. input is a copy for this part alone: the parts upload at once.
+func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *s3.CompletedMultipartUpload, wg *sync.WaitGroup) {
 
 	defer wg.Done()
 	defer rp.chunkThreads.release(1)
+	defer func() { _ = chunk.buffer.Close() }()
 
 	buffer, err := io.ReadAll(chunk.buffer)
 	if err != nil {
@@ -90,7 +95,7 @@ func (rp *remoteCopy) uploadChunk(input *s3.UploadPartInput, chunk chunk, cmu *s
 	input.Body = writer
 	input.PartNumber = aws.Int64(chunk.num)
 
-	resp, err := rp.uploadManager.S3.UploadPart(input)
+	resp, err := rp.uploadManager.S3.UploadPart(&input)
 
 	if !rp.quiet && rp.bars.fileSize != nil {
 		rp.bars.fileSize.IncrInt64((chunk.finish - chunk.start) + 1)
@@ -123,7 +128,7 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 
 	for chunk := range chunks {
 		wg.Add(1)
-		go rp.uploadChunk(&input, chunk, &cmu, &wg)
+		go rp.uploadChunk(input, chunk, &cmu, &wg)
 	}
 
 	wg.Wait()
@@ -184,7 +189,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object *s3.Objec
 
 	// Upload the file to S3.
 	input := rp.template
-	input.Key = aws.String(rp.dest.Path + "/" + (*object.Key)[len(rp.source.Path):])
+	input.Key = aws.String(rp.s3DestKey(*object.Key))
 	input.Body = bytes.NewReader(writeBuffer.Bytes())
 	_, err = rp.uploadManager.Upload(&input)
 
@@ -218,7 +223,7 @@ func (rp *remoteCopy) remoteCopyObject(object *s3.Object) {
 	params := &s3.CreateMultipartUploadInput{}
 	awsutil.Copy(params, object)
 	params.Bucket = aws.String(rp.dest.Host)
-	params.Key = aws.String(rp.dest.Path + "/" + (*object.Key)[len(rp.source.Path):])
+	params.Key = aws.String(rp.s3DestKey(*object.Key))
 
 	// Create the multipart
 	resp, err := rp.uploadManager.S3.CreateMultipartUpload(params)
@@ -227,13 +232,14 @@ func (rp *remoteCopy) remoteCopyObject(object *s3.Object) {
 		return
 	}
 
-	parts := ((*object.Size) / chunkSize) + 1
+	part := partSize(*object.Size)
+	parts := (*object.Size + part - 1) / part
 
 	chunks := make(chan chunk, 20)
 
-	go rp.downloadChunks(object, chunks)
+	go rp.downloadChunks(object, part, chunks)
 
-	rp.uploadChunks(params.Bucket, aws.String(rp.dest.Path+"/"+(*object.Key)[len(rp.source.Path):]), resp.UploadId, chunks, parts)
+	rp.uploadChunks(params.Bucket, params.Key, resp.UploadId, chunks, parts)
 
 }
 

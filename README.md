@@ -159,6 +159,9 @@ Example with a Snowball:
 
 `s3kor --custom-endpoint-url=http://10.20.30.40:8080 --profile=snowball ls s3://name-of-the-snowball-bucket/`
 
+`--custom-endpoint-url` and `--region` don't apply to the `--dest-profile` bucket: it is on AWS, in that profile's
+region, so a copy from a Snowball can go to AWS.
+
 
 
 ## Copy - cp
