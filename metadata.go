@@ -7,7 +7,9 @@ import (
 
 // objectHeaders is the metadata an S3 to S3 copy carries from the source object to the new one: its user metadata
 // and the headers a browser or client reads. A server-side CopyObject copies these itself (MetadataDirective COPY);
-// a copy that creates a new object (--dest-profile, or a multipart copy) sets them from this.
+// a copy that creates a new object (--dest-profile, or a multipart copy) sets them from this. Expires (deprecated in
+// the SDK) and tags aren't carried. Content-Encoding is copied as stored: the S3 client sends Accept-Encoding:
+// identity, so a gzip body is downloaded still encoded and uploaded the same.
 type objectHeaders struct {
 	Metadata           map[string]string
 	CacheControl       *string
