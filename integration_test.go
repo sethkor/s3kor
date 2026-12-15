@@ -987,4 +987,14 @@ func TestIntegrationErrors(t *testing.T) {
 			t.Errorf("wrote %v", w)
 		}
 	})
+	t.Run("directory without -r exits 2", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		res := runS3kor(t, nil, "cp", t.TempDir(), "s3://"+bucket+"/")
+		if res.code != exitUsage || !strings.Contains(res.stderr, "--recursive") {
+			t.Errorf("exit %d, want %d and a hint to use --recursive\nstderr: %s", res.code, exitUsage, res.stderr)
+		}
+		if w := writes(res.reqs); len(w) > 0 {
+			t.Errorf("wrote %v", w)
+		}
+	})
 }

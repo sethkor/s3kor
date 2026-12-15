@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -40,6 +41,23 @@ type BucketDeleter struct {
 	errors    chan deleteError
 	errorList deleteErrorList
 	threads   semaphore // bounds the DeleteObjects calls in flight to --concurrent
+	out       io.Writer // the progress count; os.Stdout when nil
+	printMu   sync.Mutex
+}
+
+// progress prints the deleted count so far. The batches run at once, so the count is read and printed under printMu:
+// a print never shows a count older than one already shown, and the last shows the total.
+func (bd *BucketDeleter) progress() {
+	bd.printMu.Lock()
+	defer bd.printMu.Unlock()
+	_, _ = fmt.Fprintf(bd.output(), "\r%d Deleted", atomic.LoadInt64(&bd.total))
+}
+
+func (bd *BucketDeleter) output() io.Writer {
+	if bd.out == nil {
+		return os.Stdout
+	}
+	return bd.out
 }
 
 func (de deleteError) Error() string {
@@ -80,9 +98,9 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 
 		_, err := bd.svc.DeleteObjects(context.Background(), &deleteInput)
 
-		atomic.AddInt64(&bd.total, int64((len(item))))
+		atomic.AddInt64(&bd.total, int64(len(item)))
 		if !bd.quiet {
-			fmt.Printf("\r%d Deleted", bd.total)
+			bd.progress()
 		}
 
 		if err != nil {
@@ -98,7 +116,7 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 	deleteObjectsFunc := bd.deleteObjects()
 	if !bd.quiet {
-		fmt.Printf("0 Deleted")
+		_, _ = fmt.Fprint(bd.output(), "0 Deleted")
 	}
 
 	if versions {
@@ -126,7 +144,7 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 
 	bd.wg.Wait()
 	if !bd.quiet {
-		fmt.Printf("\n")
+		_, _ = fmt.Fprintln(bd.output())
 	}
 	close(bd.errors)
 

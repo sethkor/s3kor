@@ -75,7 +75,6 @@ type BucketCopier struct {
 	dest            url.URL
 	recursive       bool
 	quiet           bool
-	sourceLength    int
 	uploadManager   *transfermanager.Client
 	downloadManager *transfermanager.Client
 	svc             *s3.Client
@@ -233,24 +232,7 @@ func (cp *BucketCopier) uploadFile() func(file fileJob) {
 	return func(file fileJob) {
 		defer cp.threads.release(1)
 		start := time.Now()
-		input := cp.template
-		if file.info.IsDir() {
-			// Don't create a prefix for the base dir
-			if len(file.path) != cp.sourceLength {
-				input.Key = aws.String(joinKey(cp.dest.Path, file.path[cp.sourceLength:]) + "/")
-				_, err := cp.uploadManager.UploadObject(context.Background(), &input)
-
-				if err != nil {
-					cp.errors <- copyError{
-						error:  err,
-						upload: &input,
-					}
-					return
-				}
-			}
-		} else {
-			cp.copyFile(file)
-		}
+		cp.copyFile(file) // the walk sends regular files only
 		cp.updateBars(1, file.info.Size(), time.Since(start))
 	}
 }
@@ -542,7 +524,7 @@ func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {
 }
 
 func (cp *BucketCopier) copyFileToS3() {
-	isDir, err := cp.checkPath(cp.source.Path)
+	_, err := cp.checkPath(cp.source.Path)
 
 	if err != nil {
 		cp.errors <- copyError{error: err}
@@ -563,24 +545,21 @@ func (cp *BucketCopier) copyFileToS3() {
 		cp.processFiles()
 
 	} else {
-		if !isDir {
-			// single file copy
+		// A single file: NewBucketCopier refuses a directory without -r.
+		info, err := os.Lstat(cp.source.Path)
+		if err != nil {
+			cp.errors <- copyError{error: err}
+		} else {
+			cp.copyFile(fileJob{
+				path: cp.source.Path,
+				info: info,
+			})
+		}
 
-			info, err := os.Lstat(cp.source.Path)
-			if err != nil {
-				cp.errors <- copyError{error: err}
-			} else {
-				cp.copyFile(fileJob{
-					path: cp.source.Path,
-					info: info,
-				})
-			}
-
-			if !cp.quiet {
-				cp.bars.count.SetTotal(1, true)
-				if cp.bars.fileSize != nil && info != nil {
-					cp.bars.fileSize.SetTotal(info.Size(), true)
-				}
+		if !cp.quiet {
+			cp.bars.count.SetTotal(1, true)
+			if cp.bars.fileSize != nil && info != nil {
+				cp.bars.fileSize.SetTotal(info.Size(), true)
 			}
 		}
 		close(cp.errors)
@@ -686,6 +665,12 @@ func destinationSession(sess *awsSession, destProfile string, accelerate bool, s
 	return sess, nil
 }
 
+// accelerateIgnored reports whether --accelerate does nothing for this copy: a download, or an S3 to S3 copy with
+// the same credentials, which runs server-side (destinationSession).
+func accelerateIgnored(sourceIsS3, destIsS3 bool, destProfile string) bool {
+	return !destIsS3 || (sourceIsS3 && destProfile == "")
+}
+
 // checkAccelerate refuses --accelerate with a custom endpoint: Transfer Acceleration is AWS's own endpoint, and
 // aws-sdk-go-v2 refuses it with the path-style addressing a custom endpoint uses.
 func checkAccelerate(sess *awsSession) error {
@@ -741,6 +726,11 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		if err != nil {
 			return nil, err
 		}
+		// aws s3 cp refuses a directory without --recursive too; s3kor once copied nothing and exited 0. Stat, not
+		// checkPath's Lstat, so a symlink to a directory is refused the same way.
+		if info, statErr := os.Stat(cp.source.Path); statErr == nil && info.IsDir() && !recursive {
+			return nil, fmt.Errorf("%s is a directory: add -r (--recursive) to copy it", source)
+		}
 	}
 
 	if cp.dest.Scheme != "s3" {
@@ -762,6 +752,14 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 			defer wg.Done() // after the results are assigned, so wg.Wait() sees them
 			cp.svc, srcErr = checkBucket(sess, detectRegion, cp.source.Host)
 		}()
+	}
+
+	if accelerate && !quiet && accelerateIgnored(sourceURL.Scheme == "s3", destURL.Scheme == "s3", destProfile) {
+		why := "it speeds up uploads to the destination bucket only, not downloads"
+		if destURL.Scheme == "s3" {
+			why = "an S3 to S3 copy without --dest-profile runs inside AWS"
+		}
+		fmt.Fprintln(os.Stderr, "s3kor: --accelerate has no effect here:", why)
 	}
 
 	if destURL.Scheme == "s3" {
@@ -812,21 +810,6 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	} else {
 		cp.files = make(chan fileJob, bigChanSize)
 		cp.fileCounter = make(chan int64, threads*2)
-	}
-
-	// Some logic to determine the base path to be used as the prefix for S3.  If the source pass ends with a "/" then
-	// the base of the source path is not used in the S3 prefix as we assume this the contents of the directory, not
-	// the actual directory that is needed in the copy
-	_, splitFile := filepath.Split(cp.source.Path)
-	includeRoot := 0
-	if splitFile != "" {
-		includeRoot = len(splitFile)
-	}
-
-	cp.sourceLength = len(cp.source.Path) - includeRoot
-	if len(cp.source.Path) == 0 {
-		cp.sourceLength++
-
 	}
 
 	cp.ewg.Add(1)

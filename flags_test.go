@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -171,5 +172,22 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 	}
 	if stub.create.StorageClass != types.StorageClassGlacier || aws.ToString(stub.create.SSEKMSKeyId) != "key-id" {
 		t.Errorf("CreateMultipartUpload StorageClass %q, SSEKMSKeyId %q", stub.create.StorageClass, aws.ToString(stub.create.SSEKMSKeyId))
+	}
+}
+
+// sethkor/s3kor#64: the MaxCopyParts check counted with a variable that never changed, so it never fired; it now runs
+// before the upload is created.
+func TestMultipartCopyRefusesTooManyParts(t *testing.T) {
+	const part = MinCopyPartSize + 1
+	stub := &stubCopyClient{size: (MaxCopyParts + 1) * part}
+	in := copyObjectTemplate(kmsTemplate(), "dest")
+	in.Key = aws.String("copy/huge.bin")
+	c := NewCopyerWithClient(stub, func(c *Copyer) { c.PartSize = part })
+	_, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/huge.bin")})
+	if err == nil || !strings.Contains(err.Error(), "TotalPartsExceeded") {
+		t.Fatalf("Copy: %v, want TotalPartsExceeded", err)
+	}
+	if stub.create != nil || len(stub.ranges) > 0 {
+		t.Errorf("the upload was created (%v) or parts copied (%d) before the refusal", stub.create != nil, len(stub.ranges))
 	}
 }

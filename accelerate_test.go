@@ -129,6 +129,9 @@ func destProfileEnvWith(t *testing.T, profileConfig string) {
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
 	t.Setenv("AWS_REGION", "")
 	t.Setenv("AWS_DEFAULT_REGION", "")
+	// Both apply to the --dest-profile session too (README), so a developer's own must not reach these tests.
+	t.Setenv("AWS_ENDPOINT_URL", "")
+	t.Setenv("AWS_ENDPOINT_URL_S3", "")
 }
 
 // aws-sdk-go-v2 refuses Transfer Acceleration with path-style addressing, which every custom endpoint uses.
