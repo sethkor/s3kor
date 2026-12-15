@@ -741,7 +741,6 @@ func TestIntegrationSyncUpload(t *testing.T) {
 		checkObjects(t, bucket, "synced/")
 
 		t.Run("repeat transfers nothing", func(t *testing.T) {
-			t.Skip("compares local paths with keys that include the prefix, so it uploads everything again: sethkor/s3kor#39")
 			checkNoTransfers(t, s3kor(t, "sync", dir, "s3://"+bucket+"/synced/"))
 		})
 	})
@@ -803,7 +802,6 @@ func TestIntegrationSyncS3ToS3(t *testing.T) {
 		checkObjects(t, dest, "mirror/orig/")
 
 		t.Run("repeat transfers nothing", func(t *testing.T) {
-			t.Skip("compares source keys with destination keys that include its prefix, so it copies everything again: sethkor/s3kor#39")
 			checkNoTransfers(t, s3kor(t, "sync", "s3://"+src+"/orig", "s3://"+dest+"/mirror"))
 		})
 	})
