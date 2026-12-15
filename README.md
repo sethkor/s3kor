@@ -54,8 +54,9 @@ gh attestation verify s3kor_1.2.3_Linux_amd64.tar.gz --repo sethkor/s3kor \
   --signer-workflow sethkor/s3kor/.github/workflows/release.yml --source-ref refs/heads/master
 ```
 
-The same attestation is attached to the release as `s3kor.sigstore.json`, for checking offline with
-`gh attestation verify --bundle s3kor.sigstore.json …`.
+The same attestation is attached to the release as `s3kor.sigstore.json`, for checking without querying GitHub's
+attestation API with `gh attestation verify --bundle s3kor.sigstore.json …`. That still fetches Sigstore's trusted root
+unless you also give it one with `--custom-trusted-root`.
 
 Or build it yourself (Go 1.26 or later):
 ```
