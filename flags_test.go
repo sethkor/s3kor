@@ -90,10 +90,11 @@ type stubCopyClient struct {
 	size int64
 	meta objectHeaders // the source object's, as HeadObject returns them
 
-	mu     sync.Mutex
-	head   *s3.HeadObjectInput
-	create *s3.CreateMultipartUploadInput
-	ranges []string
+	mu      sync.Mutex
+	head    *s3.HeadObjectInput
+	create  *s3.CreateMultipartUploadInput
+	ranges  []string
+	ifMatch []string
 }
 
 func (s *stubCopyClient) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
@@ -103,6 +104,8 @@ func (s *stubCopyClient) HeadObject(_ context.Context, in *s3.HeadObjectInput, _
 		Metadata:      s.meta.Metadata,
 		ContentType:   s.meta.ContentType,
 		CacheControl:  s.meta.CacheControl,
+		ETag:          aws.String(`"v1"`),
+		TagCount:      aws.Int32(1),
 	}, nil
 }
 
@@ -115,6 +118,7 @@ func (s *stubCopyClient) UploadPartCopy(_ context.Context, in *s3.UploadPartCopy
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ranges = append(s.ranges, aws.ToString(in.CopySourceRange))
+	s.ifMatch = append(s.ifMatch, aws.ToString(in.CopySourceIfMatch))
 	return &s3.UploadPartCopyOutput{CopyPartResult: &types.CopyPartResult{ETag: aws.String(fmt.Sprint(*in.PartNumber))}}, nil
 }
 
@@ -124,6 +128,10 @@ func (s *stubCopyClient) CompleteMultipartUpload(context.Context, *s3.CompleteMu
 
 func (s *stubCopyClient) AbortMultipartUpload(context.Context, *s3.AbortMultipartUploadInput, ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error) {
 	return &s3.AbortMultipartUploadOutput{}, nil
+}
+
+func (s *stubCopyClient) GetObjectTagging(context.Context, *s3.GetObjectTaggingInput, ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
+	return &s3.GetObjectTaggingOutput{TagSet: []types.Tag{{Key: aws.String("team"), Value: aws.String("a")}}}, nil
 }
 
 // sethkor/s3kor#59: the multipart server-side copy once headed the destination key in the source bucket, asked for
@@ -165,6 +173,15 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 		t.Errorf("ranges %q, want %q", stub.ranges, want)
 	}
 	// sethkor/s3kor#64: the new object once got the user metadata only, not Content-Type and the other headers.
+	// sethkor/s3kor#64: the tags reach the new object, and every part comes from the headed version.
+	if got := aws.ToString(stub.create.Tagging); got != "team=a" {
+		t.Errorf("CreateMultipartUpload Tagging %q, want team=a", got)
+	}
+	for _, m := range stub.ifMatch {
+		if m != `"v1"` {
+			t.Errorf("a part's CopySourceIfMatch is %q, want the headed ETag", m)
+		}
+	}
 	if stub.create.Metadata["owner"] != "me" || aws.ToString(stub.create.ContentType) != "image/png" ||
 		aws.ToString(stub.create.CacheControl) != "max-age=60" {
 		t.Errorf("CreateMultipartUpload Metadata %v, ContentType %q, CacheControl %q", stub.create.Metadata,

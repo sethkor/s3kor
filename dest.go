@@ -45,9 +45,12 @@ func (rp *remoteCopy) downloadChunks(object types.Object, part int64, chunks cha
 	// Always closed, on an error too: uploadChunks waits for it, then aborts the upload if a part is missing.
 	defer close(chunks)
 
+	// IfMatch ties every part to the listed version (as the HeadObject before it): an object overwritten mid-copy
+	// fails with 412 rather than mixing two versions' bytes.
 	downloadInput := s3.GetObjectInput{
-		Bucket: aws.String(rp.source.Host),
-		Key:    object.Key,
+		Bucket:  aws.String(rp.source.Host),
+		Key:     object.Key,
+		IfMatch: object.ETag,
 	}
 
 	// Parts of part bytes, the last one shorter (ranges are inclusive).
@@ -182,6 +185,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 	downloadInput := transfermanager.DownloadObjectInput{
 		Bucket:   aws.String(rp.source.Host),
 		Key:      object.Key,
+		IfMatch:  object.ETag, // the listed version, whose size sized the buffer
 		WriterAt: writeBuffer,
 	}
 
@@ -192,9 +196,14 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 		return
 	}
 
-	// Upload the file to S3, with the source's metadata.
+	// Upload the file to S3, with the source's metadata and tags.
 	input := rp.template
 	headersFromDownload(out).toUpload(&input)
+	input.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), nil, out.TagCount)
+	if err != nil {
+		rp.errors <- copyError{error: err}
+		return
+	}
 	if rp.optimize != nil {
 		input.StorageClass = tmtypes.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
@@ -241,16 +250,23 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 	// Create the multipart upload with the flags' ACL, storage class and encryption, as the single-part path's
 	// upload template has them, not the source object's storage class.
 	params := multipartUploadTemplate(rp.template)
-	// The listing has no metadata, so the source object is headed for it.
+	// The listing has no metadata, so the source object is headed for it. IfMatch: the listed version, whose size
+	// sets the parts.
 	head, err := rp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{
-		Bucket: aws.String(rp.source.Host),
-		Key:    object.Key,
+		Bucket:  aws.String(rp.source.Host),
+		Key:     object.Key,
+		IfMatch: object.ETag,
 	})
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
 	}
 	headersFromHead(head).toMultipart(params)
+	params.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), nil, head.TagCount)
+	if err != nil {
+		rp.errors <- copyError{error: err}
+		return
+	}
 	if rp.optimize != nil {
 		params.StorageClass = types.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
