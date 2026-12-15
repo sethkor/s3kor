@@ -38,6 +38,7 @@ type BucketDeleter struct {
 	lister    *BucketLister
 	errors    chan deleteError
 	errorList deleteErrorList
+	threads   semaphore // bounds the DeleteObjects calls in flight to --concurrent
 }
 
 func (de deleteError) Error() string {
@@ -67,6 +68,7 @@ func (bd *BucketDeleter) collectErrors() {
 func (bd *BucketDeleter) deleteObjects() func(item []*s3.ObjectIdentifier) {
 	return func(item []*s3.ObjectIdentifier) {
 		defer bd.wg.Done()
+		defer bd.threads.release(1)
 
 		deleteInput := s3.DeleteObjectsInput{
 			Bucket: aws.String(bd.source.Host),
@@ -103,6 +105,7 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 	if versions {
 		for item := range bd.versions {
 			bd.wg.Add(1)
+			bd.threads.acquire(1)
 			go deleteObjectsFunc(item)
 		}
 	} else {
@@ -117,6 +120,7 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 			}
 
 			bd.wg.Add(1)
+			bd.threads.acquire(1)
 			go deleteObjectsFunc(identifiers)
 		}
 	}
@@ -243,6 +247,7 @@ func NewBucketDeleter(detectRegion bool, source string, quite bool, threads int,
 		recursive: recursive,
 		multiPart: multiPart,
 		errors:    make(chan deleteError, threads),
+		threads:   make(semaphore, threads),
 	}
 
 	bd.lister, err = NewBucketLister(detectRegion, source, versions, threads, sess)

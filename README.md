@@ -82,7 +82,8 @@ Flags:
   --custom-endpoint-url=CUSTOM-ENDPOINT-URL AWS S3 Custom Endpoint URL
   --profile=PROFILE                         AWS credentials/config file profile to use
   --region=REGION                           AWS region
-  --verbose                                 Verbose Logging
+  --verbose                                 Verbose logging to a log file (a new one in the temp folder unless --log-file is given)
+  --log-file=PATH                           Write a log to this file (appended to; debug level with --verbose, info level without)
   --version                                 Show application version.
 
 Commands:
@@ -120,8 +121,34 @@ A bucket listing that fails part way still copies what was listed before the fai
 bucket transfers nothing if the destination bucket can't be listed, since there is nothing to compare against. `sync`
 from a bucket also counts errors walking the local destination folder as failures.
 
+### Logging
+
+Logged errors always go to stderr. A log file is written only when you ask for one:
+
+- `--log-file=PATH` appends an info-level log to `PATH` (created, owner-only on Unix, if it doesn't exist).
+- `--verbose` writes a debug-level log: to `--log-file` if given, otherwise to a new `s3kor-*.log` file in the temp folder.
+
+When a log file is written, s3kor says where on stderr (`s3kor: logging to …`). It isn't removed afterwards, and it
+can hold bucket names and object keys, so delete it when you're done.
+
 ### Automatic region detection for your buckets
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
+
+### Concurrency
+Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 30 for all of them. For
+`cp` and `sync` it is the most objects or files copied at once; for `rm`, the most delete requests (each of up to 1,000
+objects) at once. `ls` reads the listing one page at a time, so for it the value only sets how many pages are buffered.
+
+Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
+disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
+per process: check it with `ulimit -n`. There is no 1 to 1 relation between that limit and `--concurrent`, so keep
+`--concurrent` at least 20% below it; raising the limit itself differs between operating systems and is not described
+here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
+only while your bandwidth, the source drive and S3's request rates keep up.
+
+One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
+holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, so a large
+one can still reach the `ulimit -n` limit.
 
 ### Custom Endpoints
 
@@ -146,7 +173,7 @@ Please raise an issue if theres a specific feature you. would like considered or
 ```
   -q, --quiet                   Does not display the operations performed from the specified command.
   -r, --recursive               Recursively copy
-  -c, --concurrent=30           Maximum number of concurrent uploads to S3.
+  -c, --concurrent=30           Maximum number of objects or files to work on at once.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3.
@@ -161,11 +188,9 @@ Args:
   <destination>  file or s3 location
 ```
 
-The maximum concurrent uploads (`--concurrent` or `-c`) is dependent not only on your upload bandwidth but also the maximum open file limits per process on your system and the performance of the soucre drive.
+How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
-You can check your file limits in linux, macos and other flavour of OS with `ulimit -n`.  Changing this limit in the os is possible and not always dangerous.  Instructions on how to change it vary between OS so they are not described here.  `s3kor` impacts these limits both in walking the file system and uploading the file so there is not a 1 to 1 correlation between the max limit ond the value you pass to `--concurrent`.  Try to pass `s3kor` a max value that is about 20% less than the systems max limit value.
-
-If you hit the limit, each file that couldn't be opened is reported as a failure, the exit code is 1, and s3kor suggests
+If you hit the open file limit, each file that couldn't be opened is reported as a failure, the exit code is 1, and s3kor suggests
 lowering `--concurrent` or raising `ulimit -n` (on Linux and macOS; Windows reports the limit with another error).
 
 For optimal throughput consider using a S3 VPC Gateway endpoint if you are executing s3kor from within an AWS VPC.
@@ -209,6 +234,7 @@ Defaults to `STANDARD`
 ## Remove - rm
 ```
   -q, --quiet            Does not display the operations performed from the specified command.
+  -c, --concurrent=30    Maximum number of objects or files to work on at once.
   -r, --recursive        Recurisvley delete
       --all-versions     Delete all versions
       --multi-part       Abort all inprogress multipart uploads
@@ -226,6 +252,7 @@ Nothing special here.  Just remember S3 has prefixes, not directory paths.
 You can list all versions if you like, the version id is outputted first:
 
 ```
+  -c, --concurrent=30    Maximum number of objects or files to work on at once.
       --all-versions     List all versions
 ```
 
@@ -241,7 +268,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
 
 ```
   -q, --quiet                   Does not display the operations performed from the specified command.
-  -c, --concurrent=20           Maximum number of concurrent uploads to S3.
+  -c, --concurrent=30           Maximum number of objects or files to work on at once.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3.
