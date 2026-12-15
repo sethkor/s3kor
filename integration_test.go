@@ -517,6 +517,12 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 		checkObjects(t, dest, "whole/orig/")
 	})
 
+	// A source with no path once ignored the destination's path (sethkor/s3kor#58's review).
+	t.Run("whole bucket under a prefix", func(t *testing.T) {
+		s3kor(t, "cp", "-r", "-q", "s3://"+src, "s3://"+dest+"/all")
+		checkObjects(t, dest, "all/orig/")
+	})
+
 	t.Run("single object to the bucket root", func(t *testing.T) {
 		s3kor(t, "cp", "s3://"+src+"/orig/a.txt", "s3://"+dest)
 		if got := string(getObject(t, dest, "orig/a.txt")); got != fixture["a.txt"] {
@@ -528,6 +534,8 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 // TestIntegrationDestProfile copies between buckets with a second profile, which downloads and uploads again.
 func TestIntegrationDestProfile(t *testing.T) {
 	needServer(t)
+	t.Skip("the dest profile reaches a custom endpoint only through its endpoint_url, read from aws-sdk-go-v2 on: " +
+		"sethkor/s3kor#34")
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
 	putFixture(t, src, "orig/")
@@ -572,6 +580,11 @@ func TestIntegrationDestProfile(t *testing.T) {
 		if got := string(getObject(t, dest, "viaprofile/sub/b.txt")); got != fixture["sub/b.txt"] {
 			t.Errorf("viaprofile/sub/b.txt: %q", got)
 		}
+	})
+
+	t.Run("whole bucket under a prefix", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src, "s3://"+dest+"/all")
+		checkBig(t, "all/orig/")
 	})
 
 	t.Run("source without one keeps its prefix", func(t *testing.T) {

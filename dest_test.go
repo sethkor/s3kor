@@ -19,7 +19,8 @@ func TestS3DestKey(t *testing.T) {
 		{"/orig", "/", "orig/a.txt", "orig/a.txt"},
 		{"/orig/a.txt", "/", "orig/a.txt", "orig/a.txt"},
 		{"/", "/copy", "orig/a.txt", "copy/orig/a.txt"},
-		{"", "/ignored", "orig/a.txt", "orig/a.txt"}, // s3://bucket with no path: keys as they are
+		{"", "/copy", "orig/a.txt", "copy/orig/a.txt"}, // s3://bucket: once ignored the destination's path
+		{"", "", "orig/a.txt", "orig/a.txt"},
 	}
 	for _, tt := range tests {
 		cp := &BucketCopier{
@@ -32,10 +33,11 @@ func TestS3DestKey(t *testing.T) {
 	}
 }
 
-// sethkor/s3kor#56: a --dest-profile session keeps --custom-endpoint-url and path-style addressing.
-func TestDestinationSessionKeepsCustomEndpoint(t *testing.T) {
+// A --dest-profile session never takes --custom-endpoint-url or --region: a copy from a custom endpoint (a
+// Snowball) to AWS goes to AWS.
+func TestDestinationSessionIgnoresCustomEndpoint(t *testing.T) {
 	destProfileEnv(t)
-	endpoint, region := "http://127.0.0.1:8333", ""
+	endpoint, region := "http://127.0.0.1:8333", "eu-west-1"
 	savedEndpoint, savedRegion := pCustomEndpointURL, pRegion
 	pCustomEndpointURL, pRegion = &endpoint, &region
 	t.Cleanup(func() { pCustomEndpointURL, pRegion = savedEndpoint, savedRegion })
@@ -44,21 +46,28 @@ func TestDestinationSessionKeepsCustomEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("destinationSession: %v", err)
 	}
-	if got := aws.StringValue(sess.Config.Endpoint); got != endpoint {
-		t.Errorf("endpoint %q, want %q", got, endpoint)
-	}
-	if !aws.BoolValue(sess.Config.S3ForcePathStyle) {
-		t.Error("path-style addressing is off")
+	if got := aws.StringValue(sess.Config.Endpoint); got != "" {
+		t.Errorf("endpoint %q, want none (AWS)", got)
 	}
 	if got := aws.StringValue(sess.Config.Region); got != "us-west-2" {
 		t.Errorf("region %q, want the profile's us-west-2", got)
 	}
+}
 
-	region = "eu-west-1"
-	if sess, err = destinationSession(offlineSession(t), "other", false, true); err != nil {
-		t.Fatalf("destinationSession: %v", err)
+func TestPartSize(t *testing.T) {
+	tests := []struct{ size, want int64 }{
+		{chunkSize + 1, chunkSize},
+		{chunkSize * maxParts, chunkSize},
+		{chunkSize*maxParts + 1, chunkSize + 1},
+		{5 << 40, (5<<40 + maxParts - 1) / maxParts}, // 5 TiB, S3's largest object
 	}
-	if got := aws.StringValue(sess.Config.Region); got != region {
-		t.Errorf("region %q, want --region's %q", got, region)
+	for _, tt := range tests {
+		got := partSize(tt.size)
+		if got != tt.want {
+			t.Errorf("partSize(%d) = %d, want %d", tt.size, got, tt.want)
+		}
+		if parts := (tt.size + got - 1) / got; parts > maxParts {
+			t.Errorf("partSize(%d) = %d: %d parts, over %d", tt.size, got, parts, maxParts)
+		}
 	}
 }

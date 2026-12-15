@@ -15,6 +15,15 @@ import (
 
 const chunkSize int64 = 5 * 1024 * 1024
 
+// maxParts is S3's limit on the parts of one multipart upload.
+const maxParts = 10000
+
+// partSize is the part size for a --dest-profile multipart copy of size bytes: chunkSize, or larger where that many
+// parts would pass maxParts (objects over about 48.8 GiB).
+func partSize(size int64) int64 {
+	return max(chunkSize, (size+maxParts-1)/maxParts)
+}
+
 type chunk struct {
 	buffer io.ReadCloser
 	start  int64
@@ -28,7 +37,7 @@ type remoteCopy struct {
 	progress     *mpb.Progress
 }
 
-func (rp *remoteCopy) downloadChunks(object *s3.Object, chunks chan chunk) {
+func (rp *remoteCopy) downloadChunks(object *s3.Object, part int64, chunks chan chunk) {
 
 	// Always closed, on an error too: uploadChunks waits for it, then aborts the upload if a part is missing.
 	defer close(chunks)
@@ -38,11 +47,11 @@ func (rp *remoteCopy) downloadChunks(object *s3.Object, chunks chan chunk) {
 		Key:    object.Key,
 	}
 
-	// Parts of chunkSize bytes, the last one shorter (ranges are inclusive).
+	// Parts of part bytes, the last one shorter (ranges are inclusive).
 	size := *object.Size
 	num := int64(1)
-	for first := int64(0); first < size; first += chunkSize {
-		last := min(first+chunkSize, size) - 1
+	for first := int64(0); first < size; first += part {
+		last := min(first+part, size) - 1
 		downloadInput.Range = aws.String(fmt.Sprintf("bytes=%d-%d", first, last))
 
 		rp.chunkThreads.acquire(1)
@@ -223,11 +232,12 @@ func (rp *remoteCopy) remoteCopyObject(object *s3.Object) {
 		return
 	}
 
-	parts := (*object.Size + chunkSize - 1) / chunkSize
+	part := partSize(*object.Size)
+	parts := (*object.Size + part - 1) / part
 
 	chunks := make(chan chunk, 20)
 
-	go rp.downloadChunks(object, chunks)
+	go rp.downloadChunks(object, part, chunks)
 
 	rp.uploadChunks(params.Bucket, params.Key, resp.UploadId, chunks, parts)
 

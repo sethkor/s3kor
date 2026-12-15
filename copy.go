@@ -158,15 +158,11 @@ func (cp *BucketCopier) uploadPaths(file fileJob) (local string, key string) {
 }
 
 // s3DestKey gives the destination key for a source object's key in an S3 to S3 copy or sync, with or without
-// --dest-profile (sethkor/s3kor#56). A source ending in "/" copies what is under it; any other source path keeps its
-// prefix under the destination. A source with no path at all (s3://bucket) copies each key as it is, ignoring the
-// destination's path, as it always has. The key has no leading "/" and no "//" where the parts join (aws-sdk-go v1
-// removed those from the request path anyway).
+// --dest-profile (sethkor/s3kor#56). A source ending in "/" copies what is under it, as does a source with no path at
+// all (s3://bucket); any other source path keeps its prefix under the destination. The key has no leading "/" and no
+// "//" where the parts join (aws-sdk-go v1 removed those from the request path anyway).
 func (cp *BucketCopier) s3DestKey(key string) string {
-	switch {
-	case cp.source.Path == "":
-		return key
-	case strings.HasSuffix(cp.source.Path, "/"):
+	if strings.HasSuffix(cp.source.Path, "/") {
 		key = key[len(cp.source.Path)-1:]
 	}
 	return joinKey(cp.dest.Path, key)
@@ -654,25 +650,20 @@ func (cp *BucketCopier) copy() error {
 // else sess. accelerate (--accelerate) applies to this session only, never to the source's: requests to the accelerate
 // endpoint fail for a bucket without Transfer Acceleration, and only uploads gain from it (sethkor/s3kor#38). It is
 // also left off when sourceIsS3 and there is no destProfile: that copy runs server-side through the source's client,
-// so the destination's client is only used to check the bucket. A destProfile session keeps --custom-endpoint-url
-// (sethkor/s3kor#56), with --region if given, else the profile's region, else customEndpointRegion.
+// so the destination's client is only used to check the bucket. A destProfile session never takes
+// --custom-endpoint-url or --region: its endpoint and region are the profile's own, so a copy from a custom endpoint
+// (a Snowball) can go to AWS.
 func destinationSession(sess *session.Session, destProfile string, accelerate bool, sourceIsS3 bool) (*session.Session, error) {
 	if destProfile != "" {
-		config := aws.Config{
-			CredentialsChainVerboseErrors: aws.Bool(true),
-			MaxRetries:                    aws.Int(30),
-			S3UseAccelerate:               aws.Bool(accelerate),
-		}
-		withCustomEndpoint(&config)
-		destSess, err := session.NewSessionWithOptions(session.Options{
+		return session.NewSessionWithOptions(session.Options{
 			Profile:           destProfile,
 			SharedConfigState: session.SharedConfigEnable,
-			Config:            config,
+			Config: aws.Config{
+				CredentialsChainVerboseErrors: aws.Bool(true),
+				MaxRetries:                    aws.Int(30),
+				S3UseAccelerate:               aws.Bool(accelerate),
+			},
 		})
-		if err == nil && config.Endpoint != nil && aws.StringValue(destSess.Config.Region) == "" {
-			destSess.Config.Region = aws.String(customEndpointRegion)
-		}
-		return destSess, err
 	}
 	if accelerate && !sourceIsS3 {
 		return sess.Copy(&aws.Config{S3UseAccelerate: aws.Bool(true)}), nil
