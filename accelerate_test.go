@@ -5,12 +5,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-func accelerated(svc *s3.S3) bool {
-	return svc != nil && aws.BoolValue(svc.Config.S3UseAccelerate)
+func accelerated(svc *s3.Client) bool {
+	return svc != nil && svc.Options().UseAccelerate
 }
 
 // sethkor/s3kor#38: --accelerate was only applied with --dest-profile. It now applies to the destination client of
@@ -96,10 +97,10 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 		if accelerated(cp.svc) {
 			t.Error("source client is accelerated")
 		}
-		if got := aws.StringValue(cp.svc.Config.Region); got != "us-east-1" {
+		if got := cp.svc.Options().Region; got != "us-east-1" {
 			t.Errorf("source client region %q, want the --profile session's us-east-1", got)
 		}
-		if got := aws.StringValue(cp.destSvc.Config.Region); got != "us-west-2" {
+		if got := cp.destSvc.Options().Region; got != "us-west-2" {
 			t.Errorf("destination client region %q, want the dest profile's us-west-2", got)
 		}
 	})
@@ -108,10 +109,17 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 // destProfileEnv points the shared config and credentials files at a temporary profile "other" in us-west-2.
 func destProfileEnv(t *testing.T) {
 	t.Helper()
+	destProfileEnvWith(t, "region = us-west-2\n")
+}
+
+// destProfileEnvWith points the shared config and credentials files at a temporary profile "other" whose config
+// section holds profileConfig.
+func destProfileEnvWith(t *testing.T, profileConfig string) {
+	t.Helper()
 	cfgDir := t.TempDir()
 	config := filepath.Join(cfgDir, "config")
 	creds := filepath.Join(cfgDir, "credentials")
-	if err := os.WriteFile(config, []byte("[profile other]\nregion = us-west-2\n"), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("[profile other]\n"+profileConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(creds, []byte("[other]\naws_access_key_id = AKID\naws_secret_access_key = SECRET\n"), 0o600); err != nil {
@@ -121,4 +129,30 @@ func destProfileEnv(t *testing.T) {
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
 	t.Setenv("AWS_REGION", "")
 	t.Setenv("AWS_DEFAULT_REGION", "")
+}
+
+// aws-sdk-go-v2 refuses Transfer Acceleration with path-style addressing, which every custom endpoint uses.
+func TestAccelerateRefusedWithCustomEndpoint(t *testing.T) {
+	sess := &awsSession{
+		cfg:        aws.Config{Region: "us-east-1"},
+		endpoint:   aws.String("http://127.0.0.1:8333"),
+		accelerate: true,
+	}
+	if err := checkAccelerate(sess); err == nil {
+		t.Error("--accelerate with a custom endpoint: want an error, got nil")
+	}
+	sess.endpoint = nil
+	if err := checkAccelerate(sess); err != nil {
+		t.Errorf("--accelerate without a custom endpoint: %v", err)
+	}
+}
+
+func TestRetries(t *testing.T) {
+	var opts config.LoadOptions
+	if err := withRetries()(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := opts.Retryer().MaxAttempts(); got != retryMaxAttempts {
+		t.Errorf("max attempts %d, want %d", got, retryMaxAttempts)
+	}
 }

@@ -173,9 +173,6 @@ func isolatedEnv(t *testing.T, extra ...string) []string {
 		"AWS_EC2_METADATA_DISABLED=true",
 		"AWS_PAGER=",
 		"AWS_REGION=" + itRegion,
-		// Checksums only where an API requires them, so a new aws CLI default on the runner can't change what the
-		// server is sent for set-up.
-		"AWS_REQUEST_CHECKSUM_CALCULATION=when_required",
 	}
 	return append(env, extra...)
 }
@@ -226,7 +223,9 @@ func awsCLI(t *testing.T, args ...string) []byte {
 	ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "aws", append([]string{"--endpoint-url", itEndpoint, "--output", "json"}, args...)...)
-	cmd.Env = isolatedEnv(t)
+	// Checksums only where an API requires them, so a new aws CLI default on the runner can't change what the
+	// server is sent for set-up. s3kor itself runs with the SDK's defaults, as its users do.
+	cmd.Env = isolatedEnv(t, "AWS_REQUEST_CHECKSUM_CALCULATION=when_required")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -534,8 +533,6 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 // TestIntegrationDestProfile copies between buckets with a second profile, which downloads and uploads again.
 func TestIntegrationDestProfile(t *testing.T) {
 	needServer(t)
-	t.Skip("the dest profile reaches a custom endpoint only through its endpoint_url, read from aws-sdk-go-v2 on: " +
-		"sethkor/s3kor#34")
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
 	putFixture(t, src, "orig/")
@@ -545,8 +542,10 @@ func TestIntegrationDestProfile(t *testing.T) {
 	putObject(t, src, "orig/exact.bin", exact)
 
 	config := filepath.Join(t.TempDir(), "config")
-	profile := fmt.Sprintf("[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\n",
-		os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion)
+	// The dest profile reaches the server through its own endpoint_url: --custom-endpoint-url is the source's only.
+	profile := fmt.Sprintf(
+		"[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\nendpoint_url = %s\n",
+		os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, itProxyURL)
 	if err := os.WriteFile(config, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -1,68 +1,78 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 )
+
+// normalizeBucketLocation turns a bucket's location constraint into its region: none is us-east-1, and EU is
+// eu-west-1 (what aws-sdk-go v1's s3.NormalizeBucketLocation did).
+func normalizeBucketLocation(loc string) string {
+	switch loc {
+	case "":
+		return "us-east-1"
+	case "EU":
+		return "eu-west-1"
+	}
+	return loc
+}
+
+// noSuchBucket returns the message of err if it is S3's NoSuchBucket error.
+func noSuchBucket(err error) (string, bool) {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchBucket" {
+		return apiErr.ErrorMessage(), true
+	}
+	return "", false
+}
 
 // checkBucket checks a buckets region.  We use the HeadObject function as this is can be used anonymously and is not
 // subject to the buckets policy like GetBucketRegion.  The region is returned in the header of the HTTP response.
-func checkBucket(sess *session.Session, detectRegion bool, bucket string) (svc *s3.S3, err error) {
-	svc = s3.New(sess)
-	if !detectRegion && sess.Config.Region != nil {
+func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Client, err error) {
+	svc = sess.s3Client()
+	if !detectRegion && sess.cfg.Region != "" {
 		return svc, nil
 	}
 
-	result, err := svc.GetBucketLocation(&s3.GetBucketLocationInput{
+	ctx := context.Background()
+	result, err := svc.GetBucketLocation(ctx, &s3.GetBucketLocationInput{
 		Bucket: aws.String(bucket),
 	})
 
 	if err == nil {
-		svc = s3.New(sess, &aws.Config{MaxRetries: aws.Int(30),
-			Region: aws.String(s3.NormalizeBucketLocation(*result.LocationConstraint))})
-
-		return svc, err
+		return sess.s3Client(withRegion(normalizeBucketLocation(string(result.LocationConstraint)))), nil
 	}
 
-	if aerr, ok := err.(awserr.Error); ok {
-
-		if aerr.Code() == s3.ErrCodeNoSuchBucket {
-			return svc, fmt.Errorf("%s: %s", aerr.Message(), bucket)
-		}
-
-		//Try getting the region via head-object.
-		anonSess, sessErr := session.NewSession(&aws.Config{
-			Credentials: credentials.AnonymousCredentials,
-			Region:      sess.Config.Region,
-		})
-		if sessErr != nil {
-			return svc, sessErr
-		}
-		svc = s3.New(anonSess)
-
-		req, _ := svc.HeadBucketRequest(&s3.HeadBucketInput{
-			Bucket: aws.String(bucket),
-		})
-
-		if err = req.Send(); err != nil {
-			if aerr, ok := err.(awserr.Error); ok && aerr.Code() == s3.ErrCodeNoSuchBucket {
-				return svc, fmt.Errorf("%s: %s", aerr.Message(), bucket)
-			}
-			return svc, fmt.Errorf("finding the region of bucket %s: %w", bucket, err)
-		}
-
-		svc = s3.New(sess, &aws.Config{MaxRetries: aws.Int(30),
-			Region: aws.String(s3.NormalizeBucketLocation(req.HTTPResponse.Header.Get("X-Amz-Bucket-Region")))})
+	if msg, ok := noSuchBucket(err); ok {
+		return svc, fmt.Errorf("%s: %s", msg, bucket)
 	}
 
-	return svc, err
+	//Try getting the region via head-bucket, unsigned. Like aws-sdk-go v1's anonymous session, this client has the
+	// session's region but none of its S3 client options (custom endpoint, path-style, accelerate).
+	anon := s3.NewFromConfig(sess.cfg, func(o *s3.Options) {
+		o.Credentials = aws.AnonymousCredentials{}
+		o.BaseEndpoint = nil // not even a profile's endpoint_url, which v1 never read
+	})
+
+	head, err := anon.HeadBucket(ctx, &s3.HeadBucketInput{
+		Bucket: aws.String(bucket),
+	})
+	if err != nil {
+		if msg, ok := noSuchBucket(err); ok {
+			return anon, fmt.Errorf("%s: %s", msg, bucket)
+		}
+		return anon, fmt.Errorf("finding the region of bucket %s: %w", bucket, err)
+	}
+
+	// HeadBucket's BucketRegion is the X-Amz-Bucket-Region response header.
+	return sess.s3Client(withRegion(normalizeBucketLocation(aws.ToString(head.BucketRegion)))), nil
 }
 
 // parseLocation parses a command's source or destination argument. An s3:// URI is parsed as a URL; anything else

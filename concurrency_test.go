@@ -1,19 +1,16 @@
 package main
 
 import (
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/alecthomas/kingpin"
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/request"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 func TestConcurrentFlagDefaultAndValidation(t *testing.T) {
@@ -65,14 +62,12 @@ func TestEveryCommandHasConcurrentFlag(t *testing.T) {
 	}
 }
 
-// rm's --concurrent bounds the DeleteObjects calls in flight. The client's Send handler is replaced by a stub, so no
-// request leaves the process.
+// rm's --concurrent bounds the DeleteObjects calls in flight. The client's HTTP client is a stub, so no request leaves
+// the process.
 func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 	const limit, batches = 3, 20
 	var inFlight, peak int32
-	svc := s3.New(offlineSession(t))
-	svc.Handlers.Send.Clear()
-	svc.Handlers.Send.PushBack(func(r *request.Request) {
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
 		n := atomic.AddInt32(&inFlight, 1)
 		for {
 			p := atomic.LoadInt32(&peak)
@@ -82,24 +77,20 @@ func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 		atomic.AddInt32(&inFlight, -1)
-		r.HTTPResponse = &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{},
-			Body:       io.NopCloser(strings.NewReader("<DeleteResult></DeleteResult>")),
-		}
-	})
+		return okResponse("<DeleteResult></DeleteResult>"), nil
+	})).s3Client()
 
 	bd := &BucketDeleter{
 		source:  url.URL{Scheme: "s3", Host: "bucket"},
 		quiet:   true,
-		objects: make(chan []*s3.Object),
+		objects: make(chan []types.Object),
 		svc:     svc,
 		errors:  make(chan deleteError, limit),
 		threads: make(semaphore, limit),
 	}
 	go func() {
 		for i := 0; i < batches; i++ {
-			bd.objects <- []*s3.Object{{Key: aws.String(strconv.Itoa(i))}}
+			bd.objects <- []types.Object{{Key: aws.String(strconv.Itoa(i))}}
 		}
 		close(bd.objects)
 	}()

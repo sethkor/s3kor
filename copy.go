@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,10 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/vbauerster/mpb/v5"
 	"github.com/vbauerster/mpb/v5/decor"
 	"go.uber.org/zap"
@@ -23,8 +26,8 @@ import (
 // we use pointers rather than having a different error struct for each input type
 type copyError struct {
 	error    error
-	download *s3.GetObjectInput
-	upload   *s3manager.UploadInput
+	download *transfermanager.DownloadObjectInput
+	upload   *transfermanager.UploadObjectInput
 	copy     *s3.CopyObjectInput
 	multi    *MultiCopyInput
 }
@@ -73,21 +76,21 @@ type BucketCopier struct {
 	recursive       bool
 	quiet           bool
 	sourceLength    int
-	uploadManager   s3manager.Uploader
-	downloadManager s3manager.Downloader
-	svc             *s3.S3
-	destSvc         *s3.S3
+	uploadManager   *transfermanager.Client
+	downloadManager *transfermanager.Client
+	svc             *s3.Client
+	destSvc         *s3.Client
 	bars            copyPb
 	wg              sync.WaitGroup
 	ewg             sync.WaitGroup
 	files           chan fileJob
 	fileCounter     chan int64
 	//versions is not impleented yet
-	//versions        chan []*s3.ObjectIdentifier
-	srcObjects chan []*s3.Object
+	//versions        chan []types.ObjectIdentifier
+	srcObjects chan []types.Object
 	sizeChan   chan objectCounter
 	threads    semaphore
-	template   s3manager.UploadInput
+	template   transfermanager.UploadObjectInput
 	optimize   *string
 	srcLister  *BucketLister
 	errors     chan copyError
@@ -123,19 +126,19 @@ func optimizedStorageClass(class string, size int64) string {
 	switch class {
 	case StorageClassOptimizeIA:
 		if size > StorageClassOptimizeIASize {
-			return s3.StorageClassStandardIa
+			return string(types.StorageClassStandardIa)
 		}
 	case StorageClassOptimizeGlacier:
 		if size > StorageClassOptimizeGlacierSize {
-			return s3.StorageClassGlacier
+			return string(types.StorageClassGlacier)
 		}
 	case StorageClassOptimizeDeepArchive:
 		if size > StorageClassOptimizeDeepArchiveSize {
-			return s3.StorageClassDeepArchive
+			return string(types.StorageClassDeepArchive)
 		}
 	}
 
-	return s3.StorageClassStandard
+	return string(types.StorageClassStandard)
 }
 
 // listObjectsReported runs a bucket listing in a goroutine. A listing failure is kept in the lister (listError) and
@@ -149,18 +152,19 @@ func listObjectsReported(lister *BucketLister, withSize bool, what string) {
 // uploadPaths gives the local file to open and the object key for a file to upload. The walk (cwalk) gives each file's
 // path relative to the source folder, so a walked file keeps its folders under the destination, with forward slashes.
 // A single file (cp without -r, or a walk whose source is itself a file, which it reports with an empty path) keeps
-// only its base name.
+// only its base name. The key has no leading "/" and no "//" where the parts join: aws-sdk-go-v2 sends a key as it
+// is, where v1 removed those from the request path.
 func (cp *BucketCopier) uploadPaths(file fileJob) (local string, key string) {
 	if !cp.recursive || file.path == "" {
-		return cp.source.Path, cp.dest.Path + "/" + filepath.Base(cp.source.Path)
+		return cp.source.Path, joinKey(cp.dest.Path, filepath.Base(cp.source.Path))
 	}
-	return filepath.Join(cp.source.Path, file.path), cp.dest.Path + "/" + filepath.ToSlash(file.path)
+	return filepath.Join(cp.source.Path, file.path), joinKey(cp.dest.Path, filepath.ToSlash(file.path))
 }
 
 // s3DestKey gives the destination key for a source object's key in an S3 to S3 copy or sync, with or without
 // --dest-profile (sethkor/s3kor#56). A source ending in "/" copies what is under it, as does a source with no path at
 // all (s3://bucket); any other source path keeps its prefix under the destination. The key has no leading "/" and no
-// "//" where the parts join (aws-sdk-go v1 removed those from the request path anyway).
+// "//" where the parts join (aws-sdk-go v1 removed those from the request path; v2 sends the key as it is).
 func (cp *BucketCopier) s3DestKey(key string) string {
 	if strings.HasSuffix(cp.source.Path, "/") {
 		key = key[len(cp.source.Path)-1:]
@@ -204,9 +208,9 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 		input.Body = f
 
 		if cp.optimize != nil {
-			input.StorageClass = aws.String(cp.optimizeStorageClass(file.info.Size()))
+			input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(file.info.Size()))
 		}
-		_, err = cp.uploadManager.Upload(&input)
+		_, err = cp.uploadManager.UploadObject(context.Background(), &input)
 
 		if err != nil {
 			cp.errors <- copyError{
@@ -233,8 +237,8 @@ func (cp *BucketCopier) uploadFile() func(file fileJob) {
 		if file.info.IsDir() {
 			// Don't create a prefix for the base dir
 			if len(file.path) != cp.sourceLength {
-				input.Key = aws.String(cp.dest.Path + "/" + file.path[cp.sourceLength:] + "/")
-				_, err := cp.uploadManager.Upload(&input)
+				input.Key = aws.String(joinKey(cp.dest.Path, file.path[cp.sourceLength:]) + "/")
+				_, err := cp.uploadManager.UploadObject(context.Background(), &input)
 
 				if err != nil {
 					cp.errors <- copyError{
@@ -295,15 +299,15 @@ func (pb copyPb) updateBarListObjects(fileSize <-chan objectCounter) {
 	}
 }
 
-func (cp *BucketCopier) downloadObjects() func(object *s3.Object) {
+func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 	var dirs sync.Map
 	theSeparator := string(os.PathSeparator)
 
-	return func(object *s3.Object) {
+	return func(object types.Object) {
 		defer cp.threads.release(1)
 		start := time.Now()
 		// Check File path and dir
-		theFilePath := cp.dest.Path + theSeparator + *object.Key
+		theFilePath := cp.dest.Path + theSeparator + aws.ToString(object.Key)
 
 		theDir := filepath.Dir(theFilePath)
 
@@ -340,12 +344,13 @@ func (cp *BucketCopier) downloadObjects() func(object *s3.Object) {
 			return
 		}
 
-		downloadInput := s3.GetObjectInput{
-			Bucket: aws.String(cp.source.Host),
-			Key:    object.Key,
+		downloadInput := transfermanager.DownloadObjectInput{
+			Bucket:   aws.String(cp.source.Host),
+			Key:      object.Key,
+			WriterAt: theFile,
 		}
 
-		objectSize, err := cp.downloadManager.Download(theFile, &downloadInput)
+		out, err := cp.downloadManager.DownloadObject(context.Background(), &downloadInput)
 		if err != nil {
 			cp.errors <- copyError{
 				error:    err,
@@ -354,7 +359,7 @@ func (cp *BucketCopier) downloadObjects() func(object *s3.Object) {
 			return
 		}
 
-		cp.updateBars(1, objectSize, time.Since(start))
+		cp.updateBars(1, aws.ToInt64(out.ContentLength), time.Since(start))
 
 		err = theFile.Close()
 		if err != nil {
@@ -384,35 +389,38 @@ func (cp *BucketCopier) downloadAllObjects() {
 
 }
 
-func (cp *BucketCopier) copyObjects() func(object *s3.Object) {
+func (cp *BucketCopier) copyObjects() func(object types.Object) {
 
 	copyTemplate := s3.CopyObjectInput{
-		ACL:                  cp.template.ACL,
+		ACL:                  types.ObjectCannedACL(cp.template.ACL),
 		Bucket:               aws.String(cp.dest.Host),
 		Key:                  aws.String(cp.dest.Path),
-		ServerSideEncryption: cp.template.ServerSideEncryption,
+		ServerSideEncryption: types.ServerSideEncryption(cp.template.ServerSideEncryption),
 	}
 
-	if *cp.template.ServerSideEncryption != "" {
-		copyTemplate.ServerSideEncryption = cp.template.ServerSideEncryption
+	if cp.template.ServerSideEncryption != "" {
+		copyTemplate.ServerSideEncryption = types.ServerSideEncryption(cp.template.ServerSideEncryption)
 	}
 	cm := NewCopyerWithClient(cp.svc)
 
-	return func(object *s3.Object) {
+	return func(object types.Object) {
 		defer cp.threads.release(1)
 		start := time.Now()
 		copyInput := copyTemplate
+		key := aws.ToString(object.Key)
+		size := aws.ToInt64(object.Size)
 
-		copyInput.CopySource = aws.String(url.QueryEscape(cp.source.Host + "/" + *object.Key))
-		copyInput.Key = aws.String(cp.s3DestKey(*object.Key))
+		copyInput.CopySource = aws.String(url.QueryEscape(cp.source.Host + "/" + key))
+		copyInput.Key = aws.String(cp.s3DestKey(key))
 
 		if cp.optimize != nil {
-			copyInput.StorageClass = aws.String(cp.optimizeStorageClass(*object.Size))
+			copyInput.StorageClass = types.StorageClass(cp.optimizeStorageClass(size))
 		}
 
-		if *object.Size <= MaxCopyPartSize {
+		if size <= MaxCopyPartSize {
 
-			_, err := cp.uploadManager.S3.CopyObject(&copyInput)
+			// The uploader's client: the destination's, which is the source's for a server-side copy.
+			_, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
 
 			if err != nil {
 				cp.errors <- copyError{
@@ -440,7 +448,7 @@ func (cp *BucketCopier) copyObjects() func(object *s3.Object) {
 			}
 		}
 
-		cp.updateBars(1, *object.Size, time.Since(start))
+		cp.updateBars(1, size, time.Since(start))
 
 	}
 }
@@ -650,30 +658,42 @@ func (cp *BucketCopier) copy() error {
 // else sess. accelerate (--accelerate) applies to this session only, never to the source's: requests to the accelerate
 // endpoint fail for a bucket without Transfer Acceleration, and only uploads gain from it (sethkor/s3kor#38). It is
 // also left off when sourceIsS3 and there is no destProfile: that copy runs server-side through the source's client,
-// so the destination's client is only used to check the bucket. A destProfile session never takes
-// --custom-endpoint-url or --region: its endpoint and region are the profile's own, so a copy from a custom endpoint
-// (a Snowball) can go to AWS.
-func destinationSession(sess *session.Session, destProfile string, accelerate bool, sourceIsS3 bool) (*session.Session, error) {
+// so the destination's client is only used to check the bucket. A destProfile session takes neither
+// --custom-endpoint-url nor --region: its endpoint, if any, is the profile's own (endpoint_url, or its services
+// section), used path-style, and its region the profile's, else customEndpointRegion when it has an endpoint.
+func destinationSession(sess *awsSession, destProfile string, accelerate bool, sourceIsS3 bool) (*awsSession, error) {
 	if destProfile != "" {
-		return session.NewSessionWithOptions(session.Options{
-			Profile:           destProfile,
-			SharedConfigState: session.SharedConfigEnable,
-			Config: aws.Config{
-				CredentialsChainVerboseErrors: aws.Bool(true),
-				MaxRetries:                    aws.Int(30),
-				S3UseAccelerate:               aws.Bool(accelerate),
-			},
-		})
+		cfg, err := config.LoadDefaultConfig(context.Background(),
+			withRetries(),
+			config.WithSharedConfigProfile(destProfile),
+		)
+		if err != nil {
+			return nil, err
+		}
+		destSess := &awsSession{cfg: cfg, accelerate: accelerate}
+		withEndpointRegion(destSess)
+		return destSess, checkAccelerate(destSess)
 	}
 	if accelerate && !sourceIsS3 {
-		return sess.Copy(&aws.Config{S3UseAccelerate: aws.Bool(true)}), nil
+		accelerated := *sess
+		accelerated.accelerate = true
+		return &accelerated, checkAccelerate(&accelerated)
 	}
 	return sess, nil
 }
 
+// checkAccelerate refuses --accelerate with a custom endpoint: Transfer Acceleration is AWS's own endpoint, and
+// aws-sdk-go-v2 refuses it with the path-style addressing a custom endpoint uses.
+func checkAccelerate(sess *awsSession) error {
+	if sess.accelerate && sess.hasCustomEndpoint() {
+		return errors.New("--accelerate can't be used with a custom endpoint (--custom-endpoint-url, or the profile's endpoint_url)")
+	}
+	return nil
+}
+
 // NewBucketCopier creates a new BucketCopier struct initialized with all variables needed to copy srcObjects in and out of
 // a bucket
-func NewBucketCopier(detectRegion bool, source string, dest string, threads int, quiet bool, sess *session.Session, template s3manager.UploadInput, destProfile string, recursive bool, accelerate bool) (*BucketCopier, error) {
+func NewBucketCopier(detectRegion bool, source string, dest string, threads int, quiet bool, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, recursive bool, accelerate bool) (*BucketCopier, error) {
 
 	sourceURL, err := parseLocation(source)
 	if err != nil {
@@ -705,10 +725,10 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	}
 
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later
-	switch *template.StorageClass {
+	switch class := string(template.StorageClass); class {
 	case StorageClassOptimizeIA, StorageClassOptimizeGlacier, StorageClassOptimizeDeepArchive:
-		cp.optimize = template.StorageClass
-		cp.template.StorageClass = aws.String(s3.StorageClassStandard)
+		cp.optimize = &class
+		cp.template.StorageClass = tmtypes.StorageClassStandard
 	}
 
 	if cp.source.Scheme != "s3" {
@@ -729,7 +749,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	// Each bucket is checked in its own goroutine, so each gets its own error: a shared one is a data race and can
 	// lose the error of the bucket that failed.
-	var destSvc *s3.S3
+	var destSvc *s3.Client
 	var srcErr, destErr error
 	var wg sync.WaitGroup
 	if sourceURL.Scheme == "s3" {
@@ -767,21 +787,21 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	if cp.dest.Scheme == "s3" {
 		if destProfile != "" {
-			cp.uploadManager = *s3manager.NewUploaderWithClient(destSvc)
+			cp.uploadManager = newTransferManager(destSvc)
 			cp.destSvc = destSvc
 		} else {
-			cp.uploadManager = *s3manager.NewUploaderWithClient(cp.svc)
+			cp.uploadManager = newTransferManager(cp.svc)
 			cp.destSvc = cp.svc
 		}
 	}
 
 	if cp.source.Scheme == "s3" {
-		cp.downloadManager = *s3manager.NewDownloaderWithClient(cp.svc)
+		cp.downloadManager = newTransferManager(cp.svc)
 		cp.srcLister, err = NewBucketListerWithSvc(source, false, threads, cp.svc)
 		if err != nil {
 			return nil, err
 		}
-		cp.srcObjects = make(chan []*s3.Object, threads)
+		cp.srcObjects = make(chan []types.Object, threads)
 		cp.srcLister.objects = cp.srcObjects
 		cp.srcLister.threads = threads
 		cp.srcLister.sizeChan = cp.sizeChan

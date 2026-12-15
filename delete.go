@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -9,9 +10,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 type deleteError struct {
@@ -30,11 +31,11 @@ type BucketDeleter struct {
 	recursive bool
 	multiPart bool
 	total     int64
-	objects   chan []*s3.Object
-	versions  chan []*s3.ObjectIdentifier
+	objects   chan []types.Object
+	versions  chan []types.ObjectIdentifier
 	wg        sync.WaitGroup
 	ewg       sync.WaitGroup
-	svc       *s3.S3
+	svc       *s3.Client
 	lister    *BucketLister
 	errors    chan deleteError
 	errorList deleteErrorList
@@ -65,19 +66,19 @@ func (bd *BucketDeleter) collectErrors() {
 	}
 }
 
-func (bd *BucketDeleter) deleteObjects() func(item []*s3.ObjectIdentifier) {
-	return func(item []*s3.ObjectIdentifier) {
+func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
+	return func(item []types.ObjectIdentifier) {
 		defer bd.wg.Done()
 		defer bd.threads.release(1)
 
 		deleteInput := s3.DeleteObjectsInput{
 			Bucket: aws.String(bd.source.Host),
-			Delete: &s3.Delete{
+			Delete: &types.Delete{
 				Objects: item,
 				Quiet:   aws.Bool(true)},
 		}
 
-		_, err := bd.svc.DeleteObjects(&deleteInput)
+		_, err := bd.svc.DeleteObjects(context.Background(), &deleteInput)
 
 		atomic.AddInt64(&bd.total, int64((len(item))))
 		if !bd.quiet {
@@ -110,9 +111,9 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 		for item := range bd.objects {
 
 			//convert from srcObjects to object identifiers
-			identifiers := make([]*s3.ObjectIdentifier, len(item))
+			identifiers := make([]types.ObjectIdentifier, len(item))
 			for pos, object := range item {
-				identifiers[pos] = &s3.ObjectIdentifier{
+				identifiers[pos] = types.ObjectIdentifier{
 					Key: object.Key,
 				}
 			}
@@ -133,12 +134,21 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 
 func (bd *BucketDeleter) abortMultiPartUploads() {
 	defer bd.wg.Done()
-	err := bd.svc.ListMultipartUploadsPages(&s3.ListMultipartUploadsInput{
+	ctx := context.Background()
+	pages := s3.NewListMultipartUploadsPaginator(bd.svc, &s3.ListMultipartUploadsInput{
 		Bucket: aws.String(bd.source.Host),
-	}, func(result *s3.ListMultipartUploadsOutput, lastPage bool) bool {
+	})
+	for pages.HasMorePages() {
+		result, err := pages.NextPage(ctx)
+		if err != nil {
+			bd.errors <- deleteError{
+				error: err,
+			}
+			break
+		}
 
 		for _, upload := range result.Uploads {
-			_, err := bd.svc.AbortMultipartUpload(&s3.AbortMultipartUploadInput{
+			_, err := bd.svc.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
 				Bucket:   result.Bucket,
 				Key:      upload.Key,
 				UploadId: upload.UploadId,
@@ -149,12 +159,6 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 					error: err,
 				}
 			}
-		}
-		return true
-	})
-	if err != nil {
-		bd.errors <- deleteError{
-			error: err,
 		}
 	}
 }
@@ -203,7 +207,7 @@ func (bd *BucketDeleter) delete() error {
 		}
 	} else {
 
-		_, err = bd.svc.DeleteObject(&s3.DeleteObjectInput{
+		_, err = bd.svc.DeleteObject(context.Background(), &s3.DeleteObjectInput{
 			Bucket: aws.String(bd.source.Host),
 			Key:    aws.String(bd.source.Path[1:]),
 		})
@@ -214,7 +218,7 @@ func (bd *BucketDeleter) delete() error {
 }
 
 // NewBucketDeleter creates a new BucketDeleter struct initialized with all variables needed to list a bucket
-func NewBucketDeleter(detectRegion bool, source string, quite bool, threads int, versions bool, recursive bool, multiPart bool, sess *session.Session) (*BucketDeleter, error) {
+func NewBucketDeleter(detectRegion bool, source string, quite bool, threads int, versions bool, recursive bool, multiPart bool, sess *awsSession) (*BucketDeleter, error) {
 
 	sourceURL, err := url.Parse(source)
 	if err != nil {
@@ -259,10 +263,10 @@ func NewBucketDeleter(detectRegion bool, source string, quite bool, threads int,
 	}
 
 	if versions {
-		bd.versions = make(chan []*s3.ObjectIdentifier, threads)
+		bd.versions = make(chan []types.ObjectIdentifier, threads)
 		bd.lister.versions = bd.versions
 	} else {
-		bd.objects = make(chan []*s3.Object, threads)
+		bd.objects = make(chan []types.Object, threads)
 		bd.lister.objects = bd.objects
 	}
 

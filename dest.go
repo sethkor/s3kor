@@ -2,15 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"sync"
 
-	"github.com/aws/aws-sdk-go/aws/awsutil"
 	"github.com/vbauerster/mpb/v5"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 const chunkSize int64 = 5 * 1024 * 1024
@@ -28,7 +30,7 @@ type chunk struct {
 	buffer io.ReadCloser
 	start  int64
 	finish int64
-	num    int64
+	num    int32
 }
 
 type remoteCopy struct {
@@ -37,7 +39,7 @@ type remoteCopy struct {
 	progress     *mpb.Progress
 }
 
-func (rp *remoteCopy) downloadChunks(object *s3.Object, part int64, chunks chan chunk) {
+func (rp *remoteCopy) downloadChunks(object types.Object, part int64, chunks chan chunk) {
 
 	// Always closed, on an error too: uploadChunks waits for it, then aborts the upload if a part is missing.
 	defer close(chunks)
@@ -48,15 +50,16 @@ func (rp *remoteCopy) downloadChunks(object *s3.Object, part int64, chunks chan 
 	}
 
 	// Parts of part bytes, the last one shorter (ranges are inclusive).
-	size := *object.Size
-	num := int64(1)
+	size := aws.ToInt64(object.Size)
+	num := int32(1)
 	for first := int64(0); first < size; first += part {
 		last := min(first+part, size) - 1
 		downloadInput.Range = aws.String(fmt.Sprintf("bytes=%d-%d", first, last))
 
 		rp.chunkThreads.acquire(1)
 
-		resp, err := rp.downloadManager.S3.GetObject(&downloadInput)
+		// The downloader's client: the source's.
+		resp, err := rp.svc.GetObject(context.Background(), &downloadInput)
 
 		if err != nil {
 			rp.chunkThreads.release(1)
@@ -75,7 +78,7 @@ func (rp *remoteCopy) downloadChunks(object *s3.Object, part int64, chunks chan 
 }
 
 // uploadChunk uploads one part. input is a copy for this part alone: the parts upload at once.
-func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *s3.CompletedMultipartUpload, wg *sync.WaitGroup) {
+func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *types.CompletedMultipartUpload, wg *sync.WaitGroup) {
 
 	defer wg.Done()
 	defer rp.chunkThreads.release(1)
@@ -93,9 +96,10 @@ func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *s3
 	writer := bytes.NewReader(buffer)
 
 	input.Body = writer
-	input.PartNumber = aws.Int64(chunk.num)
+	input.PartNumber = aws.Int32(chunk.num)
 
-	resp, err := rp.uploadManager.S3.UploadPart(&input)
+	// The uploader's client: the destination's.
+	resp, err := rp.destSvc.UploadPart(context.Background(), &input)
 
 	if !rp.quiet && rp.bars.fileSize != nil {
 		rp.bars.fileSize.IncrInt64((chunk.finish - chunk.start) + 1)
@@ -106,9 +110,10 @@ func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *s3
 		return
 	}
 
-	cmu.Parts[chunk.num-1] = &s3.CompletedPart{
-		ETag:       resp.ETag,
-		PartNumber: aws.Int64(chunk.num),
+	cmu.Parts[chunk.num-1] = types.CompletedPart{
+		ETag:          resp.ETag,
+		PartNumber:    aws.Int32(chunk.num),
+		ChecksumCRC32: resp.ChecksumCRC32, // nil without a checksum
 	}
 
 }
@@ -117,8 +122,8 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 
 	var wg sync.WaitGroup
 
-	var cmu s3.CompletedMultipartUpload
-	cmu.Parts = make([]*s3.CompletedPart, parts)
+	var cmu types.CompletedMultipartUpload
+	cmu.Parts = make([]types.CompletedPart, parts)
 
 	input := s3.UploadPartInput{
 		Bucket:   aws.String(rp.dest.Host),
@@ -140,7 +145,7 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 	// check to see if all parts are here.   If they are not there must have been an error so abort the multipart upload
 	ok := true
 	for i := int64(0); i < parts; i++ {
-		if cmu.Parts[i] == nil {
+		if cmu.Parts[i].PartNumber == nil {
 			ok = false
 			break
 		}
@@ -149,7 +154,7 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 	var err error
 
 	if ok {
-		_, err = rp.uploadManager.S3.CompleteMultipartUpload(&s3.CompleteMultipartUploadInput{
+		_, err = rp.destSvc.CompleteMultipartUpload(context.Background(), &s3.CompleteMultipartUploadInput{
 			MultipartUpload: &cmu,
 			Bucket:          bucket,
 			Key:             key,
@@ -157,7 +162,7 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 		})
 
 	} else {
-		_, err = rp.uploadManager.S3.AbortMultipartUpload(&s3.AbortMultipartUploadInput{
+		_, err = rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
 			Bucket:   bucket,
 			Key:      key,
 			UploadId: uploadID,
@@ -170,17 +175,16 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 
 }
 
-func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object *s3.Object) {
+func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Object) {
 
-	downloadInput := s3.GetObjectInput{
-		Bucket: aws.String(rp.source.Host),
-		Key:    object.Key,
+	writeBuffer := &writeAtBuffer{buf: make([]byte, aws.ToInt64(object.Size))}
+	downloadInput := transfermanager.DownloadObjectInput{
+		Bucket:   aws.String(rp.source.Host),
+		Key:      object.Key,
+		WriterAt: writeBuffer,
 	}
 
-	buffer := make([]byte, *object.Size)
-	writeBuffer := aws.NewWriteAtBuffer(buffer)
-
-	_, err := rp.downloadManager.Download(writeBuffer, &downloadInput)
+	_, err := rp.downloadManager.DownloadObject(context.Background(), &downloadInput)
 
 	if err != nil {
 		rp.errors <- copyError{error: err}
@@ -189,14 +193,14 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object *s3.Objec
 
 	// Upload the file to S3.
 	input := rp.template
-	input.Key = aws.String(rp.s3DestKey(*object.Key))
-	input.Body = bytes.NewReader(writeBuffer.Bytes())
-	_, err = rp.uploadManager.Upload(&input)
+	input.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
+	input.Body = bytes.NewReader(writeBuffer.bytes())
+	_, err = rp.uploadManager.UploadObject(context.Background(), &input)
 
 	if !rp.quiet {
 		rp.bars.count.Increment()
 		if rp.bars.fileSize != nil {
-			rp.bars.fileSize.IncrInt64(*object.Size)
+			rp.bars.fileSize.IncrInt64(aws.ToInt64(object.Size))
 		}
 	}
 
@@ -207,11 +211,11 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object *s3.Objec
 
 }
 
-func (rp *remoteCopy) remoteCopyObject(object *s3.Object) {
+func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 
 	defer rp.threads.release(1)
 
-	if *object.Size <= chunkSize {
+	if aws.ToInt64(object.Size) <= chunkSize {
 		rp.chunkThreads.acquire(1)
 		rp.copySingleOperationWithDestinationProfile(object)
 		rp.chunkThreads.release(1)
@@ -220,20 +224,28 @@ func (rp *remoteCopy) remoteCopyObject(object *s3.Object) {
 	}
 
 	//Create the multipart upload
-	params := &s3.CreateMultipartUploadInput{}
-	awsutil.Copy(params, object)
+	// Of the listed object's fields, only its storage class is also one of CreateMultipartUpload's (what
+	// aws-sdk-go v1's awsutil.Copy copied from it).
+	params := &s3.CreateMultipartUploadInput{
+		StorageClass: types.StorageClass(object.StorageClass),
+	}
+	// The parts carry the SDK's default CRC32 unless checksums are only sent where required, and S3 expects a
+	// multipart upload's parts to match the algorithm it was created with (as feature/s3/transfermanager does).
+	if rp.destSvc.Options().RequestChecksumCalculation != aws.RequestChecksumCalculationWhenRequired {
+		params.ChecksumAlgorithm = types.ChecksumAlgorithmCrc32
+	}
 	params.Bucket = aws.String(rp.dest.Host)
-	params.Key = aws.String(rp.s3DestKey(*object.Key))
+	params.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
 
 	// Create the multipart
-	resp, err := rp.uploadManager.S3.CreateMultipartUpload(params)
+	resp, err := rp.destSvc.CreateMultipartUpload(context.Background(), params)
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
 	}
 
-	part := partSize(*object.Size)
-	parts := (*object.Size + part - 1) / part
+	part := partSize(aws.ToInt64(object.Size))
+	parts := (aws.ToInt64(object.Size) + part - 1) / part
 
 	chunks := make(chan chunk, 20)
 
@@ -269,4 +281,26 @@ func newRemoteCopier(cp *BucketCopier, progress *mpb.Progress) *remoteCopy {
 		progress:     progress,
 	}
 
+}
+
+// writeAtBuffer is an io.WriterAt over a buffer of an object's size, for a download held in memory (aws-sdk-go v1's
+// aws.WriteAtBuffer, which v2 has only in the deprecated feature/s3/manager). It grows if a write goes past its end.
+type writeAtBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *writeAtBuffer) WriteAt(p []byte, off int64) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if end := off + int64(len(p)); end > int64(len(b.buf)) {
+		b.buf = append(b.buf, make([]byte, end-int64(len(b.buf)))...)
+	}
+	return copy(b.buf[off:], p), nil
+}
+
+func (b *writeAtBuffer) bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf
 }

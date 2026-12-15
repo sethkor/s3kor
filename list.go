@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"sync"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"go.uber.org/zap"
 )
 
@@ -23,11 +24,11 @@ type objectCounter struct {
 // operation
 type BucketLister struct {
 	source   url.URL
-	objects  chan []*s3.Object
-	versions chan []*s3.ObjectIdentifier
+	objects  chan []types.Object
+	versions chan []types.ObjectIdentifier
 	sizeChan chan objectCounter
 	wg       sync.WaitGroup
-	svc      *s3.S3
+	svc      *s3.Client
 	threads  int
 
 	errMu   sync.Mutex
@@ -55,40 +56,40 @@ func (bl *BucketLister) listError() error {
 // Process the output of a list object versionsoperation.  Stores the srcObjects found in a channel of Object Identifiers.
 // delete markers which are really srcObjects themselves are also processed and stored on the channel.  For exact match
 // operations we filter the result to llook for exact matches.
-func (bl *BucketLister) processListObjectsVersionsOutput(exactMatchKey string) func(versions []*s3.ObjectVersion, deleters []*s3.DeleteMarkerEntry) {
+func (bl *BucketLister) processListObjectsVersionsOutput(exactMatchKey string) func(versions []types.ObjectVersion, deleters []types.DeleteMarkerEntry) {
 
 	if exactMatchKey == "" {
-		return func(versions []*s3.ObjectVersion, deleters []*s3.DeleteMarkerEntry) {
+		return func(versions []types.ObjectVersion, deleters []types.DeleteMarkerEntry) {
 			defer bl.wg.Done()
-			objectList := make([]*s3.ObjectIdentifier, len(versions)+len(deleters))
+			objectList := make([]types.ObjectIdentifier, len(versions)+len(deleters))
 			objectPos := 0
 
 			for _, item := range versions {
-				objectList[objectPos] = &s3.ObjectIdentifier{Key: item.Key, VersionId: item.VersionId}
+				objectList[objectPos] = types.ObjectIdentifier{Key: item.Key, VersionId: item.VersionId}
 				objectPos++
 			}
 
 			for _, item := range deleters {
-				objectList[objectPos] = &s3.ObjectIdentifier{Key: item.Key, VersionId: item.VersionId}
+				objectList[objectPos] = types.ObjectIdentifier{Key: item.Key, VersionId: item.VersionId}
 				objectPos++
 			}
 
 			bl.versions <- objectList
 		}
 	}
-	return func(versions []*s3.ObjectVersion, deleters []*s3.DeleteMarkerEntry) {
+	return func(versions []types.ObjectVersion, deleters []types.DeleteMarkerEntry) {
 		defer bl.wg.Done()
-		objectList := make([]*s3.ObjectIdentifier, 0, len(versions)+len(deleters))
+		objectList := make([]types.ObjectIdentifier, 0, len(versions)+len(deleters))
 
 		for _, item := range versions {
-			if *item.Key == exactMatchKey {
-				objectList = append(objectList, &s3.ObjectIdentifier{Key: item.Key, VersionId: item.VersionId})
+			if aws.ToString(item.Key) == exactMatchKey {
+				objectList = append(objectList, types.ObjectIdentifier{Key: item.Key, VersionId: item.VersionId})
 			}
 		}
 
 		for _, item := range deleters {
-			if *item.Key == exactMatchKey {
-				objectList = append(objectList, &s3.ObjectIdentifier{Key: item.Key, VersionId: item.VersionId})
+			if aws.ToString(item.Key) == exactMatchKey {
+				objectList = append(objectList, types.ObjectIdentifier{Key: item.Key, VersionId: item.VersionId})
 			}
 		}
 		bl.versions <- objectList
@@ -97,9 +98,9 @@ func (bl *BucketLister) processListObjectsVersionsOutput(exactMatchKey string) f
 
 // Process the output of a list object operation.  Stores the srcObjects found in a channel of Object Identifiers.  Also
 // optionally stores size and count of cobjects in a seperate channel
-func (bl *BucketLister) processListObjectsOutput(withSize bool) func(contents []*s3.Object) {
+func (bl *BucketLister) processListObjectsOutput(withSize bool) func(contents []types.Object) {
 
-	return func(contents []*s3.Object) {
+	return func(contents []types.Object) {
 		defer bl.wg.Done()
 
 		bl.objects <- contents
@@ -112,7 +113,7 @@ func (bl *BucketLister) processListObjectsOutput(withSize bool) func(contents []
 			for _, item := range contents {
 				objectPos++
 				if withSize {
-					fileSizeTotal += *item.Size
+					fileSizeTotal += aws.ToInt64(item.Size)
 				}
 			}
 
@@ -142,14 +143,20 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
 
-	err := bl.svc.ListObjectVersionsPages(&listVersionsInput, func(result *s3.ListObjectVersionsOutput, lastPage bool) bool {
+	var err error
+	pages := s3.NewListObjectVersionsPaginator(bl.svc, &listVersionsInput)
+	for pages.HasMorePages() {
+		var result *s3.ListObjectVersionsOutput
+		result, err = pages.NextPage(context.Background())
+		if err != nil {
+			break
+		}
 
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			bl.wg.Add(1)
 			go processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
 		}
-		return true
-	})
+	}
 
 	bl.wg.Wait()
 
@@ -166,13 +173,13 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 	if versions {
 		for item := range bl.versions {
 			for _, object := range item {
-				fmt.Println(*object.VersionId + " " + *object.Key)
+				fmt.Println(aws.ToString(object.VersionId) + " " + aws.ToString(object.Key))
 			}
 		}
 	} else {
 		for item := range bl.objects {
 			for _, object := range item {
-				fmt.Println(*object.Key)
+				fmt.Println(aws.ToString(object.Key))
 			}
 		}
 	}
@@ -193,14 +200,20 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
 
-	err := bl.svc.ListObjectsV2Pages(&listInput, func(result *s3.ListObjectsV2Output, lastPage bool) bool {
+	var err error
+	pages := s3.NewListObjectsV2Paginator(bl.svc, &listInput)
+	for pages.HasMorePages() {
+		var result *s3.ListObjectsV2Output
+		result, err = pages.NextPage(context.Background())
+		if err != nil {
+			break
+		}
 
 		if len(result.Contents) > 0 {
 			bl.wg.Add(1)
 			go processListObjectsOutputFunc(result.Contents)
 		}
-		return true
-	})
+	}
 
 	bl.wg.Wait()
 
@@ -217,9 +230,9 @@ func (bl *BucketLister) List(versions bool) error {
 	// The channel is made before the printer starts, and the printer has its own done channel: bl.wg is the
 	// listing's, which waits on it before closing the channel the printer reads.
 	if versions {
-		bl.versions = make(chan []*s3.ObjectIdentifier, bl.threads)
+		bl.versions = make(chan []types.ObjectIdentifier, bl.threads)
 	} else {
-		bl.objects = make(chan []*s3.Object, bl.threads)
+		bl.objects = make(chan []types.Object, bl.threads)
 	}
 	printed := make(chan struct{})
 	go func() {
@@ -259,15 +272,15 @@ func initBucketLister(source string, versions bool, threads int) (*BucketLister,
 	}
 
 	if versions {
-		bl.versions = make(chan []*s3.ObjectIdentifier)
+		bl.versions = make(chan []types.ObjectIdentifier)
 	} else {
-		bl.objects = make(chan []*s3.Object)
+		bl.objects = make(chan []types.Object)
 	}
 	return bl, nil
 }
 
 // NewBucketLister creates a new BucketLister struct initialized with all variables needed to list a bucket
-func NewBucketLister(detectRegion bool, source string, versions bool, threads int, sess *session.Session) (*BucketLister, error) {
+func NewBucketLister(detectRegion bool, source string, versions bool, threads int, sess *awsSession) (*BucketLister, error) {
 
 	bl, err := initBucketLister(source, versions, threads)
 
@@ -279,7 +292,7 @@ func NewBucketLister(detectRegion bool, source string, versions bool, threads in
 }
 
 // NewBucketListerWithSvc creates a new BucketLister struct initialized with all variables needed to list a bucket
-func NewBucketListerWithSvc(source string, versions bool, threads int, svc *s3.S3) (*BucketLister, error) {
+func NewBucketListerWithSvc(source string, versions bool, threads int, svc *s3.Client) (*BucketLister, error) {
 
 	bl, err := initBucketLister(source, versions, threads)
 

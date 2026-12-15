@@ -9,15 +9,15 @@ import (
 	"github.com/vbauerster/mpb/v5"
 	"github.com/vbauerster/mpb/v5/decor"
 
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // BucketSyncer stores everything we need to sync srcObjects to or from a bucket
 type BucketSyncer struct {
 	*BucketCopier // we reuse a lot of the BucketCopier structs and methods to get things done
-	destObjects   chan []*s3.Object
+	destObjects   chan []types.Object
 	destLister    *BucketLister
 	destMap       map[string]objDateSize //map where the key is the absolute path and the value is objDateSize
 }
@@ -34,7 +34,7 @@ func (sy *BucketSyncer) obj2Map(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for objSlice := range sy.destObjects {
 		for _, obj := range objSlice {
-			sy.destMap[*obj.Key] = objDateSize{obj.LastModified, obj.Size}
+			sy.destMap[aws.ToString(obj.Key)] = objDateSize{obj.LastModified, obj.Size}
 		}
 	}
 }
@@ -89,8 +89,8 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	for item := range sy.srcObjects {
 		for _, object := range item {
 			copyObj := true
-			if details, ok := sy.destMap[*object.Key]; ok {
-				if details.lastModified.After(*object.LastModified) && *details.size == *object.Size {
+			if details, ok := sy.destMap[aws.ToString(object.Key)]; ok {
+				if details.lastModified.After(aws.ToTime(object.LastModified)) && *details.size == aws.ToInt64(object.Size) {
 					copyObj = false
 				}
 			}
@@ -179,18 +179,18 @@ func (sy *BucketSyncer) syncFileToS3() {
 	close(sy.errors)
 }
 
-func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup) func(item []*s3.Object) {
+func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup) func(item []types.Object) {
 
 	downloadFileFunc := sy.downloadObjects()
 
-	return func(item []*s3.Object) {
+	return func(item []types.Object) {
 		defer wg.Done()
 
 		for _, object := range item {
 			copyObj := true
-			if details, ok := sy.destMap[*object.Key]; ok {
-				if details.lastModified.After(*object.LastModified) {
-					if *details.size == *object.Size {
+			if details, ok := sy.destMap[aws.ToString(object.Key)]; ok {
+				if details.lastModified.After(aws.ToTime(object.LastModified)) {
+					if *details.size == aws.ToInt64(object.Size) {
 						copyObj = false
 					}
 				}
@@ -317,7 +317,7 @@ func (sy *BucketSyncer) sync() error {
 
 // NewSync creates a new BucketSyncer struct initialized with all variables needed to sync files and objects in and out of
 // a bucket
-func NewSync(detectRegion bool, source string, dest string, threads int, quiet bool, sess *session.Session, template s3manager.UploadInput, destProfile string, accelerate bool) (*BucketSyncer, error) {
+func NewSync(detectRegion bool, source string, dest string, threads int, quiet bool, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, accelerate bool) (*BucketSyncer, error) {
 
 	sy := &BucketSyncer{
 		destMap: make(map[string]objDateSize),
@@ -364,7 +364,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, quiet b
 		if err != nil {
 			return nil, err
 		}
-		sy.destObjects = make(chan []*s3.Object, threads)
+		sy.destObjects = make(chan []types.Object, threads)
 		sy.destLister.objects = sy.destObjects
 	}
 	return sy, nil
