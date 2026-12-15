@@ -293,6 +293,20 @@ func listObjects(t *testing.T, bucket, prefix string) []listedObject {
 	return out.Contents
 }
 
+// checkStorageClass fails unless every object under prefix, and at least one, has the storage class want.
+func checkStorageClass(t *testing.T, bucket, prefix, want string) {
+	t.Helper()
+	objs := listObjects(t, bucket, prefix)
+	if len(objs) == 0 {
+		t.Fatalf("no objects under %s", prefix)
+	}
+	for _, o := range objs {
+		if o.StorageClass != want {
+			t.Errorf("%s: storage class %q, want %q", o.Key, o.StorageClass, want)
+		}
+	}
+}
+
 // keys lists the bucket's keys under prefix, sorted.
 func keys(t *testing.T, bucket, prefix string) []string {
 	t.Helper()
@@ -522,6 +536,12 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 		checkObjects(t, dest, "all/orig/")
 	})
 
+	// sethkor/s3kor#59: the copy once dropped --storage-class.
+	t.Run("storage class", func(t *testing.T) {
+		s3kor(t, "cp", "--storage-class", "STANDARD_IA", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/sc")
+		checkStorageClass(t, dest, "sc/", "STANDARD_IA")
+	})
+
 	t.Run("single object to the bucket root", func(t *testing.T) {
 		s3kor(t, "cp", "s3://"+src+"/orig/a.txt", "s3://"+dest)
 		if got := string(getObject(t, dest, "orig/a.txt")); got != fixture["a.txt"] {
@@ -584,6 +604,16 @@ func TestIntegrationDestProfile(t *testing.T) {
 	t.Run("whole bucket under a prefix", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src, "s3://"+dest+"/all")
 		checkBig(t, "all/orig/")
+	})
+
+	// sethkor/s3kor#59: the multipart path once took the source's storage class instead of --storage-class.
+	t.Run("storage class, single part and multipart", func(t *testing.T) {
+		withProfile(t, "cp", "--storage-class", "STANDARD_IA", "--dest-profile", "dest", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/sc")
+		withProfile(t, "cp", "--storage-class", "STANDARD_IA", "--dest-profile", "dest", "s3://"+src+"/orig/big.bin", "s3://"+dest+"/sc")
+		checkStorageClass(t, dest, "sc/", "STANDARD_IA")
+		if n := len(keys(t, dest, "sc/")); n != 2 {
+			t.Errorf("%d objects under sc/, want 2", n)
+		}
 	})
 
 	t.Run("source without one keeps its prefix", func(t *testing.T) {

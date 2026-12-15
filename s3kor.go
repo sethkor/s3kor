@@ -323,15 +323,7 @@ func switchCommand(command string) error {
 
 	case cp.FullCommand():
 
-		inputTemplate := transfermanager.UploadObjectInput{
-			ACL:                  tmtypes.ObjectCannedACL(*cpACL),
-			StorageClass:         tmtypes.StorageClass(*cpStorageClass),
-			ServerSideEncryption: tmtypes.ServerSideEncryption(*cpSSE),
-		}
-
-		if *cpSSEKMSKeyID != "" {
-			inputTemplate.ServerSideEncryption = tmtypes.ServerSideEncryption(*cpSSEKMSKeyID)
-		}
+		inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 		var copier *BucketCopier
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, *cpQuiet, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
 		err = asSetupError(err)
@@ -341,15 +333,7 @@ func switchCommand(command string) error {
 
 	case syncOp.FullCommand():
 
-		inputTemplate := transfermanager.UploadObjectInput{
-			ACL:                  tmtypes.ObjectCannedACL(*syncACL),
-			StorageClass:         tmtypes.StorageClass(*syncStorageClass),
-			ServerSideEncryption: tmtypes.ServerSideEncryption(*syncSSE),
-		}
-
-		if *syncSSEKMSKeyID != "" {
-			inputTemplate.ServerSideEncryption = tmtypes.ServerSideEncryption(*syncSSEKMSKeyID)
-		}
+		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 		var syncer *BucketSyncer
 
 		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, *syncQuiet, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
@@ -360,6 +344,21 @@ func switchCommand(command string) error {
 
 	}
 	return err
+}
+
+// flagsUploadTemplate is the upload input that cp and sync build from their flags. A KMS key ID means SSE-KMS with that
+// key: S3 wants ServerSideEncryption aws:kms and the key in SSEKMSKeyId, whatever --sse says.
+func flagsUploadTemplate(acl, storageClass, sse, kmsKeyID string) transfermanager.UploadObjectInput {
+	in := transfermanager.UploadObjectInput{
+		ACL:                  tmtypes.ObjectCannedACL(acl),
+		StorageClass:         tmtypes.StorageClass(storageClass),
+		ServerSideEncryption: tmtypes.ServerSideEncryption(sse),
+	}
+	if kmsKeyID != "" {
+		in.ServerSideEncryption = tmtypes.ServerSideEncryptionAwsKms
+		in.SSEKMSKeyID = aws.String(kmsKeyID)
+	}
+	return in
 }
 
 func main() {
