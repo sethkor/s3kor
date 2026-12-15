@@ -54,7 +54,7 @@ jobs:
         with:
           # Dependabot bumps the action's SHA but not this input, nor govulncheck's version below: update both by hand
           # with release.yml's GoReleaser pin (latest: gh release view -R golangci/golangci-lint, and
-          # gh api repos/golang/vuln/tags --jq '.[0].name').
+          # go list -m golang.org/x/vuln@latest).
           version: v2.16.0
 
   govulncheck:
@@ -68,3 +68,41 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  integration:
+    # End-to-end tests of every command against a real S3 API (integration_test.go, build tag integration). SeaweedFS
+    # rather than MinIO: MinIO is archived and no longer publishes images or binaries. Runs on GitHub's runners only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      s3:
+        # Its default command, `weed mini -dir=/data`, serves S3 on 8333 and creates this access key from the env.
+        image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+        ports:
+          - 8333:8333
+        env:
+          AWS_ACCESS_KEY_ID: s3kor-test
+          AWS_SECRET_ACCESS_KEY: s3kor-test-secret
+    env:
+      S3KOR_TEST_ENDPOINT: http://127.0.0.1:8333
+      AWS_ACCESS_KEY_ID: s3kor-test   # a test key for the throwaway server above, not a secret
+      AWS_SECRET_ACCESS_KEY: s3kor-test-secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Wait for SeaweedFS
+        run: |
+          for _ in $(seq 60); do
+            if curl -s -o /dev/null http://127.0.0.1:8333/; then exit 0; fi
+            sleep 2
+          done
+          echo "SeaweedFS isn't answering on port 8333" >&2
+          exit 1
+      - run: aws --version
+      # The aws CLI (preinstalled on the runner) sets up and checks the buckets; the logs of the service container
+      # are printed when the job stops it.
+      - run: go test -tags integration -count=1 -v -run '^TestIntegration' .

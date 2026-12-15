@@ -29,9 +29,28 @@ When they do open:
 - **Compatible with `aws s3`:** where s3kor mirrors an `aws s3` command, its flags and output stay the same. A new or
   changed flag goes in README.md in the same PR.
 - **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint and govulncheck are required to merge to
-  `master`; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run. Locally: `make test`, `make lint` and
+  `master`, and the integration tests run too; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run. Locally: `make test`, `make lint` and
   `make vuln`.
+- **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
 - **A code owner review** ([.github/CODEOWNERS](.github/CODEOWNERS)).
+
+## Integration tests
+
+`integration_test.go` runs every command, as the built binary, against a real S3 API: copies up, down and S3 to S3,
+sync in each direction (a repeat sync must transfer nothing), rm (with `--all-versions` and `--multi-part`), ls, and an
+object large enough to go in parts. CI's `integration` job runs them against [SeaweedFS](https://github.com/seaweedfs/seaweedfs)
+in a service container. The build tag `integration` keeps them out of `go test ./...`.
+
+To run them locally, start a throwaway S3 server (never point them at a real AWS account: they create buckets and
+delete objects), install the aws CLI, then:
+
+```
+docker run --rm -p 8333:8333 -e AWS_ACCESS_KEY_ID=s3kor-test -e AWS_SECRET_ACCESS_KEY=s3kor-test-secret chrislusf/seaweedfs:4.57
+S3KOR_TEST_ENDPOINT=http://127.0.0.1:8333 AWS_ACCESS_KEY_ID=s3kor-test AWS_SECRET_ACCESS_KEY=s3kor-test-secret make integration
+```
+
+They read no AWS config or credentials files. A known bug's case is skipped with `t.Skip` naming its issue; the fix
+removes the skip.
 
 ## Releases (maintainers)
 
