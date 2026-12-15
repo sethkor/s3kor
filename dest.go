@@ -30,21 +30,19 @@ type remoteCopy struct {
 
 func (rp *remoteCopy) downloadChunks(object *s3.Object, chunks chan chunk) {
 
-	var first int64
-	last := chunkSize
+	// Always closed, on an error too: uploadChunks waits for it, then aborts the upload if a part is missing.
+	defer close(chunks)
 
 	downloadInput := s3.GetObjectInput{
 		Bucket: aws.String(rp.source.Host),
 		Key:    object.Key,
 	}
 
-	parts := ((*object.Size) / chunkSize) + 1
-
-	for num := int64(1); num < parts+1; num++ {
-		if last >= *object.Size {
-			last = *object.Size - 1
-		}
-
+	// Parts of chunkSize bytes, the last one shorter (ranges are inclusive).
+	size := *object.Size
+	num := int64(1)
+	for first := int64(0); first < size; first += chunkSize {
+		last := min(first+chunkSize, size) - 1
 		downloadInput.Range = aws.String(fmt.Sprintf("bytes=%d-%d", first, last))
 
 		rp.chunkThreads.acquire(1)
@@ -52,6 +50,7 @@ func (rp *remoteCopy) downloadChunks(object *s3.Object, chunks chan chunk) {
 		resp, err := rp.downloadManager.S3.GetObject(&downloadInput)
 
 		if err != nil {
+			rp.chunkThreads.release(1)
 			rp.errors <- copyError{error: err}
 			return
 		}
@@ -62,19 +61,16 @@ func (rp *remoteCopy) downloadChunks(object *s3.Object, chunks chan chunk) {
 			finish: last,
 			num:    num,
 		}
-
-		first = last + 1
-		last = first + chunkSize
+		num++
 	}
-
-	close(chunks)
-
 }
 
-func (rp *remoteCopy) uploadChunk(input *s3.UploadPartInput, chunk chunk, cmu *s3.CompletedMultipartUpload, wg *sync.WaitGroup) {
+// uploadChunk uploads one part. input is a copy for this part alone: the parts upload at once.
+func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *s3.CompletedMultipartUpload, wg *sync.WaitGroup) {
 
 	defer wg.Done()
 	defer rp.chunkThreads.release(1)
+	defer func() { _ = chunk.buffer.Close() }()
 
 	buffer, err := io.ReadAll(chunk.buffer)
 	if err != nil {
@@ -90,7 +86,7 @@ func (rp *remoteCopy) uploadChunk(input *s3.UploadPartInput, chunk chunk, cmu *s
 	input.Body = writer
 	input.PartNumber = aws.Int64(chunk.num)
 
-	resp, err := rp.uploadManager.S3.UploadPart(input)
+	resp, err := rp.uploadManager.S3.UploadPart(&input)
 
 	if !rp.quiet && rp.bars.fileSize != nil {
 		rp.bars.fileSize.IncrInt64((chunk.finish - chunk.start) + 1)
@@ -123,7 +119,7 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 
 	for chunk := range chunks {
 		wg.Add(1)
-		go rp.uploadChunk(&input, chunk, &cmu, &wg)
+		go rp.uploadChunk(input, chunk, &cmu, &wg)
 	}
 
 	wg.Wait()
@@ -227,7 +223,7 @@ func (rp *remoteCopy) remoteCopyObject(object *s3.Object) {
 		return
 	}
 
-	parts := ((*object.Size) / chunkSize) + 1
+	parts := (*object.Size + chunkSize - 1) / chunkSize
 
 	chunks := make(chan chunk, 20)
 

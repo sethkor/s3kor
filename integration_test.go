@@ -533,6 +533,8 @@ func TestIntegrationDestProfile(t *testing.T) {
 	putFixture(t, src, "orig/")
 	big := bigBody()
 	putObject(t, src, "orig/big.bin", big)
+	exact := big[:2*chunkSize] // a whole number of parts: the last range used to run past the end
+	putObject(t, src, "orig/exact.bin", exact)
 
 	config := filepath.Join(t.TempDir(), "config")
 	profile := fmt.Sprintf("[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\n",
@@ -548,22 +550,25 @@ func TestIntegrationDestProfile(t *testing.T) {
 		}
 		return res
 	}
-	checkBig := func(t *testing.T, key string) {
+	checkBig := func(t *testing.T, prefix string) {
 		t.Helper()
-		if got := getObject(t, dest, key); !bytes.Equal(got, big) {
-			t.Errorf("%s: %d bytes, sha256 %s; want %d bytes, sha256 %s", key, len(got), sum(got), len(big), sum(big))
+		for name, want := range map[string][]byte{"big.bin": big, "exact.bin": exact} {
+			if got := getObject(t, dest, prefix+name); !bytes.Equal(got, want) {
+				t.Errorf("%s%s: %d bytes, sha256 %s; want %d bytes, sha256 %s",
+					prefix, name, len(got), sum(got), len(want), sum(want))
+			}
 		}
 	}
 
 	// The keys match a same-credential copy's (TestIntegrationCpS3ToS3).
 	t.Run("source with a trailing slash copies its contents", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "--dest-profile", "dest", "s3://"+src+"/orig/", "s3://"+dest+"/viaprofile")
-		want := append(fixtureKeys("viaprofile/"), "viaprofile/big.bin")
+		want := append(fixtureKeys("viaprofile/"), "viaprofile/big.bin", "viaprofile/exact.bin")
 		slices.Sort(want)
 		if got := keys(t, dest, "viaprofile/"); !slices.Equal(got, want) {
 			t.Fatalf("keys %q, want %q", got, want)
 		}
-		checkBig(t, "viaprofile/big.bin")
+		checkBig(t, "viaprofile/")
 		if got := string(getObject(t, dest, "viaprofile/sub/b.txt")); got != fixture["sub/b.txt"] {
 			t.Errorf("viaprofile/sub/b.txt: %q", got)
 		}
@@ -571,7 +576,7 @@ func TestIntegrationDestProfile(t *testing.T) {
 
 	t.Run("source without one keeps its prefix", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
-		checkBig(t, "whole/orig/big.bin")
+		checkBig(t, "whole/orig/")
 		if got := string(getObject(t, dest, "whole/orig/a.txt")); got != fixture["a.txt"] {
 			t.Errorf("whole/orig/a.txt: %q", got)
 		}
