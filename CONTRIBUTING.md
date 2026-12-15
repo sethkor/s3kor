@@ -63,15 +63,19 @@ pull requests' titles (grouped by `.github/release.yml`). A signed build provena
 then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homebrew-tap) updated. While the tap still has the old
 `Formula/s3kor.rb`, that step then adds `"s3kor": "s3kor"` to the tap's `tap_migrations.json` (which moves formula
 installs to the cask on their next `brew update`, where the user trusts the cask) and deletes the formula, once.
+Last, the Scoop manifest goes to the same repository as `bucket/s3kor.json`.
 
 A run that fails after tagging leaves the tag (and perhaps an unpublished draft: delete the draft): release again
 with the next version. If only the Homebrew step failed (the release is out), copy the cask
 from that step's log into `Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or formula delete
-that didn't happen is done by the next release.
+that didn't happen is done by the next release. If the Scoop step failed, copy the manifest from its log into
+`bucket/s3kor.json` there. If the Homebrew step failed, the Scoop step didn't run and logged nothing: the tap keeps
+the previous version's manifest, and the next release replaces it (or write it by hand from the previous one, with
+this version, its URLs and the hashes from `checksums.txt`).
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
-editing the release: with immutable releases on, a published release can't be changed. The Homebrew token is a secret
-of the `release` environment, which only `master` can deploy to.
+editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
+writes the Scoop manifest too) is a secret of the `release` environment, which only `master` can deploy to.
 
 ## Licence of contributions
 
