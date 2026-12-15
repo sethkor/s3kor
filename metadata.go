@@ -92,17 +92,17 @@ type taggingAPI interface {
 // tagCount is the source's x-amz-tagging-count, from its HeadObject or GetObject: tags are read only when it says
 // there are some, so an untagged object costs no extra request. AWS sends that count only to a caller allowed
 // s3:GetObjectTagging, so without that permission the tags are skipped, silently, and the copy goes ahead; a read
-// that fails after a count fails the copy. versionID is the version the body came from, so the tags are that
-// version's; "null" (an unversioned bucket's) is left out. Setting the tags needs s3:PutObjectTagging on the
-// destination.
-func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, versionID *string, tagCount *int32) (*string, error) {
+// that fails after a count fails the copy. No version ID is sent: with one, AWS would check
+// s3:GetObjectVersionTagging instead, and copies from a versioned bucket would fail for a caller without it. So the
+// tags are the current version's, which differ from the copied body's only if the object is overwritten between
+// the two reads (the body itself is pinned by IfMatch). Setting them needs s3:PutObjectTagging on the destination.
+func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, tagCount *int32) (*string, error) {
 	if aws.ToInt32(tagCount) == 0 {
 		return nil, nil
 	}
 	out, err := client.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{
-		Bucket:    aws.String(bucket),
-		Key:       aws.String(key),
-		VersionId: realVersion(versionID),
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
 	})
 	if err != nil {
 		return nil, err
@@ -112,13 +112,4 @@ func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, v
 		v.Set(aws.ToString(t.Key), aws.ToString(t.Value))
 	}
 	return aws.String(v.Encode()), nil
-}
-
-// realVersion is a version ID worth asking for: nil for none or "null", which is what an unversioned (or suspended)
-// bucket's objects report and which some S3-compatible servers don't accept back.
-func realVersion(v *string) *string {
-	if aws.ToString(v) == "" || aws.ToString(v) == "null" {
-		return nil
-	}
-	return v
 }

@@ -75,15 +75,17 @@ func TestParseExpires(t *testing.T) {
 	}
 }
 
-// stubTagging answers GetObjectTagging and counts the calls.
+// stubTagging answers GetObjectTagging, counts the calls and keeps the last input.
 type stubTagging struct {
 	tags  []types.Tag
 	err   error
 	calls int
+	in    *s3.GetObjectTaggingInput
 }
 
-func (s *stubTagging) GetObjectTagging(context.Context, *s3.GetObjectTaggingInput, ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
+func (s *stubTagging) GetObjectTagging(_ context.Context, in *s3.GetObjectTaggingInput, _ ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
 	s.calls++
+	s.in = in
 	return &s3.GetObjectTaggingOutput{TagSet: s.tags}, s.err
 }
 
@@ -91,7 +93,7 @@ func (s *stubTagging) GetObjectTagging(context.Context, *s3.GetObjectTaggingInpu
 func TestSourceTagging(t *testing.T) {
 	t.Run("untagged: no request", func(t *testing.T) {
 		stub := &stubTagging{}
-		got, err := sourceTagging(context.Background(), stub, "b", "k", nil, aws.Int32(0))
+		got, err := sourceTagging(context.Background(), stub, "b", "k", aws.Int32(0))
 		if got != nil || err != nil || stub.calls != 0 {
 			t.Errorf("got %v, %v after %d calls; want nil, nil, no call", got, err, stub.calls)
 		}
@@ -101,24 +103,19 @@ func TestSourceTagging(t *testing.T) {
 			{Key: aws.String("team"), Value: aws.String("a&b")},
 			{Key: aws.String("env"), Value: aws.String("prod")},
 		}}
-		got, err := sourceTagging(context.Background(), stub, "b", "k", nil, aws.Int32(2))
+		got, err := sourceTagging(context.Background(), stub, "b", "k", aws.Int32(2))
 		if err != nil || aws.ToString(got) != "env=prod&team=a%26b" {
 			t.Errorf("got %q, %v; want env=prod&team=a%%26b", aws.ToString(got), err)
+		}
+		// A version ID would make AWS check s3:GetObjectVersionTagging instead (sethkor/s3kor#68's review).
+		if stub.in.VersionId != nil {
+			t.Errorf("sent VersionId %q, want none", aws.ToString(stub.in.VersionId))
 		}
 	})
 	t.Run("a failed read fails the copy", func(t *testing.T) {
 		stub := &stubTagging{err: errors.New("AccessDenied")}
-		if _, err := sourceTagging(context.Background(), stub, "b", "k", nil, aws.Int32(1)); err == nil {
+		if _, err := sourceTagging(context.Background(), stub, "b", "k", aws.Int32(1)); err == nil {
 			t.Error("want the error")
 		}
 	})
-}
-
-func TestRealVersion(t *testing.T) {
-	if realVersion(nil) != nil || realVersion(aws.String("")) != nil || realVersion(aws.String("null")) != nil {
-		t.Error("want nil for no version or null")
-	}
-	if got := aws.ToString(realVersion(aws.String("v3"))); got != "v3" {
-		t.Errorf("realVersion(v3) = %q", got)
-	}
 }
