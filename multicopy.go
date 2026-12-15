@@ -493,7 +493,7 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 	var num int32 = 1
 	//ch <- chunk{buf: firstBuf, part: firstPart, num: num}
 	var first int64
-	last := u.cfg.PartSize
+	last := u.cfg.PartSize - 1 // ranges are inclusive: each part is bytes first..first+PartSize-1
 	for i := int32(0); int64(i) < u.copyer.parts; i++ {
 
 		// This copy exceeded maximum number of supported parts, error now.

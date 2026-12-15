@@ -119,10 +119,24 @@ func (s *stubCopyClient) AbortMultipartUpload(context.Context, *s3.AbortMultipar
 	return &s3.AbortMultipartUploadOutput{}, nil
 }
 
-// sethkor/s3kor#59: the multipart server-side copy once headed the destination key in the source bucket, and asked
-// for one part too many when the size was a whole number of parts.
+// sethkor/s3kor#59: the multipart server-side copy once headed the destination key in the source bucket, asked for
+// one part too many when the size was a whole number of parts, and made its first part one byte too long.
 func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 	const part = MinCopyPartSize + 1
+	t.Run("one byte over a part", func(t *testing.T) {
+		stub := &stubCopyClient{size: part + 1}
+		in := copyObjectTemplate(kmsTemplate(), "dest")
+		in.Key = aws.String("copy/big.bin")
+		c := NewCopyerWithClient(stub, func(c *Copyer) { c.PartSize = part })
+		if _, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/big.bin")}); err != nil {
+			t.Fatalf("Copy: %v", err)
+		}
+		slices.Sort(stub.ranges)
+		want := []string{fmt.Sprintf("bytes=0-%d", part-1), fmt.Sprintf("bytes=%d-%d", part, part)}
+		if !slices.Equal(stub.ranges, want) {
+			t.Errorf("ranges %q, want %q", stub.ranges, want)
+		}
+	})
 	stub := &stubCopyClient{size: 2 * part}
 	in := copyObjectTemplate(kmsTemplate(), "dest")
 	in.Key = aws.String("copy/big.bin")
