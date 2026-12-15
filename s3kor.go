@@ -1,21 +1,25 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
-
-	"github.com/aws/aws-sdk-go/service/s3"
-
-	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
 	"github.com/alecthomas/kingpin"
-	"github.com/aws/aws-sdk-go/aws/session"
 )
 
 // /Command line flags
@@ -50,20 +54,20 @@ var (
 	cpConcurrent  = concurrentFlag(cp)
 	cpSSE         = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
 	cpSSEKMSKeyID = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3.").String()
-	cpACL         = cp.Flag("acl", "Object ACL").Default(s3.ObjectCannedACLPrivate).Enum(s3.ObjectCannedACLAuthenticatedRead,
-		s3.ObjectCannedACLAwsExecRead,
-		s3.ObjectCannedACLBucketOwnerFullControl,
-		s3.ObjectCannedACLBucketOwnerRead,
-		s3.ObjectCannedACLPrivate,
-		s3.ObjectCannedACLPublicRead,
-		s3.ObjectCannedACLPublicReadWrite)
-	cpStorageClass = cp.Flag("storage-class", "Storage Class").Default(s3.StorageClassStandard).Enum(s3.StorageClassStandard,
-		s3.StorageClassStandardIa,
-		s3.StorageClassDeepArchive,
-		s3.StorageClassGlacier,
-		s3.StorageClassOnezoneIa,
-		s3.StorageClassReducedRedundancy,
-		s3.StorageClassIntelligentTiering,
+	cpACL         = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+		string(types.ObjectCannedACLAwsExecRead),
+		string(types.ObjectCannedACLBucketOwnerFullControl),
+		string(types.ObjectCannedACLBucketOwnerRead),
+		string(types.ObjectCannedACLPrivate),
+		string(types.ObjectCannedACLPublicRead),
+		string(types.ObjectCannedACLPublicReadWrite))
+	cpStorageClass = cp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(string(types.StorageClassStandard),
+		string(types.StorageClassStandardIa),
+		string(types.StorageClassDeepArchive),
+		string(types.StorageClassGlacier),
+		string(types.StorageClassOnezoneIa),
+		string(types.StorageClassReducedRedundancy),
+		string(types.StorageClassIntelligentTiering),
 		StorageClassOptimizeIA,
 		StorageClassOptimizeGlacier,
 		StorageClassOptimizeDeepArchive,
@@ -78,20 +82,20 @@ var (
 	syncConcurrent  = concurrentFlag(syncOp)
 	syncSSE         = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
 	syncSSEKMSKeyID = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3.").String()
-	syncACL         = syncOp.Flag("acl", "Object ACL").Default(s3.ObjectCannedACLPrivate).Enum(s3.ObjectCannedACLAuthenticatedRead,
-		s3.ObjectCannedACLAwsExecRead,
-		s3.ObjectCannedACLBucketOwnerFullControl,
-		s3.ObjectCannedACLBucketOwnerRead,
-		s3.ObjectCannedACLPrivate,
-		s3.ObjectCannedACLPublicRead,
-		s3.ObjectCannedACLPublicReadWrite)
-	syncStorageClass = syncOp.Flag("storage-class", "Storage Class").Default(s3.StorageClassStandard).Enum(s3.StorageClassStandard,
-		s3.StorageClassStandardIa,
-		s3.StorageClassDeepArchive,
-		s3.StorageClassGlacier,
-		s3.StorageClassOnezoneIa,
-		s3.StorageClassReducedRedundancy,
-		s3.StorageClassIntelligentTiering)
+	syncACL         = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+		string(types.ObjectCannedACLAwsExecRead),
+		string(types.ObjectCannedACLBucketOwnerFullControl),
+		string(types.ObjectCannedACLBucketOwnerRead),
+		string(types.ObjectCannedACLPrivate),
+		string(types.ObjectCannedACLPublicRead),
+		string(types.ObjectCannedACLPublicReadWrite))
+	syncStorageClass = syncOp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(string(types.StorageClassStandard),
+		string(types.StorageClassStandardIa),
+		string(types.StorageClassDeepArchive),
+		string(types.StorageClassGlacier),
+		string(types.StorageClassOnezoneIa),
+		string(types.StorageClassReducedRedundancy),
+		string(types.StorageClassIntelligentTiering))
 	syncDestProfile = syncOp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
 )
@@ -167,42 +171,128 @@ func setUpLogger() (*zap.Logger, func()) {
 	return logger, closer
 }
 
-func getAwsConfig() aws.Config {
-	config := aws.Config{
-		CredentialsChainVerboseErrors: aws.Bool(true),
-		MaxRetries:                    aws.Int(30),
-	}
+// retryMaxAttempts is every client's attempts per request: 30 retries, as with aws-sdk-go v1's MaxRetries 30.
+const retryMaxAttempts = 31
+
+// withRetries gives every client aws-sdk-go v1's retry behaviour: retryMaxAttempts, backoff up to v1's 300 s, and no
+// client-side retry quota. v2's standard retryer has a quota (500 tokens, 5 to 14 a retry) shared by every request of a
+// client, so a burst of errors across s3kor's many parallel transfers would leave later requests no retries at all.
+func withRetries() config.LoadOptionsFunc {
+	return config.WithRetryer(func() aws.Retryer {
+		return retry.NewStandard(func(o *retry.StandardOptions) {
+			o.MaxAttempts = retryMaxAttempts
+			o.MaxBackoff = 300 * time.Second
+			o.RateLimiter = ratelimit.None
+		})
+	})
+}
+
+// awsSession is what an aws-sdk-go v1 session was to s3kor: the loaded AWS config, plus the S3 client options that
+// every client made from it gets. endpoint is --custom-endpoint-url, for the --profile session only; accelerate is
+// --accelerate, where it applies (destinationSession).
+type awsSession struct {
+	cfg        aws.Config
+	endpoint   *string
+	accelerate bool
+}
+
+// s3Client makes an S3 client from the session; optFns are applied last. A client with a custom endpoint, from
+// --custom-endpoint-url or the profile's own config (endpoint_url), uses path-style addressing.
+func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
+	fns := append([]func(*s3.Options){func(o *s3.Options) {
+		if s.endpoint != nil {
+			o.BaseEndpoint = s.endpoint
+		}
+		if o.BaseEndpoint != nil {
+			o.UsePathStyle = true
+		}
+		o.UseAccelerate = s.accelerate
+	}}, optFns...)
+	return s3.NewFromConfig(s.cfg, fns...)
+}
+
+// hasCustomEndpoint reports whether the session's clients use a custom endpoint.
+func (s *awsSession) hasCustomEndpoint() bool {
+	return s.s3Client().Options().BaseEndpoint != nil
+}
+
+// withRegion is an S3 client option that sets the region.
+func withRegion(region string) func(*s3.Options) {
+	return func(o *s3.Options) { o.Region = region }
+}
+
+func getAwsConfig() []func(*config.LoadOptions) error {
+	opts := []func(*config.LoadOptions) error{withRetries()}
 
 	if pCustomEndpointURL == nil || (pCustomEndpointURL != nil && *pCustomEndpointURL == "") {
 		if pRegion != nil && *pRegion != "" {
-			config.Region = aws.String(*pRegion)
+			opts = append(opts, config.WithRegion(*pRegion))
 		}
-		return config
+		return opts
 	}
 
 	fmt.Fprintf(os.Stderr, "Using custom endpoint [%+v] on region [%+v]\n", *pCustomEndpointURL, *pRegion)
-	config.Endpoint = aws.String(*pCustomEndpointURL)
-	config.S3ForcePathStyle = aws.Bool(true)
-
+	region := customEndpointRegion
 	if pRegion != nil && *pRegion != "" {
-		config.Region = aws.String(*pRegion)
-	} else {
-		config.Region = aws.String("customendpoint")
+		region = *pRegion
 	}
-
-	return config
+	return append(opts, config.WithRegion(region))
 }
 
-func getAwsSession() (*session.Session, error) {
-	opts := session.Options{
-		SharedConfigState: session.SharedConfigEnable,
-		Config:            getAwsConfig(),
+// customEndpointRegion is the region signed for with a custom endpoint when none is given or configured.
+const customEndpointRegion = "customendpoint"
+
+// withCustomEndpoint sets --custom-endpoint-url on sess; its clients then use path-style addressing. It changes
+// nothing without --custom-endpoint-url. (--region, or else customEndpointRegion, is set by getAwsConfig.)
+func withCustomEndpoint(sess *awsSession) {
+	if pCustomEndpointURL == nil || *pCustomEndpointURL == "" {
+		return
 	}
+	sess.endpoint = aws.String(*pCustomEndpointURL)
+}
+
+// withEndpointRegion gives sess customEndpointRegion when its clients use a custom endpoint and no region is
+// configured.
+func withEndpointRegion(sess *awsSession) {
+	if sess.cfg.Region == "" && sess.hasCustomEndpoint() {
+		sess.cfg.Region = customEndpointRegion
+	}
+}
+
+func getAwsSession() (*awsSession, error) {
+	opts := getAwsConfig()
 	if *pProfile != "" {
-		opts.Profile = *pProfile
+		opts = append(opts, config.WithSharedConfigProfile(*pProfile))
 	}
-	return session.NewSessionWithOptions(opts)
+	cfg, err := config.LoadDefaultConfig(context.Background(), opts...)
+	if err != nil {
+		return nil, err
+	}
+	sess := &awsSession{cfg: cfg}
+	withCustomEndpoint(sess)
+	withEndpointRegion(sess)
+	return sess, nil
 }
+
+// newTransferManager makes the upload and download manager for svc: parts of 5 MiB, 5 at once per object, and one
+// PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Multiparts"). Downloads use
+// ranged GETs of a part's size, as s3manager did, whatever parts the object was uploaded in. It sends checksums as
+// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default.
+func newTransferManager(svc *s3.Client) *transfermanager.Client {
+	return transfermanager.New(svc, func(o *transfermanager.Options) {
+		o.PartSizeBytes = transferPartSize
+		o.MultipartUploadThreshold = transferPartSize + 1
+		o.Concurrency = transferConcurrency
+		o.GetObjectType = tmtypes.GetObjectRanges
+		o.RequestChecksumCalculation = svc.Options().RequestChecksumCalculation
+	})
+}
+
+// The part size and the parts at once per object of uploads and downloads.
+const (
+	transferPartSize    = 5 * 1024 * 1024
+	transferConcurrency = 5
+)
 
 // switchCommand runs the command. An error found before any object is touched is a setupError (exit 2); any other
 // error means some or all objects failed (exit 1).
@@ -233,14 +323,14 @@ func switchCommand(command string) error {
 
 	case cp.FullCommand():
 
-		inputTemplate := s3manager.UploadInput{
-			ACL:                  cpACL,
-			StorageClass:         cpStorageClass,
-			ServerSideEncryption: cpSSE,
+		inputTemplate := transfermanager.UploadObjectInput{
+			ACL:                  tmtypes.ObjectCannedACL(*cpACL),
+			StorageClass:         tmtypes.StorageClass(*cpStorageClass),
+			ServerSideEncryption: tmtypes.ServerSideEncryption(*cpSSE),
 		}
 
 		if *cpSSEKMSKeyID != "" {
-			inputTemplate.ServerSideEncryption = cpSSEKMSKeyID
+			inputTemplate.ServerSideEncryption = tmtypes.ServerSideEncryption(*cpSSEKMSKeyID)
 		}
 		var copier *BucketCopier
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, *cpQuiet, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
@@ -251,14 +341,14 @@ func switchCommand(command string) error {
 
 	case syncOp.FullCommand():
 
-		inputTemplate := s3manager.UploadInput{
-			ACL:                  syncACL,
-			StorageClass:         syncStorageClass,
-			ServerSideEncryption: syncSSE,
+		inputTemplate := transfermanager.UploadObjectInput{
+			ACL:                  tmtypes.ObjectCannedACL(*syncACL),
+			StorageClass:         tmtypes.StorageClass(*syncStorageClass),
+			ServerSideEncryption: tmtypes.ServerSideEncryption(*syncSSE),
 		}
 
 		if *syncSSEKMSKeyID != "" {
-			inputTemplate.ServerSideEncryption = syncSSEKMSKeyID
+			inputTemplate.ServerSideEncryption = tmtypes.ServerSideEncryption(*syncSSEKMSKeyID)
 		}
 		var syncer *BucketSyncer
 

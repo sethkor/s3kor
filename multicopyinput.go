@@ -1,6 +1,6 @@
 package main
 
-import "github.com/aws/aws-sdk-go/service/s3"
+import "github.com/aws/aws-sdk-go-v2/service/s3"
 
 // MultiCopyInput provides the input parameters for Copying a stream or buffer
 // to an object in an Amazon S3 bucket. This type is similar to the s3

@@ -5,11 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 func TestOptimizedStorageClass(t *testing.T) {
@@ -18,13 +18,13 @@ func TestOptimizedStorageClass(t *testing.T) {
 		size  int64
 		want  string
 	}{
-		{StorageClassOptimizeIA, StorageClassOptimizeIASize, s3.StorageClassStandard},
-		{StorageClassOptimizeIA, StorageClassOptimizeIASize + 1, s3.StorageClassStandardIa},
-		{StorageClassOptimizeGlacier, StorageClassOptimizeGlacierSize, s3.StorageClassStandard},
-		{StorageClassOptimizeGlacier, StorageClassOptimizeGlacierSize + 1, s3.StorageClassGlacier},
-		{StorageClassOptimizeDeepArchive, StorageClassOptimizeDeepArchiveSize, s3.StorageClassStandard},
-		{StorageClassOptimizeDeepArchive, StorageClassOptimizeDeepArchiveSize + 1, s3.StorageClassDeepArchive},
-		{s3.StorageClassStandard, 1 << 30, s3.StorageClassStandard},
+		{StorageClassOptimizeIA, StorageClassOptimizeIASize, string(types.StorageClassStandard)},
+		{StorageClassOptimizeIA, StorageClassOptimizeIASize + 1, string(types.StorageClassStandardIa)},
+		{StorageClassOptimizeGlacier, StorageClassOptimizeGlacierSize, string(types.StorageClassStandard)},
+		{StorageClassOptimizeGlacier, StorageClassOptimizeGlacierSize + 1, string(types.StorageClassGlacier)},
+		{StorageClassOptimizeDeepArchive, StorageClassOptimizeDeepArchiveSize, string(types.StorageClassStandard)},
+		{StorageClassOptimizeDeepArchive, StorageClassOptimizeDeepArchiveSize + 1, string(types.StorageClassDeepArchive)},
+		{string(types.StorageClassStandard), 1 << 30, string(types.StorageClassStandard)},
 	}
 	for _, tt := range tests {
 		if got := optimizedStorageClass(tt.class, tt.size); got != tt.want {
@@ -34,23 +34,30 @@ func TestOptimizedStorageClass(t *testing.T) {
 }
 
 // offlineSession has a region and static credentials, so building a copier or syncer makes no AWS calls.
-func offlineSession(t *testing.T) *session.Session {
+func offlineSession(t *testing.T) *awsSession {
 	t.Helper()
-	sess, err := session.NewSession(&aws.Config{
-		Region:      aws.String("us-east-1"),
-		Credentials: credentials.NewStaticCredentials("AKID", "SECRET", ""),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sess
+	return offlineSessionWith(t, nil)
 }
 
-func uploadTemplate() s3manager.UploadInput {
-	return s3manager.UploadInput{
-		ACL:                  aws.String(s3.ObjectCannedACLPrivate),
-		StorageClass:         aws.String(s3.StorageClassStandard),
-		ServerSideEncryption: aws.String("AES256"),
+// offlineSessionWith is offlineSession whose clients send their requests to httpClient, if not nil.
+func offlineSessionWith(t *testing.T, httpClient aws.HTTPClient) *awsSession {
+	t.Helper()
+	cfg := aws.Config{
+		Region:           "us-east-1",
+		Credentials:      credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""),
+		RetryMaxAttempts: retryMaxAttempts,
+	}
+	if httpClient != nil {
+		cfg.HTTPClient = httpClient
+	}
+	return &awsSession{cfg: cfg}
+}
+
+func uploadTemplate() transfermanager.UploadObjectInput {
+	return transfermanager.UploadObjectInput{
+		ACL:                  tmtypes.ObjectCannedACLPrivate,
+		StorageClass:         tmtypes.StorageClassStandard,
+		ServerSideEncryption: tmtypes.ServerSideEncryptionAes256,
 	}
 }
 

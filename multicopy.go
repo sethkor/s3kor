@@ -1,18 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"sync"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/aws/awsutil"
-	"github.com/aws/aws-sdk-go/aws/client"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/request"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3iface"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"go.uber.org/zap"
 )
 
 // MaxCopyParts is the maximum allowed number of parts in a multi-part copy
@@ -54,15 +52,34 @@ const DefaultCopyConcurrency = 5
 //	    }
 //	}
 type MultiCopyFailure interface {
-	awserr.Error
+	error
 
 	// Returns the copy id for the S3 multipart copy that failed.
 	CopyID() string
 }
 
-// So that the Error interface type can be included as an anonymous field
-// in the multiUploadError struct and not conflict with the error.Error() method.
-type awsError awserr.Error
+// codedError is an error with a code and a message, wrapping the error that caused it, if any: what aws-sdk-go v1's
+// awserr.New made, with the same text.
+type codedError struct {
+	code    string
+	message string
+	origErr error
+}
+
+func (e codedError) Error() string { return sprintError(e.code, e.message, "", e.origErr) }
+func (e codedError) Unwrap() error { return e.origErr }
+
+// sprintError formats an error as aws-sdk-go v1's awserr.SprintError did.
+func sprintError(code, message, extra string, origErr error) string {
+	msg := fmt.Sprintf("%s: %s", code, message)
+	if extra != "" {
+		msg = fmt.Sprintf("%s\n\t%s", msg, extra)
+	}
+	if origErr != nil {
+		msg = fmt.Sprintf("%s\ncaused by: %s", msg, origErr.Error())
+	}
+	return msg
+}
 
 // A multiCopyError wraps the copy ID of a failed s3 multipart copy.
 // Composed of BaseError for code, message, and original error
@@ -70,7 +87,7 @@ type awsError awserr.Error
 // Should be used for an error that occurred failing a S3 multipart copy,
 // and a copy ID is available. If an uploadID is not available a more relevant
 type multiCopyError struct {
-	awsError
+	codedError
 
 	// ID for multipart copy which failed.
 	copyID string
@@ -83,7 +100,7 @@ type multiCopyError struct {
 // Satisfies the error interface.
 func (m multiCopyError) Error() string {
 	extra := fmt.Sprintf("copy id: %s", m.copyID)
-	return awserr.SprintError(m.Code(), m.Message(), extra, m.OrigErr())
+	return sprintError(m.code, m.message, extra, m.origErr)
 }
 
 // String returns the string representation of the error.
@@ -99,9 +116,6 @@ func (m multiCopyError) CopyID() string {
 
 // CopyOutput represents a response from the Copy() call.
 type CopyOutput struct {
-	// The URL where the object was copyed to.
-	Location string
-
 	// The version of the object that was copyed. Will only be populated if
 	// the S3 Bucket is versioned. If the bucket is not versioned this field
 	// will not be set.
@@ -113,7 +127,7 @@ type CopyOutput struct {
 }
 
 // WithCopyerRequestOptions appends to the Copyer's API request options.
-func WithCopyerRequestOptions(opts ...request.Option) func(*Copyer) {
+func WithCopyerRequestOptions(opts ...func(*s3.Options)) func(*Copyer) {
 	return func(u *Copyer) {
 		u.RequestOptions = append(u.RequestOptions, opts...)
 	}
@@ -158,17 +172,25 @@ type Copyer struct {
 	MaxCopyParts int
 
 	// The client to use when copying to S3.
-	S3 s3iface.S3API
+	S3 CopyAPIClient
 
 	// List of request options that will be passed down to individual API
 	// operation requests made by the copyer.
-	RequestOptions []request.Option
+	RequestOptions []func(*s3.Options)
+}
+
+// CopyAPIClient is the S3 API the Copyer uses (aws-sdk-go v1's s3iface.S3API, which v2 doesn't have).
+type CopyAPIClient interface {
+	HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
+	CreateMultipartUpload(context.Context, *s3.CreateMultipartUploadInput, ...func(*s3.Options)) (*s3.CreateMultipartUploadOutput, error)
+	UploadPartCopy(context.Context, *s3.UploadPartCopyInput, ...func(*s3.Options)) (*s3.UploadPartCopyOutput, error)
+	CompleteMultipartUpload(context.Context, *s3.CompleteMultipartUploadInput, ...func(*s3.Options)) (*s3.CompleteMultipartUploadOutput, error)
+	AbortMultipartUpload(context.Context, *s3.AbortMultipartUploadInput, ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error)
 }
 
 // NewCopyer creates a new Copyer instance to copy srcObjects to S3. Pass In
 // additional functional options to customize the copyer's behavior. Requires a
-// client.ConfigProvider in order to create a S3 service client. The session.Session
-// satisfies the client.ConfigProvider interface.
+// aws.Config in order to create a S3 service client.
 //
 // Example:
 //
@@ -182,9 +204,9 @@ type Copyer struct {
 //	copyer := s3manager.NewCopyer(session, func(u *s3manager.Copyer) {
 //	     u.PartSize = 64 * 1024 * 1024 // 64MB per part
 //	})
-func NewCopyer(c client.ConfigProvider, options ...func(*Copyer)) *Copyer {
+func NewCopyer(cfg aws.Config, options ...func(*Copyer)) *Copyer {
 	u := &Copyer{
-		S3:                s3.New(c),
+		S3:                s3.NewFromConfig(cfg),
 		PartSize:          DefaultCopyPartSize,
 		Concurrency:       DefaultCopyConcurrency,
 		LeavePartsOnError: false,
@@ -217,7 +239,7 @@ func NewCopyer(c client.ConfigProvider, options ...func(*Copyer)) *Copyer {
 //	copyer := s3manager.NewCopyerWithClient(s3Svc, func(u *s3manager.Copyer) {
 //	     u.PartSize = 64 * 1024 * 1024 // 64MB per part
 //	})
-func NewCopyerWithClient(svc s3iface.S3API, options ...func(*Copyer)) *Copyer {
+func NewCopyerWithClient(svc CopyAPIClient, options ...func(*Copyer)) *Copyer {
 	u := &Copyer{
 		S3:                svc,
 		PartSize:          DefaultCopyPartSize,
@@ -264,7 +286,7 @@ func NewCopyerWithClient(svc s3iface.S3API, options ...func(*Copyer)) *Copyer {
 //	     u.LeavePartsOnError = true    // Don't delete the parts if the copy fails.
 //	})
 func (c Copyer) Copy(input *MultiCopyInput, options ...func(*Copyer)) (*CopyOutput, error) {
-	return c.CopyWithContext(aws.BackgroundContext(), input, options...)
+	return c.CopyWithContext(context.Background(), input, options...)
 }
 
 // CopyWithContext copys an object to S3, intelligently buffering large
@@ -285,13 +307,15 @@ func (c Copyer) Copy(input *MultiCopyInput, options ...func(*Copyer)) (*CopyOutp
 // options that will be applied to all API operations made with this copyer.
 //
 // It is safe to call this method concurrently across goroutines.
-func (c Copyer) CopyWithContext(ctx aws.Context, input *MultiCopyInput, opts ...func(*Copyer)) (*CopyOutput, error) {
+func (c Copyer) CopyWithContext(ctx context.Context, input *MultiCopyInput, opts ...func(*Copyer)) (*CopyOutput, error) {
 	i := copyer{in: input, cfg: c, ctx: ctx}
 
 	for _, opt := range opts {
 		opt(&i.cfg)
 	}
-	i.cfg.RequestOptions = append(i.cfg.RequestOptions, request.WithAppendUserAgent("S3Manager"))
+	i.cfg.RequestOptions = append(i.cfg.RequestOptions, func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, awsmiddleware.AddUserAgentKey("S3Manager"))
+	})
 
 	return i.copy()
 }
@@ -353,7 +377,7 @@ func (c Copyer) CopyWithContext(ctx aws.Context, input *MultiCopyInput, opts ...
 
 // internal structure to manage a copy to S3.
 type copyer struct {
-	ctx aws.Context
+	ctx context.Context
 	cfg Copyer
 
 	in *MultiCopyInput
@@ -372,7 +396,7 @@ func (c *copyer) copy() (*CopyOutput, error) {
 
 	if c.cfg.PartSize <= MinCopyPartSize {
 		msg := fmt.Sprintf("part size must be at least %d bytes", MinCopyPartSize)
-		return nil, awserr.New("ConfigError", msg, nil)
+		return nil, codedError{code: "ConfigError", message: msg}
 	}
 
 	ho := s3.HeadObjectInput{
@@ -383,14 +407,14 @@ func (c *copyer) copy() (*CopyOutput, error) {
 
 	// do a head object to get all information we need to copy in parts
 	var err error
-	c.head, err = c.cfg.S3.HeadObject(&ho)
+	c.head, err = c.cfg.S3.HeadObject(c.ctx, &ho)
 
 	if err != nil {
-		return nil, awserr.New("HeadObject", "head object failed", err)
+		return nil, codedError{code: "HeadObject", message: "head object failed", origErr: err}
 	}
 
 	//Number of parts is part size divided by object length + 1
-	c.parts = ((*c.head.ContentLength) / c.cfg.PartSize) + 1
+	c.parts = (aws.ToInt64(c.head.ContentLength) / c.cfg.PartSize) + 1
 
 	mu := multicopyer{copyer: c}
 	return mu.copy()
@@ -427,27 +451,28 @@ type multicopyer struct {
 type copyChunk struct {
 	start  int64
 	finish int64
-	num    int64
+	num    int32
 }
 
 // completedParts is a wrapper to make parts sortable by their part number,
 // since S3 required this list to be sent in sorted order.
-type completedParts []*s3.CompletedPart
+type completedParts []types.CompletedPart
 
-func (a completedParts) Len() int           { return len(a) }
-func (a completedParts) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
-func (a completedParts) Less(i, j int) bool { return *a[i].PartNumber < *a[j].PartNumber }
+func (a completedParts) Len() int      { return len(a) }
+func (a completedParts) Swap(i, j int) { a[i], a[j] = a[j], a[i] }
+func (a completedParts) Less(i, j int) bool {
+	return aws.ToInt32(a[i].PartNumber) < aws.ToInt32(a[j].PartNumber)
+}
 
 // copy will perform a multipart copy using the firstBuf buffer containing
 // the first chunk of data.
 func (u *multicopyer) copy() (*CopyOutput, error) {
 
-	params := &s3.CreateMultipartUploadInput{}
-	awsutil.Copy(params, u.in.Input)
+	params := createMultipartUploadInput(u.in.Input)
 	params.Metadata = u.head.Metadata
 
 	// Create the multipart
-	resp, err := u.cfg.S3.CreateMultipartUploadWithContext(u.ctx, params, u.cfg.RequestOptions...)
+	resp, err := u.cfg.S3.CreateMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
 	if err != nil {
 		return nil, err
 	}
@@ -461,28 +486,28 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 	}
 
 	// Send part 1 to the workers
-	var num int64 = 1
+	var num int32 = 1
 	//ch <- chunk{buf: firstBuf, part: firstPart, num: num}
 	var first int64
 	last := u.cfg.PartSize
-	for i := int64(0); i < u.copyer.parts; i++ {
+	for i := int32(0); int64(i) < u.copyer.parts; i++ {
 
 		// This copy exceeded maximum number of supported parts, error now.
-		if num > int64(u.cfg.MaxCopyParts) || num > int64(MaxCopyParts) {
+		if num > int32(u.cfg.MaxCopyParts) || num > int32(MaxCopyParts) {
 			var msg string
-			if num > int64(u.cfg.MaxCopyParts) {
+			if num > int32(u.cfg.MaxCopyParts) {
 				msg = fmt.Sprintf("exceeded total allowed configured MaxCopyParts (%d). Adjust PartSize to fit in this limit",
 					u.cfg.MaxCopyParts)
 			} else {
 				msg = fmt.Sprintf("exceeded total allowed S3 limit MaxCopyParts (%d). Adjust PartSize to fit in this limit",
 					MaxCopyParts)
 			}
-			u.seterr(awserr.New("TotalPartsExceeded", msg, nil))
+			u.seterr(codedError{code: "TotalPartsExceeded", message: msg})
 			break
 		}
 
-		if last >= *u.head.ContentLength {
-			last = *u.head.ContentLength - 1
+		if last >= aws.ToInt64(u.head.ContentLength) {
+			last = aws.ToInt64(u.head.ContentLength) - 1
 		}
 		ch <- copyChunk{start: first, finish: last, num: i + 1}
 		first = last + 1
@@ -496,25 +521,16 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 
 	if err := u.geterr(); err != nil {
 		return nil, &multiCopyError{
-			awsError: awserr.New(
-				"MultipartCopy",
-				"copy multipart failed",
-				err),
+			codedError: codedError{
+				code:    "MultipartCopy",
+				message: "copy multipart failed",
+				origErr: err,
+			},
 			copyID: u.uploadID,
 		}
 	}
 
-	// Create a presigned URL of the S3 Get Object in order to have parity with
-	// single part copy.
-	getReq, _ := u.cfg.S3.GetObjectRequest(&s3.GetObjectInput{
-		Bucket: u.in.Input.Bucket,
-		Key:    u.in.Input.Key,
-	})
-	getReq.Config.Credentials = credentials.AnonymousCredentials
-	copyLocation, _, _ := getReq.PresignRequest(1)
-
 	return &CopyOutput{
-		Location:  copyLocation,
 		VersionID: complete.VersionId,
 		CopyID:    u.uploadID,
 	}, nil
@@ -550,16 +566,15 @@ func (u *multicopyer) send(c copyChunk) error {
 		UploadId:             &u.uploadID,
 		SSECustomerAlgorithm: u.in.Input.SSECustomerAlgorithm,
 		SSECustomerKey:       u.in.Input.SSECustomerKey,
-		PartNumber:           &c.num,
+		PartNumber:           aws.Int32(c.num),
 	}
-	resp, err := u.cfg.S3.UploadPartCopyWithContext(u.ctx, params, u.cfg.RequestOptions...)
+	resp, err := u.cfg.S3.UploadPartCopy(u.ctx, params, u.cfg.RequestOptions...)
 
 	if err != nil {
 		return err
 	}
 
-	n := c.num
-	completed := &s3.CompletedPart{ETag: resp.CopyPartResult.ETag, PartNumber: &n}
+	completed := types.CompletedPart{ETag: resp.CopyPartResult.ETag, PartNumber: aws.Int32(c.num)}
 
 	u.m.Lock()
 	u.parts = append(u.parts, completed)
@@ -595,9 +610,9 @@ func (u *multicopyer) fail() {
 		Key:      u.in.Input.Key,
 		UploadId: &u.uploadID,
 	}
-	_, err := u.cfg.S3.AbortMultipartUploadWithContext(u.ctx, params, u.cfg.RequestOptions...)
+	_, err := u.cfg.S3.AbortMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
 	if err != nil {
-		logMessage(u.cfg.S3, aws.LogDebug, fmt.Sprintf("failed to abort multipart copy, %v", err))
+		zap.S().Debugf("failed to abort multipart copy, %v", err)
 	}
 }
 
@@ -615,9 +630,9 @@ func (u *multicopyer) complete() *s3.CompleteMultipartUploadOutput {
 		Bucket:          u.in.Input.Bucket,
 		Key:             u.in.Input.Key,
 		UploadId:        &u.uploadID,
-		MultipartUpload: &s3.CompletedMultipartUpload{Parts: u.parts},
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: u.parts},
 	}
-	resp, err := u.cfg.S3.CompleteMultipartUploadWithContext(u.ctx, params, u.cfg.RequestOptions...)
+	resp, err := u.cfg.S3.CompleteMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
 	if err != nil {
 		u.seterr(err)
 		u.fail()
@@ -626,17 +641,39 @@ func (u *multicopyer) complete() *s3.CompleteMultipartUploadOutput {
 	return resp
 }
 
-func logMessage(svc s3iface.S3API, level aws.LogLevelType, msg string) {
-	s, ok := svc.(*s3.S3)
-	if !ok {
-		return
-	}
-
-	if s.Config.Logger == nil {
-		return
-	}
-
-	if s.Config.LogLevel.Matches(level) {
-		s.Config.Logger.Log(msg)
+// createMultipartUploadInput copies the fields that a CopyObjectInput and a CreateMultipartUploadInput share, as
+// aws-sdk-go v1's awsutil.Copy did.
+func createMultipartUploadInput(in *s3.CopyObjectInput) *s3.CreateMultipartUploadInput {
+	return &s3.CreateMultipartUploadInput{
+		ACL:                       in.ACL,
+		Bucket:                    in.Bucket,
+		BucketKeyEnabled:          in.BucketKeyEnabled,
+		CacheControl:              in.CacheControl,
+		ChecksumAlgorithm:         in.ChecksumAlgorithm,
+		ContentDisposition:        in.ContentDisposition,
+		ContentEncoding:           in.ContentEncoding,
+		ContentLanguage:           in.ContentLanguage,
+		ContentType:               in.ContentType,
+		ExpectedBucketOwner:       in.ExpectedBucketOwner,
+		Expires:                   in.Expires,
+		GrantFullControl:          in.GrantFullControl,
+		GrantRead:                 in.GrantRead,
+		GrantReadACP:              in.GrantReadACP,
+		GrantWriteACP:             in.GrantWriteACP,
+		Key:                       in.Key,
+		Metadata:                  in.Metadata,
+		ObjectLockLegalHoldStatus: in.ObjectLockLegalHoldStatus,
+		ObjectLockMode:            in.ObjectLockMode,
+		ObjectLockRetainUntilDate: in.ObjectLockRetainUntilDate,
+		RequestPayer:              in.RequestPayer,
+		SSECustomerAlgorithm:      in.SSECustomerAlgorithm,
+		SSECustomerKey:            in.SSECustomerKey,
+		SSECustomerKeyMD5:         in.SSECustomerKeyMD5,
+		SSEKMSEncryptionContext:   in.SSEKMSEncryptionContext,
+		SSEKMSKeyId:               in.SSEKMSKeyId,
+		ServerSideEncryption:      in.ServerSideEncryption,
+		StorageClass:              in.StorageClass,
+		Tagging:                   in.Tagging,
+		WebsiteRedirectLocation:   in.WebsiteRedirectLocation,
 	}
 }

@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 // sethkor/s3kor#56: both S3 to S3 paths, server-side and --dest-profile, build the destination key the same way.
@@ -33,8 +33,8 @@ func TestS3DestKey(t *testing.T) {
 	}
 }
 
-// A --dest-profile session never takes --custom-endpoint-url or --region: a copy from a custom endpoint (a
-// Snowball) to AWS goes to AWS.
+// A --dest-profile session takes neither --custom-endpoint-url nor --region: the profile's own config decides where
+// its requests go (the owner's decision on sethkor/s3kor#56).
 func TestDestinationSessionIgnoresCustomEndpoint(t *testing.T) {
 	destProfileEnv(t)
 	endpoint, region := "http://127.0.0.1:8333", "eu-west-1"
@@ -46,11 +46,41 @@ func TestDestinationSessionIgnoresCustomEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("destinationSession: %v", err)
 	}
-	if got := aws.StringValue(sess.Config.Endpoint); got != "" {
-		t.Errorf("endpoint %q, want none (AWS)", got)
+	opts := sess.s3Client().Options()
+	if opts.BaseEndpoint != nil {
+		t.Errorf("endpoint %q, want none", *opts.BaseEndpoint)
 	}
-	if got := aws.StringValue(sess.Config.Region); got != "us-west-2" {
-		t.Errorf("region %q, want the profile's us-west-2", got)
+	if opts.UsePathStyle {
+		t.Error("path-style addressing is on")
+	}
+	if opts.Region != "us-west-2" {
+		t.Errorf("region %q, want the profile's us-west-2", opts.Region)
+	}
+}
+
+// A --dest-profile whose config has an endpoint_url uses it, path-style, with the profile's region, or
+// customEndpointRegion without one.
+func TestDestinationSessionProfileEndpoint(t *testing.T) {
+	const endpoint = "http://127.0.0.1:8333"
+	for _, tt := range []struct{ profileConfig, wantRegion string }{
+		{"region = us-west-2\nendpoint_url = " + endpoint + "\n", "us-west-2"},
+		{"endpoint_url = " + endpoint + "\n", customEndpointRegion},
+	} {
+		destProfileEnvWith(t, tt.profileConfig)
+		sess, err := destinationSession(offlineSession(t), "other", false, true)
+		if err != nil {
+			t.Fatalf("%q: destinationSession: %v", tt.profileConfig, err)
+		}
+		opts := sess.s3Client().Options()
+		if got := aws.ToString(opts.BaseEndpoint); got != endpoint {
+			t.Errorf("%q: endpoint %q, want %q", tt.profileConfig, got, endpoint)
+		}
+		if !opts.UsePathStyle {
+			t.Errorf("%q: path-style addressing is off", tt.profileConfig)
+		}
+		if opts.Region != tt.wantRegion {
+			t.Errorf("%q: region %q, want %q", tt.profileConfig, opts.Region, tt.wantRegion)
+		}
 	}
 }
 

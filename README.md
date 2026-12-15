@@ -105,7 +105,10 @@ Commands:
 
 ```
 
-`--profile` will always look in the usual place for your aws `credentials` or `config` file.
+`--profile` will always look in the usual place for your aws `credentials` or `config` file. SSO (IAM Identity Center)
+profiles work too: sign in with `aws sso login --profile <name>` first. A profile's own `endpoint_url`, or the
+`AWS_ENDPOINT_URL` / `AWS_ENDPOINT_URL_S3` environment variables, work like `--custom-endpoint-url` (path-style
+addressing included).
 
 ### Errors and exit codes
 
@@ -159,8 +162,13 @@ Example with a Snowball:
 
 `s3kor --custom-endpoint-url=http://10.20.30.40:8080 --profile=snowball ls s3://name-of-the-snowball-bucket/`
 
-`--custom-endpoint-url` and `--region` don't apply to the `--dest-profile` bucket: it is on AWS, in that profile's
-region, so a copy from a Snowball can go to AWS.
+With `--dest-profile`, the destination bucket is reached through the destination profile's own endpoint, if its config
+has one (`endpoint_url`), otherwise through AWS, in that profile's region: `--custom-endpoint-url` and `--region` apply
+to the source only.
+
+The AWS SDK sends CRC32 checksums with uploads by default. For an S3-compatible server that rejects them, set
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required`: checksums then go only with requests that require one (such as
+`rm`'s DeleteObjects), and those are CRC32 too, never Content-MD5. `--accelerate` can't be used with a custom endpoint.
 
 
 
@@ -223,7 +231,7 @@ effect there; with `--dest-profile` the objects are downloaded and uploaded agai
 
 ### Supports different AWS account credentials for source and destination buckets
 
-If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done utilizing multi parts of 5MB in size and will attempt to limit in memory storage.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
+If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once per object, so it can hold up to 5 parts in memory.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
 
 ### Multiparts
 Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object.
