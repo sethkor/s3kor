@@ -33,6 +33,14 @@ type BucketLister struct {
 
 	errMu   sync.Mutex
 	listErr error // a listing failure, for listings run in a goroutine; see listError
+
+	ctx    context.Context    // the object listing's; stop cancels it
+	cancel context.CancelFunc //
+}
+
+// stop ends the object listing early: it stops after the page in flight, with no error. Its channel is still closed.
+func (bl *BucketLister) stop() {
+	bl.cancel()
 }
 
 // setListError records a listing failure for listError.
@@ -204,7 +212,7 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	pages := s3.NewListObjectsV2Paginator(bl.svc, &listInput)
 	for pages.HasMorePages() {
 		var result *s3.ListObjectsV2Output
-		result, err = pages.NextPage(context.Background())
+		result, err = pages.NextPage(bl.ctx)
 		if err != nil {
 			break
 		}
@@ -217,6 +225,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 
 	bl.wg.Wait()
 
+	if err != nil && bl.ctx.Err() != nil {
+		err = nil // stopped on purpose (stop)
+	}
 	if err != nil {
 		err = fmt.Errorf("listing s3://%s: %w", bl.source.Host, err)
 		bl.setListError(err)
@@ -270,6 +281,7 @@ func initBucketLister(source string, versions bool, threads int) (*BucketLister,
 		sizeChan: make(chan objectCounter, threads),
 		threads:  threads,
 	}
+	bl.ctx, bl.cancel = context.WithCancel(context.Background())
 
 	if versions {
 		bl.versions = make(chan []types.ObjectIdentifier)
