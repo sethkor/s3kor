@@ -171,7 +171,8 @@ very expensive when you have a bucket with a lot of objects.
 ### Transfer Acceleration
 `--accelerate` sends uploads to the destination bucket through its
 [S3 Transfer Acceleration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/transfer-acceleration.html) endpoint,
-for `cp` and `sync` alike, so the destination bucket must have Transfer Acceleration enabled. Downloads from a source
+for `cp` and `sync` alike, so the destination bucket must have Transfer Acceleration enabled (which needs a
+DNS-compatible bucket name without dots). Downloads from a source
 bucket never use it. An S3 to S3 copy with the same credentials for both buckets runs inside AWS, so the flag has no
 effect there; with `--dest-profile` the objects are downloaded and uploaded again, and the upload is accelerated.
 

@@ -63,21 +63,29 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 		}
 	})
 
-	t.Run("s3 to s3 with dest-profile", func(t *testing.T) {
-		cfgDir := t.TempDir()
-		config := filepath.Join(cfgDir, "config")
-		creds := filepath.Join(cfgDir, "credentials")
-		if err := os.WriteFile(config, []byte("[profile other]\nregion = us-west-2\n"), 0o600); err != nil {
-			t.Fatal(err)
+	t.Run("sync local to s3", func(t *testing.T) {
+		sy, err := NewSync(false, dir, "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "", true)
+		if err != nil {
+			t.Fatalf("NewSync: %v", err)
 		}
-		if err := os.WriteFile(creds, []byte("[other]\naws_access_key_id = AKID\naws_secret_access_key = SECRET\n"), 0o600); err != nil {
-			t.Fatal(err)
+		if !accelerated(sy.destSvc) {
+			t.Error("sync's destination client is not accelerated")
 		}
-		t.Setenv("AWS_CONFIG_FILE", config)
-		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
-		t.Setenv("AWS_REGION", "")
-		t.Setenv("AWS_DEFAULT_REGION", "")
+	})
 
+	t.Run("s3 to s3 with dest-profile", func(t *testing.T) {
+		destProfileEnv(t)
+		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "other", true, false)
+		if err != nil {
+			t.Fatalf("NewBucketCopier: %v", err)
+		}
+		if accelerated(cp.destSvc) || accelerated(cp.svc) {
+			t.Error("a client is accelerated without --accelerate")
+		}
+	})
+
+	t.Run("s3 to s3 with dest-profile and accelerate", func(t *testing.T) {
+		destProfileEnv(t)
 		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "other", true, true)
 		if err != nil {
 			t.Fatalf("NewBucketCopier: %v", err)
@@ -95,4 +103,22 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 			t.Errorf("destination client region %q, want the dest profile's us-west-2", got)
 		}
 	})
+}
+
+// destProfileEnv points the shared config and credentials files at a temporary profile "other" in us-west-2.
+func destProfileEnv(t *testing.T) {
+	t.Helper()
+	cfgDir := t.TempDir()
+	config := filepath.Join(cfgDir, "config")
+	creds := filepath.Join(cfgDir, "credentials")
+	if err := os.WriteFile(config, []byte("[profile other]\nregion = us-west-2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(creds, []byte("[other]\naws_access_key_id = AKID\naws_secret_access_key = SECRET\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", config)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
+	t.Setenv("AWS_REGION", "")
+	t.Setenv("AWS_DEFAULT_REGION", "")
 }
