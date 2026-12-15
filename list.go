@@ -6,8 +6,6 @@ import (
 	"net/url"
 	"sync"
 
-	"github.com/aws/aws-sdk-go/aws/awserr"
-
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
@@ -31,6 +29,27 @@ type BucketLister struct {
 	wg       sync.WaitGroup
 	svc      *s3.S3
 	threads  int
+
+	errMu   sync.Mutex
+	listErr error // a listing failure, for listings run in a goroutine; see listError
+}
+
+// setListError records a listing failure for listError.
+func (bl *BucketLister) setListError(err error) {
+	bl.errMu.Lock()
+	defer bl.errMu.Unlock()
+	bl.listErr = err
+}
+
+// listError returns the failure of a listing run in a goroutine. It is set before the listing closes its output
+// channel, so a consumer that has read that channel to the end sees it.
+func (bl *BucketLister) listError() error {
+	if bl == nil {
+		return nil
+	}
+	bl.errMu.Lock()
+	defer bl.errMu.Unlock()
+	return bl.listErr
 }
 
 // Process the output of a list object versionsoperation.  Stores the srcObjects found in a channel of Object Identifiers.
@@ -135,16 +154,8 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	bl.wg.Wait()
 
 	if err != nil {
-		if aerr, ok := err.(awserr.Error); ok {
-			switch aerr.Code() {
-			default:
-				logger.Fatal(aerr.Error())
-			}
-		} else {
-			// Print the error, cast err to awserr.Error to get the Code and
-			// Message from an error.
-			logger.Fatal(err.Error())
-		}
+		err = fmt.Errorf("listing versions in s3://%s: %w", bl.source.Host, err)
+		bl.setListError(err)
 	}
 
 	return err
@@ -172,7 +183,6 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 // listObjects lists srcObjects in a bucket
 func (bl *BucketLister) listObjects(withSize bool) error {
 	defer close(bl.objects)
-	var logger = zap.S()
 
 	listInput := s3.ListObjectsV2Input{
 		Bucket: aws.String(bl.source.Host),
@@ -196,18 +206,8 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	bl.wg.Wait()
 
 	if err != nil {
-		if aerr, ok := err.(awserr.Error); ok {
-			switch aerr.Code() {
-			default:
-				fmt.Println(aerr.Error())
-				logger.Fatal(aerr.Error())
-			}
-		} else {
-			// Print the error, cast err to awserr.Error to get the Code and
-			// Message from an error.
-			logger.Fatal(err.Error())
-		}
-		fmt.Println(err)
+		err = fmt.Errorf("listing s3://%s: %w", bl.source.Host, err)
+		bl.setListError(err)
 	}
 	return err
 }

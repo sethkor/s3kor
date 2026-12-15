@@ -123,12 +123,12 @@ func (sy *BucketSyncer) syncFileToS3() {
 	}
 
 	if !sy.quiet {
-		go walkFiles(sy.source.Path, sy.files, sy.fileCounter)
+		go walkFiles(sy.source.Path, sy.files, sy.fileCounter, sy.errors)
 
 		go sy.bars.updateBar(sy.fileCounter)
 
 	} else {
-		go walkFilesQuiet(sy.source.Path, sy.files)
+		go walkFilesQuiet(sy.source.Path, sy.files, sy.errors)
 	}
 
 	uploadFileFunc := sy.uploadFile()
@@ -195,7 +195,7 @@ func (sy *BucketSyncer) syncS3ToFile() {
 		return
 	}
 
-	go walkFilesQuiet(sy.dest.Path, sy.files)
+	go walkFilesQuiet(sy.dest.Path, sy.files, sy.errors)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go sy.file2Map(&wg)
@@ -286,6 +286,7 @@ func (sy *BucketSyncer) sync() error {
 	}
 
 	sy.ewg.Wait()
+	sy.errorList.errorList = append(sy.errorList.errorList, listingErrors(sy.srcLister, sy.destLister)...)
 	if len(sy.errorList.errorList) > 0 {
 		err = sy.errorList
 	}

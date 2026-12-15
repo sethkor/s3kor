@@ -105,6 +105,17 @@ Commands:
 
 `--profile` will always look in the usual place for your aws `credentials` or `config` file.
 
+### Errors and exit codes
+
+Errors go to stderr. The exit code is:
+
+- `0`: success.
+- `1`: the command ran, but some or all objects failed (each failure is listed, then how many there were). A source
+  file that can't be opened or read counts as a failed object.
+- `2`: a usage or setup error, found before any object was touched: bad arguments, an AWS profile that can't be
+  loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region. A failure
+  found later, such as a bucket listing refused or not found with `--region` given, exits `1`.
+
 ### Automatic region detection for your buckets
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
@@ -150,7 +161,8 @@ The maximum concurrent uploads (`--concurrent` or `-c`) is dependent not only on
 
 You can check your file limits in linux, macos and other flavour of OS with `ulimit -n`.  Changing this limit in the os is possible and not always dangerous.  Instructions on how to change it vary between OS so they are not described here.  `s3kor` impacts these limits both in walking the file system and uploading the file so there is not a 1 to 1 correlation between the max limit ond the value you pass to `--concurrent`.  Try to pass `s3kor` a max value that is about 20% less than the systems max limit value.
 
-Currently if you hit a file limit, the error is not reported.
+If you hit the limit, each file that couldn't be opened is reported as a failure, the exit code is 1, and s3kor suggests
+lowering `--concurrent` or raising `ulimit -n` (on Linux and macOS; Windows reports the limit with another error).
 
 For optimal throughput consider using a S3 VPC Gateway endpoint if you are executing s3kor from within an AWS VPC.
 

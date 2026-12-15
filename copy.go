@@ -138,13 +138,23 @@ func optimizedStorageClass(class string, size int64) string {
 	return s3.StorageClassStandard
 }
 
-// listObjectsReported runs a bucket listing and reports a listing failure, which would otherwise be lost in the
-// goroutine the listing runs in.
+// listObjectsReported runs a bucket listing in a goroutine. A listing failure is kept in the lister (listError) and
+// reported with the command's other failures.
 func listObjectsReported(lister *BucketLister, withSize bool, what string) {
 	if err := lister.listObjects(withSize); err != nil {
-		fmt.Fprintf(os.Stderr, "error listing %s objects: %v\n", what, err)
-		zap.S().Error(err)
+		zap.S().Debugf("listing %s objects failed: %v", what, err)
 	}
+}
+
+// listingErrors turns the listing failures of the given listers into copy errors.
+func listingErrors(listers ...*BucketLister) []copyError {
+	var errs []copyError
+	for _, l := range listers {
+		if err := l.listError(); err != nil {
+			errs = append(errs, copyError{error: err})
+		}
+	}
+	return errs
 }
 
 func (cp *BucketCopier) copyFile(file fileJob) {
@@ -152,13 +162,8 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 
 	f, err := os.Open(filepath.Join(filepath.Dir(cp.source.Path), filepath.Base(file.path)))
 	if err != nil {
-		logger.Errorf("failed to open file %q, %v", file, err)
-
-		if err != nil {
-			cp.errors <- copyError{
-				error: err,
-			}
-		}
+		logger.Debugf("failed to open file %q, %v", file.path, err)
+		cp.errors <- copyError{error: err}
 	} else {
 		// Upload the file to S3.
 		input := cp.template
@@ -509,11 +514,11 @@ func (cp *BucketCopier) copyFileToS3() {
 	if cp.recursive {
 
 		if !cp.quiet {
-			go walkFiles(cp.source.Path, cp.files, cp.fileCounter)
+			go walkFiles(cp.source.Path, cp.files, cp.fileCounter, cp.errors)
 			go cp.bars.updateBar(cp.fileCounter)
 
 		} else {
-			go walkFilesQuiet(cp.source.Path, cp.files)
+			go walkFilesQuiet(cp.source.Path, cp.files, cp.errors)
 		}
 		cp.processFiles()
 
@@ -523,19 +528,17 @@ func (cp *BucketCopier) copyFileToS3() {
 
 			info, err := os.Lstat(cp.source.Path)
 			if err != nil {
-				var logger = zap.S()
-				logger.Fatal(err)
+				cp.errors <- copyError{error: err}
+			} else {
+				cp.copyFile(fileJob{
+					path: cp.source.Path,
+					info: info,
+				})
 			}
-
-			cp.copyFile(fileJob{
-				path: cp.source.Path,
-				info: info,
-			})
 
 			if !cp.quiet {
 				cp.bars.count.SetTotal(1, true)
-				if cp.bars.fileSize != nil {
-					info, _ := os.Lstat(cp.source.Path)
+				if cp.bars.fileSize != nil && info != nil {
 					cp.bars.fileSize.SetTotal(info.Size(), true)
 				}
 			}
@@ -608,6 +611,7 @@ func (cp *BucketCopier) copy() error {
 	}
 
 	cp.ewg.Wait()
+	cp.errorList.errorList = append(cp.errorList.errorList, listingErrors(cp.srcLister)...)
 	if len(cp.errorList.errorList) > 0 {
 		err = cp.errorList
 	}
@@ -685,8 +689,9 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	if destURL.Scheme == "s3" {
 
+		destSess := sess // a separate variable: the source check above still reads sess
 		if destProfile != "" {
-			sess = session.Must(session.NewSessionWithOptions(session.Options{
+			destSess, err = session.NewSessionWithOptions(session.Options{
 				Profile:           destProfile,
 				SharedConfigState: session.SharedConfigEnable,
 				Config: aws.Config{
@@ -694,13 +699,17 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 					MaxRetries:                    aws.Int(30),
 					S3UseAccelerate:               aws.Bool(accelerate),
 				},
-			}))
+			})
+			if err != nil {
+				wg.Wait() // let the source bucket check finish before returning
+				return nil, fmt.Errorf("--dest-profile %s: %w", destProfile, err)
+			}
 		}
 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			destSvc, destErr = checkBucket(sess, detectRegion, cp.dest.Host)
+			destSvc, destErr = checkBucket(destSess, detectRegion, cp.dest.Host)
 		}()
 	}
 

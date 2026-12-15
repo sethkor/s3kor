@@ -182,15 +182,18 @@ func (bd *BucketDeleter) delete() error {
 			err = bd.lister.listObjects(false)
 		}
 
-		if err != nil {
-			return err
-		}
-		//Wait for any errors to be reported before exiting
+		//Wait for deletes still in flight and their errors, even when the listing failed
 		bd.wg.Wait()
 		bd.ewg.Wait()
 
 		if len(bd.errorList.errorList) > 0 {
+			if err != nil {
+				return errors.Join(err, bd.errorList)
+			}
 			return bd.errorList
+		}
+		if err != nil {
+			return err
 		}
 	} else {
 
