@@ -109,8 +109,9 @@ Commands:
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
 ### Concurrency
-Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, the most objects or files it works on at
-once. The default is 30 for all of them.
+Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 30 for all of them. For
+`cp` and `sync` it is the most objects or files copied at once; for `rm`, the most delete requests (each of up to 1,000
+objects) at once. `ls` reads the listing one page at a time, so for it the value only sets how many pages are buffered.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
@@ -120,7 +121,8 @@ here. Past the limit, opening files and connections fails ("too many open files"
 only while your bandwidth, the source drive and S3's request rates keep up.
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
-holding the data locally, and allows 1,000 times `--concurrent` copies at once.
+holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, so a large
+one can still reach the `ulimit -n` limit.
 
 ### Custom Endpoints
 
