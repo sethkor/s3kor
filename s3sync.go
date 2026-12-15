@@ -79,6 +79,13 @@ func (sy *BucketSyncer) syncS3ToS3() {
 
 	//wait here until the destination listing is complete
 	wg.Wait()
+	if sy.destListingFailed() {
+		for range sy.srcObjects { // drain the source listing; its failure is reported by sync()
+		}
+		sy.threads.acquire(allThreads)
+		close(sy.errors)
+		return
+	}
 	for item := range sy.srcObjects {
 		for _, object := range item {
 			copyObj := true
@@ -106,6 +113,12 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	close(sy.errors)
 }
 
+// destListingFailed reports whether the destination listing failed. Without it there is nothing to compare against,
+// so sync transfers nothing rather than copying every object again.
+func (sy *BucketSyncer) destListingFailed() bool {
+	return sy.destLister.listError() != nil
+}
+
 func (sy *BucketSyncer) syncFileToS3() {
 	defer sy.wg.Done()
 
@@ -124,12 +137,12 @@ func (sy *BucketSyncer) syncFileToS3() {
 	}
 
 	if !sy.quiet {
-		go walkFiles(sy.source.Path, sy.files, sy.fileCounter)
+		go walkFiles(sy.source.Path, sy.files, sy.fileCounter, sy.errors)
 
 		go sy.bars.updateBar(sy.fileCounter)
 
 	} else {
-		go walkFilesQuiet(sy.source.Path, sy.files)
+		go walkFilesQuiet(sy.source.Path, sy.files, sy.errors)
 	}
 
 	uploadFileFunc := sy.uploadFile()
@@ -138,6 +151,13 @@ func (sy *BucketSyncer) syncFileToS3() {
 
 	//wait here until the destination listing is complete
 	wg.Wait()
+	if sy.destListingFailed() {
+		for range sy.files { // drain the walk, which may still report errors; the listing failure is reported by sync()
+		}
+		sy.threads.acquire(allThreads)
+		close(sy.errors)
+		return
+	}
 	for file := range sy.files {
 		copyFile := true
 		if details, ok := sy.destMap[file.path]; ok {
@@ -197,7 +217,7 @@ func (sy *BucketSyncer) syncS3ToFile() {
 		return
 	}
 
-	go walkFilesQuiet(sy.dest.Path, sy.files)
+	go walkFilesQuiet(sy.dest.Path, sy.files, sy.errors)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go sy.file2Map(&wg)
@@ -288,6 +308,7 @@ func (sy *BucketSyncer) sync() error {
 	}
 
 	sy.ewg.Wait()
+	sy.errorList.errorList = append(sy.errorList.errorList, listingErrors(sy.srcLister, sy.destLister)...)
 	if len(sy.errorList.errorList) > 0 {
 		err = sy.errorList
 	}

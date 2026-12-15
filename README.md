@@ -54,8 +54,9 @@ gh attestation verify s3kor_1.2.3_Linux_amd64.tar.gz --repo sethkor/s3kor \
   --signer-workflow sethkor/s3kor/.github/workflows/release.yml --source-ref refs/heads/master
 ```
 
-The same attestation is attached to the release as `s3kor.sigstore.json`, for checking offline with
-`gh attestation verify --bundle s3kor.sigstore.json …`.
+The same attestation is attached to the release as `s3kor.sigstore.json`, so
+`gh attestation verify --bundle s3kor.sigstore.json …` can check it without querying GitHub's attestation API. That
+still fetches Sigstore's trusted root unless you also give it one with `--custom-trusted-root`.
 
 Or build it yourself (Go 1.26 or later):
 ```
@@ -105,6 +106,21 @@ Commands:
 ```
 
 `--profile` will always look in the usual place for your aws `credentials` or `config` file.
+
+### Errors and exit codes
+
+Errors go to stderr. The exit code is:
+
+- `0`: success.
+- `1`: the command ran, but some or all objects failed (each failure is listed, then how many there were). A source
+  file that can't be opened or read counts as a failed object.
+- `2`: a usage or setup error, found before any object was touched: bad arguments, an AWS profile that can't be
+  loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region. A failure
+  found later, such as a bucket listing refused or not found with `--region` given, exits `1`.
+
+A bucket listing that fails part way still copies what was listed before the failure, then exits `1`. `sync` to a
+bucket transfers nothing if the destination bucket can't be listed, since there is nothing to compare against. `sync`
+from a bucket also counts errors walking the local destination folder as failures.
 
 ### Logging
 
@@ -175,6 +191,9 @@ Args:
 ```
 
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
+
+If you hit the open file limit, each file that couldn't be opened is reported as a failure, the exit code is 1, and s3kor suggests
+lowering `--concurrent` or raising `ulimit -n` (on Linux and macOS; Windows reports the limit with another error).
 
 For optimal throughput consider using a S3 VPC Gateway endpoint if you are executing s3kor from within an AWS VPC.
 

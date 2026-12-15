@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -20,8 +21,8 @@ type fileJob struct {
 func upLoadFile(files chan<- fileJob, fileSize chan<- int64) filepath.WalkFunc {
 	return func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			zap.S().Error(err)
-			return err
+			zap.S().Debug(err)
+			return err // cwalk collects it and carries on; walkFiles reports it
 		}
 
 		// We are only interested in regular files
@@ -42,8 +43,8 @@ func upLoadFile(files chan<- fileJob, fileSize chan<- int64) filepath.WalkFunc {
 func upLoadFileQuiet(files chan<- fileJob) filepath.WalkFunc {
 	return func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			zap.S().Error(err)
-			return err
+			zap.S().Debug(err)
+			return err // cwalk collects it and carries on; walkFiles reports it
 		}
 
 		// We are only interested in regular files
@@ -58,29 +59,40 @@ func upLoadFileQuiet(files chan<- fileJob) filepath.WalkFunc {
 	}
 }
 
-func walkFiles(sourceDir string, files chan<- fileJob, filecount chan<- int64) {
+// reportWalkErrors sends each error from a directory walk to errs, as a failed object. Walking a single file returns
+// cwalk.ErrNotDir after the file itself is handled, which isn't a failure.
+func reportWalkErrors(err error, errs chan<- copyError) {
+	if err == nil || errors.Is(err, cwalk.ErrNotDir) {
+		return
+	}
+	var list cwalk.WalkerErrorList
+	if errors.As(err, &list) {
+		for _, we := range list.ErrorList {
+			errs <- copyError{error: we}
+		}
+		return
+	}
+	errs <- copyError{error: err}
+}
+
+// walkFiles walks sourceDir, sending each regular file to files and its size to filecount, and each walk error to
+// errs. It closes files and filecount when done, after the last error is sent.
+func walkFiles(sourceDir string, files chan<- fileJob, filecount chan<- int64, errs chan<- copyError) {
 	var logger = zap.S()
 	logger.Debugf("Walking the source directory path")
 
-	err := cwalk.Walk(sourceDir, upLoadFile(files, filecount))
-
-	if err != nil {
-		logger.Error(err)
-	}
+	reportWalkErrors(cwalk.Walk(sourceDir, upLoadFile(files, filecount)), errs)
 	close(filecount)
 	close(files)
 
 }
 
-func walkFilesQuiet(sourceDir string, files chan<- fileJob) {
+// walkFilesQuiet is walkFiles without the file sizes.
+func walkFilesQuiet(sourceDir string, files chan<- fileJob, errs chan<- copyError) {
 	var logger = zap.S()
 	logger.Debugf("Walking the source directory path")
 
-	err := cwalk.Walk(sourceDir, upLoadFileQuiet(files))
-
-	if err != nil {
-		logger.Error(err)
-	}
+	reportWalkErrors(cwalk.Walk(sourceDir, upLoadFileQuiet(files)), errs)
 	close(files)
 
 }

@@ -156,7 +156,7 @@ func setUpLogger() (*zap.Logger, func()) {
 	logger, path, closer, err := newLogger(*pVerbose, *pLogFile, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "s3kor:", err)
-		os.Exit(2)
+		os.Exit(exitUsage)
 	}
 	if path != "" {
 		fmt.Fprintln(os.Stderr, "s3kor: logging to", path)
@@ -180,7 +180,7 @@ func getAwsConfig() aws.Config {
 		return config
 	}
 
-	fmt.Printf("Using custom endpoint [%+v] on region [%+v]\n", *pCustomEndpointURL, *pRegion)
+	fmt.Fprintf(os.Stderr, "Using custom endpoint [%+v] on region [%+v]\n", *pCustomEndpointURL, *pRegion)
 	config.Endpoint = aws.String(*pCustomEndpointURL)
 	config.S3ForcePathStyle = aws.Bool(true)
 
@@ -193,37 +193,32 @@ func getAwsConfig() aws.Config {
 	return config
 }
 
-func getAwsSession() *session.Session {
-	var sess *session.Session
+func getAwsSession() (*session.Session, error) {
+	opts := session.Options{
+		SharedConfigState: session.SharedConfigEnable,
+		Config:            getAwsConfig(),
+	}
 	if *pProfile != "" {
-
-		sess = session.Must(session.NewSessionWithOptions(session.Options{
-			Profile:           *pProfile,
-			SharedConfigState: session.SharedConfigEnable,
-			Config:            getAwsConfig(),
-		}))
-
-	} else {
-		sess = session.Must(session.NewSessionWithOptions(session.Options{
-			SharedConfigState: session.SharedConfigEnable,
-			Config:            getAwsConfig(),
-		}))
-	} //else
-
-	return sess
+		opts.Profile = *pProfile
+	}
+	return session.NewSessionWithOptions(opts)
 }
 
+// switchCommand runs the command. An error found before any object is touched is a setupError (exit 2); any other
+// error means some or all objects failed (exit 1).
 func switchCommand(command string) error {
 	logger := zap.S()
 	logger.Debug("func switchCommand(command string) error")
-	var err error
-
-	sess := getAwsSession()
+	sess, err := getAwsSession()
+	if err != nil {
+		return asSetupError(err)
+	}
 
 	switch command {
 	case rm.FullCommand():
 		var deleter *BucketDeleter
 		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, *rmQuiet, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
+		err = asSetupError(err)
 		if err == nil {
 			err = deleter.delete()
 		}
@@ -231,6 +226,7 @@ func switchCommand(command string) error {
 	case ls.FullCommand():
 		var lister *BucketLister
 		lister, err = NewBucketLister(*pDetectRegion, *lsPath, *lsAllVersions, *lsConcurrent, sess)
+		err = asSetupError(err)
 		if err == nil {
 			err = lister.List(*lsAllVersions)
 		}
@@ -248,6 +244,7 @@ func switchCommand(command string) error {
 		}
 		var copier *BucketCopier
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, *cpQuiet, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+		err = asSetupError(err)
 		if err == nil {
 			err = copier.copy()
 		}
@@ -266,6 +263,7 @@ func switchCommand(command string) error {
 		var syncer *BucketSyncer
 
 		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, *syncQuiet, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
+		err = asSetupError(err)
 		if err == nil {
 			err = syncer.sync()
 		}
@@ -279,18 +277,20 @@ func main() {
 	//Parse args and flags passed to us
 	app.Version(version + " " + commit + " " + date)
 	kingpin.CommandLine.HelpFlag.Short('h')
-	command := kingpin.MustParse(app.Parse(os.Args[1:]))
+	command, err := app.Parse(os.Args[1:])
+	if err != nil {
+		app.Errorf("%s, try --help", err)
+		os.Exit(exitUsage)
+	}
 	logger, closeLog := setUpLogger()
 
-	err := switchCommand(command)
-
+	err = switchCommand(command)
 	if err != nil {
-		logger.Error(err.Error())
+		// reportError prints it on stderr; this keeps it in the log file, if there is one.
+		logger.Warn("command failed", zap.Error(err))
 	}
 	_ = logger.Sync()
 	closeLog()
-	if err != nil {
-		os.Exit(1)
-	}
+	os.Exit(reportError(os.Stderr, err))
 
 }
