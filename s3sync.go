@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -46,7 +47,9 @@ func (sy *BucketSyncer) file2Map(wg *sync.WaitGroup) {
 	for file := range sy.files {
 		modTime := file.info.ModTime()
 		size := file.info.Size()
-		sy.destMap[file.path] = objDateSize{&modTime, &size}
+		// Keyed like the objects it is compared with: a download writes each key under the folder as it is, and
+		// the walk gives the path relative to it, with \ on Windows (sethkor/s3kor#39).
+		sy.destMap[filepath.ToSlash(file.path)] = objDateSize{&modTime, &size}
 	}
 }
 
@@ -80,7 +83,8 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	//wait here until the destination listing is complete
 	wg.Wait()
 	if sy.destListingFailed() {
-		for range sy.srcObjects { // drain the source listing; its failure is reported by sync()
+		sy.srcLister.stop()       // nothing to compare against: stop listing the source (sethkor/s3kor#46)
+		for range sy.srcObjects { // drain what was listed; the destination's failure is reported by sync()
 		}
 		sy.threads.acquire(allThreads)
 		close(sy.errors)
@@ -89,7 +93,8 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	for item := range sy.srcObjects {
 		for _, object := range item {
 			copyObj := true
-			if details, ok := sy.destMap[aws.ToString(object.Key)]; ok {
+			// The destination's key, prefix and all, as the copy writes it (sethkor/s3kor#39).
+			if details, ok := sy.destMap[sy.s3DestKey(aws.ToString(object.Key))]; ok {
 				if details.lastModified.After(aws.ToTime(object.LastModified)) && *details.size == aws.ToInt64(object.Size) {
 					copyObj = false
 				}
@@ -160,7 +165,8 @@ func (sy *BucketSyncer) syncFileToS3() {
 	}
 	for file := range sy.files {
 		copyFile := true
-		if details, ok := sy.destMap[file.path]; ok {
+		_, key := sy.uploadPaths(file) // the key the upload writes, prefix and all (sethkor/s3kor#39)
+		if details, ok := sy.destMap[key]; ok {
 			if details.lastModified.After(file.info.ModTime()) && *details.size == file.info.Size() {
 				copyFile = false
 			}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -193,6 +194,9 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 
 	// Upload the file to S3.
 	input := rp.template
+	if rp.optimize != nil {
+		input.StorageClass = tmtypes.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
+	}
 	input.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
 	input.Body = bytes.NewReader(writeBuffer.bytes())
 	_, err = rp.uploadManager.UploadObject(context.Background(), &input)
@@ -211,6 +215,16 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 
 }
 
+// multipartUploadTemplate is the CreateMultipartUpload input for the upload template's flags.
+func multipartUploadTemplate(template transfermanager.UploadObjectInput) *s3.CreateMultipartUploadInput {
+	return &s3.CreateMultipartUploadInput{
+		ACL:                  types.ObjectCannedACL(template.ACL),
+		ServerSideEncryption: types.ServerSideEncryption(template.ServerSideEncryption),
+		SSEKMSKeyId:          template.SSEKMSKeyID,
+		StorageClass:         types.StorageClass(template.StorageClass),
+	}
+}
+
 func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 
 	defer rp.threads.release(1)
@@ -223,11 +237,11 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 		return
 	}
 
-	//Create the multipart upload
-	// Of the listed object's fields, only its storage class is also one of CreateMultipartUpload's (what
-	// aws-sdk-go v1's awsutil.Copy copied from it).
-	params := &s3.CreateMultipartUploadInput{
-		StorageClass: types.StorageClass(object.StorageClass),
+	// Create the multipart upload with the flags' ACL, storage class and encryption, as the single-part path's
+	// upload template has them, not the source object's storage class.
+	params := multipartUploadTemplate(rp.template)
+	if rp.optimize != nil {
+		params.StorageClass = types.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
 	// The parts carry the SDK's default CRC32 unless checksums are only sent where required, and S3 expects a
 	// multipart upload's parts to match the algorithm it was created with (as feature/s3/transfermanager does).
