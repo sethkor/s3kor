@@ -181,7 +181,8 @@ Please raise an issue if theres a specific feature you. would like considered or
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
-      --accelerate              Use S3 Acceleration
+      --accelerate              Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must
+                                have enabled
 
 Args:
   <source>       file or s3 location
@@ -207,6 +208,14 @@ As well as the usualy S3 storage classes, you can specify some additional classe
 These additional storage classes instruct s3kor to optimise the storage class based on the source object/file size.  Doing
 this when copying the object/file removes the need for a lifecycle transition event to do the transition for you which can become
 very expensive when you have a bucket with a lot of objects.
+
+### Transfer Acceleration
+`--accelerate` sends uploads to the destination bucket through its
+[S3 Transfer Acceleration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/transfer-acceleration.html) endpoint,
+for `cp` and `sync` alike, so the destination bucket must have Transfer Acceleration enabled (which needs a
+DNS-compatible bucket name without dots). Downloads from a source
+bucket never use it. An S3 to S3 copy with the same credentials for both buckets runs inside AWS, so the flag has no
+effect there; with `--dest-profile` the objects are downloaded and uploaded again, and the upload is accelerated.
 
 ### Supports different AWS account credentials for source and destination buckets
 
@@ -276,7 +285,8 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
-      --accelerate              Use S3 Acceleration
+      --accelerate              Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must
+                                have enabled
 
 Args:
   <source>       file or s3 location
