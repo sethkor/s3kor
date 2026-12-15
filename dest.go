@@ -199,7 +199,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 	// Upload the file to S3, with the source's metadata and tags.
 	input := rp.template
 	headersFromDownload(out).toUpload(&input)
-	input.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), nil, out.TagCount)
+	input.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), out.VersionID, out.TagCount)
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
@@ -262,7 +262,7 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 		return
 	}
 	headersFromHead(head).toMultipart(params)
-	params.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), nil, head.TagCount)
+	params.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), head.VersionId, head.TagCount)
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return

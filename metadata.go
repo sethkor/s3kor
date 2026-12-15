@@ -90,8 +90,11 @@ type taggingAPI interface {
 
 // sourceTagging is the source object's tags as an upload's Tagging value (URL-encoded), or nil when it has none.
 // tagCount is the source's x-amz-tagging-count, from its HeadObject or GetObject: tags are read only when it says
-// there are some, so an untagged object costs no extra request. Reading them needs s3:GetObjectTagging, as a
-// server-side CopyObject of a tagged object does, and setting them s3:PutObjectTagging on the destination.
+// there are some, so an untagged object costs no extra request. AWS sends that count only to a caller allowed
+// s3:GetObjectTagging, so without that permission the tags are skipped, silently, and the copy goes ahead; a read
+// that fails after a count fails the copy. versionID is the version the body came from, so the tags are that
+// version's; "null" (an unversioned bucket's) is left out. Setting the tags needs s3:PutObjectTagging on the
+// destination.
 func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, versionID *string, tagCount *int32) (*string, error) {
 	if aws.ToInt32(tagCount) == 0 {
 		return nil, nil
@@ -99,7 +102,7 @@ func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, v
 	out, err := client.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{
 		Bucket:    aws.String(bucket),
 		Key:       aws.String(key),
-		VersionId: versionID,
+		VersionId: realVersion(versionID),
 	})
 	if err != nil {
 		return nil, err
@@ -109,4 +112,13 @@ func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, v
 		v.Set(aws.ToString(t.Key), aws.ToString(t.Value))
 	}
 	return aws.String(v.Encode()), nil
+}
+
+// realVersion is a version ID worth asking for: nil for none or "null", which is what an unversioned (or suspended)
+// bucket's objects report and which some S3-compatible servers don't accept back.
+func realVersion(v *string) *string {
+	if aws.ToString(v) == "" || aws.ToString(v) == "null" {
+		return nil
+	}
+	return v
 }

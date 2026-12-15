@@ -95,6 +95,7 @@ type stubCopyClient struct {
 	create  *s3.CreateMultipartUploadInput
 	ranges  []string
 	ifMatch []string
+	tagged  *s3.GetObjectTaggingInput
 }
 
 func (s *stubCopyClient) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
@@ -130,7 +131,8 @@ func (s *stubCopyClient) AbortMultipartUpload(context.Context, *s3.AbortMultipar
 	return &s3.AbortMultipartUploadOutput{}, nil
 }
 
-func (s *stubCopyClient) GetObjectTagging(context.Context, *s3.GetObjectTaggingInput, ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
+func (s *stubCopyClient) GetObjectTagging(_ context.Context, in *s3.GetObjectTaggingInput, _ ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
+	s.tagged = in
 	return &s3.GetObjectTaggingOutput{TagSet: []types.Tag{{Key: aws.String("team"), Value: aws.String("a")}}}, nil
 }
 
@@ -172,8 +174,10 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 	if !slices.Equal(stub.ranges, want) {
 		t.Errorf("ranges %q, want %q", stub.ranges, want)
 	}
-	// sethkor/s3kor#64: the new object once got the user metadata only, not Content-Type and the other headers.
-	// sethkor/s3kor#64: the tags reach the new object, and every part comes from the headed version.
+	// sethkor/s3kor#64: the source's tags reach the new object, and every part comes from the headed version.
+	if got := aws.ToString(stub.tagged.Bucket) + "/" + aws.ToString(stub.tagged.Key); got != "src/orig/big.bin" {
+		t.Errorf("read the tags of %s, want the source src/orig/big.bin", got)
+	}
 	if got := aws.ToString(stub.create.Tagging); got != "team=a" {
 		t.Errorf("CreateMultipartUpload Tagging %q, want team=a", got)
 	}
@@ -182,6 +186,7 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 			t.Errorf("a part's CopySourceIfMatch is %q, want the headed ETag", m)
 		}
 	}
+	// sethkor/s3kor#64: the new object once got the user metadata only, not Content-Type and the other headers.
 	if stub.create.Metadata["owner"] != "me" || aws.ToString(stub.create.ContentType) != "image/png" ||
 		aws.ToString(stub.create.CacheControl) != "max-age=60" {
 		t.Errorf("CreateMultipartUpload Metadata %v, ContentType %q, CacheControl %q", stub.create.Metadata,

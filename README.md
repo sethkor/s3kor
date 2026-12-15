@@ -213,10 +213,10 @@ And remember the performance of the source storage device is important, you don'
 
 An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
 Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
-Copying a tagged object needs `s3:GetObjectTagging` on the source and `s3:PutObjectTagging` on the destination, as
-`aws s3 cp` does. Each object is copied from the version that was listed (or, over 5 GiB with the same credentials,
-headed): if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
-versions; copy it again.
+Tags need `s3:GetObjectTagging` on the source: without it S3 doesn't say an object has tags, so they're skipped
+silently. Setting them needs `s3:PutObjectTagging` on the destination. Each object is copied from the version that was
+listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
+versions or copying a newer one; copy it again.
 
 As well as the usualy S3 storage classes, you can specify some additional classes:
 * `S3KOR_OPT_IA`: optimize to `STANDARD_IA` for files greater than 128K

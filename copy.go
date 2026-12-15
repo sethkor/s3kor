@@ -396,6 +396,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		size := aws.ToInt64(object.Size)
 
 		copyInput.CopySource = aws.String(url.QueryEscape(cp.source.Host + "/" + key))
+		copyInput.CopySourceIfMatch = object.ETag // the listed version, whose size chose CopyObject or multipart
 		copyInput.Key = aws.String(cp.s3DestKey(key))
 
 		if cp.optimize != nil {

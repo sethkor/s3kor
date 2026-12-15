@@ -113,3 +113,12 @@ func TestSourceTagging(t *testing.T) {
 		}
 	})
 }
+
+func TestRealVersion(t *testing.T) {
+	if realVersion(nil) != nil || realVersion(aws.String("")) != nil || realVersion(aws.String("null")) != nil {
+		t.Error("want nil for no version or null")
+	}
+	if got := aws.ToString(realVersion(aws.String("v3"))); got != "v3" {
+		t.Errorf("realVersion(v3) = %q", got)
+	}
+}
