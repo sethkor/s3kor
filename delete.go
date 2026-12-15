@@ -50,7 +50,7 @@ type BucketDeleter struct {
 func (bd *BucketDeleter) progress() {
 	bd.printMu.Lock()
 	defer bd.printMu.Unlock()
-	fmt.Fprintf(bd.output(), "\r%d Deleted", atomic.LoadInt64(&bd.total))
+	_, _ = fmt.Fprintf(bd.output(), "\r%d Deleted", atomic.LoadInt64(&bd.total))
 }
 
 func (bd *BucketDeleter) output() io.Writer {
@@ -116,7 +116,7 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 	deleteObjectsFunc := bd.deleteObjects()
 	if !bd.quiet {
-		fmt.Fprint(bd.output(), "0 Deleted")
+		_, _ = fmt.Fprint(bd.output(), "0 Deleted")
 	}
 
 	if versions {
@@ -144,7 +144,7 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 
 	bd.wg.Wait()
 	if !bd.quiet {
-		fmt.Fprintln(bd.output())
+		_, _ = fmt.Fprintln(bd.output())
 	}
 	close(bd.errors)
 
