@@ -185,15 +185,16 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 		WriterAt: writeBuffer,
 	}
 
-	_, err := rp.downloadManager.DownloadObject(context.Background(), &downloadInput)
+	out, err := rp.downloadManager.DownloadObject(context.Background(), &downloadInput)
 
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
 	}
 
-	// Upload the file to S3.
+	// Upload the file to S3, with the source's metadata.
 	input := rp.template
+	headersFromDownload(out).toUpload(&input)
 	if rp.optimize != nil {
 		input.StorageClass = tmtypes.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
@@ -240,6 +241,16 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 	// Create the multipart upload with the flags' ACL, storage class and encryption, as the single-part path's
 	// upload template has them, not the source object's storage class.
 	params := multipartUploadTemplate(rp.template)
+	// The listing has no metadata, so the source object is headed for it.
+	head, err := rp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{
+		Bucket: aws.String(rp.source.Host),
+		Key:    object.Key,
+	})
+	if err != nil {
+		rp.errors <- copyError{error: err}
+		return
+	}
+	headersFromHead(head).toMultipart(params)
 	if rp.optimize != nil {
 		params.StorageClass = types.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
