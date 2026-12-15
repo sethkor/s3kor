@@ -28,8 +28,8 @@ When they do open:
   (`.golangci.yml`). Fix a warning rather than silencing it; a `//nolint` says why on the same line.
 - **Compatible with `aws s3`:** where s3kor mirrors an `aws s3` command, its flags and output stay the same. A new or
   changed flag goes in README.md in the same PR.
-- **CI must pass:** the tests on Linux, macOS and Windows, the integration tests, golangci-lint and govulncheck are required to merge to
-  `master`; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run. Locally: `make test`, `make lint` and
+- **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint and govulncheck are required to merge to
+  `master`, and the integration tests run too; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run. Locally: `make test`, `make lint` and
   `make vuln`.
 - **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
 - **A code owner review** ([.github/CODEOWNERS](.github/CODEOWNERS)).
@@ -45,7 +45,7 @@ To run them locally, start a throwaway S3 server (never point them at a real AWS
 delete objects), install the aws CLI, then:
 
 ```
-docker run --rm -p 8333:8333 -e AWS_ACCESS_KEY_ID=s3kor-test -e AWS_SECRET_ACCESS_KEY=s3kor-test-secret chrislusf/seaweedfs
+docker run --rm -p 8333:8333 -e AWS_ACCESS_KEY_ID=s3kor-test -e AWS_SECRET_ACCESS_KEY=s3kor-test-secret chrislusf/seaweedfs:4.57
 S3KOR_TEST_ENDPOINT=http://127.0.0.1:8333 AWS_ACCESS_KEY_ID=s3kor-test AWS_SECRET_ACCESS_KEY=s3kor-test-secret make integration
 ```
 

@@ -100,8 +100,6 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 		fmt.Printf("0 Deleted")
 	}
 
-	bd.ewg.Add(1) // a separate error waitgroup so we wait until all errors are reported before exiting
-
 	if versions {
 		for item := range bd.versions {
 			bd.wg.Add(1)
@@ -174,6 +172,10 @@ func (bd *BucketDeleter) delete() error {
 			go bd.abortMultiPartUploads()
 		}
 
+		// ewg is for the error collector, added before it starts so ewg.Wait can't return first. It returns once
+		// deleteAllObjects has closed bd.errors, which it does only after every delete (and abortMultiPartUploads) is
+		// done, so ewg.Wait alone waits for them all.
+		bd.ewg.Add(1)
 		go bd.collectErrors()
 		go bd.deleteAllObjects(versions)
 
@@ -186,8 +188,8 @@ func (bd *BucketDeleter) delete() error {
 			err = bd.lister.listObjects(false)
 		}
 
-		//Wait for deletes still in flight and their errors, even when the listing failed
-		bd.wg.Wait()
+		// Wait for deletes still in flight and their errors, even when the listing failed. Not bd.wg.Wait here:
+		// deleteAllObjects may not have added its first delete yet.
 		bd.ewg.Wait()
 
 		if len(bd.errorList.errorList) > 0 {

@@ -173,6 +173,9 @@ func isolatedEnv(t *testing.T, extra ...string) []string {
 		"AWS_EC2_METADATA_DISABLED=true",
 		"AWS_PAGER=",
 		"AWS_REGION=" + itRegion,
+		// Checksums only where an API requires them, so a new aws CLI default on the runner can't change what the
+		// server is sent for set-up.
+		"AWS_REQUEST_CHECKSUM_CALCULATION=when_required",
 	}
 	return append(env, extra...)
 }
@@ -447,14 +450,22 @@ func TestIntegrationCpUpload(t *testing.T) {
 		checkObjects(t, bucket, "upq/")
 	})
 
-	t.Run("storage class optimiser keeps a small file in STANDARD", func(t *testing.T) {
-		s3kor(t, "cp", "--storage-class", StorageClassOptimizeIA, filepath.Join(src, "a.txt"), "s3://"+bucket+"/opt")
-		objs := listObjects(t, bucket, "opt/")
-		if len(objs) != 1 || objs[0].Key != "opt/a.txt" {
-			t.Fatalf("objects %+v, want opt/a.txt", objs)
+	t.Run("storage class optimiser", func(t *testing.T) {
+		large := filepath.Join(t.TempDir(), "large.bin")
+		if err := os.WriteFile(large, make([]byte, StorageClassOptimizeIASize+1), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		if objs[0].StorageClass != "" && objs[0].StorageClass != "STANDARD" {
-			t.Errorf("storage class %q, want STANDARD", objs[0].StorageClass)
+		s3kor(t, "cp", "--storage-class", StorageClassOptimizeIA, filepath.Join(src, "a.txt"), "s3://"+bucket+"/opt")
+		s3kor(t, "cp", "--storage-class", StorageClassOptimizeIA, large, "s3://"+bucket+"/opt")
+		want := map[string]string{"opt/a.txt": "STANDARD", "opt/large.bin": "STANDARD_IA"}
+		objs := listObjects(t, bucket, "opt/")
+		if len(objs) != len(want) {
+			t.Fatalf("objects %+v, want %v", objs, want)
+		}
+		for _, o := range objs {
+			if o.StorageClass != want[o.Key] {
+				t.Errorf("%s: storage class %q, want %q", o.Key, o.StorageClass, want[o.Key])
+			}
 		}
 	})
 }
@@ -595,6 +606,7 @@ func TestIntegrationMultipart(t *testing.T) {
 		}
 	})
 
+	// One CopyObject: 12 MiB is far below MaxCopyPartSize (5 GiB), so multicopy.go's part copy isn't covered.
 	t.Run("server-side copy", func(t *testing.T) {
 		s3kor(t, "cp", "-r", "s3://"+bucket+"/mp/", "s3://"+other+"/mp2")
 		if got := getObject(t, other, "mp2/big.bin"); !bytes.Equal(got, big) {
@@ -684,6 +696,9 @@ func TestIntegrationSyncS3ToS3(t *testing.T) {
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
 	putFixture(t, src, "orig/")
+	// sync skips an object only if the destination's LastModified is strictly after the source's, and both are
+	// whole seconds: copied in the same second as the PUT, a repeat sync would copy it again.
+	time.Sleep(1100 * time.Millisecond)
 
 	t.Run("to the bucket root", func(t *testing.T) {
 		s3kor(t, "sync", "s3://"+src+"/orig", "s3://"+dest)

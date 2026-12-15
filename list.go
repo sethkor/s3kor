@@ -163,7 +163,6 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 
 // Prints objets found in the list operation
 func (bl *BucketLister) printAllObjects(versions bool) {
-	defer bl.wg.Done()
 	if versions {
 		for item := range bl.versions {
 			for _, object := range item {
@@ -215,19 +214,26 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 // List srcObjects for a bucket whose details are stored in the srcLister receiver.  Can list versions too
 func (bl *BucketLister) List(versions bool) error {
 
-	go bl.printAllObjects(versions)
-	var err error
+	// The channel is made before the printer starts, and the printer has its own done channel: bl.wg is the
+	// listing's, which waits on it before closing the channel the printer reads.
 	if versions {
 		bl.versions = make(chan []*s3.ObjectIdentifier, bl.threads)
-		err = bl.listObjectVersions(false)
-		bl.wg.Add(1)
 	} else {
 		bl.objects = make(chan []*s3.Object, bl.threads)
-		err = bl.listObjects(false)
-		bl.wg.Add(1)
 	}
+	printed := make(chan struct{})
+	go func() {
+		defer close(printed)
+		bl.printAllObjects(versions)
+	}()
 
-	bl.wg.Wait()
+	var err error
+	if versions {
+		err = bl.listObjectVersions(false)
+	} else {
+		err = bl.listObjects(false)
+	}
+	<-printed
 
 	return err
 

@@ -103,6 +103,7 @@ func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 		}
 		close(bd.objects)
 	}()
+	bd.ewg.Add(1)
 	go bd.collectErrors()
 	bd.deleteAllObjects(false)
 	bd.ewg.Wait()

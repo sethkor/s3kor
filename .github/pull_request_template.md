@@ -4,7 +4,7 @@
 
 ## Testing
 
-<!-- go test -race ./..., and what you ran against a real or MinIO bucket -->
+<!-- go test -race ./..., make integration (CONTRIBUTING.md, "Integration tests"), and anything you ran against a real bucket -->
 
 ## Checklist
 
