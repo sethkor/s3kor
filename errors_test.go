@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/iafan/cwalk"
@@ -38,7 +37,7 @@ func TestExitCode(t *testing.T) {
 
 // sethkor/s3kor#40: running out of file handles was not reported.
 func TestReportErrorTooManyOpenFiles(t *testing.T) {
-	emfile := &fs.PathError{Op: "open", Path: "/src/a.txt", Err: syscall.EMFILE}
+	emfile := &fs.PathError{Op: "open", Path: "/src/a.txt", Err: errTooManyOpenFiles}
 	err := copyErrorList{errorList: []copyError{
 		{error: emfile},
 		{error: errors.New("b.txt AccessDenied")},
@@ -79,7 +78,7 @@ func TestReportErrorPlain(t *testing.T) {
 
 // The walker's own errors can't be unwrapped, so their text is checked.
 func TestIsTooManyOpenFilesByText(t *testing.T) {
-	if !isTooManyOpenFiles(errors.New("open /src: " + syscall.EMFILE.Error())) {
+	if !isTooManyOpenFiles(errors.New("open /src: " + errTooManyOpenFiles.Error())) {
 		t.Error("want true for the EMFILE text")
 	}
 }

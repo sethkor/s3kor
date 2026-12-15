@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -123,4 +124,34 @@ func TestHelpShortFlag(t *testing.T) {
 		}
 	}
 	t.Fatal("no --help flag")
+}
+
+// sethkor/s3kor#64: cp of a directory without -r copied nothing and exited 0; like aws s3 cp, it's a usage error.
+func TestCpDirectoryNeedsRecursive(t *testing.T) {
+	dir := t.TempDir()
+	_, err := NewBucketCopier(false, dir, "s3://bucket/key", 2, true, offlineSession(t), uploadTemplate(), "", false, false)
+	if err == nil || !strings.Contains(err.Error(), "--recursive") {
+		t.Fatalf("NewBucketCopier of a directory without -r: %v, want an error naming --recursive", err)
+	}
+	if got := exitCode(asSetupError(err)); got != exitUsage {
+		t.Errorf("exit code %d, want %d", got, exitUsage)
+	}
+}
+
+// sethkor/s3kor#64: --accelerate is ignored where it can't help, and s3kor now says so.
+func TestAccelerateIgnored(t *testing.T) {
+	for _, tt := range []struct {
+		srcS3, destS3 bool
+		destProfile   string
+		want          bool
+	}{
+		{false, true, "", false},     // upload
+		{true, false, "", true},      // download
+		{true, true, "", true},       // server-side copy
+		{true, true, "other", false}, // downloaded and uploaded again
+	} {
+		if got := accelerateIgnored(tt.srcS3, tt.destS3, tt.destProfile); got != tt.want {
+			t.Errorf("accelerateIgnored(%v, %v, %q) = %v, want %v", tt.srcS3, tt.destS3, tt.destProfile, got, tt.want)
+		}
+	}
 }
