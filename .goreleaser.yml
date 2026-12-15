@@ -31,8 +31,9 @@ builds:
         goarch: "386"
       - goos: darwin
         goarch: arm
+      # Go 1.26 dropped the 32-bit windows/arm port; arm64 is what Windows on ARM machines run.
       - goos: windows
-        goarch: arm64
+        goarch: arm
       - goos: windows
         goarch: "386"
 
@@ -66,6 +67,21 @@ homebrew_casks:
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/s3kor"]
           end
+
+scoops:
+  - name: s3kor
+    # The bucket is the Homebrew tap's bucket/ folder (Scoop reads manifests from there), so one repository and one
+    # token serve both: `scoop bucket add sethkor https://github.com/sethkor/homebrew-tap`.
+    repository:
+      owner: sethkor
+      name: homebrew-tap
+    directory: bucket
+    # Written to dist/scoop/bucket/ only: release.yml pushes it to the tap after the release is published, like the
+    # cask, so the manifest never points at a draft's downloads.
+    skip_upload: true
+    homepage: https://github.com/sethkor/s3kor
+    description: "Fast S3 Tools built in GoLang Using Multiparts and Concurrency"
+    license: GPL-3.0-only
 
 # A draft on the commit the checks ran on (release.yml has already made its tag on GitHub): release.yml attaches the attestation, then publishes it (immutable after).
 release:

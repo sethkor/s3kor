@@ -6,10 +6,12 @@
 # provenance attestation of every archive goes to GitHub's attestation store and is attached as s3kor.sigstore.json
 # (OpenSSF Scorecard's Signed-Releases looks for it); then the draft is published, after which immutable releases keep
 # it as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
-# (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask).
+# (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the
+# Scoop manifest as bucket/s3kor.json in the same repository.
 #
-# Needs HOMEBREW_TAP_TOKEN, a fine-grained token with contents: write on sethkor/homebrew-tap only, as a secret of the
-# `release` environment, which only master may deploy to: no workflow on any other branch can read it.
+# Needs HOMEBREW_TAP_TOKEN (for the cask and the Scoop manifest), a fine-grained token with contents: write on
+# sethkor/homebrew-tap only, as a secret of the `release` environment, which only master may deploy to: no workflow on
+# any other branch can read it.
 name: Release
 
 on:
@@ -167,3 +169,28 @@ jobs:
           fi
           gh api -X DELETE "$tap/Formula/s3kor.rb" -f branch=master -f sha="$old" \
             -f message="s3kor $TAG: the cask replaces the formula" --jq '.commit.html_url'
+      - name: Update the Scoop manifest
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          f=dist/scoop/bucket/s3kor.json
+          [ -s "$f" ] || fail "GoReleaser wrote no Scoop manifest at $f"
+          jq -e '.architecture | has("64bit") and has("arm64")' "$f" >/dev/null || fail "$f lacks the amd64 or arm64 build"
+          # In the log, so a failed push can be finished by hand (CONTRIBUTING.md, Releases).
+          echo "::group::$f"; cat "$f"; echo "::endgroup::"
+          path=repos/sethkor/homebrew-tap/contents/bucket/s3kor.json
+          # The blob sha, empty only if the file isn't there yet (the first release with a manifest); any other error
+          # fails the step.
+          if out=$(gh api "$path?ref=master" --jq .sha 2>&1); then sha=$out
+          elif grep -q 'HTTP 404' <<<"$out"; then sha=
+          else fail "reading bucket/s3kor.json from the tap: $out"
+          fi
+          new=$(git hash-object --no-filters "$f")
+          if [ -n "$sha" ] && [ "$sha" = "$new" ]; then
+            echo "bucket/s3kor.json in the tap is already this manifest"
+          else
+            gh api -X PUT "$path" -f branch=master -f message="s3kor $TAG (Scoop)" \
+              -f content="$(base64 -w0 "$f")" ${sha:+-f sha="$sha"} --jq '.commit.html_url'
+          fi

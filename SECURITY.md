@@ -19,5 +19,5 @@ gains. Leave out real credentials, bucket names and account IDs.
 
 ## Scope
 
-In scope: the s3kor code, its release binaries and the Homebrew cask, and the workflows that build them.
+In scope: the s3kor code, its release binaries, the Homebrew cask and the Scoop manifest, and the workflows that build them.
 Out of scope: AWS S3 itself and the AWS SDK (report those to AWS), and the permissions of the credentials you run it with.
