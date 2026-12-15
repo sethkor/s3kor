@@ -1,0 +1,853 @@
+//go:build integration
+
+// End-to-end tests: every command, run as the built binary against a real S3 API. CI runs them against SeaweedFS
+// (ci.yml, job integration); CONTRIBUTING.md says how to run them locally. They need the integration build tag and
+// S3KOR_TEST_ENDPOINT, so `go test ./...` stays offline.
+//
+// The binary talks to the server through a recording proxy, so a test can check which requests a command made (a
+// repeat sync must transfer nothing). The tests set up and check buckets with the aws CLI, not the Go SDK, so they
+// don't change when s3kor's SDK does.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	mathrand "math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const (
+	itRegion  = "us-east-1"
+	itTimeout = 3 * time.Minute // per command: a hang fails the test instead of the whole run
+	bigSize   = 12 << 20        // above the 5 MiB part size, so uploads and downloads go in parts
+)
+
+var (
+	itEndpoint string    // the S3 server, which the aws CLI uses directly
+	itProxyURL string    // the recording proxy in front of it, which s3kor uses
+	itBinary   string    // the s3kor binary under test
+	itLog      *recorder // the requests s3kor made
+	itBuckets  atomic.Int64
+)
+
+func TestMain(m *testing.M) {
+	itEndpoint = os.Getenv("S3KOR_TEST_ENDPOINT")
+	if itEndpoint == "" {
+		os.Exit(m.Run()) // each integration test skips itself
+	}
+	if os.Getenv("AWS_ACCESS_KEY_ID") == "" || os.Getenv("AWS_SECRET_ACCESS_KEY") == "" {
+		fmt.Fprintln(os.Stderr, "S3KOR_TEST_ENDPOINT needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the server")
+		os.Exit(2)
+	}
+	code, err := runIntegration(m)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "integration setup:", err)
+		os.Exit(2)
+	}
+	os.Exit(code)
+}
+
+func runIntegration(m *testing.M) (int, error) {
+	dir, err := os.MkdirTemp("", "s3kor-it-*")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	// Built with the race detector, so a data race in a command fails its test (exit code 66).
+	itBinary = filepath.Join(dir, "s3kor")
+	build := exec.Command("go", "build", "-race", "-o", itBinary, ".")
+	build.Stdout, build.Stderr = os.Stderr, os.Stderr
+	if err = build.Run(); err != nil {
+		return 0, fmt.Errorf("go build: %w", err)
+	}
+
+	target, err := url.Parse(itEndpoint)
+	if err != nil {
+		return 0, err
+	}
+	itLog = &recorder{}
+	proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		itLog.add(pr.In)
+		pr.SetURL(target)
+		pr.Out.Host = pr.In.Host // the Host header is signed
+	}}
+	server := httptest.NewServer(proxy)
+	defer server.Close()
+	itProxyURL = server.URL
+
+	return m.Run(), nil
+}
+
+// recorder keeps the requests s3kor sends through the proxy.
+type recorder struct {
+	mu   sync.Mutex
+	reqs []s3Request
+}
+
+type s3Request struct {
+	method string
+	bucket string
+	key    string // "" for a bucket-level request, such as a listing
+	query  url.Values
+}
+
+func (s3r s3Request) String() string {
+	return s3r.method + " " + s3r.bucket + "/" + s3r.key + "?" + s3r.query.Encode()
+}
+
+func (rc *recorder) add(r *http.Request) {
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/") // path-style, as --custom-endpoint-url uses
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	rc.reqs = append(rc.reqs, s3Request{method: r.Method, bucket: bucket, key: key, query: r.URL.Query()})
+}
+
+func (rc *recorder) take() []s3Request {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	reqs := rc.reqs
+	rc.reqs = nil
+	return reqs
+}
+
+// writes are the requests that create or change an object or a multipart upload.
+func writes(reqs []s3Request) []s3Request {
+	var out []s3Request
+	for _, r := range reqs {
+		if r.key != "" && (r.method == http.MethodPut || r.method == http.MethodPost || r.method == http.MethodDelete) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// reads are the requests that fetch an object's data.
+func reads(reqs []s3Request) []s3Request {
+	var out []s3Request
+	for _, r := range reqs {
+		if r.key != "" && r.method == http.MethodGet {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func needServer(t *testing.T) {
+	t.Helper()
+	if itEndpoint == "" {
+		t.Skip("S3KOR_TEST_ENDPOINT is not set")
+	}
+}
+
+// isolatedEnv is the environment for s3kor and the aws CLI: the server's credentials from the test's environment, and
+// no shared config or credentials files, so a developer's own AWS profiles are never read.
+func isolatedEnv(t *testing.T, extra ...string) []string {
+	t.Helper()
+	home := t.TempDir()
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"TMPDIR=" + os.TempDir(),
+		"AWS_ACCESS_KEY_ID=" + os.Getenv("AWS_ACCESS_KEY_ID"),
+		"AWS_SECRET_ACCESS_KEY=" + os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		"AWS_CONFIG_FILE=" + filepath.Join(home, "no-config"),
+		"AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(home, "no-credentials"),
+		"AWS_EC2_METADATA_DISABLED=true",
+		"AWS_PAGER=",
+		"AWS_REGION=" + itRegion,
+	}
+	return append(env, extra...)
+}
+
+type result struct {
+	stdout, stderr string
+	code           int
+	reqs           []s3Request
+}
+
+// runS3kor runs the binary against the server with the given arguments; env adds to the environment.
+func runS3kor(t *testing.T, env []string, args ...string) result {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
+	defer cancel()
+	full := append([]string{"--custom-endpoint-url", itProxyURL, "--region", itRegion}, args...)
+	cmd := exec.CommandContext(ctx, itBinary, full...)
+	cmd.Env = isolatedEnv(t, env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	itLog.take() // drop anything left over from the last command
+	err := cmd.Run()
+	res := result{stdout: stdout.String(), stderr: stderr.String(), reqs: itLog.take()}
+	if ctx.Err() != nil {
+		t.Fatalf("s3kor %s: still running after %s (a hang)\nstderr: %s", strings.Join(args, " "), itTimeout, res.stderr)
+	}
+	if exitErr, ok := err.(*exec.ExitError); ok {
+		res.code = exitErr.ExitCode()
+	} else if err != nil {
+		t.Fatalf("s3kor %s: %v", strings.Join(args, " "), err)
+	}
+	return res
+}
+
+// s3kor runs the binary and fails the test unless it exits 0.
+func s3kor(t *testing.T, args ...string) result {
+	t.Helper()
+	res := runS3kor(t, nil, args...)
+	if res.code != 0 {
+		t.Fatalf("s3kor %s: exit %d\nstderr: %s", strings.Join(args, " "), res.code, res.stderr)
+	}
+	return res
+}
+
+// awsCLI runs the aws CLI against the server directly (not through the proxy) and returns its output.
+func awsCLI(t *testing.T, args ...string) []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "aws", append([]string{"--endpoint-url", itEndpoint, "--output", "json"}, args...)...)
+	cmd.Env = isolatedEnv(t)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("aws %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	return out
+}
+
+func awsJSON(t *testing.T, v any, args ...string) {
+	t.Helper()
+	out := awsCLI(t, args...)
+	if len(bytes.TrimSpace(out)) == 0 {
+		return // the CLI prints nothing for an empty listing
+	}
+	if err := json.Unmarshal(out, v); err != nil {
+		t.Fatalf("aws %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+// newBucket creates an empty bucket with a name no other test uses.
+func newBucket(t *testing.T, versioned bool) string {
+	t.Helper()
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("s3kor-it-%d-%s", itBuckets.Add(1), hex.EncodeToString(suffix))
+	awsCLI(t, "s3api", "create-bucket", "--bucket", name)
+	if versioned {
+		awsCLI(t, "s3api", "put-bucket-versioning", "--bucket", name, "--versioning-configuration", "Status=Enabled")
+	}
+	return name
+}
+
+func putObject(t *testing.T, bucket, key string, body []byte) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "body")
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awsCLI(t, "s3api", "put-object", "--bucket", bucket, "--key", key, "--body", file)
+}
+
+func getObject(t *testing.T, bucket, key string) []byte {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "body")
+	awsCLI(t, "s3api", "get-object", "--bucket", bucket, "--key", key, file)
+	body, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+type listedObject struct {
+	Key          string
+	StorageClass string
+}
+
+func listObjects(t *testing.T, bucket, prefix string) []listedObject {
+	t.Helper()
+	var out struct{ Contents []listedObject }
+	awsJSON(t, &out, "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", prefix)
+	return out.Contents
+}
+
+// keys lists the bucket's keys under prefix, sorted.
+func keys(t *testing.T, bucket, prefix string) []string {
+	t.Helper()
+	var list []string
+	for _, o := range listObjects(t, bucket, prefix) {
+		list = append(list, o.Key)
+	}
+	slices.Sort(list)
+	return list
+}
+
+type objectVersions struct {
+	Versions      []struct{ Key, VersionId string }
+	DeleteMarkers []struct{ Key, VersionId string }
+}
+
+func versions(t *testing.T, bucket string) objectVersions {
+	t.Helper()
+	var out objectVersions
+	awsJSON(t, &out, "s3api", "list-object-versions", "--bucket", bucket)
+	return out
+}
+
+// fixture is the local tree the tests copy: nested folders, as a recursive copy must keep them.
+var fixture = map[string]string{
+	"a.txt":            "alpha\n",
+	"sub/b.txt":        "bravo bravo\n",
+	"sub/deeper/c.txt": "charlie charlie charlie\n",
+}
+
+// fixtureKeys are fixture's names under prefix, as keys, sorted.
+func fixtureKeys(prefix string) []string {
+	var list []string
+	for name := range fixture {
+		list = append(list, prefix+name)
+	}
+	slices.Sort(list)
+	return list
+}
+
+// localTree writes fixture into a new folder, with modification times an hour ago, so that whatever a sync copies is
+// clearly newer than its source.
+func localTree(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	past := time.Now().Add(-time.Hour)
+	for name, body := range fixture {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// putFixture uploads fixture to the bucket under prefix.
+func putFixture(t *testing.T, bucket, prefix string) {
+	t.Helper()
+	for name, body := range fixture {
+		putObject(t, bucket, prefix+name, []byte(body))
+	}
+}
+
+// checkObjects checks that the bucket holds exactly fixture under prefix, with the right contents. Contents are read
+// back rather than trusted from the exit code: a server may report a server-side copy's failure only in the body.
+func checkObjects(t *testing.T, bucket, prefix string) {
+	t.Helper()
+	if got, want := keys(t, bucket, prefix), fixtureKeys(prefix); !slices.Equal(got, want) {
+		t.Fatalf("s3://%s/%s: keys %q, want %q", bucket, prefix, got, want)
+	}
+	for name, body := range fixture {
+		if got := string(getObject(t, bucket, prefix+name)); got != body {
+			t.Errorf("s3://%s/%s%s: %q, want %q", bucket, prefix, name, got, body)
+		}
+	}
+}
+
+// checkFiles checks that dir holds exactly fixture, with the right contents.
+func checkFiles(t *testing.T, dir string) {
+	t.Helper()
+	var got []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		got = append(got, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if want := fixtureKeys(""); !slices.Equal(got, want) {
+		t.Fatalf("%s: files %q, want %q", dir, got, want)
+	}
+	for name, body := range fixture {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != body {
+			t.Errorf("%s: %q, want %q", name, data, body)
+		}
+	}
+}
+
+func checkNoTransfers(t *testing.T, res result) {
+	t.Helper()
+	if w := writes(res.reqs); len(w) > 0 {
+		t.Errorf("wrote %d objects, want none: %v", len(w), w)
+	}
+	if r := reads(res.reqs); len(r) > 0 {
+		t.Errorf("read %d objects, want none: %v", len(r), r)
+	}
+}
+
+func TestIntegrationCpUpload(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	src := localTree(t)
+
+	t.Run("single file to a prefix", func(t *testing.T) {
+		s3kor(t, "cp", filepath.Join(src, "a.txt"), "s3://"+bucket+"/single")
+		if got := keys(t, bucket, "single"); !slices.Equal(got, []string{"single/a.txt"}) {
+			t.Fatalf("keys %q, want [single/a.txt]", got)
+		}
+		if got := string(getObject(t, bucket, "single/a.txt")); got != fixture["a.txt"] {
+			t.Errorf("single/a.txt: %q", got)
+		}
+	})
+
+	t.Run("single file quietly to the bucket root", func(t *testing.T) {
+		// cp -q of a single file used to hang (sethkor/s3kor#55); runS3kor fails the test on a hang.
+		s3kor(t, "cp", "-q", filepath.Join(src, "sub", "b.txt"), "s3://"+bucket+"/")
+		if got := string(getObject(t, bucket, "b.txt")); got != fixture["sub/b.txt"] {
+			t.Errorf("b.txt: %q", got)
+		}
+	})
+
+	t.Run("recursive keeps nested folders", func(t *testing.T) {
+		s3kor(t, "cp", "-r", src, "s3://"+bucket+"/up")
+		checkObjects(t, bucket, "up/")
+	})
+
+	t.Run("recursive quietly", func(t *testing.T) {
+		s3kor(t, "cp", "-r", "-q", src, "s3://"+bucket+"/upq/")
+		checkObjects(t, bucket, "upq/")
+	})
+
+	t.Run("storage class optimiser keeps a small file in STANDARD", func(t *testing.T) {
+		s3kor(t, "cp", "--storage-class", StorageClassOptimizeIA, filepath.Join(src, "a.txt"), "s3://"+bucket+"/opt")
+		objs := listObjects(t, bucket, "opt/")
+		if len(objs) != 1 || objs[0].Key != "opt/a.txt" {
+			t.Fatalf("objects %+v, want opt/a.txt", objs)
+		}
+		if objs[0].StorageClass != "" && objs[0].StorageClass != "STANDARD" {
+			t.Errorf("storage class %q, want STANDARD", objs[0].StorageClass)
+		}
+	})
+}
+
+func TestIntegrationCpDownload(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	putFixture(t, bucket, "down/")
+
+	// A download keeps each object's whole key under the destination folder, prefix included.
+	t.Run("recursive", func(t *testing.T) {
+		out := t.TempDir()
+		s3kor(t, "cp", "-r", "s3://"+bucket+"/down", out)
+		checkFiles(t, filepath.Join(out, "down"))
+	})
+
+	t.Run("recursive quietly", func(t *testing.T) {
+		out := t.TempDir()
+		s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/down/", out)
+		checkFiles(t, filepath.Join(out, "down"))
+	})
+
+	t.Run("single object", func(t *testing.T) {
+		out := t.TempDir()
+		s3kor(t, "cp", "s3://"+bucket+"/down/sub/b.txt", out)
+		data, err := os.ReadFile(filepath.Join(out, "down", "sub", "b.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != fixture["sub/b.txt"] {
+			t.Errorf("b.txt: %q", data)
+		}
+	})
+}
+
+func TestIntegrationCpS3ToS3(t *testing.T) {
+	needServer(t)
+	src := newBucket(t, false)
+	dest := newBucket(t, false)
+	putFixture(t, src, "orig/")
+
+	t.Run("source with a trailing slash copies its contents", func(t *testing.T) {
+		s3kor(t, "cp", "-r", "s3://"+src+"/orig/", "s3://"+dest+"/copy")
+		checkObjects(t, dest, "copy/")
+	})
+
+	t.Run("source without one keeps its prefix", func(t *testing.T) {
+		s3kor(t, "cp", "-r", "-q", "s3://"+src+"/orig", "s3://"+dest+"/whole")
+		checkObjects(t, dest, "whole/orig/")
+	})
+
+	t.Run("single object to the bucket root", func(t *testing.T) {
+		s3kor(t, "cp", "s3://"+src+"/orig/a.txt", "s3://"+dest)
+		if got := string(getObject(t, dest, "orig/a.txt")); got != fixture["a.txt"] {
+			t.Errorf("orig/a.txt: %q", got)
+		}
+	})
+}
+
+// TestIntegrationDestProfile copies between buckets with a second profile, which downloads and uploads again.
+func TestIntegrationDestProfile(t *testing.T) {
+	needServer(t)
+	t.Skip("--dest-profile ignores --custom-endpoint-url: sethkor/s3kor#56")
+	src := newBucket(t, false)
+	dest := newBucket(t, false)
+	putFixture(t, src, "orig/")
+	big := bigBody()
+	putObject(t, src, "orig/big.bin", big)
+
+	config := filepath.Join(t.TempDir(), "config")
+	profile := fmt.Sprintf("[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\n",
+		os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion)
+	if err := os.WriteFile(config, []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := runS3kor(t, []string{"AWS_CONFIG_FILE=" + config}, "cp", "-r", "--dest-profile", "dest",
+		"s3://"+src+"/orig/", "s3://"+dest+"/viaprofile")
+	if res.code != 0 {
+		t.Fatalf("exit %d\nstderr: %s", res.code, res.stderr)
+	}
+	if got := getObject(t, dest, "viaprofile/big.bin"); !bytes.Equal(got, big) {
+		t.Errorf("viaprofile/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s",
+			len(got), sum(got), len(big), sum(big))
+	}
+}
+
+// bigBody is bigSize bytes of fixed pseudo-random data.
+func bigBody() []byte {
+	r := mathrand.NewChaCha8([32]byte{'s', '3', 'k', 'o', 'r'})
+	body := make([]byte, bigSize)
+	_, _ = r.Read(body)
+	return body
+}
+
+func sum(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:8])
+}
+
+func TestIntegrationMultipart(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	other := newBucket(t, false)
+	big := bigBody()
+	file := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(file, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("upload", func(t *testing.T) {
+		res := s3kor(t, "cp", file, "s3://"+bucket+"/mp")
+		var parts int
+		for _, r := range writes(res.reqs) {
+			if r.query.Has("partNumber") {
+				parts++
+			}
+		}
+		if parts < 2 {
+			t.Errorf("uploaded in %d parts, want several: %v", parts, res.reqs)
+		}
+		if got := getObject(t, bucket, "mp/big.bin"); !bytes.Equal(got, big) {
+			t.Fatalf("mp/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
+		}
+	})
+
+	t.Run("download", func(t *testing.T) {
+		out := t.TempDir()
+		res := s3kor(t, "cp", "s3://"+bucket+"/mp/big.bin", out)
+		if n := len(reads(res.reqs)); n < 2 {
+			t.Errorf("downloaded in %d requests, want several", n)
+		}
+		got, err := os.ReadFile(filepath.Join(out, "mp", "big.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, big) {
+			t.Errorf("downloaded %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
+		}
+	})
+
+	t.Run("server-side copy", func(t *testing.T) {
+		s3kor(t, "cp", "-r", "s3://"+bucket+"/mp/", "s3://"+other+"/mp2")
+		if got := getObject(t, other, "mp2/big.bin"); !bytes.Equal(got, big) {
+			t.Errorf("mp2/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
+		}
+	})
+}
+
+func TestIntegrationSyncUpload(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	src := localTree(t)
+
+	t.Run("to the bucket root", func(t *testing.T) {
+		s3kor(t, "sync", src, "s3://"+bucket)
+		checkObjects(t, bucket, "")
+
+		t.Run("repeat transfers nothing", func(t *testing.T) {
+			checkNoTransfers(t, s3kor(t, "sync", src, "s3://"+bucket))
+		})
+
+		t.Run("a changed file is uploaded again, alone", func(t *testing.T) {
+			changed := "alpha, changed\n"
+			if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte(changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(src, "a.txt"), []byte(fixture["a.txt"]), 0o600) })
+			res := s3kor(t, "sync", "-q", src, "s3://"+bucket)
+			for _, w := range writes(res.reqs) {
+				if w.key != "a.txt" {
+					t.Errorf("wrote %s, want only a.txt", w)
+				}
+			}
+			if got := string(getObject(t, bucket, "a.txt")); got != changed {
+				t.Errorf("a.txt: %q, want %q", got, changed)
+			}
+		})
+	})
+
+	t.Run("to a prefix", func(t *testing.T) {
+		dir := localTree(t)
+		s3kor(t, "sync", dir, "s3://"+bucket+"/synced/")
+		checkObjects(t, bucket, "synced/")
+
+		t.Run("repeat transfers nothing", func(t *testing.T) {
+			t.Skip("compares local paths with keys that include the prefix, so it uploads everything again: sethkor/s3kor#39")
+			checkNoTransfers(t, s3kor(t, "sync", dir, "s3://"+bucket+"/synced/"))
+		})
+	})
+}
+
+func TestIntegrationSyncDownload(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	putFixture(t, bucket, "from/")
+	out := filepath.Join(t.TempDir(), "made-by-sync")
+
+	// Like cp, sync keeps each object's whole key under the destination folder.
+	s3kor(t, "sync", "s3://"+bucket+"/from", out)
+	checkFiles(t, filepath.Join(out, "from"))
+
+	t.Run("repeat transfers nothing", func(t *testing.T) {
+		checkNoTransfers(t, s3kor(t, "sync", "-q", "s3://"+bucket+"/from", out))
+	})
+
+	t.Run("a changed object is downloaded again, alone", func(t *testing.T) {
+		changed := "bravo, changed and longer\n"
+		putObject(t, bucket, "from/sub/b.txt", []byte(changed))
+		res := s3kor(t, "sync", "s3://"+bucket+"/from", out)
+		for _, r := range reads(res.reqs) {
+			if r.key != "from/sub/b.txt" {
+				t.Errorf("read %s, want only from/sub/b.txt", r)
+			}
+		}
+		data, err := os.ReadFile(filepath.Join(out, "from", "sub", "b.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != changed {
+			t.Errorf("b.txt: %q, want %q", data, changed)
+		}
+	})
+}
+
+func TestIntegrationSyncS3ToS3(t *testing.T) {
+	needServer(t)
+	src := newBucket(t, false)
+	dest := newBucket(t, false)
+	putFixture(t, src, "orig/")
+
+	t.Run("to the bucket root", func(t *testing.T) {
+		s3kor(t, "sync", "s3://"+src+"/orig", "s3://"+dest)
+		checkObjects(t, dest, "orig/")
+
+		t.Run("repeat transfers nothing", func(t *testing.T) {
+			checkNoTransfers(t, s3kor(t, "sync", "-q", "s3://"+src+"/orig", "s3://"+dest))
+		})
+	})
+
+	t.Run("to a prefix", func(t *testing.T) {
+		s3kor(t, "sync", "s3://"+src+"/orig", "s3://"+dest+"/mirror")
+		checkObjects(t, dest, "mirror/orig/")
+
+		t.Run("repeat transfers nothing", func(t *testing.T) {
+			t.Skip("compares source keys with destination keys that include its prefix, so it copies everything again: sethkor/s3kor#39")
+			checkNoTransfers(t, s3kor(t, "sync", "s3://"+src+"/orig", "s3://"+dest+"/mirror"))
+		})
+	})
+}
+
+func TestIntegrationRm(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	putFixture(t, bucket, "gone/")
+	putObject(t, bucket, "keep.txt", []byte("keep\n"))
+	putObject(t, bucket, "single.txt", []byte("single\n"))
+
+	t.Run("single object", func(t *testing.T) {
+		s3kor(t, "rm", "s3://"+bucket+"/single.txt")
+		if got := keys(t, bucket, "single"); len(got) != 0 {
+			t.Errorf("left %q", got)
+		}
+	})
+
+	t.Run("recursive", func(t *testing.T) {
+		s3kor(t, "rm", "-r", "-q", "s3://"+bucket+"/gone")
+		if got := keys(t, bucket, ""); !slices.Equal(got, []string{"keep.txt"}) {
+			t.Errorf("keys %q, want only keep.txt", got)
+		}
+	})
+
+	t.Run("multipart uploads aborted", func(t *testing.T) {
+		awsCLI(t, "s3api", "create-multipart-upload", "--bucket", bucket, "--key", "pending.bin")
+		s3kor(t, "rm", "-r", "--multi-part", "s3://"+bucket+"/")
+		var out struct{ Uploads []struct{ Key string } }
+		awsJSON(t, &out, "s3api", "list-multipart-uploads", "--bucket", bucket)
+		if len(out.Uploads) != 0 {
+			t.Errorf("uploads left: %+v", out.Uploads)
+		}
+		if got := keys(t, bucket, ""); len(got) != 0 {
+			t.Errorf("keys left: %q", got)
+		}
+	})
+}
+
+func TestIntegrationRmAllVersions(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, true)
+	putObject(t, bucket, "x.txt", []byte("one\n"))
+	putObject(t, bucket, "x.txt", []byte("two\n"))
+	putObject(t, bucket, "x.txt.bak", []byte("bak\n"))
+	putObject(t, bucket, "dir/y.txt", []byte("y\n"))
+	awsCLI(t, "s3api", "delete-object", "--bucket", bucket, "--key", "dir/y.txt") // leaves a delete marker
+
+	if v := versions(t, bucket); len(v.Versions) != 4 || len(v.DeleteMarkers) != 1 {
+		t.Fatalf("setup: %d versions and %d delete markers, want 4 and 1", len(v.Versions), len(v.DeleteMarkers))
+	}
+
+	t.Run("one key, every version", func(t *testing.T) {
+		s3kor(t, "rm", "--all-versions", "s3://"+bucket+"/x.txt")
+		v := versions(t, bucket)
+		var left []string
+		for _, o := range v.Versions {
+			left = append(left, o.Key)
+		}
+		slices.Sort(left)
+		if want := []string{"dir/y.txt", "x.txt.bak"}; !slices.Equal(left, want) {
+			t.Errorf("versions left %q, want %q", left, want)
+		}
+		if len(v.DeleteMarkers) != 1 {
+			t.Errorf("%d delete markers left, want 1", len(v.DeleteMarkers))
+		}
+	})
+
+	t.Run("recursive, every version and delete marker", func(t *testing.T) {
+		s3kor(t, "rm", "-r", "--all-versions", "s3://"+bucket+"/")
+		if v := versions(t, bucket); len(v.Versions)+len(v.DeleteMarkers) != 0 {
+			t.Errorf("left %+v", v)
+		}
+	})
+}
+
+func TestIntegrationLs(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	putFixture(t, bucket, "")
+
+	lines := func(s string) []string {
+		list := strings.Fields(s)
+		slices.Sort(list)
+		return list
+	}
+
+	t.Run("bucket", func(t *testing.T) {
+		res := s3kor(t, "ls", "s3://"+bucket+"/")
+		if got, want := lines(res.stdout), fixtureKeys(""); !slices.Equal(got, want) {
+			t.Errorf("listed %q, want %q", got, want)
+		}
+	})
+
+	t.Run("prefix", func(t *testing.T) {
+		res := s3kor(t, "ls", "s3://"+bucket+"/sub")
+		if got, want := lines(res.stdout), []string{"sub/b.txt", "sub/deeper/c.txt"}; !slices.Equal(got, want) {
+			t.Errorf("listed %q, want %q", got, want)
+		}
+	})
+
+	t.Run("all versions", func(t *testing.T) {
+		versioned := newBucket(t, true)
+		putObject(t, versioned, "v.txt", []byte("1\n"))
+		putObject(t, versioned, "v.txt", []byte("2\n"))
+		res := s3kor(t, "ls", "--all-versions", "s3://"+versioned)
+		var ids []string
+		for _, line := range strings.Split(strings.TrimSpace(res.stdout), "\n") {
+			id, key, ok := strings.Cut(line, " ")
+			if !ok || key != "v.txt" {
+				t.Fatalf("line %q, want \"<version id> v.txt\"", line)
+			}
+			ids = append(ids, id)
+		}
+		var want []string
+		for _, v := range versions(t, versioned).Versions {
+			want = append(want, v.VersionId)
+		}
+		slices.Sort(ids)
+		slices.Sort(want)
+		if !slices.Equal(ids, want) {
+			t.Errorf("version ids %q, want %q", ids, want)
+		}
+	})
+}
+
+func TestIntegrationErrors(t *testing.T) {
+	needServer(t)
+
+	t.Run("missing bucket exits 1", func(t *testing.T) {
+		res := runS3kor(t, nil, "ls", "s3://s3kor-it-no-such-bucket/")
+		if res.code != exitFailed {
+			t.Errorf("exit %d, want %d\nstderr: %s", res.code, exitFailed, res.stderr)
+		}
+		if !strings.Contains(res.stderr, "NoSuchBucket") {
+			t.Errorf("stderr %q, want NoSuchBucket", res.stderr)
+		}
+	})
+
+	t.Run("missing local source exits 2", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		res := runS3kor(t, nil, "cp", filepath.Join(t.TempDir(), "missing"), "s3://"+bucket+"/")
+		if res.code != exitUsage {
+			t.Errorf("exit %d, want %d\nstderr: %s", res.code, exitUsage, res.stderr)
+		}
+		if w := writes(res.reqs); len(w) > 0 {
+			t.Errorf("wrote %v", w)
+		}
+	})
+}

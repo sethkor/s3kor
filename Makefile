@@ -1,4 +1,4 @@
-.PHONY: build test lint vuln snapshot clean
+.PHONY: build test integration lint vuln snapshot clean
 
 build:
 	go build -trimpath -o s3kor .
@@ -6,6 +6,11 @@ build:
 test:
 	go vet ./...
 	go test -race -count=1 ./...
+
+# End-to-end tests against an S3 server: S3KOR_TEST_ENDPOINT, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be
+# set, and the aws CLI installed (CONTRIBUTING.md, "Integration tests").
+integration:
+	go test -tags integration -count=1 -v -run '^TestIntegration' .
 
 lint:
 	golangci-lint run ./...
