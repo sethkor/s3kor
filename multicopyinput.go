@@ -9,5 +9,8 @@ import "github.com/aws/aws-sdk-go-v2/service/s3"
 type MultiCopyInput struct {
 	Input *s3.CopyObjectInput
 
+	// Bucket and Key name the source object, which the copy heads for its size and metadata (Input.CopySource is
+	// the same object, URL-encoded).
 	Bucket *string
+	Key    *string
 }

@@ -389,18 +389,21 @@ func (cp *BucketCopier) downloadAllObjects() {
 
 }
 
+// copyObjectTemplate is the server-side copy input for the upload template's flags: ACL, storage class and
+// encryption, the KMS key included. An s3kor optimize class is set per object instead (copyObjects).
+func copyObjectTemplate(template transfermanager.UploadObjectInput, destBucket string) s3.CopyObjectInput {
+	return s3.CopyObjectInput{
+		ACL:                  types.ObjectCannedACL(template.ACL),
+		Bucket:               aws.String(destBucket),
+		ServerSideEncryption: types.ServerSideEncryption(template.ServerSideEncryption),
+		SSEKMSKeyId:          template.SSEKMSKeyID,
+		StorageClass:         types.StorageClass(template.StorageClass),
+	}
+}
+
 func (cp *BucketCopier) copyObjects() func(object types.Object) {
 
-	copyTemplate := s3.CopyObjectInput{
-		ACL:                  types.ObjectCannedACL(cp.template.ACL),
-		Bucket:               aws.String(cp.dest.Host),
-		Key:                  aws.String(cp.dest.Path),
-		ServerSideEncryption: types.ServerSideEncryption(cp.template.ServerSideEncryption),
-	}
-
-	if cp.template.ServerSideEncryption != "" {
-		copyTemplate.ServerSideEncryption = types.ServerSideEncryption(cp.template.ServerSideEncryption)
-	}
+	copyTemplate := copyObjectTemplate(cp.template, cp.dest.Host)
 	cm := NewCopyerWithClient(cp.svc)
 
 	return func(object types.Object) {
@@ -435,6 +438,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			cmi := MultiCopyInput{
 				Input:  &copyInput,
 				Bucket: aws.String(cp.source.Host),
+				Key:    aws.String(key),
 			}
 
 			_, err := cm.Copy(&cmi)

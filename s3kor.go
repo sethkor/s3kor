@@ -53,7 +53,7 @@ var (
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent  = concurrentFlag(cp)
 	cpSSE         = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
-	cpSSEKMSKeyID = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3.").String()
+	cpSSEKMSKeyID = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
 	cpACL         = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
@@ -81,7 +81,7 @@ var (
 	syncQuiet       = syncOp.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
 	syncConcurrent  = concurrentFlag(syncOp)
 	syncSSE         = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
-	syncSSEKMSKeyID = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3.").String()
+	syncSSEKMSKeyID = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
 	syncACL         = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
@@ -323,15 +323,7 @@ func switchCommand(command string) error {
 
 	case cp.FullCommand():
 
-		inputTemplate := transfermanager.UploadObjectInput{
-			ACL:                  tmtypes.ObjectCannedACL(*cpACL),
-			StorageClass:         tmtypes.StorageClass(*cpStorageClass),
-			ServerSideEncryption: tmtypes.ServerSideEncryption(*cpSSE),
-		}
-
-		if *cpSSEKMSKeyID != "" {
-			inputTemplate.ServerSideEncryption = tmtypes.ServerSideEncryption(*cpSSEKMSKeyID)
-		}
+		inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 		var copier *BucketCopier
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, *cpQuiet, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
 		err = asSetupError(err)
@@ -341,15 +333,7 @@ func switchCommand(command string) error {
 
 	case syncOp.FullCommand():
 
-		inputTemplate := transfermanager.UploadObjectInput{
-			ACL:                  tmtypes.ObjectCannedACL(*syncACL),
-			StorageClass:         tmtypes.StorageClass(*syncStorageClass),
-			ServerSideEncryption: tmtypes.ServerSideEncryption(*syncSSE),
-		}
-
-		if *syncSSEKMSKeyID != "" {
-			inputTemplate.ServerSideEncryption = tmtypes.ServerSideEncryption(*syncSSEKMSKeyID)
-		}
+		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 		var syncer *BucketSyncer
 
 		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, *syncQuiet, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
@@ -360,6 +344,21 @@ func switchCommand(command string) error {
 
 	}
 	return err
+}
+
+// flagsUploadTemplate is the upload input that cp and sync build from their flags. A KMS key ID means SSE-KMS with that
+// key: S3 wants ServerSideEncryption aws:kms and the key in SSEKMSKeyId, whatever --sse says.
+func flagsUploadTemplate(acl, storageClass, sse, kmsKeyID string) transfermanager.UploadObjectInput {
+	in := transfermanager.UploadObjectInput{
+		ACL:                  tmtypes.ObjectCannedACL(acl),
+		StorageClass:         tmtypes.StorageClass(storageClass),
+		ServerSideEncryption: tmtypes.ServerSideEncryption(sse),
+	}
+	if kmsKeyID != "" {
+		in.ServerSideEncryption = tmtypes.ServerSideEncryptionAwsKms
+		in.SSEKMSKeyID = aws.String(kmsKeyID)
+	}
+	return in
 }
 
 func main() {

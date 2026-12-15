@@ -399,11 +399,11 @@ func (c *copyer) copy() (*CopyOutput, error) {
 		return nil, codedError{code: "ConfigError", message: msg}
 	}
 
+	// The source object, not the destination key, which doesn't exist yet.
 	ho := s3.HeadObjectInput{
 		Bucket: c.in.Bucket,
-		Key:    c.in.Input.Key,
+		Key:    c.in.Key,
 	}
-	//awsutil.Copy(&ho, c.in.Input)
 
 	// do a head object to get all information we need to copy in parts
 	var err error
@@ -413,8 +413,7 @@ func (c *copyer) copy() (*CopyOutput, error) {
 		return nil, codedError{code: "HeadObject", message: "head object failed", origErr: err}
 	}
 
-	//Number of parts is part size divided by object length + 1
-	c.parts = (aws.ToInt64(c.head.ContentLength) / c.cfg.PartSize) + 1
+	c.parts = copyParts(aws.ToInt64(c.head.ContentLength), c.cfg.PartSize)
 
 	mu := multicopyer{copyer: c}
 	return mu.copy()
@@ -464,6 +463,11 @@ func (a completedParts) Less(i, j int) bool {
 	return aws.ToInt32(a[i].PartNumber) < aws.ToInt32(a[j].PartNumber)
 }
 
+// copyParts is how many parts of partSize bytes cover size bytes: the last part may be short, never empty.
+func copyParts(size, partSize int64) int64 {
+	return (size + partSize - 1) / partSize
+}
+
 // copy will perform a multipart copy using the firstBuf buffer containing
 // the first chunk of data.
 func (u *multicopyer) copy() (*CopyOutput, error) {
@@ -489,7 +493,7 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 	var num int32 = 1
 	//ch <- chunk{buf: firstBuf, part: firstPart, num: num}
 	var first int64
-	last := u.cfg.PartSize
+	last := u.cfg.PartSize - 1 // ranges are inclusive: each part is bytes first..first+PartSize-1
 	for i := int32(0); int64(i) < u.copyer.parts; i++ {
 
 		// This copy exceeded maximum number of supported parts, error now.

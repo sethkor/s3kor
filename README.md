@@ -188,7 +188,7 @@ Please raise an issue if theres a specific feature you. would like considered or
   -c, --concurrent=30           Maximum number of objects or files to work on at once.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
-                                The AWS KMS key ID that should be used to server-side encrypt the object in S3.
+                                The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
       --acl=private             Object ACL
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
@@ -292,7 +292,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
   -c, --concurrent=30           Maximum number of objects or files to work on at once.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
-                                The AWS KMS key ID that should be used to server-side encrypt the object in S3.
+                                The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
       --acl=private             Object ACL
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
