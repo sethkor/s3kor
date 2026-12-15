@@ -473,7 +473,8 @@ func copyParts(size, partSize int64) int64 {
 func (u *multicopyer) copy() (*CopyOutput, error) {
 
 	params := createMultipartUploadInput(u.in.Input)
-	params.Metadata = u.head.Metadata
+	// CopyObject would copy the source's metadata itself; a multipart upload is a new object, so it's set here.
+	headersFromHead(u.head).toMultipart(params)
 
 	// Create the multipart
 	resp, err := u.cfg.S3.CreateMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)

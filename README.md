@@ -210,7 +210,8 @@ For optimal throughput consider using a S3 VPC Gateway endpoint if you are execu
 
 And remember the performance of the source storage device is important, you don't want to choke it reading lots of data at once.  Use an optimized iops device or SAN.
 
-Meta data is copied when copying from S3 to S3.
+An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`) and its Content-Type, Cache-Control,
+Content-Disposition, Content-Encoding and Content-Language, with or without `--dest-profile`.
 
 As well as the usualy S3 storage classes, you can specify some additional classes:
 * `S3KOR_OPT_IA`: optimize to `STANDARD_IA` for files greater than 128K

@@ -87,6 +87,7 @@ func TestCopyParts(t *testing.T) {
 // stubCopyClient answers a multipart copy and records what it was asked.
 type stubCopyClient struct {
 	size int64
+	meta objectHeaders // the source object's, as HeadObject returns them
 
 	mu     sync.Mutex
 	head   *s3.HeadObjectInput
@@ -96,7 +97,12 @@ type stubCopyClient struct {
 
 func (s *stubCopyClient) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
 	s.head = in
-	return &s3.HeadObjectOutput{ContentLength: aws.Int64(s.size)}, nil
+	return &s3.HeadObjectOutput{
+		ContentLength: aws.Int64(s.size),
+		Metadata:      s.meta.Metadata,
+		ContentType:   s.meta.ContentType,
+		CacheControl:  s.meta.CacheControl,
+	}, nil
 }
 
 func (s *stubCopyClient) CreateMultipartUpload(_ context.Context, in *s3.CreateMultipartUploadInput, _ ...func(*s3.Options)) (*s3.CreateMultipartUploadOutput, error) {
@@ -137,7 +143,11 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 			t.Errorf("ranges %q, want %q", stub.ranges, want)
 		}
 	})
-	stub := &stubCopyClient{size: 2 * part}
+	stub := &stubCopyClient{size: 2 * part, meta: objectHeaders{
+		Metadata:     map[string]string{"owner": "me"},
+		ContentType:  aws.String("image/png"),
+		CacheControl: aws.String("max-age=60"),
+	}}
 	in := copyObjectTemplate(kmsTemplate(), "dest")
 	in.Key = aws.String("copy/big.bin")
 	in.CopySource = aws.String("src%2Forig%2Fbig.bin")
@@ -152,6 +162,12 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 	want := []string{fmt.Sprintf("bytes=0-%d", part-1), fmt.Sprintf("bytes=%d-%d", part, 2*part-1)}
 	if !slices.Equal(stub.ranges, want) {
 		t.Errorf("ranges %q, want %q", stub.ranges, want)
+	}
+	// sethkor/s3kor#64: the new object once got the user metadata only, not Content-Type and the other headers.
+	if stub.create.Metadata["owner"] != "me" || aws.ToString(stub.create.ContentType) != "image/png" ||
+		aws.ToString(stub.create.CacheControl) != "max-age=60" {
+		t.Errorf("CreateMultipartUpload Metadata %v, ContentType %q, CacheControl %q", stub.create.Metadata,
+			aws.ToString(stub.create.ContentType), aws.ToString(stub.create.CacheControl))
 	}
 	if stub.create.StorageClass != types.StorageClassGlacier || aws.ToString(stub.create.SSEKMSKeyId) != "key-id" {
 		t.Errorf("CreateMultipartUpload StorageClass %q, SSEKMSKeyId %q", stub.create.StorageClass, aws.ToString(stub.create.SSEKMSKeyId))
