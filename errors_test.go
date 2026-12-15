@@ -154,3 +154,15 @@ func TestListingErrors(t *testing.T) {
 		t.Errorf("listingErrors = %v, want the one failure", got)
 	}
 }
+
+// A sync whose destination listing failed must not transfer everything again.
+func TestDestListingFailed(t *testing.T) {
+	failed := &BucketLister{}
+	failed.setListError(errors.New("listing s3://dest: AccessDenied"))
+	if !(&BucketSyncer{destLister: failed}).destListingFailed() {
+		t.Error("destListingFailed = false for a failed listing")
+	}
+	if (&BucketSyncer{destLister: &BucketLister{}}).destListingFailed() {
+		t.Error("destListingFailed = true for a listing that succeeded")
+	}
+}

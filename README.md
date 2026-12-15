@@ -116,6 +116,10 @@ Errors go to stderr. The exit code is:
   loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region. A failure
   found later, such as a bucket listing refused or not found with `--region` given, exits `1`.
 
+A bucket listing that fails part way still copies what was listed before the failure, then exits `1`. `sync` to a
+bucket transfers nothing if the destination bucket can't be listed, since there is nothing to compare against. `sync`
+from a bucket also counts errors walking the local destination folder as failures.
+
 ### Automatic region detection for your buckets
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
