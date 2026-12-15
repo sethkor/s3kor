@@ -1,0 +1,98 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/service/s3"
+)
+
+func accelerated(svc *s3.S3) bool {
+	return svc != nil && aws.BoolValue(svc.Config.S3UseAccelerate)
+}
+
+// sethkor/s3kor#38: --accelerate was only applied with --dest-profile. It now applies to the destination client of
+// every upload, and never to the source client. These copiers are built with --detect-region off and a session with a
+// region, so no AWS call is made.
+func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
+	dir := t.TempDir()
+
+	t.Run("local to s3", func(t *testing.T) {
+		cp, err := NewBucketCopier(false, dir, "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "", true, true)
+		if err != nil {
+			t.Fatalf("NewBucketCopier: %v", err)
+		}
+		if !accelerated(cp.destSvc) {
+			t.Error("destination client is not accelerated")
+		}
+	})
+
+	t.Run("local to s3 without the flag", func(t *testing.T) {
+		cp, err := NewBucketCopier(false, dir, "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "", true, false)
+		if err != nil {
+			t.Fatalf("NewBucketCopier: %v", err)
+		}
+		if accelerated(cp.destSvc) {
+			t.Error("destination client is accelerated without --accelerate")
+		}
+	})
+
+	t.Run("s3 to local", func(t *testing.T) {
+		cp, err := NewBucketCopier(false, "s3://src/prefix", dir, 2, true, offlineSession(t), uploadTemplate(), "", true, true)
+		if err != nil {
+			t.Fatalf("NewBucketCopier: %v", err)
+		}
+		if accelerated(cp.svc) {
+			t.Error("source client is accelerated")
+		}
+	})
+
+	// Same credentials: the copy runs server-side through the source's client, which stays unaccelerated.
+	t.Run("s3 to s3", func(t *testing.T) {
+		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "", true, true)
+		if err != nil {
+			t.Fatalf("NewBucketCopier: %v", err)
+		}
+		if accelerated(cp.svc) || accelerated(cp.destSvc) {
+			t.Error("a client of a server-side copy is accelerated")
+		}
+		if cp.destSvc != cp.svc {
+			t.Error("same-credential S3 to S3 no longer shares one client (server-side copy)")
+		}
+	})
+
+	t.Run("s3 to s3 with dest-profile", func(t *testing.T) {
+		cfgDir := t.TempDir()
+		config := filepath.Join(cfgDir, "config")
+		creds := filepath.Join(cfgDir, "credentials")
+		if err := os.WriteFile(config, []byte("[profile other]\nregion = us-west-2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(creds, []byte("[other]\naws_access_key_id = AKID\naws_secret_access_key = SECRET\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AWS_CONFIG_FILE", config)
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
+		t.Setenv("AWS_REGION", "")
+		t.Setenv("AWS_DEFAULT_REGION", "")
+
+		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "other", true, true)
+		if err != nil {
+			t.Fatalf("NewBucketCopier: %v", err)
+		}
+		if !accelerated(cp.destSvc) {
+			t.Error("destination client is not accelerated")
+		}
+		if accelerated(cp.svc) {
+			t.Error("source client is accelerated")
+		}
+		if got := aws.StringValue(cp.svc.Config.Region); got != "us-east-1" {
+			t.Errorf("source client region %q, want the --profile session's us-east-1", got)
+		}
+		if got := aws.StringValue(cp.destSvc.Config.Region); got != "us-west-2" {
+			t.Errorf("destination client region %q, want the dest profile's us-west-2", got)
+		}
+	})
+}

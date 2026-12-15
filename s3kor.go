@@ -66,7 +66,7 @@ var (
 		StorageClassOptimizeDeepArchive,
 	)
 	cpDestProfile = cp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
-	cpAccelerate  = cp.Flag("accelerate", "Use S3 Acceleration").Default("false").Bool()
+	cpAccelerate  = cp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
 
 	syncOp          = app.Command("sync", "sync")
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
@@ -90,7 +90,7 @@ var (
 		s3.StorageClassReducedRedundancy,
 		s3.StorageClassIntelligentTiering)
 	syncDestProfile = syncOp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
-	syncAccelerate  = syncOp.Flag("accelerate", "Use S3 Acceleration").Default("false").Bool()
+	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
 )
 
 // version variable which can be overidden at compile time

@@ -614,6 +614,29 @@ func (cp *BucketCopier) copy() error {
 	return err
 }
 
+// destinationSession returns the session for the destination bucket's client: a new one for destProfile if given,
+// else sess. accelerate (--accelerate) applies to this session only, never to the source's: requests to the accelerate
+// endpoint fail for a bucket without Transfer Acceleration, and only uploads gain from it (sethkor/s3kor#38). It is
+// also left off when sourceIsS3 and there is no destProfile: that copy runs server-side through the source's client,
+// so the destination's client is only used to check the bucket.
+func destinationSession(sess *session.Session, destProfile string, accelerate bool, sourceIsS3 bool) *session.Session {
+	if destProfile != "" {
+		return session.Must(session.NewSessionWithOptions(session.Options{
+			Profile:           destProfile,
+			SharedConfigState: session.SharedConfigEnable,
+			Config: aws.Config{
+				CredentialsChainVerboseErrors: aws.Bool(true),
+				MaxRetries:                    aws.Int(30),
+				S3UseAccelerate:               aws.Bool(accelerate),
+			},
+		}))
+	}
+	if accelerate && !sourceIsS3 {
+		return sess.Copy(&aws.Config{S3UseAccelerate: aws.Bool(true)})
+	}
+	return sess
+}
+
 // NewBucketCopier creates a new BucketCopier struct initialized with all variables needed to copy srcObjects in and out of
 // a bucket
 func NewBucketCopier(detectRegion bool, source string, dest string, threads int, quiet bool, sess *session.Session, template s3manager.UploadInput, destProfile string, recursive bool, accelerate bool) (*BucketCopier, error) {
@@ -684,23 +707,11 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	}
 
 	if destURL.Scheme == "s3" {
-
-		if destProfile != "" {
-			sess = session.Must(session.NewSessionWithOptions(session.Options{
-				Profile:           destProfile,
-				SharedConfigState: session.SharedConfigEnable,
-				Config: aws.Config{
-					CredentialsChainVerboseErrors: aws.Bool(true),
-					MaxRetries:                    aws.Int(30),
-					S3UseAccelerate:               aws.Bool(accelerate),
-				},
-			}))
-		}
-
+		destSess := destinationSession(sess, destProfile, accelerate, sourceURL.Scheme == "s3")
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			destSvc, destErr = checkBucket(sess, detectRegion, cp.dest.Host)
+			destSvc, destErr = checkBucket(destSess, detectRegion, cp.dest.Host)
 		}()
 	}
 
