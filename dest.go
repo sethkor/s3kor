@@ -11,6 +11,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -193,6 +194,9 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 
 	// Upload the file to S3.
 	input := rp.template
+	if rp.optimize != nil {
+		input.StorageClass = tmtypes.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
+	}
 	input.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
 	input.Body = bytes.NewReader(writeBuffer.bytes())
 	_, err = rp.uploadManager.UploadObject(context.Background(), &input)
@@ -236,6 +240,9 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 	// Create the multipart upload with the flags' ACL, storage class and encryption, as the single-part path's
 	// upload template has them, not the source object's storage class.
 	params := multipartUploadTemplate(rp.template)
+	if rp.optimize != nil {
+		params.StorageClass = types.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
+	}
 	// The parts carry the SDK's default CRC32 unless checksums are only sent where required, and S3 expects a
 	// multipart upload's parts to match the algorithm it was created with (as feature/s3/transfermanager does).
 	if rp.destSvc.Options().RequestChecksumCalculation != aws.RequestChecksumCalculationWhenRequired {

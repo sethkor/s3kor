@@ -616,6 +616,22 @@ func TestIntegrationDestProfile(t *testing.T) {
 		}
 	})
 
+	// sethkor/s3kor#59's review: the s3kor optimise classes once came out STANDARD on both paths.
+	t.Run("storage class optimiser", func(t *testing.T) {
+		withProfile(t, "cp", "--storage-class", StorageClassOptimizeIA, "--dest-profile", "dest", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/opt")
+		withProfile(t, "cp", "--storage-class", StorageClassOptimizeIA, "--dest-profile", "dest", "s3://"+src+"/orig/big.bin", "s3://"+dest+"/opt")
+		want := map[string]string{"opt/orig/a.txt": "STANDARD", "opt/orig/big.bin": "STANDARD_IA"}
+		objs := listObjects(t, dest, "opt/")
+		if len(objs) != len(want) {
+			t.Fatalf("objects %+v, want %v", objs, want)
+		}
+		for _, o := range objs {
+			if o.StorageClass != want[o.Key] {
+				t.Errorf("%s: storage class %q, want %q", o.Key, o.StorageClass, want[o.Key])
+			}
+		}
+	})
+
 	t.Run("source without one keeps its prefix", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
 		checkBig(t, "whole/orig/")
