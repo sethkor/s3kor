@@ -109,7 +109,7 @@ Commands:
 `--profile` will always look in the usual place for your aws `credentials` or `config` file. SSO (IAM Identity Center)
 profiles work too: sign in with `aws sso login --profile <name>` first. A profile's own `endpoint_url`, or the
 `AWS_ENDPOINT_URL` / `AWS_ENDPOINT_URL_S3` environment variables, work like `--custom-endpoint-url` (path-style
-addressing included).
+addressing included). Unlike `--custom-endpoint-url`, the variables apply to the `--dest-profile` side too.
 
 ### Errors and exit codes
 
@@ -165,7 +165,8 @@ Example with a Snowball:
 
 With `--dest-profile`, the destination bucket is reached through the destination profile's own endpoint, if its config
 has one (`endpoint_url`), otherwise through AWS, in that profile's region: `--custom-endpoint-url` and `--region` apply
-to the source only.
+to the source only. The `AWS_ENDPOINT_URL` / `AWS_ENDPOINT_URL_S3` environment variables, if set, apply to both sides
+and take precedence over the profile's `endpoint_url`, so unset them for a copy between two different endpoints.
 
 The AWS SDK sends CRC32 checksums with uploads by default. For an S3-compatible server that rejects them, set
 `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`: checksums then go only with requests that require one (such as
@@ -204,7 +205,7 @@ Args:
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
 If you hit the open file limit, each file that couldn't be opened is reported as a failure, the exit code is 1, and s3kor suggests
-lowering `--concurrent` or raising `ulimit -n` (on Linux and macOS; Windows reports the limit with another error).
+lowering `--concurrent` or raising the limit (`ulimit -n` on Linux and macOS).
 
 For optimal throughput consider using a S3 VPC Gateway endpoint if you are executing s3kor from within an AWS VPC.
 
@@ -227,7 +228,8 @@ very expensive when you have a bucket with a lot of objects.
 for `cp` and `sync` alike, so the destination bucket must have Transfer Acceleration enabled (which needs a
 DNS-compatible bucket name without dots). Downloads from a source
 bucket never use it. An S3 to S3 copy with the same credentials for both buckets runs inside AWS, so the flag has no
-effect there; with `--dest-profile` the objects are downloaded and uploaded again, and the upload is accelerated.
+effect there; with `--dest-profile` the objects are downloaded and uploaded again, and the upload is accelerated. Where
+the flag has no effect, s3kor says so on stderr (unless `-q`).
 
 ### Supports different AWS account credentials for source and destination buckets
 

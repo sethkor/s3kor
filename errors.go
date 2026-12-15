@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"syscall"
 )
 
 // Exit codes. Only main exits; everything else returns an error.
@@ -62,14 +61,14 @@ func exitCode(err error) int {
 	return exitFailed
 }
 
-// isTooManyOpenFiles reports whether err is, or holds, "too many open files" (EMFILE). The directory walker
-// (github.com/iafan/cwalk) doesn't let its errors be unwrapped, so its text is checked too. Windows reports the
-// limit as ERROR_TOO_MANY_OPEN_FILES, which this doesn't match.
+// isTooManyOpenFiles reports whether err is, or holds, "too many open files": EMFILE, or ERROR_TOO_MANY_OPEN_FILES
+// on Windows (errTooManyOpenFiles). The directory walker (github.com/iafan/cwalk) doesn't let its errors be
+// unwrapped, so its text is checked too.
 func isTooManyOpenFiles(err error) bool {
 	if err == nil {
 		return false
 	}
-	return errors.Is(err, syscall.EMFILE) || strings.Contains(err.Error(), syscall.EMFILE.Error())
+	return errors.Is(err, errTooManyOpenFiles) || strings.Contains(err.Error(), errTooManyOpenFiles.Error())
 }
 
 // failureCount is the number of objects in a list of per-object errors, or 0 for any other error.
@@ -97,7 +96,7 @@ func reportError(w io.Writer, err error) int {
 		_, _ = fmt.Fprintf(w, "s3kor: %d failed\n", n)
 	}
 	if isTooManyOpenFiles(err) {
-		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent or raise the limit (ulimit -n)")
+		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the limit (ulimit -n on Linux and macOS)")
 	}
 	return exitCode(err)
 }

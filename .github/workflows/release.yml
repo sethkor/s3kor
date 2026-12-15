@@ -137,8 +137,9 @@ jobs:
           # In the log, so a failed push can be finished by hand (CONTRIBUTING.md, Releases).
           echo "::group::$f"; cat "$f"; echo "::endgroup::"
           sha=$(sha_of Casks/s3kor.rb)
-          # The contents API's sha is the git blob sha, so an unchanged cask (a re-run) makes no tap commit. On its own
-          # line, so a failed hash-object stops the step rather than matching a missing cask's empty sha.
+          # The contents API's sha is the git blob sha, so if the tap already has this exact cask there is no tap
+          # commit. (A re-run of the job never gets here: it fails earlier, at the tag POST, as the tag exists.) On its
+          # own line, so a failed hash-object stops the step rather than matching a missing cask's empty sha.
           new=$(git hash-object --no-filters "$f")
           if [ -n "$sha" ] && [ "$sha" = "$new" ]; then
             echo "Casks/s3kor.rb in the tap is already this cask"
