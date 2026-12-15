@@ -9,8 +9,9 @@
 # (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the
 # Scoop manifest as bucket/s3kor.json in the same repository.
 #
-# Needs HOMEBREW_TAP_TOKEN (for the cask and the Scoop manifest), a fine-grained token with contents: write on sethkor/homebrew-tap only, as a secret of the
-# `release` environment, which only master may deploy to: no workflow on any other branch can read it.
+# Needs HOMEBREW_TAP_TOKEN (for the cask and the Scoop manifest), a fine-grained token with contents: write on
+# sethkor/homebrew-tap only, as a secret of the `release` environment, which only master may deploy to: no workflow on
+# any other branch can read it.
 name: Release
 
 on:
