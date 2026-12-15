@@ -82,7 +82,8 @@ Flags:
   --custom-endpoint-url=CUSTOM-ENDPOINT-URL AWS S3 Custom Endpoint URL
   --profile=PROFILE                         AWS credentials/config file profile to use
   --region=REGION                           AWS region
-  --verbose                                 Verbose Logging
+  --verbose                                 Verbose logging to a log file (a new one in the temp folder unless --log-file is given)
+  --log-file=PATH                           Write a log to this file (appended to; debug level with --verbose, info level without)
   --version                                 Show application version.
 
 Commands:
@@ -104,6 +105,16 @@ Commands:
 ```
 
 `--profile` will always look in the usual place for your aws `credentials` or `config` file.
+
+### Logging
+
+Logged errors always go to stderr. A log file is written only when you ask for one:
+
+- `--log-file=PATH` appends an info-level log to `PATH` (created, owner-only on Unix, if it doesn't exist).
+- `--verbose` writes a debug-level log: to `--log-file` if given, otherwise to a new `s3kor-*.log` file in the temp folder.
+
+When a log file is written, s3kor says where on stderr (`s3kor: logging to …`). It isn't removed afterwards, and it
+can hold bucket names and object keys, so delete it when you're done.
 
 ### Automatic region detection for your buckets
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
