@@ -402,8 +402,9 @@ func (c *copyer) copy() (*CopyOutput, error) {
 
 	// The source object, not the destination key, which doesn't exist yet.
 	ho := s3.HeadObjectInput{
-		Bucket: c.in.Bucket,
-		Key:    c.in.Key,
+		Bucket:  c.in.Bucket,
+		Key:     c.in.Key,
+		IfMatch: c.in.Input.CopySourceIfMatch, // the listed version, as the parts are then pinned to it
 	}
 
 	// do a head object to get all information we need to copy in parts

@@ -162,9 +162,13 @@ func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {
 	in := copyObjectTemplate(kmsTemplate(), "dest")
 	in.Key = aws.String("copy/big.bin")
 	in.CopySource = aws.String("src%2Forig%2Fbig.bin")
+	in.CopySourceIfMatch = aws.String(`"v1"`) // the listed ETag
 	c := NewCopyerWithClient(stub, func(c *Copyer) { c.PartSize = part })
 	if _, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/big.bin")}); err != nil {
 		t.Fatalf("Copy: %v", err)
+	}
+	if got := aws.ToString(stub.head.IfMatch); got != `"v1"` {
+		t.Errorf("HeadObject IfMatch %q, want the listed ETag", got)
 	}
 	if got := aws.ToString(stub.head.Bucket) + "/" + aws.ToString(stub.head.Key); got != "src/orig/big.bin" {
 		t.Errorf("headed %s, want the source src/orig/big.bin", got)
