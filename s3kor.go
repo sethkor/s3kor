@@ -2,9 +2,8 @@ package main
 
 import (
 	"fmt"
-	"net/url"
+	"io"
 	"os"
-	"runtime"
 
 	"github.com/aws/aws-sdk-go/service/s3/s3manager"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/alecthomas/kingpin"
 	"github.com/aws/aws-sdk-go/aws/session"
@@ -26,17 +26,20 @@ var (
 	pProfile           = app.Flag("profile", "AWS credentials/config file profile to use").String()
 	pRegion            = app.Flag("region", "AWS region").String()
 	pDetectRegion      = app.Flag("detect-region", "Auto detect region for the buckets").Default("false").Bool()
-	pVerbose           = app.Flag("verbose", "Verbose Logging").Default("false").Bool()
+	pVerbose           = app.Flag("verbose", "Verbose logging to a log file (a new one in the temp folder unless --log-file is given)").Default("false").Bool()
+	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --verbose, info level without)").PlaceHolder("PATH").String()
 
 	rm            = app.Command("rm", "remove")
 	rmQuiet       = rm.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
 	rmRecursive   = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
 	rmAllVersions = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
 	rmMultiParts  = rm.Flag("multi-part", "Abort all inprogress multipart uploads").Default("false").Bool()
+	rmConcurrent  = concurrentFlag(rm)
 	rmPath        = rm.Arg("S3Uri", "S3 URL").Required().String()
 
 	ls            = app.Command("ls", "list")
 	lsAllVersions = ls.Flag("all-versions", "List all versions").Default("false").Bool()
+	lsConcurrent  = concurrentFlag(ls)
 	lsPath        = ls.Arg("S3Uri", "S3 URL").Required().String()
 
 	cp            = app.Command("cp", "copy")
@@ -44,7 +47,7 @@ var (
 	cpDestination = cp.Arg("destination", "file or s3 location").Required().String()
 	cpQuiet       = cp.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
-	cpConcurrent  = cp.Flag("concurrent", "Maximum number of concurrent uploads to S3.").Short('c').Default("30").Int()
+	cpConcurrent  = concurrentFlag(cp)
 	cpSSE         = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
 	cpSSEKMSKeyID = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3.").String()
 	cpACL         = cp.Flag("acl", "Object ACL").Default(s3.ObjectCannedACLPrivate).Enum(s3.ObjectCannedACLAuthenticatedRead,
@@ -72,7 +75,7 @@ var (
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
 	syncDestination = syncOp.Arg("destination", "file or s3 location").Required().String()
 	syncQuiet       = syncOp.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
-	syncConcurrent  = syncOp.Flag("concurrent", "Maximum number of concurrent uploads to S3.").Short('c').Default("20").Int()
+	syncConcurrent  = concurrentFlag(syncOp)
 	syncSSE         = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
 	syncSSEKMSKeyID = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3.").String()
 	syncACL         = syncOp.Flag("acl", "Object ACL").Default(s3.ObjectCannedACLPrivate).Enum(s3.ObjectCannedACLAuthenticatedRead,
@@ -100,53 +103,68 @@ var (
 	date    = "unknown"
 )
 
-// /Needed to workaround abug with zap logger and daft windows file paths/names
-func newWinFileSink(u *url.URL) (zap.Sink, error) {
-	// Remove leading slash left by url.Parse()
-	return os.OpenFile(u.Path[1:], os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0644) //nolint:gosec
-}
+// newLogger builds the logger. Errors always go to stderr. A log file is written only when asked for: logFile names
+// it, or verbose alone creates a new one in the temp folder. The returned path is the log file written, or "" when
+// there is none; the returned closer closes it.
+func newLogger(verbose bool, logFile string, stderr io.Writer) (*zap.Logger, string, func(), error) {
+	stderrEncoder := zapcore.NewConsoleEncoder(zapcore.EncoderConfig{
+		LevelKey:         "level",
+		MessageKey:       "msg",
+		EncodeLevel:      zapcore.CapitalLevelEncoder,
+		ConsoleSeparator: ": ",
+	})
+	stderrCore := zapcore.NewCore(stderrEncoder, zapcore.Lock(zapcore.AddSync(stderr)), zapcore.ErrorLevel)
 
-func setUpLogger() {
-	var config zap.Config
-	if *pVerbose {
-
-		config = zap.NewDevelopmentConfig()
-
-	} else {
-		config = zap.NewProductionConfig()
-
-	}
-
-	logFile, err := os.CreateTemp(os.TempDir(), "s3kor")
-
-	if err == nil {
-		//defer logFile.Close()
-
-		//workaround for windows file paths and names
-
-		if runtime.GOOS == "windows" {
-			err = zap.RegisterSink("winfile", newWinFileSink)
-			if err == nil {
-
-				config.OutputPaths = []string{
-					"winfile:///" + logFile.Name(),
-				}
-			}
-		} else {
-			config.OutputPaths = []string{
-				logFile.Name(),
-			}
+	path := logFile
+	var file *os.File
+	var err error
+	switch {
+	case path != "":
+		file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600) //nolint:gosec // the user names the file
+	case verbose:
+		file, err = os.CreateTemp("", "s3kor-*.log")
+		if file != nil {
+			path = file.Name()
 		}
 	}
-
-	logger, err := config.Build()
-	if err == nil {
-		zap.ReplaceGlobals(logger)
-		zap.RedirectStdLog(logger)
+	if err != nil {
+		return zap.New(stderrCore), "", func() {}, fmt.Errorf("cannot open the log file: %w", err)
+	}
+	if file == nil {
+		return zap.New(stderrCore), "", func() {}, nil
 	}
 
-	logger.Debug("Logging enabled")
+	var fileEncoder zapcore.Encoder
+	var level zapcore.Level
+	if verbose {
+		fileEncoder = zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
+		level = zapcore.DebugLevel
+	} else {
+		fileEncoder = zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
+		level = zapcore.InfoLevel
+	}
+	fileCore := zapcore.NewCore(fileEncoder, zapcore.AddSync(file), level)
+	closer := func() { _ = file.Close() }
+	var opts []zap.Option
+	if verbose {
+		opts = append(opts, zap.AddCaller(), zap.AddStacktrace(zapcore.WarnLevel))
+	}
+	return zap.New(zapcore.NewTee(fileCore, stderrCore), opts...), path, closer, nil
+}
 
+func setUpLogger() (*zap.Logger, func()) {
+	logger, path, closer, err := newLogger(*pVerbose, *pLogFile, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "s3kor:", err)
+		os.Exit(2)
+	}
+	if path != "" {
+		fmt.Fprintln(os.Stderr, "s3kor: logging to", path)
+	}
+	zap.ReplaceGlobals(logger)
+	zap.RedirectStdLog(logger)
+	logger.Debug("Logging enabled")
+	return logger, closer
 }
 
 func getAwsConfig() aws.Config {
@@ -205,14 +223,14 @@ func switchCommand(command string) error {
 	switch command {
 	case rm.FullCommand():
 		var deleter *BucketDeleter
-		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, *rmQuiet, 50, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
+		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, *rmQuiet, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
 		if err == nil {
 			err = deleter.delete()
 		}
 
 	case ls.FullCommand():
 		var lister *BucketLister
-		lister, err = NewBucketLister(*pDetectRegion, *lsPath, *lsAllVersions, 50, sess)
+		lister, err = NewBucketLister(*pDetectRegion, *lsPath, *lsAllVersions, *lsConcurrent, sess)
 		if err == nil {
 			err = lister.List(*lsAllVersions)
 		}
@@ -262,14 +280,17 @@ func main() {
 	app.Version(version + " " + commit + " " + date)
 	kingpin.CommandLine.HelpFlag.Short('h')
 	command := kingpin.MustParse(app.Parse(os.Args[1:]))
-	setUpLogger()
-	logger := zap.S()
+	logger, closeLog := setUpLogger()
 
 	err := switchCommand(command)
 
 	if err != nil {
-		fmt.Println(err.Error())
-		logger.Fatal(err.Error())
+		logger.Error(err.Error())
+	}
+	_ = logger.Sync()
+	closeLog()
+	if err != nil {
+		os.Exit(1)
 	}
 
 }
