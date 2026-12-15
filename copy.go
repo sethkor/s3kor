@@ -146,6 +146,17 @@ func listObjectsReported(lister *BucketLister, withSize bool, what string) {
 	}
 }
 
+// uploadPaths gives the local file to open and the object key for a file to upload. The walk (cwalk) gives each file's
+// path relative to the source folder, so a walked file keeps its folders under the destination, with forward slashes.
+// A single file (cp without -r, or a walk whose source is itself a file, which it reports with an empty path) keeps
+// only its base name.
+func (cp *BucketCopier) uploadPaths(file fileJob) (local string, key string) {
+	if !cp.recursive || file.path == "" {
+		return cp.source.Path, cp.dest.Path + "/" + filepath.Base(cp.source.Path)
+	}
+	return filepath.Join(cp.source.Path, file.path), cp.dest.Path + "/" + filepath.ToSlash(file.path)
+}
+
 // listingErrors turns the listing failures of the given listers into copy errors.
 func listingErrors(listers ...*BucketLister) []copyError {
 	var errs []copyError
@@ -160,14 +171,15 @@ func listingErrors(listers ...*BucketLister) []copyError {
 func (cp *BucketCopier) copyFile(file fileJob) {
 	var logger = zap.S()
 
-	f, err := os.Open(filepath.Join(filepath.Dir(cp.source.Path), filepath.Base(file.path)))
+	local, key := cp.uploadPaths(file)
+	f, err := os.Open(local)
 	if err != nil {
 		logger.Debugf("failed to open file %q, %v", file.path, err)
 		cp.errors <- copyError{error: err}
 	} else {
 		// Upload the file to S3.
 		input := cp.template
-		input.Key = aws.String(cp.dest.Path + "/" + filepath.Base(file.path))
+		input.Key = aws.String(key)
 		input.Body = f
 
 		if cp.optimize != nil {
@@ -508,6 +520,8 @@ func (cp *BucketCopier) copyFileToS3() {
 
 	if err != nil {
 		cp.errors <- copyError{error: err}
+		close(cp.errors)
+		cp.wg.Done() // copy() added one whatever --quiet is, so it's done here too, or copy() waits forever
 		return
 	}
 
@@ -544,9 +558,7 @@ func (cp *BucketCopier) copyFileToS3() {
 			}
 		}
 		close(cp.errors)
-		if !cp.quiet {
-			cp.wg.Done()
-		}
+		cp.wg.Done() // copy() added one whatever --quiet is
 
 	}
 }
@@ -556,6 +568,8 @@ func (cp *BucketCopier) copyS3ToFile() {
 
 	if err != nil {
 		cp.errors <- copyError{error: err}
+		close(cp.errors)
+		cp.wg.Done() // as copyFileToS3: balance copy()'s Add, or copy() waits forever
 		return
 	}
 

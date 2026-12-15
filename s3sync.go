@@ -132,6 +132,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 
 	if err != nil {
 		sy.errors <- copyError{error: err}
+		close(sy.errors) // or sync() waits forever for the error collector
 		return
 	}
 
@@ -212,6 +213,7 @@ func (sy *BucketSyncer) syncS3ToFile() {
 	_, err := sy.checkPath(sy.dest.Path)
 	if err != nil {
 		sy.errors <- copyError{error: err}
+		close(sy.errors) // or sync() waits forever for the error collector
 		return
 	}
 
