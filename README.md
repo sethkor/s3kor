@@ -195,8 +195,9 @@ a cap of 5 parts per `-c`, never more than 200 parts across the whole copy (abou
 300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 100, the cap is 200 parts: 40
 objects over 20 MiB at once, more of smaller ones (up to 100 of 6 to 10 MiB). Past that a higher `-c` adds no
 parallelism or memory for large objects, while still helping small ones. A large object waiting for its parts takes
-none of the `-c` places until its parts are free, so small objects later in the listing keep downloading meanwhile, and
-objects can finish in a different order from the listing.
+none of the `-c` places until its parts are free, so small objects later in the listing keep downloading meanwhile
+(until 1,000 large objects are waiting), and objects can finish in a different order from the listing. `sync` from S3
+downloads the same way, up to `-c` objects at once.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit

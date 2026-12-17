@@ -296,17 +296,18 @@ func (pb copyPb) updateBarListObjects(fileSize <-chan objectCounter) {
 }
 
 // downloadObjects returns the function that downloads one object. Its caller (downloader) holds a --concurrent thread
-// for it and, for a large object (isLargeDownload), its downloadPartSlots of cp.downloadParts; it gives back the thread,
-// then the slots.
+// for it and, for a large object (isLargeDownload), its downloadPartSlots of cp.downloadParts; it gives back the slots,
+// then the thread, so once every thread is free every slot is too. Called for a large object without its slots, it
+// hangs giving them back.
 func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 	var dirs sync.Map
 
 	return func(object types.Object) {
+		defer cp.threads.release(1) // deferred first, so given back last
 		large := isLargeDownload(object)
 		if large {
 			defer cp.downloadParts.release(downloadPartSlots(aws.ToInt64(object.Size)))
 		}
-		defer cp.threads.release(1)
 		start := time.Now()
 		theFilePath, err := localPath(cp.dest.Path, aws.ToString(object.Key))
 		if err != nil {
@@ -535,7 +536,7 @@ const largeQueueSize = 1000
 // downloader starts downloads so that small objects never wait behind large ones waiting for part slots
 // (https://github.com/sethkor/s3kor/issues/90). A small object takes a --concurrent thread and starts at once. A large
 // one goes into a queue that one goroutine works through in order: it takes the object's part slots, then a thread,
-// then starts the download, which gives back the thread and then the slots. Nothing that holds a thread ever waits
+// then starts the download, which gives back the slots and then the thread. Nothing that holds a thread ever waits
 // for slots, so the two semaphores can't deadlock, and a large object waiting for its slots holds no thread,
 // goroutine or file. --concurrent still bounds the downloads in flight, large ones included.
 type downloader struct {
