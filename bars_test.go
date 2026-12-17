@@ -58,7 +58,7 @@ func TestCopyBarCountsDownloadBeforeListing(t *testing.T) {
 }
 
 func TestSyncBarCountsDownloadBeforeListing(t *testing.T) {
-	sy := &BucketSyncer{}
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{}}
 	sy.wg.Add(1)
 	progress := sy.setupBars(mpb.WithOutput(io.Discard))
 
