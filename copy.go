@@ -378,16 +378,34 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 	}
 }
 
-// getObjectAttempts is how many times getObject reads an object whose body fails part way, as the transfer manager
-// retries a part's body (its PartBodyMaxRetries). The request itself is retried by the client's retryer.
+// getObjectAttempts is how many times getObject reads an object whose body fails part way. A failed request is
+// retried by the client's retryer instead, and a failed write to the file isn't retried at all.
 const getObjectAttempts = 3
+
+// bodyReader records an error from reading the response body, so a failed read, worth another attempt, can be told
+// apart from a failed write to the file (a full disk), which isn't.
+type bodyReader struct {
+	io.Reader
+	err error
+}
+
+func (r *bodyReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
 
 // getObject downloads a whole object into f with one GetObject, streamed through io.Copy's 32 KiB buffer, and returns
 // its size. It is for objects of at most one part, which the transfer manager would also fetch in one request, but
 // only after taking a part-sized (5 MiB) buffer from its pool for each: at --concurrent 200, a bucket of small
-// objects held about 1 GB that way (sethkor/s3kor#85). The checksum is validated, as the transfer manager does.
+// objects held about 1 GB that way (https://github.com/sethkor/s3kor/issues/85). The checksum is validated, as the
+// transfer manager does. A body that fails part way, or ends short, is read again from the start, pinned to the
+// first response's ETag so the file never mixes two versions: an object replaced in between fails instead.
 func getObject(ctx context.Context, svc *s3.Client, bucket, key string, f *os.File) (int64, error) {
 	var err error
+	var etag *string
 	for attempt := 0; attempt < getObjectAttempts; attempt++ {
 		if attempt > 0 {
 			if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -401,14 +419,22 @@ func getObject(ctx context.Context, svc *s3.Client, bucket, key string, f *os.Fi
 		out, err = svc.GetObject(ctx, &s3.GetObjectInput{
 			Bucket:       aws.String(bucket),
 			Key:          aws.String(key),
+			IfMatch:      etag,
 			ChecksumMode: types.ChecksumModeEnabled,
 		})
 		if err != nil {
 			return 0, err // the retryer has already had its attempts
 		}
+		if etag == nil {
+			etag = out.ETag
+		}
+		body := &bodyReader{Reader: out.Body}
 		var n int64
-		n, err = io.Copy(f, out.Body)
+		n, err = io.Copy(f, body)
 		_ = out.Body.Close()
+		if err != nil && body.err == nil {
+			return 0, err // writing the file failed: another read won't help
+		}
 		if err == nil && out.ContentLength != nil && n != *out.ContentLength {
 			err = fmt.Errorf("read %d bytes, want %d", n, *out.ContentLength)
 		}
@@ -529,7 +555,7 @@ func (cp *BucketCopier) copyAllObjects() {
 
 // counterWidth is the counters' fixed width, so the two bars line up. It isn't mpb's DSyncWidth: v5 starts a goroutine
 // per synced column on every render, and one that misses its bar's width waits forever, so a long copy gathered
-// thousands of them (sethkor/s3kor#85).
+// thousands of them (https://github.com/sethkor/s3kor/issues/85).
 var counterWidth = decor.WC{W: 24}
 
 func (cp *BucketCopier) setupBars() *mpb.Progress {

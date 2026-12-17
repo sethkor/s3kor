@@ -28,10 +28,11 @@ more workers add little there.
 
 At scale: a bucket of 3.7 million small objects (66 GB) took 1 hour 31 minutes to download at `-c 200` (v0.2.2, from
 us-east-1 to Australia), about 680 objects a second. Memory no longer grows with the number of objects (v0.3.0 used
-about 1.7 GB at 500,000; sethkor/s3kor#85): an object of up to 5 MiB streams to its file through a small buffer, so a
-download of 200,000 small objects at `-c 200` holds under 50 MB of heap in a local test. An object over 5 MiB still
-downloads in parallel 5 MiB parts, about 12 MiB each while in flight (250 MB at `-c 20` in the same test), so keep `-c`
-lower for large objects on a small machine.
+about 1.7 GB at 500,000; [issue 85](https://github.com/sethkor/s3kor/issues/85)): an object of up to 5 MiB streams to
+its file through a small buffer, so a download of 200,000 small objects at `-c 200` held under 50 MB of heap in a local
+test. An object over 5 MiB still downloads in parallel 5 MiB parts: 20 MiB objects at `-c 20` held about 250 MB in a
+similar test, so keep `-c` lower for large objects on a small machine
+([issue 87](https://github.com/sethkor/s3kor/issues/87)).
 
 ## Requirements
 
