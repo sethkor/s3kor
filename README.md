@@ -9,6 +9,22 @@
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a seperate set of credentials which is not a feature of the aws cli.  It's intended as a drop in replacement for the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) set of commands so all flags, values and args should be the same with the exception of a few new ones.
 
+## Performance
+
+Downloading whole buckets from S3 (us-east-1) to a Mac over a home connection, s3kor v0.2.2 against the aws CLI
+(sethkor/s3kor#73, 2026-12-17):
+
+| Bucket | aws CLI | s3kor `-c 100` (the default since v0.3.0) | s3kor `-c 400` |
+|---|---|---|---|
+| 1,973 small objects, 37 MB | 53.1 s | 7.6 s, **7 times faster** | 4.2 s, **12 times faster** |
+
+| Bucket | aws CLI | s3kor `-c 30` | s3kor `-c 200` |
+|---|---|---|---|
+| 264 larger objects, 110 MB | 11.9 s | 6.4 s, **1.9 times faster** | 5.0 s, **2.4 times faster** |
+
+The more objects and the smaller they are, the bigger the gain: each one is mostly a round trip, and s3kor runs many at
+once. `-c` (`--concurrent`) is the knob to turn; see [Concurrency](#concurrency).
+
 ## Requirements
 
 - AWS credentials s3kor can find the usual way: the `aws` CLI's `credentials` and `config` files (`--profile`),
