@@ -90,7 +90,7 @@ type BucketCopier struct {
 	srcObjects chan []types.Object
 	sizeChan   chan objectCounter
 	threads    semaphore
-	// downloadParts bounds the parts of large-object downloads in flight (maxDownloadParts).
+	// downloadParts bounds the parts of large-object downloads in flight (downloadPartsFor).
 	downloadParts *partSemaphore
 	template      transfermanager.UploadObjectInput
 	optimize      *string
@@ -324,6 +324,16 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 
+		// A large object takes its part slots before its file is created, so one waiting for them holds no open,
+		// empty file and leaves an existing one as it was. Taken only while this thread is held and given back
+		// before it (defers run last in, first out), so the two semaphores can't deadlock.
+		large := object.Size == nil || *object.Size > transferPartSize
+		if large {
+			parts := downloadPartSlots(aws.ToInt64(object.Size))
+			cp.downloadParts.acquire(parts)
+			defer cp.downloadParts.release(parts)
+		}
+
 		theDir := filepath.Dir(theFilePath)
 
 		_, ok := dirs.Load(theDir)
@@ -364,10 +374,10 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 
 		var size int64
-		if object.Size != nil && *object.Size <= transferPartSize {
-			size, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
+		if large {
+			size, err = cp.downloadLarge(&downloadInput)
 		} else {
-			size, err = cp.downloadLarge(&downloadInput, aws.ToInt64(object.Size))
+			size, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
 		if err != nil {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
@@ -407,15 +417,24 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// maxDownloadParts caps the parts that large-object downloads (over transferPartSize, through the transfer manager)
-// hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer from the transfer
-// manager's pool, about 12 MiB per object in an offline test, so --concurrent 200 on a bucket of large objects held
-// about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). A download takes downloadPartSlots before it starts, so
-// at most 40 parts, about 200 MiB of part buffers, are read at once, whatever --concurrent is: 8 objects of five or more
-// parts, more of smaller ones. --concurrent still bounds the objects in flight, small ones included.
-const maxDownloadParts = 40
+// maxDownloadParts is the ceiling on the parts that large-object downloads (over transferPartSize, through the
+// transfer manager) hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer
+// from the transfer manager's pool, about 12 MiB per object in an offline test, so --concurrent 200 on a bucket of
+// large objects held about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). 200 parts is about 1 GB of part
+// buffers at most (PR 93 estimated about 1.5 to 2.5 MiB of heap per part in flight from its before figures, so about 300 to 500 MB
+// in practice).
+const maxDownloadParts = 200
 
-// downloadPartSlots is how many of maxDownloadParts a download of a size-byte object takes: its parts, at most the
+// downloadPartsFor is how many parts large-object downloads may hold in flight at once with threads objects in
+// flight: as many as threads large objects would use, transferConcurrency each, up to maxDownloadParts. So -c 8 gives
+// 40, and -c 40 or more, the default 100 included, gives 200: 40 objects of five or more parts at once (over 20 MiB),
+// more of smaller ones. Never below transferConcurrency, so one download's downloadPartSlots always fit. A download takes its
+// slots before it creates its file. --concurrent still bounds the objects in flight, small ones included.
+func downloadPartsFor(threads int) int {
+	return max(transferConcurrency, min(transferConcurrency*threads, maxDownloadParts))
+}
+
+// downloadPartSlots is how many of cp.downloadParts' slots a download of a size-byte object takes: its parts, at most the
 // transfer manager's transferConcurrency. An unknown size (0: the listing gave none) takes the most.
 func downloadPartSlots(size int64) int {
 	if size <= 0 {
@@ -424,12 +443,9 @@ func downloadPartSlots(size int64) int {
 	return int(min((size+transferPartSize-1)/transferPartSize, transferConcurrency))
 }
 
-// downloadLarge downloads an object of listed size over one part through the transfer manager, holding its
-// downloadPartSlots of cp.downloadParts while it runs, and returns its size.
-func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput, listed int64) (int64, error) {
-	parts := downloadPartSlots(listed)
-	cp.downloadParts.acquire(parts)
-	defer cp.downloadParts.release(parts)
+// downloadLarge downloads an object over one part through the transfer manager and returns its size. The caller
+// holds the object's downloadPartSlots of cp.downloadParts while it runs.
+func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput) (int64, error) {
 	out, err := cp.downloadManager.DownloadObject(context.Background(), in)
 	if err != nil {
 		return 0, err
@@ -994,7 +1010,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	if cp.source.Scheme == "s3" {
 		cp.downloadManager = newTransferManager(cp.svc)
-		cp.downloadParts = newPartSemaphore(maxDownloadParts)
+		cp.downloadParts = newPartSemaphore(downloadPartsFor(threads))
 		cp.srcLister, err = NewBucketListerWithSvc(source, false, threads, cp.svc)
 		if err != nil {
 			return nil, err

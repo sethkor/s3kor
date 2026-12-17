@@ -30,9 +30,11 @@ At scale: a bucket of 3.7 million small objects (66 GB) took 1 hour 31 minutes t
 us-east-1 to Australia), about 680 objects a second. Memory no longer grows with the number of objects (v0.3.0 used
 about 1.7 GB at 500,000; [issue 85](https://github.com/sethkor/s3kor/issues/85)): an object of up to 5 MiB streams to
 its file through a small buffer, so a download of 200,000 small objects at `-c 200` held under 50 MB of heap in a local
-test. An object over 5 MiB downloads in parallel 5 MiB parts, at most 40 parts at once across the whole copy whatever
-`-c` is, so large objects hold about 200 MB of part buffers at most (40 objects of 11 MiB at `-c 40` held 182 to 308
-MB before this limit; [issue 87](https://github.com/sethkor/s3kor/issues/87)).
+test. An object over 5 MiB downloads in 5 MiB parts, up to 5 at once, and downloads of such objects share at most 5
+parts per `-c` and never more than 200 parts across the whole copy: about 1 GB of part buffers at most (about 300 to 500 MB
+estimated). So past `-c 40` a higher `-c` adds no parallelism for objects over 20 MiB (the 200 parts fit more smaller
+ones: up to 100 objects of 6 to 10 MiB), and their memory stops growing there; before this cap, `-c 200` held about 2.5 GB
+([issue 87](https://github.com/sethkor/s3kor/issues/87)).
 
 ## Requirements
 
@@ -186,6 +188,13 @@ faster well past the default. Measured from S3 in us-east-1 to a Mac over a home
 whose default it was), and on v0.3.0 7.6 s at `-c 100` and 4.4 s at `-c 400`; 264 larger objects (110 MB) took 6.1 s at
 `-c 100` and 5.2 s at `-c 200` (v0.3.0), where the link was nearly full.
 
+What `-c` means differs by object size when downloading from S3. An object of up to 5 MiB is one request, so `-c` is
+how many download at once. An object over 5 MiB downloads in 5 MiB parts, up to 5 at once, and those downloads share
+a cap of 5 parts per `-c`, never more than 200 parts across the whole copy (about 1 GB of part buffers at most, about
+300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 100, the cap is 200 parts: 40
+objects over 20 MiB at once, more of smaller ones (up to 100 of 6 to 10 MiB). Past that a higher `-c` adds no
+parallelism or memory for large objects, while still helping small ones.
+
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
 per process: check it with `ulimit -n`. Go raises that limit to the hard limit when s3kor starts (on macOS, to
@@ -232,7 +241,7 @@ Please raise an issue if theres a specific feature you. would like considered or
 ```
   -q, --quiet                   Does not display the operations performed from the specified command.
   -r, --recursive               Recursively copy
-  -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n).
+  -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
@@ -293,7 +302,7 @@ the flag has no effect, s3kor says so on stderr (unless `-q`).
 If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
 
 ### Multiparts
-Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object.
+Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`); see [Concurrency](#concurrency).
 
 ### Progress Bar Behaviour
 The progress bar is not aware of multipart operations for now.  It will only update once a large object operation is complete.
@@ -354,7 +363,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
 
 ```
   -q, --quiet                   Does not display the operations performed from the specified command.
-  -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n).
+  -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.

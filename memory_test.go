@@ -297,7 +297,8 @@ func largeListingStub(n int, size int64) httpClientFunc {
 // parts each hold a part-sized buffer while in flight. Before cp.downloadParts, these 40 objects at -c 40 peaked at
 // 182 to 308 MiB on CI's runners, growing with --concurrent. With 8 slots (two objects of three parts at once) the
 // part buffers in use are 40 MiB at most, and the pool's idle ones, kept across a GC, at most as many again: the heap
-// stays far below the old figure. The default, maxDownloadParts, is the same limit with more slots.
+// stays far below the old figure. The default, downloadPartsFor(40) = 200 slots, wouldn't bind here (these objects
+// need 120), which is why the test sets 8: the cap only binds past 40 large objects in flight.
 func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
 	const objects, concurrent, slots = 40, 40, 8
 	const size = 2*transferPartSize + 1<<20 // three parts
@@ -312,8 +313,19 @@ func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
 
 	cp.downloadParts = newPartSemaphore(slots)
 
-	var heap uint64
-	waitOrFail(t, func() { heap, err = peakHeap(cp.copy) })
+	// The closure writes only its own locals and a buffered channel: after a timeout it may still be running, so it
+	// mustn't write anything the test reads.
+	type result struct {
+		heap uint64
+		err  error
+	}
+	results := make(chan result, 1)
+	waitOrFail(t, func() {
+		heap, err := peakHeap(cp.copy)
+		results <- result{heap, err}
+	})
+	r := <-results // waitOrFail returned, so the closure has sent
+	heap, err := r.heap, r.err
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +363,22 @@ func TestDownloadPartSlots(t *testing.T) {
 	} {
 		if got := downloadPartSlots(tt.size); got != tt.want {
 			t.Errorf("downloadPartSlots(%d) = %d, want %d", tt.size, got, tt.want)
+		}
+	}
+}
+
+// The part cap grows with --concurrent, transferConcurrency parts per object, up to maxDownloadParts.
+func TestDownloadPartsFor(t *testing.T) {
+	for _, tt := range []struct{ threads, want int }{
+		{0, transferConcurrency},
+		{1, transferConcurrency},
+		{8, 40},
+		{40, maxDownloadParts},
+		{DefaultTransferConcurrent, maxDownloadParts},
+		{1000, maxDownloadParts},
+	} {
+		if got := downloadPartsFor(tt.threads); got != tt.want {
+			t.Errorf("downloadPartsFor(%d) = %d, want %d", tt.threads, got, tt.want)
 		}
 	}
 }
@@ -414,6 +442,48 @@ func TestDownloadObjectsBoundsParts(t *testing.T) {
 	}
 	if got := most.Load(); got > slots {
 		t.Errorf("%d ranged GETs at once, want at most %d", got, slots)
+	}
+}
+
+// A large download waiting for part slots hasn't created its file yet, so an existing one is left as it was until the
+// slots are free (https://github.com/sethkor/s3kor/issues/90).
+func TestDownloadLargeWaitsBeforeCreatingFile(t *testing.T) {
+	const slots = transferConcurrency
+	const size = transferPartSize + 1
+	const old = "the existing file"
+	dest := t.TempDir()
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, true, offlineSessionWith(t, largeListingStub(1, size)),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.downloadParts = newPartSemaphore(slots)
+	path := filepath.Join(dest, "big-000")
+	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cp.downloadParts.acquire(slots) // every slot taken: the download must wait
+	done := make(chan struct{})
+	cp.threads.acquire(1)
+	go func() {
+		defer close(done)
+		cp.downloadObjects()(types.Object{Key: aws.String("big-000"), Size: aws.Int64(size)})
+	}()
+	time.Sleep(100 * time.Millisecond) // long enough to have created the file, were it allowed to
+	got, err := os.ReadFile(path)
+	cp.downloadParts.release(slots)
+	waitOrFail(t, func() { <-done })
+	if err != nil || string(got) != old {
+		t.Errorf("while waiting for slots the file held %q (%v), want %q", got, err, old)
+	}
+	select {
+	case err := <-cp.errors:
+		t.Fatal(err)
+	default:
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != size {
+		t.Errorf("after the download: %v, %v; want %d bytes", info, err, size)
 	}
 }
 
