@@ -48,21 +48,8 @@ func listingStub(n int) httpClientFunc {
 	}
 }
 
-// https://github.com/sethkor/s3kor/issues/85: cp -r of many small objects held a 5 MiB transfer manager buffer per download in flight (about
-// 1 GB at --concurrent 200), and the progress bars leaked a goroutine per synced column on each render. The live heap,
-// sampled after a GC, stays small, and no goroutine outlives the copy.
-func TestCopyS3ToFileMemoryBounded(t *testing.T) {
-	const objects, concurrent = 10000, 50
-	const maxHeap = 64 << 20 // the old code peaked at about concurrent × 5 MiB = 250 MiB
-
-	before := runtime.NumGoroutine()
-	dest := t.TempDir()
-	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
-		offlineSessionWith(t, listingStub(objects)), uploadTemplate(), "", true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+// peakHeap runs f and returns the highest live heap sampled while it ran: HeapAlloc after a GC, every 50 ms.
+func peakHeap(f func() error) (uint64, error) {
 	stop, peak := make(chan struct{}), make(chan uint64)
 	go func() {
 		var ms runtime.MemStats
@@ -81,9 +68,27 @@ func TestCopyS3ToFileMemoryBounded(t *testing.T) {
 			}
 		}
 	}()
-	err = cp.copy()
+	err := f()
 	close(stop)
-	heap := <-peak
+	return <-peak, err
+}
+
+// https://github.com/sethkor/s3kor/issues/85: cp -r of many small objects held a 5 MiB transfer manager buffer per download in flight (about
+// 1 GB at --concurrent 200), and the progress bars leaked a goroutine per synced column on each render. The live heap,
+// sampled after a GC, stays small, and no goroutine outlives the copy.
+func TestCopyS3ToFileMemoryBounded(t *testing.T) {
+	const objects, concurrent = 10000, 50
+	const maxHeap = 64 << 20 // the old code peaked at about concurrent × 5 MiB = 250 MiB
+
+	before := runtime.NumGoroutine()
+	dest := t.TempDir()
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
+		offlineSessionWith(t, listingStub(objects)), uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	heap, err := peakHeap(cp.copy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,5 +252,80 @@ func TestDownloadObjectsPathBySize(t *testing.T) {
 		if gotRange := len(ranges) > 0 && ranges[0] != ""; gotRange != tt.wantRange {
 			t.Errorf("size %d: Range headers %q, want ranged %v", tt.size, ranges, tt.wantRange)
 		}
+	}
+}
+
+// zeros reads as an endless run of zero bytes, a body that costs no memory of its own.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// largeListingStub serves a ListObjectsV2 of n keys of size bytes each, in one page, and any GetObject or ranged
+// GetObject of their body, so no request leaves the process.
+func largeListingStub(n int, size int64) httpClientFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("list-type") == "2" {
+			var b strings.Builder
+			b.WriteString(`<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>`)
+			for i := range n {
+				fmt.Fprintf(&b, `<Contents><Key>big-%03d</Key><ETag>"e"</ETag><Size>%d</Size></Contents>`, i, size)
+			}
+			fmt.Fprintf(&b, "<KeyCount>%d</KeyCount></ListBucketResult>", n)
+			return okResponse(b.String()), nil
+		}
+		rng := r.Header.Get("Range")
+		first, last := int64(0), size-1
+		if rng != "" {
+			_, _ = fmt.Sscanf(rng, "bytes=%d-%d", &first, &last)
+			last = min(last, size-1)
+		}
+		resp := objectResponse(int(last-first+1), io.LimitReader(zeros{}, last-first+1))
+		if rng != "" {
+			resp.StatusCode = http.StatusPartialContent
+			resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, size))
+		}
+		return resp, nil
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/87: cp -r of objects over one part goes through the transfer manager, whose
+// parts each hold a part-sized buffer while in flight, about 12 MiB per object. The live heap stays small however many
+// large objects --concurrent lets start at once.
+func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
+	const objects, concurrent = 40, 40
+	const size = 2*transferPartSize + 1<<20 // three parts
+	const maxHeap = 96 << 20
+
+	dest := t.TempDir()
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
+		offlineSessionWith(t, largeListingStub(objects, size)), uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	heap, err := peakHeap(cp.copy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("live heap peaked at %d MiB", heap>>20)
+	copied := 0
+	err = filepath.WalkDir(dest, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err == nil && info.Size() == size {
+			copied++
+		}
+		return err
+	})
+	if err != nil || copied != objects {
+		t.Errorf("copied %d files of %d bytes (%v), want %d", copied, size, err, objects)
+	}
+	if heap > maxHeap {
+		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", heap>>20, maxHeap>>20)
 	}
 }
