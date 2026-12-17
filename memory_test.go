@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,7 +56,8 @@ func TestCopyS3ToFileMemoryBounded(t *testing.T) {
 	const maxHeap = 64 << 20 // the old code peaked at about concurrent × 5 MiB = 250 MiB
 
 	before := runtime.NumGoroutine()
-	cp, err := NewBucketCopier(false, "s3://bucket/", t.TempDir(), concurrent, false,
+	dest := t.TempDir()
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
 		offlineSessionWith(t, listingStub(objects)), uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -85,8 +87,16 @@ func TestCopyS3ToFileMemoryBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cp.bars.count.Current(); got != objects {
-		t.Errorf("copied %d objects, want %d", got, objects)
+	// Counted on disk: the progress bar can mark itself complete when the downloads catch up with the listing.
+	copied := 0
+	err = filepath.WalkDir(dest, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			copied++
+		}
+		return err
+	})
+	if err != nil || copied != objects {
+		t.Errorf("copied %d files (%v), want %d", copied, err, objects)
 	}
 	if heap > maxHeap {
 		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", heap>>20, maxHeap>>20)
