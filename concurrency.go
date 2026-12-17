@@ -42,6 +42,18 @@ func concurrentFlag(cmd *kingpin.CmdClause, def int, help string) *int {
 	return (*int)(v)
 }
 
+// maxServerSideCopies caps the server-side copies in flight of an S3 to S3 copy with the same credentials: 1,000
+// times --concurrent, as before, but no more than v0.2.2's default gave (30 x 1,000). S3 takes about 3,500 copies a
+// second per prefix, so far fewer already reach that rate; more only adds SlowDown retries and connections
+// (sethkor/s3kor#76).
+const maxServerSideCopies = 30000
+
+// serverSideCopies is how many server-side copies an S3 to S3 copy with the same credentials runs at once, for
+// --concurrent threads: 1,000 times it, at most maxServerSideCopies, and capped by the open file limit.
+func serverSideCopies(threads int) int {
+	return capConcurrent(min(threads*1000, maxServerSideCopies), openFileLimit())
+}
+
 // openFileLimit is readOpenFileLimit; a variable so that tests can set the limit.
 var openFileLimit = readOpenFileLimit
 

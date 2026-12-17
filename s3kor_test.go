@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -218,6 +219,22 @@ func TestDownloadRefusesSlashKeyWithContent(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dest, "apps")); !os.IsNotExist(err) {
 		t.Errorf("apps created (%v)", err)
+	}
+}
+
+// sethkor/s3kor#76: a key with content must end in a file name, or localPath would make it a file named after a folder.
+func TestNamesFile(t *testing.T) {
+	for key, want := range map[string]bool{
+		"a.txt": true, "apps/a.txt": true, "apps/..x": true, "apps/x.": true,
+		"apps/": false, "apps/.": false, "apps/..": false, ".": false, "": false,
+	} {
+		if got := namesFile(key); got != want {
+			t.Errorf("namesFile(%q) = %v, want %v", key, got, want)
+		}
+	}
+	// On Windows a \ separates folders too; elsewhere it is part of a name.
+	if got, want := namesFile(`apps\`), runtime.GOOS != "windows"; got != want {
+		t.Errorf("namesFile(`apps\\`) = %v, want %v", got, want)
 	}
 }
 
