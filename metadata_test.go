@@ -57,9 +57,9 @@ func TestObjectHeadersRoundTrip(t *testing.T) {
 			ContentDisposition: create.ContentDisposition, ContentEncoding: create.ContentEncoding,
 			ContentLanguage: create.ContentLanguage, ContentType: create.ContentType, Expires: create.Expires})
 	})
-	t.Run("download to upload", func(t *testing.T) {
+	t.Run("get to upload", func(t *testing.T) {
 		var up transfermanager.UploadObjectInput
-		headersFromDownload(&transfermanager.DownloadObjectOutput{
+		headersFromGet(&s3.GetObjectOutput{
 			Metadata: want.Metadata, CacheControl: want.CacheControl, ContentDisposition: want.ContentDisposition,
 			ContentEncoding: want.ContentEncoding, ContentLanguage: want.ContentLanguage, ContentType: want.ContentType,
 			ExpiresString: aws.String(expires),

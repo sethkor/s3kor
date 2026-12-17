@@ -1,10 +1,16 @@
 package main
 
 import (
+	"errors"
+	"io"
+	"net/http"
 	"net/url"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // sethkor/s3kor#56: both S3 to S3 paths, server-side and --dest-profile, build the destination key the same way.
@@ -99,5 +105,87 @@ func TestPartSize(t *testing.T) {
 		if parts := (tt.size + got - 1) / got; parts > maxParts {
 			t.Errorf("partSize(%d) = %d: %d parts, over %d", tt.size, got, parts, maxParts)
 		}
+	}
+}
+
+// An object of up to one part is copied to the destination profile's bucket with one plain GetObject, no Range, pinned
+// to the listed ETag, with checksum validation on, and its headers carried over; a body that fails part way is read
+// again from the start, so the upload holds exactly one copy (https://github.com/sethkor/s3kor/issues/87).
+func TestCopySingleOperationWithDestinationProfileGetsWhole(t *testing.T) {
+	const data = "0123456789"
+	var mu sync.Mutex
+	var gets []http.Header
+	var put string
+	var putHeaders http.Header
+	var errs []string
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodGet:
+			gets = append(gets, r.Header.Clone())
+			var body io.Reader = strings.NewReader(data)
+			if len(gets) == 1 {
+				body = failingBody{strings.NewReader(data[:4])}
+			}
+			resp := objectResponse(len(data), body)
+			resp.Header.Set("Content-Type", "text/plain")
+			resp.Header.Set("X-Amz-Meta-Colour", "blue")
+			return resp, nil
+		case http.MethodPut:
+			b, err := io.ReadAll(r.Body)
+			if err == nil && strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") {
+				b, err = decodeAWSChunked(b)
+			}
+			if err != nil {
+				errs = append(errs, err.Error())
+			}
+			put, putHeaders = string(b), r.Header.Clone()
+			return okResponse(""), nil
+		}
+		errs = append(errs, "unexpected "+r.Method+" "+r.URL.String())
+		return nil, errors.New("unexpected request")
+	})
+	svc := offlineSessionWith(t, client).s3Client()
+	template := uploadTemplate()
+	template.Bucket = aws.String("dst") // as NewBucketCopier sets it
+	cp := &BucketCopier{
+		source:        url.URL{Scheme: "s3", Host: "src", Path: "/"},
+		dest:          url.URL{Scheme: "s3", Host: "dst", Path: "/"},
+		quiet:         true,
+		svc:           svc,
+		destSvc:       svc,
+		uploadManager: newTransferManager(svc),
+		template:      template,
+		errors:        make(chan copyError, 1),
+	}
+	newRemoteCopier(cp, nil).copySingleOperationWithDestinationProfile(
+		types.Object{Key: aws.String("obj"), Size: aws.Int64(int64(len(data))), ETag: aws.String(`"listed"`)})
+
+	select {
+	case err := <-cp.errors:
+		t.Fatal(err)
+	default:
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, e := range errs {
+		t.Error(e)
+	}
+	if len(gets) != 2 {
+		t.Fatalf("%d GetObjects, want 2 (one broken body, then a good one)", len(gets))
+	}
+	for i, h := range gets {
+		if h.Get("Range") != "" || h.Get("If-Match") != `"listed"` || h.Get("X-Amz-Checksum-Mode") != "ENABLED" {
+			t.Errorf("GetObject %d: Range %q, If-Match %q, checksum mode %q; want none, the listed ETag, ENABLED",
+				i, h.Get("Range"), h.Get("If-Match"), h.Get("X-Amz-Checksum-Mode"))
+		}
+	}
+	if put != data {
+		t.Errorf("uploaded %q, want %q", put, data)
+	}
+	if putHeaders.Get("Content-Type") != "text/plain" || putHeaders.Get("X-Amz-Meta-Colour") != "blue" {
+		t.Errorf("upload headers Content-Type %q, x-amz-meta-colour %q; want the source's",
+			putHeaders.Get("Content-Type"), putHeaders.Get("X-Amz-Meta-Colour"))
 	}
 }

@@ -53,7 +53,7 @@ func headersFromHead(h *s3.HeadObjectOutput) objectHeaders {
 	}
 }
 
-func headersFromDownload(o *transfermanager.DownloadObjectOutput) objectHeaders {
+func headersFromGet(o *s3.GetObjectOutput) objectHeaders {
 	return objectHeaders{
 		Metadata:           o.Metadata,
 		CacheControl:       o.CacheControl,

@@ -179,17 +179,17 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 
 }
 
+// copySingleOperationWithDestinationProfile copies an object of up to one part to the destination profile's bucket:
+// one GetObject into a buffer of its size, pinned to the listed version, then one upload. Not the transfer manager's
+// DownloadObject, which would also take a part-sized (5 MiB) buffer from its pool
+// (https://github.com/sethkor/s3kor/issues/87).
 func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Object) {
 
-	writeBuffer := &writeAtBuffer{buf: make([]byte, aws.ToInt64(object.Size))}
-	downloadInput := transfermanager.DownloadObjectInput{
-		Bucket:   aws.String(rp.source.Host),
-		Key:      object.Key,
-		IfMatch:  object.ETag, // the listed version, whose size sized the buffer
-		WriterAt: writeBuffer,
-	}
-
-	out, err := rp.downloadManager.DownloadObject(context.Background(), &downloadInput)
+	// bytes.MinRead over the size: ReadFrom grows a buffer with less free than that before every read, the one that
+	// finds EOF included, so a buffer of exactly the size would be copied into one twice as large.
+	buf := bytes.NewBuffer(make([]byte, 0, aws.ToInt64(object.Size)+bytes.MinRead))
+	_, out, err := getWhole(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), object.ETag, buf,
+		func() error { buf.Reset(); return nil })
 
 	if err != nil {
 		rp.errors <- copyError{error: err}
@@ -198,7 +198,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 
 	// Upload the file to S3, with the source's metadata and tags.
 	input := rp.template
-	headersFromDownload(out).toUpload(&input)
+	headersFromGet(out).toUpload(&input)
 	input.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), out.TagCount)
 	if err != nil {
 		rp.errors <- copyError{error: err}
@@ -208,7 +208,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 		input.StorageClass = tmtypes.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
 	input.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
-	input.Body = bytes.NewReader(writeBuffer.bytes())
+	input.Body = bytes.NewReader(buf.Bytes())
 	_, err = rp.uploadManager.UploadObject(context.Background(), &input)
 
 	if !rp.quiet {
@@ -322,26 +322,4 @@ func newRemoteCopier(cp *BucketCopier, progress *mpb.Progress) *remoteCopy {
 		progress:     progress,
 	}
 
-}
-
-// writeAtBuffer is an io.WriterAt over a buffer of an object's size, for a download held in memory (aws-sdk-go v1's
-// aws.WriteAtBuffer, which v2 has only in the deprecated feature/s3/manager). It grows if a write goes past its end.
-type writeAtBuffer struct {
-	mu  sync.Mutex
-	buf []byte
-}
-
-func (b *writeAtBuffer) WriteAt(p []byte, off int64) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if end := off + int64(len(p)); end > int64(len(b.buf)) {
-		b.buf = append(b.buf, make([]byte, end-int64(len(b.buf)))...)
-	}
-	return copy(b.buf[off:], p), nil
-}
-
-func (b *writeAtBuffer) bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf
 }

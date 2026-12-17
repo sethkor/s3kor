@@ -207,9 +207,9 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 			o.UsePathStyle = true
 		}
 		o.UseAccelerate = s.accelerate
-		// A whole GetObject (downloadWhole, copy.go) validates the object's full checksum, but the SDK skips a
-		// composite one (an object uploaded in parts) and a ranged GET (the transfer manager's parts of a large
-		// object, dest.go's chunks), and logs a line to stderr for every object it skips
+		// A whole GetObject (getWhole, copy.go) validates the object's full checksum, but the SDK skips a composite
+		// one (an object uploaded in parts) and a ranged GET (the transfer manager's parts of a large object,
+		// dest.go's chunks), and logs a line to stderr for every response it skips
 		// (https://github.com/sethkor/s3kor/issues/73).
 		o.DisableLogOutputChecksumValidationSkipped = true
 	}}, optFns...)

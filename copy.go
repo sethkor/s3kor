@@ -90,11 +90,13 @@ type BucketCopier struct {
 	srcObjects chan []types.Object
 	sizeChan   chan objectCounter
 	threads    semaphore
-	template   transfermanager.UploadObjectInput
-	optimize   *string
-	srcLister  *BucketLister
-	errors     chan copyError
-	errorList  copyErrorList
+	// downloadParts bounds the parts of large-object downloads in flight (maxDownloadParts).
+	downloadParts *partSemaphore
+	template      transfermanager.UploadObjectInput
+	optimize      *string
+	srcLister     *BucketLister
+	errors        chan copyError
+	errorList     copyErrorList
 }
 
 // collectErrors processes any any errors passed via the error channel
@@ -365,10 +367,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		if object.Size != nil && *object.Size <= transferPartSize {
 			size, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		} else {
-			var out *transfermanager.DownloadObjectOutput
-			if out, err = cp.downloadManager.DownloadObject(context.Background(), &downloadInput); err == nil {
-				size = aws.ToInt64(out.ContentLength)
-			}
+			size, err = cp.downloadLarge(&downloadInput, aws.ToInt64(object.Size))
 		}
 		if err != nil {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
@@ -408,22 +407,63 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// downloadWhole downloads a whole object into f with one GetObject, streamed through io.Copy's 32 KiB buffer, and returns
-// its size. It is for objects of at most one part, which the transfer manager would also fetch in one request, but
+// maxDownloadParts caps the parts that large-object downloads (over transferPartSize, through the transfer manager)
+// hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer from the transfer
+// manager's pool, about 12 MiB per object in an offline test, so --concurrent 200 on a bucket of large objects held
+// about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). A download takes downloadPartSlots before it starts, so
+// at most 40 parts, about 200 MiB of part buffers, are read at once, whatever --concurrent is: 8 objects of five or more
+// parts, more of smaller ones. --concurrent still bounds the objects in flight, small ones included.
+const maxDownloadParts = 40
+
+// downloadPartSlots is how many of maxDownloadParts a download of a size-byte object takes: its parts, at most the
+// transfer manager's transferConcurrency. An unknown size (0: the listing gave none) takes the most.
+func downloadPartSlots(size int64) int {
+	if size <= 0 {
+		return transferConcurrency
+	}
+	return int(min((size+transferPartSize-1)/transferPartSize, transferConcurrency))
+}
+
+// downloadLarge downloads an object of listed size over one part through the transfer manager, holding its
+// downloadPartSlots of cp.downloadParts while it runs, and returns its size.
+func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput, listed int64) (int64, error) {
+	parts := downloadPartSlots(listed)
+	cp.downloadParts.acquire(parts)
+	defer cp.downloadParts.release(parts)
+	out, err := cp.downloadManager.DownloadObject(context.Background(), in)
+	if err != nil {
+		return 0, err
+	}
+	return aws.ToInt64(out.ContentLength), nil
+}
+
+// downloadWhole downloads a whole object into f with getWhole, streamed through io.Copy's 32 KiB buffer, and returns
+// its size. A retried read starts the file again.
+func downloadWhole(ctx context.Context, svc *s3.Client, bucket, key string, f *os.File) (int64, error) {
+	n, _, err := getWhole(ctx, svc, bucket, key, nil, f, func() error {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return f.Truncate(0)
+	})
+	return n, err
+}
+
+// getWhole downloads a whole object into w with one GetObject, and returns its size and the response (its body
+// closed). It is for objects of at most one part, which the transfer manager would also fetch in one request, but
 // only after taking a part-sized (5 MiB) buffer from its pool for each: at --concurrent 200, a bucket of small
 // objects held about 1 GB that way (https://github.com/sethkor/s3kor/issues/85). The checksum is validated, as the
-// transfer manager does. A body that fails part way, or ends short, is read again from the start, pinned to the
-// first response's ETag so the file never mixes two versions: an object replaced in between fails instead.
-func downloadWhole(ctx context.Context, svc *s3.Client, bucket, key string, f *os.File) (int64, error) {
+// transfer manager does. A body that fails part way, or ends short, is read again from the start after reset, pinned
+// to ifMatch, or when that is nil to the first response's ETag, so w never mixes two versions: an object replaced in
+// between fails instead.
+func getWhole(ctx context.Context, svc *s3.Client, bucket, key string, ifMatch *string, w io.Writer,
+	reset func() error) (int64, *s3.GetObjectOutput, error) {
 	var err error
-	var etag *string
+	etag := ifMatch
 	for attempt := 0; attempt < downloadWholeAttempts; attempt++ {
 		if attempt > 0 {
-			if _, err := f.Seek(0, io.SeekStart); err != nil {
-				return 0, err
-			}
-			if err := f.Truncate(0); err != nil {
-				return 0, err
+			if err := reset(); err != nil {
+				return 0, nil, err
 			}
 		}
 		var out *s3.GetObjectOutput
@@ -434,26 +474,26 @@ func downloadWhole(ctx context.Context, svc *s3.Client, bucket, key string, f *o
 			ChecksumMode: types.ChecksumModeEnabled,
 		})
 		if err != nil {
-			return 0, err // the retryer has already had its attempts
+			return 0, nil, err // the retryer has already had its attempts
 		}
 		if etag == nil {
 			etag = out.ETag
 		}
 		body := &bodyReader{Reader: out.Body}
 		var n int64
-		n, err = io.Copy(f, body)
+		n, err = io.Copy(w, body)
 		_ = out.Body.Close()
 		if err != nil && body.err == nil {
-			return 0, err // writing the file failed: another read won't help
+			return 0, nil, err // writing failed: another read won't help
 		}
 		if err == nil && out.ContentLength != nil && n != *out.ContentLength {
 			err = fmt.Errorf("read %d bytes, want %d", n, *out.ContentLength)
 		}
 		if err == nil {
-			return n, nil
+			return n, out, nil
 		}
 	}
-	return 0, err
+	return 0, nil, err
 }
 
 func (cp *BucketCopier) downloadAllObjects() {
@@ -954,6 +994,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	if cp.source.Scheme == "s3" {
 		cp.downloadManager = newTransferManager(cp.svc)
+		cp.downloadParts = newPartSemaphore(maxDownloadParts)
 		cp.srcLister, err = NewBucketListerWithSvc(source, false, threads, cp.svc)
 		if err != nil {
 			return nil, err
