@@ -77,8 +77,13 @@ func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Cl
 
 // parseLocation parses a command's source or destination argument. An s3:// URI is parsed as a URL; anything else
 // is a local path, taken as is. (url.Parse would read a Windows path such as C:\data as the scheme "c" with an
-// empty path, and would mangle a local name containing ?, # or %.)
+// empty path, and would mangle a local name containing ?, # or %.) An empty one is refused: kingpin/v2 passes a lone -
+// through as an empty argument, which kingpin v2.2.6 refused as an unknown short flag (s3kor has no stdin or stdout
+// streaming, as aws s3 cp - has).
 func parseLocation(location string) (*url.URL, error) {
+	if location == "" {
+		return nil, errors.New("a source or destination can't be empty (s3kor doesn't read or write - as a stream)")
+	}
 	if strings.HasPrefix(strings.ToLower(location), "s3://") {
 		return url.Parse(location)
 	}

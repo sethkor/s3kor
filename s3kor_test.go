@@ -245,6 +245,14 @@ func TestNewBucketCopierRejectsMissingLocalSource(t *testing.T) {
 	}
 }
 
+// kingpin/v2 passes a lone - (aws s3 cp's stdin or stdout) through as an empty argument; v2.2.6 refused it as an
+// unknown short flag. An empty location must stay an error, as the lone - was.
+func TestParseLocationEmpty(t *testing.T) {
+	if u, err := parseLocation(""); err == nil {
+		t.Errorf("parseLocation(\"\") = %v, want an error", u)
+	}
+}
+
 func TestParseLocation(t *testing.T) {
 	tests := []struct {
 		in, scheme, host, path string

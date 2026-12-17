@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
@@ -215,5 +216,50 @@ func TestMultipartCopyRefusesTooManyParts(t *testing.T) {
 	}
 	if stub.create != nil || len(stub.ranges) > 0 {
 		t.Errorf("the upload was created (%v) or parts copied (%d) before the refusal", stub.create != nil, len(stub.ranges))
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/42: s3kor keeps the aws CLI's flags, so a kingpin upgrade must leave every
+// flag's name, short flag and default as they were. Hidden flags (kingpin's own help-long, help-man and completion
+// ones) and --version (added in main) aren't listed.
+func TestFlagsUnchanged(t *testing.T) {
+	upload := []string{"quiet q false", "concurrent c 100", "sse  AES256", "sse-kms-key-id  ", "acl  private",
+		"storage-class  STANDARD", "dest-profile  ", "accelerate  false"}
+	want := map[string][]string{
+		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose  false",
+			"log-file  "},
+		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30"},
+		"ls":   {"all-versions  false", "concurrent c 30"},
+		"cp":   append([]string{"recursive r False"}, upload...),
+		"sync": upload,
+	}
+	flags := func(fs []*kingpin.FlagModel) map[string]bool {
+		got := map[string]bool{}
+		for _, f := range fs {
+			if f.Hidden || f.Name == "version" {
+				continue
+			}
+			short := ""
+			if f.Short != 0 {
+				short = string(f.Short)
+			}
+			got[f.Name+" "+short+" "+strings.Join(f.Default, ",")] = true
+		}
+		return got
+	}
+	model := app.Model()
+	got := map[string]map[string]bool{"": flags(model.Flags)}
+	for _, c := range model.Commands {
+		got[c.Name] = flags(c.Flags)
+	}
+	for cmd, fs := range want {
+		if len(got[cmd]) != len(fs) {
+			t.Errorf("%q has %d flags, want %d: %v", cmd, len(got[cmd]), len(fs), got[cmd])
+		}
+		for _, f := range fs {
+			if !got[cmd][f] {
+				t.Errorf("%q has no flag %q (name, short, default): %v", cmd, f, got[cmd])
+			}
+		}
 	}
 }
