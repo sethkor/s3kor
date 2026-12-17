@@ -352,7 +352,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 
 		var size int64
 		if object.Size != nil && *object.Size <= transferPartSize {
-			size, err = getObject(context.Background(), cp.svc, cp.source.Host, key, theFile)
+			size, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		} else {
 			var out *transfermanager.DownloadObjectOutput
 			if out, err = cp.downloadManager.DownloadObject(context.Background(), &downloadInput); err == nil {
@@ -378,9 +378,9 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 	}
 }
 
-// getObjectAttempts is how many times getObject reads an object whose body fails part way. A failed request is
+// downloadWholeAttempts is how many times downloadWhole reads an object whose body fails part way. A failed request is
 // retried by the client's retryer instead, and a failed write to the file isn't retried at all.
-const getObjectAttempts = 3
+const downloadWholeAttempts = 3
 
 // bodyReader records an error from reading the response body, so a failed read, worth another attempt, can be told
 // apart from a failed write to the file (a full disk), which isn't.
@@ -397,16 +397,16 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// getObject downloads a whole object into f with one GetObject, streamed through io.Copy's 32 KiB buffer, and returns
+// downloadWhole downloads a whole object into f with one GetObject, streamed through io.Copy's 32 KiB buffer, and returns
 // its size. It is for objects of at most one part, which the transfer manager would also fetch in one request, but
 // only after taking a part-sized (5 MiB) buffer from its pool for each: at --concurrent 200, a bucket of small
 // objects held about 1 GB that way (https://github.com/sethkor/s3kor/issues/85). The checksum is validated, as the
 // transfer manager does. A body that fails part way, or ends short, is read again from the start, pinned to the
 // first response's ETag so the file never mixes two versions: an object replaced in between fails instead.
-func getObject(ctx context.Context, svc *s3.Client, bucket, key string, f *os.File) (int64, error) {
+func downloadWhole(ctx context.Context, svc *s3.Client, bucket, key string, f *os.File) (int64, error) {
 	var err error
 	var etag *string
-	for attempt := 0; attempt < getObjectAttempts; attempt++ {
+	for attempt := 0; attempt < downloadWholeAttempts; attempt++ {
 		if attempt > 0 {
 			if _, err := f.Seek(0, io.SeekStart); err != nil {
 				return 0, err

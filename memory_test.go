@@ -121,9 +121,9 @@ func objectResponse(length int, body io.Reader) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: h, ContentLength: int64(length), Body: io.NopCloser(body)}
 }
 
-// getObject reads a body that fails part way again from the start, pinned to the first ETag, and the file holds only
+// downloadWhole reads a body that fails part way again from the start, pinned to the first ETag, and the file holds only
 // the good copy.
-func TestGetObjectRetriesBrokenBody(t *testing.T) {
+func TestDownloadWholeRetriesBrokenBody(t *testing.T) {
 	var ifMatch []string
 	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
 		ifMatch = append(ifMatch, r.Header.Get("If-Match"))
@@ -139,9 +139,9 @@ func TestGetObjectRetriesBrokenBody(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	n, err := getObject(context.Background(), svc, "bucket", "obj", f)
+	n, err := downloadWhole(context.Background(), svc, "bucket", "obj", f)
 	if err != nil || n != 10 {
-		t.Fatalf("getObject: %d, %v; want 10, nil", n, err)
+		t.Fatalf("downloadWhole: %d, %v; want 10, nil", n, err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "0123456789" {
 		t.Errorf("file %q, want 0123456789", got)
@@ -151,8 +151,8 @@ func TestGetObjectRetriesBrokenBody(t *testing.T) {
 	}
 }
 
-// A body shorter than its Content-Length fails after getObjectAttempts reads.
-func TestGetObjectShortBody(t *testing.T) {
+// A body shorter than its Content-Length fails after downloadWholeAttempts reads.
+func TestDownloadWholeShortBody(t *testing.T) {
 	requests := 0
 	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
 		requests++
@@ -164,16 +164,16 @@ func TestGetObjectShortBody(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := getObject(context.Background(), svc, "bucket", "obj", f); err == nil {
-		t.Error("getObject of a short body: want an error, got nil")
+	if _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f); err == nil {
+		t.Error("downloadWhole of a short body: want an error, got nil")
 	}
-	if requests != getObjectAttempts {
-		t.Errorf("%d requests, want %d", requests, getObjectAttempts)
+	if requests != downloadWholeAttempts {
+		t.Errorf("%d requests, want %d", requests, downloadWholeAttempts)
 	}
 }
 
 // A failed write to the file (here a file opened read-only, as a full disk would fail) isn't read again.
-func TestGetObjectWriteErrorNotRetried(t *testing.T) {
+func TestDownloadWholeWriteErrorNotRetried(t *testing.T) {
 	requests := 0
 	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
 		requests++
@@ -189,8 +189,8 @@ func TestGetObjectWriteErrorNotRetried(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := getObject(context.Background(), svc, "bucket", "obj", f); err == nil {
-		t.Error("getObject into a read-only file: want an error, got nil")
+	if _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f); err == nil {
+		t.Error("downloadWhole into a read-only file: want an error, got nil")
 	}
 	if requests != 1 {
 		t.Errorf("%d requests, want 1", requests)
