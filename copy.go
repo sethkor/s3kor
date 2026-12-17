@@ -91,7 +91,7 @@ type BucketCopier struct {
 	sizeChan   chan objectCounter
 	threads    semaphore
 	// downloadParts bounds the parts of large-object downloads in flight (maxDownloadParts).
-	downloadParts semaphore
+	downloadParts *partSemaphore
 	template      transfermanager.UploadObjectInput
 	optimize      *string
 	srcLister     *BucketLister
@@ -356,13 +356,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		if object.Size != nil && *object.Size <= transferPartSize {
 			size, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		} else {
-			parts := downloadPartSlots(aws.ToInt64(object.Size))
-			cp.downloadParts.acquire(parts)
-			var out *transfermanager.DownloadObjectOutput
-			if out, err = cp.downloadManager.DownloadObject(context.Background(), &downloadInput); err == nil {
-				size = aws.ToInt64(out.ContentLength)
-			}
-			cp.downloadParts.release(parts)
+			size, err = cp.downloadLarge(&downloadInput, aws.ToInt64(object.Size))
 		}
 		if err != nil {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
@@ -406,7 +400,7 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 // hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer from the transfer
 // manager's pool, about 12 MiB per object in an offline test, so --concurrent 200 on a bucket of large objects held
 // about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). A download takes downloadPartSlots before it starts, so
-// at most 40 parts, 200 MiB of part buffers, are read at once, whatever --concurrent is: 8 objects of five or more
+// at most 40 parts, about 200 MiB of part buffers, are read at once, whatever --concurrent is: 8 objects of five or more
 // parts, more of smaller ones. --concurrent still bounds the objects in flight, small ones included.
 const maxDownloadParts = 40
 
@@ -417,6 +411,19 @@ func downloadPartSlots(size int64) int {
 		return transferConcurrency
 	}
 	return int(min((size+transferPartSize-1)/transferPartSize, transferConcurrency))
+}
+
+// downloadLarge downloads an object of listed size over one part through the transfer manager, holding its
+// downloadPartSlots of cp.downloadParts while it runs, and returns its size.
+func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput, listed int64) (int64, error) {
+	parts := downloadPartSlots(listed)
+	cp.downloadParts.acquire(parts)
+	defer cp.downloadParts.release(parts)
+	out, err := cp.downloadManager.DownloadObject(context.Background(), in)
+	if err != nil {
+		return 0, err
+	}
+	return aws.ToInt64(out.ContentLength), nil
 }
 
 // downloadWhole downloads a whole object into f with getWhole, streamed through io.Copy's 32 KiB buffer, and returns
@@ -974,7 +981,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	if cp.source.Scheme == "s3" {
 		cp.downloadManager = newTransferManager(cp.svc)
-		cp.downloadParts = make(semaphore, maxDownloadParts)
+		cp.downloadParts = newPartSemaphore(maxDownloadParts)
 		cp.srcLister, err = NewBucketListerWithSvc(source, false, threads, cp.svc)
 		if err != nil {
 			return nil, err

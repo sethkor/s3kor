@@ -294,13 +294,14 @@ func largeListingStub(n int, size int64) httpClientFunc {
 }
 
 // https://github.com/sethkor/s3kor/issues/87: cp -r of objects over one part goes through the transfer manager, whose
-// parts each hold a part-sized buffer while in flight. Before maxDownloadParts, 40 of these objects at -c 40 peaked at
-// 182 to 308 MiB on CI's runners, growing with --concurrent; now about maxDownloadParts parts are read at once,
-// however many large objects --concurrent lets start.
+// parts each hold a part-sized buffer while in flight. Before cp.downloadParts, these 40 objects at -c 40 peaked at
+// 182 to 308 MiB on CI's runners, growing with --concurrent. With 8 slots (two objects of three parts at once) the
+// part buffers in use are 40 MiB at most, and the pool's idle ones, kept across a GC, at most as many again: the heap
+// stays far below the old figure. The default, maxDownloadParts, is the same limit with more slots.
 func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
-	const objects, concurrent = 60, 60
+	const objects, concurrent, slots = 40, 40, 8
 	const size = 2*transferPartSize + 1<<20 // three parts
-	const maxHeap = 160 << 20               // maxDownloadParts parts of 5 MiB are 200 MiB at most; about half in practice
+	const maxHeap = 112 << 20
 
 	dest := t.TempDir()
 	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
@@ -309,7 +310,10 @@ func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	heap, err := peakHeap(cp.copy)
+	cp.downloadParts = newPartSemaphore(slots)
+
+	var heap uint64
+	waitOrFail(t, func() { heap, err = peakHeap(cp.copy) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +394,7 @@ func TestDownloadObjectsBoundsParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp.downloadParts = make(semaphore, slots)
+	cp.downloadParts = newPartSemaphore(slots)
 
 	var wg sync.WaitGroup
 	download := cp.downloadObjects()
@@ -402,7 +406,7 @@ func TestDownloadObjectsBoundsParts(t *testing.T) {
 			download(types.Object{Key: aws.String(fmt.Sprintf("big-%03d", i)), Size: aws.Int64(size)})
 		}()
 	}
-	wg.Wait()
+	waitOrFail(t, wg.Wait)
 	select {
 	case err := <-cp.errors:
 		t.Fatal(err)
@@ -410,5 +414,48 @@ func TestDownloadObjectsBoundsParts(t *testing.T) {
 	}
 	if got := most.Load(); got > slots {
 		t.Errorf("%d ranged GETs at once, want at most %d", got, slots)
+	}
+}
+
+// waitOrFail runs f and fails the test if it hasn't returned within a minute, rather than hang until go test's timeout.
+func waitOrFail(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("still running after a minute: deadlocked?")
+	}
+}
+
+// Many waiters, each needing more slots than are left once the others take theirs, all get them in turn: acquiring
+// one slot at a time, each could hold some, leave none, and wait forever.
+func TestPartSemaphoreNoPartialDeadlock(t *testing.T) {
+	const capacity, need, waiters, rounds = 8, 5, 20, 50
+	p := newPartSemaphore(capacity)
+	var held atomic.Int32
+	var over atomic.Bool
+	var wg sync.WaitGroup
+	for range waiters {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range rounds {
+				p.acquire(need)
+				if held.Add(need) > capacity {
+					over.Store(true)
+				}
+				held.Add(-need)
+				p.release(need)
+			}
+		}()
+	}
+	waitOrFail(t, wg.Wait)
+	if over.Load() {
+		t.Errorf("more than %d slots held at once", capacity)
 	}
 }

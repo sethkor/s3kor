@@ -185,7 +185,9 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 // (https://github.com/sethkor/s3kor/issues/87).
 func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Object) {
 
-	buf := bytes.NewBuffer(make([]byte, 0, aws.ToInt64(object.Size)))
+	// bytes.MinRead over the size: ReadFrom grows a buffer with less free than that before every read, the one that
+	// finds EOF included, so a buffer of exactly the size would be copied into one twice as large.
+	buf := bytes.NewBuffer(make([]byte, 0, aws.ToInt64(object.Size)+bytes.MinRead))
 	_, out, err := getWhole(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), object.ETag, buf,
 		func() error { buf.Reset(); return nil })
 
