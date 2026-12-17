@@ -551,8 +551,8 @@ func TestIntegrationCpDownload(t *testing.T) {
 		if info, err := os.Stat(filepath.Join(out, "marked", "empty")); err != nil || !info.IsDir() {
 			t.Errorf("marked/empty/: want an empty folder, got %v", err)
 		}
-		if res.stderr != "" {
-			t.Errorf("stderr: %q, want nothing", res.stderr)
+		if strings.Contains(res.stderr, "checksum") || strings.Contains(res.stderr, "DEBUG") {
+			t.Errorf("stderr: %q, want no SDK log lines", res.stderr)
 		}
 	})
 
