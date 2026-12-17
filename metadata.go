@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -89,6 +91,8 @@ type taggingAPI interface {
 }
 
 // sourceTagging is the source object's tags as an upload's Tagging value (URL-encoded), or nil when it has none.
+// A space is sent as %20, not url.Values.Encode's +: S3 reads the header as a query string, which would decode a +
+// back to a space, but %20 needs no such reading (sethkor/s3kor#70).
 // tagCount is the source's x-amz-tagging-count, from its HeadObject or GetObject: tags are read only when it says
 // there are some, so an untagged object costs no extra request. AWS sends that count only to a caller allowed
 // s3:GetObjectTagging, so without that permission the tags are skipped, silently, and the copy goes ahead; a read
@@ -96,20 +100,27 @@ type taggingAPI interface {
 // s3:GetObjectVersionTagging instead, and copies from a versioned bucket would fail for a caller without it. So the
 // tags are the current version's, which differ from the copied body's only if the object is overwritten between
 // the two reads (the body itself is pinned by IfMatch). Setting them needs s3:PutObjectTagging on the destination.
-func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, tagCount *int32) (*string, error) {
+func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, tagCount *int32, opts ...func(*s3.Options)) (*string, error) {
 	if aws.ToInt32(tagCount) == 0 {
 		return nil, nil
 	}
 	out, err := client.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
-	})
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-	v := url.Values{}
+	pairs := make([]string, 0, len(out.TagSet))
 	for _, t := range out.TagSet {
-		v.Set(aws.ToString(t.Key), aws.ToString(t.Value))
+		pairs = append(pairs, tagEscape(aws.ToString(t.Key))+"="+tagEscape(aws.ToString(t.Value)))
 	}
-	return aws.String(v.Encode()), nil
+	slices.Sort(pairs)
+	return aws.String(strings.Join(pairs, "&")), nil
+}
+
+// tagEscape query-escapes a tag key or value with a space as %20. url.QueryEscape writes a literal + as %2B, so every
+// + left in its output is a space. (url.PathEscape would leave &, = and + bare, which a query string reads as syntax.)
+func tagEscape(s string) string {
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }

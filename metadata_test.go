@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 
@@ -80,11 +81,13 @@ type stubTagging struct {
 	tags  []types.Tag
 	err   error
 	calls int
+	opts  int
 	in    *s3.GetObjectTaggingInput
 }
 
-func (s *stubTagging) GetObjectTagging(_ context.Context, in *s3.GetObjectTaggingInput, _ ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
+func (s *stubTagging) GetObjectTagging(_ context.Context, in *s3.GetObjectTaggingInput, opts ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
 	s.calls++
+	s.opts = len(opts)
 	s.in = in
 	return &s3.GetObjectTaggingOutput{TagSet: s.tags}, s.err
 }
@@ -110,6 +113,32 @@ func TestSourceTagging(t *testing.T) {
 		// A version ID would make AWS check s3:GetObjectVersionTagging instead (sethkor/s3kor#68's review).
 		if stub.in.VersionId != nil {
 			t.Errorf("sent VersionId %q, want none", aws.ToString(stub.in.VersionId))
+		}
+	})
+	// sethkor/s3kor#70: a space is %20, a literal + stays %2B, in keys and values alike.
+	t.Run("spaces and plus signs", func(t *testing.T) {
+		stub := &stubTagging{tags: []types.Tag{
+			{Key: aws.String("cost centre"), Value: aws.String("two words")},
+			{Key: aws.String("note"), Value: aws.String("a+b c=d")},
+		}}
+		got, err := sourceTagging(context.Background(), stub, "b", "k", aws.Int32(2))
+		const want = "cost%20centre=two%20words&note=a%2Bb%20c%3Dd"
+		if err != nil || aws.ToString(got) != want {
+			t.Errorf("got %q, %v; want %s", aws.ToString(got), err, want)
+		}
+		// The encoded form reads back as the tags, as S3 reads the header.
+		q, err := url.ParseQuery(aws.ToString(got))
+		if err != nil || q.Get("cost centre") != "two words" || q.Get("note") != "a+b c=d" {
+			t.Errorf("ParseQuery: %v, %v", q, err)
+		}
+	})
+	t.Run("request options are passed on", func(t *testing.T) {
+		stub := &stubTagging{tags: []types.Tag{{Key: aws.String("k"), Value: aws.String("v")}}}
+		if _, err := sourceTagging(context.Background(), stub, "b", "k", aws.Int32(1), func(*s3.Options) {}); err != nil {
+			t.Fatal(err)
+		}
+		if stub.opts != 1 {
+			t.Errorf("%d request options reached GetObjectTagging, want 1", stub.opts)
 		}
 	})
 	t.Run("a failed read fails the copy", func(t *testing.T) {
