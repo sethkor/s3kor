@@ -38,12 +38,12 @@ var (
 	rmRecursive   = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
 	rmAllVersions = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
 	rmMultiParts  = rm.Flag("multi-part", "Abort all inprogress multipart uploads").Default("false").Bool()
-	rmConcurrent  = concurrentFlag(rm)
+	rmConcurrent  = concurrentFlag(rm, DefaultConcurrent, "Maximum number of objects to work on at once.")
 	rmPath        = rm.Arg("S3Uri", "S3 URL").Required().String()
 
 	ls            = app.Command("ls", "list")
 	lsAllVersions = ls.Flag("all-versions", "List all versions").Default("false").Bool()
-	lsConcurrent  = concurrentFlag(ls)
+	lsConcurrent  = concurrentFlag(ls, DefaultConcurrent, "Maximum number of objects to work on at once.")
 	lsPath        = ls.Arg("S3Uri", "S3 URL").Required().String()
 
 	cp            = app.Command("cp", "copy")
@@ -51,7 +51,7 @@ var (
 	cpDestination = cp.Arg("destination", "file or s3 location").Required().String()
 	cpQuiet       = cp.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
-	cpConcurrent  = concurrentFlag(cp)
+	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
 	cpSSE         = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
 	cpSSEKMSKeyID = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
 	cpACL         = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
@@ -79,7 +79,7 @@ var (
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
 	syncDestination = syncOp.Arg("destination", "file or s3 location").Required().String()
 	syncQuiet       = syncOp.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
-	syncConcurrent  = concurrentFlag(syncOp)
+	syncConcurrent  = concurrentFlag(syncOp, DefaultTransferConcurrent, transferConcurrentHelp)
 	syncSSE         = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
 	syncSSEKMSKeyID = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
 	syncACL         = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
@@ -207,6 +207,9 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 			o.UsePathStyle = true
 		}
 		o.UseAccelerate = s.accelerate
+		// A ranged GET, which every download is (newTransferManager), has no whole-object checksum to validate, so
+		// the SDK would log a line to stderr for every object (sethkor/s3kor#73).
+		o.DisableLogOutputChecksumValidationSkipped = true
 	}}, optFns...)
 	return s3.NewFromConfig(s.cfg, fns...)
 }
@@ -287,6 +290,10 @@ func newTransferManager(svc *s3.Client) *transfermanager.Client {
 		o.RequestChecksumCalculation = svc.Options().RequestChecksumCalculation
 	})
 }
+
+// transferConcurrentHelp is cp's and sync's --concurrent help.
+const transferConcurrentHelp = "Maximum number of objects or files to copy at once: the main tuning knob for many small objects. " +
+	"Capped at 80% of the open file limit (ulimit -n)."
 
 // The part size and the parts at once per object of uploads and downloads.
 const (

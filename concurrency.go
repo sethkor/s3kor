@@ -7,10 +7,15 @@ import (
 	"github.com/alecthomas/kingpin"
 )
 
-// DefaultConcurrent is the default for every command's --concurrent flag: how many objects or files s3kor works on
-// at once. Each one holds at least one open file descriptor (a network connection, plus the local file for cp and
-// sync to or from disk), so it is bounded by the process's open file limit (ulimit -n); see the README.
-const DefaultConcurrent = 30
+// DefaultConcurrent is the default for rm's and ls's --concurrent flag, and DefaultTransferConcurrent cp's and sync's:
+// how many objects or files s3kor works on at once. Each one holds at least one open file descriptor (a network
+// connection, plus the local file for cp and sync to or from disk), so it is bounded by the process's open file limit
+// (ulimit -n; capConcurrent); see the README. A copy of many small objects is mostly round trips, so it keeps getting
+// faster well past 30 at once (sethkor/s3kor#73 measured 2.5 times faster at 100 than at 30).
+const (
+	DefaultConcurrent         = 30
+	DefaultTransferConcurrent = 100
+)
 
 // concurrentValue is a kingpin flag value that accepts only a positive integer: zero would leave the worker
 // semaphore with no slots, so the command would never start any work, and a negative size panics.
@@ -30,10 +35,29 @@ func (c *concurrentValue) Set(s string) error {
 
 func (c *concurrentValue) String() string { return strconv.Itoa(int(*c)) }
 
-// concurrentFlag adds the shared --concurrent (-c) flag to a command.
-func concurrentFlag(cmd *kingpin.CmdClause) *int {
+// concurrentFlag adds the shared --concurrent (-c) flag to a command, with the default def.
+func concurrentFlag(cmd *kingpin.CmdClause, def int, help string) *int {
 	v := new(concurrentValue)
-	cmd.Flag("concurrent", "Maximum number of objects or files to work on at once.").
-		Short('c').Default(strconv.Itoa(DefaultConcurrent)).SetValue(v)
+	cmd.Flag("concurrent", help).Short('c').Default(strconv.Itoa(def)).SetValue(v)
 	return (*int)(v)
+}
+
+// openFileLimit is readOpenFileLimit; a variable so that tests can set the limit.
+var openFileLimit = readOpenFileLimit
+
+// capConcurrent returns n, or less if n would come near the open file limit: at most 80% of limit, which leaves room
+// for the files and connections s3kor holds besides its workers (README, Concurrency). A limit of 0 is unknown or
+// unlimited, and caps nothing.
+func capConcurrent(n int, limit uint64) int {
+	if limit == 0 {
+		return n
+	}
+	most := int(limit * 8 / 10)
+	if most < 1 {
+		most = 1
+	}
+	if n > most {
+		return most
+	}
+	return n
 }

@@ -31,7 +31,7 @@ func TestConcurrentFlagDefaultAndValidation(t *testing.T) {
 		a := kingpin.New("test", "")
 		a.Terminate(nil)
 		cmd := a.Command("run", "")
-		got := concurrentFlag(cmd)
+		got := concurrentFlag(cmd, DefaultConcurrent, "")
 		_, err := a.Parse(append([]string{"run"}, tt.args...))
 		if tt.wantErr {
 			if err == nil {
@@ -49,16 +49,38 @@ func TestConcurrentFlagDefaultAndValidation(t *testing.T) {
 	}
 }
 
-// sethkor/s3kor#41: every command takes --concurrent, with the same default.
+// sethkor/s3kor#41: every command takes --concurrent; sethkor/s3kor#73: cp and sync default to more than rm and ls.
 func TestEveryCommandHasConcurrentFlag(t *testing.T) {
-	for _, cmd := range []*kingpin.CmdClause{rm, ls, cp, syncOp} {
+	for cmd, want := range map[*kingpin.CmdClause]int{
+		rm: DefaultConcurrent, ls: DefaultConcurrent, cp: DefaultTransferConcurrent, syncOp: DefaultTransferConcurrent,
+	} {
 		f := cmd.GetFlag("concurrent")
 		if f == nil {
 			t.Errorf("%s: no --concurrent flag", cmd.FullCommand())
 			continue
 		}
-		if d := f.Model().Default; len(d) != 1 || d[0] != strconv.Itoa(DefaultConcurrent) {
-			t.Errorf("%s: --concurrent default %q, want %d", cmd.FullCommand(), d, DefaultConcurrent)
+		if d := f.Model().Default; len(d) != 1 || d[0] != strconv.Itoa(want) {
+			t.Errorf("%s: --concurrent default %q, want %d", cmd.FullCommand(), d, want)
+		}
+	}
+}
+
+func TestCapConcurrent(t *testing.T) {
+	tests := []struct {
+		n     int
+		limit uint64
+		want  int
+	}{
+		{100, 0, 100},     // unknown or unlimited
+		{100, 10240, 100}, // macOS once Go has raised the limit
+		{100, 256, 100},   // under 80% of the limit: unchanged
+		{300, 256, 204},   // capped at 80%
+		{30000, 1024, 819},
+		{5, 1, 1}, // never below 1
+	}
+	for _, tt := range tests {
+		if got := capConcurrent(tt.n, tt.limit); got != tt.want {
+			t.Errorf("capConcurrent(%d, %d) = %d, want %d", tt.n, tt.limit, got, tt.want)
 		}
 	}
 }

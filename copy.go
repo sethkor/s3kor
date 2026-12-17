@@ -291,6 +291,17 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		// Check File path and dir
 		theFilePath := cp.dest.Path + theSeparator + aws.ToString(object.Key)
 
+		// A key ending in / is a folder marker (the S3 console's "Create folder"), not a file: make the folder, as an
+		// empty one would be, rather than fail to create a file over it (sethkor/s3kor#73).
+		if isFolderMarker(object) {
+			if err := os.MkdirAll(theFilePath, 0o755); err != nil {
+				cp.errors <- copyError{error: err}
+				return
+			}
+			cp.updateBars(1, 0, time.Since(start))
+			return
+		}
+
 		theDir := filepath.Dir(theFilePath)
 
 		_, ok := dirs.Load(theDir)
@@ -334,6 +345,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 
 		out, err := cp.downloadManager.DownloadObject(context.Background(), &downloadInput)
 		if err != nil {
+			theFile.Close() // or every failed download holds a file descriptor until s3kor exits
 			cp.errors <- copyError{
 				error:    err,
 				download: &downloadInput,
@@ -504,7 +516,13 @@ func (cp *BucketCopier) checkPath(path string) (isDir bool, err error) {
 			return info.IsDir(), err
 		}
 	}
-	return false, errors.New("The user-provided path " + path + " does not exsit")
+	return false, errors.New("The user-provided path " + path + " does not exist")
+}
+
+// isFolderMarker reports whether object is a folder marker: a key ending in /, as the S3 console's "Create folder"
+// makes.
+func isFolderMarker(object types.Object) bool {
+	return strings.HasSuffix(aws.ToString(object.Key), "/")
 }
 
 func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {
@@ -516,7 +534,7 @@ func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {
 
 	//check to see if src and dest bucket are using the same credentials
 	if cp.destSvc == cp.svc {
-		cp.threads = make(semaphore, cp.srcLister.threads*1000)
+		cp.threads = make(semaphore, capConcurrent(cp.srcLister.threads*1000, openFileLimit()))
 		cp.copyAllObjects()
 	} else {
 		rp := newRemoteCopier(cp, progress)
@@ -570,7 +588,13 @@ func (cp *BucketCopier) copyFileToS3() {
 }
 
 func (cp *BucketCopier) copyS3ToFile() {
-	_, err := cp.checkPath(cp.dest.Path)
+	var err error
+	if cp.recursive {
+		// Like aws s3 cp --recursive, a local destination folder that doesn't exist yet is created (sethkor/s3kor#73).
+		err = os.MkdirAll(cp.dest.Path, 0o755)
+	} else {
+		_, err = cp.checkPath(cp.dest.Path)
+	}
 
 	if err != nil {
 		cp.errors <- copyError{error: err}
@@ -702,6 +726,14 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	template.Bucket = aws.String(destURL.Host)
 
+	if limit := openFileLimit(); capConcurrent(threads, limit) < threads {
+		capped := capConcurrent(threads, limit)
+		if !quiet {
+			fmt.Fprintf(os.Stderr, "s3kor: --concurrent %d is near the open file limit (%d): using %d\n", threads, limit, capped)
+		}
+		threads = capped
+	}
+
 	cp := &BucketCopier{
 		source:    *sourceURL,
 		dest:      *destURL,
@@ -734,7 +766,8 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		}
 	}
 
-	if cp.dest.Scheme != "s3" {
+	// A recursive copy from S3 creates a missing local destination folder when it starts (copyS3ToFile).
+	if cp.dest.Scheme != "s3" && (!recursive || cp.source.Scheme != "s3") {
 		_, err = cp.checkPath(cp.dest.Path)
 
 		if err != nil {

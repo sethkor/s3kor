@@ -51,7 +51,7 @@ func TestReportErrorTooManyOpenFiles(t *testing.T) {
 		t.Errorf("exit code = %d, want %d", code, exitFailed)
 	}
 	got := out.String()
-	for _, want := range []string{"/src/a.txt", "b.txt AccessDenied", "2 failed", "--concurrent", "ulimit -n"} {
+	for _, want := range []string{"/src/a.txt", "b.txt AccessDenied", "2 failed", "--concurrent", "ulimit -Hn"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("report %q lacks %q", got, want)
 		}

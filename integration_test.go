@@ -538,6 +538,31 @@ func TestIntegrationCpDownload(t *testing.T) {
 		checkFiles(t, filepath.Join(out, "down"))
 	})
 
+	// sethkor/s3kor#73: a destination folder that doesn't exist yet is created, folder markers (keys ending in /, as
+	// the S3 console's "Create folder" makes) become folders rather than failures, and the SDK logs nothing per object.
+	t.Run("recursive to a new folder, with folder markers", func(t *testing.T) {
+		putFixture(t, bucket, "marked/")
+		putObject(t, bucket, "marked/", nil)
+		putObject(t, bucket, "marked/sub/", nil)
+		putObject(t, bucket, "marked/empty/", nil)
+		out := filepath.Join(t.TempDir(), "not", "there")
+		res := s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/marked/", out)
+		checkFiles(t, filepath.Join(out, "marked"))
+		if info, err := os.Stat(filepath.Join(out, "marked", "empty")); err != nil || !info.IsDir() {
+			t.Errorf("marked/empty/: want an empty folder, got %v", err)
+		}
+		if res.stderr != "" {
+			t.Errorf("stderr: %q, want nothing", res.stderr)
+		}
+	})
+
+	t.Run("single object to a missing folder still fails", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "missing")
+		if res := runS3kor(t, nil, "cp", "-q", "s3://"+bucket+"/down/sub/b.txt", out); res.code == 0 {
+			t.Errorf("exit 0, want an error")
+		}
+	})
+
 	t.Run("single object", func(t *testing.T) {
 		out := t.TempDir()
 		s3kor(t, "cp", "s3://"+bucket+"/down/sub/b.txt", out)
