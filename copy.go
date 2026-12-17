@@ -421,13 +421,14 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 // transfer manager) hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer
 // from the transfer manager's pool, about 12 MiB per object in an offline test, so --concurrent 200 on a bucket of
 // large objects held about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). 200 parts is about 1 GB of part
-// buffers at most (PR 93's CI measured about 2.5 MiB of heap per part in flight, so about 500 MB in practice).
+// buffers at most (PR 93 estimated about 1.5 to 2.5 MiB of heap per part in flight from its before figures, so about 300 to 500 MB
+// in practice).
 const maxDownloadParts = 200
 
 // downloadPartsFor is how many parts large-object downloads may hold in flight at once with threads objects in
 // flight: as many as threads large objects would use, transferConcurrency each, up to maxDownloadParts. So -c 8 gives
-// 40, the default -c 100 gives 200 (40 objects of five or more parts at once, more of smaller ones), and a higher -c
-// stays at 200. Never below transferConcurrency, so one download's downloadPartSlots always fit. A download takes its
+// 40, and -c 40 or more, the default 100 included, gives 200: 40 objects of five or more parts at once (over 20 MiB),
+// more of smaller ones. Never below transferConcurrency, so one download's downloadPartSlots always fit. A download takes its
 // slots before it creates its file. --concurrent still bounds the objects in flight, small ones included.
 func downloadPartsFor(threads int) int {
 	return max(transferConcurrency, min(transferConcurrency*threads, maxDownloadParts))

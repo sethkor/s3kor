@@ -295,7 +295,7 @@ func newTransferManager(svc *s3.Client) *transfermanager.Client {
 
 // transferConcurrentHelp is cp's and sync's --concurrent help.
 const transferConcurrentHelp = "Maximum number of objects or files to copy at once: the main tuning knob for many small objects. " +
-	"Capped at 80% of the open file limit (ulimit -n)."
+	"Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all."
 
 // The part size and the parts at once per object of uploads and downloads.
 const (

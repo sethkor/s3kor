@@ -297,7 +297,8 @@ func largeListingStub(n int, size int64) httpClientFunc {
 // parts each hold a part-sized buffer while in flight. Before cp.downloadParts, these 40 objects at -c 40 peaked at
 // 182 to 308 MiB on CI's runners, growing with --concurrent. With 8 slots (two objects of three parts at once) the
 // part buffers in use are 40 MiB at most, and the pool's idle ones, kept across a GC, at most as many again: the heap
-// stays far below the old figure. The default, downloadPartsFor(--concurrent), is the same limit with more slots.
+// stays far below the old figure. The default, downloadPartsFor(40) = 200 slots, wouldn't bind here (these objects
+// need 120), which is why the test sets 8: the cap only binds past 40 large objects in flight.
 func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
 	const objects, concurrent, slots = 40, 40, 8
 	const size = 2*transferPartSize + 1<<20 // three parts
