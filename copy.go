@@ -283,13 +283,15 @@ func (pb copyPb) updateBarListObjects(fileSize <-chan objectCounter) {
 
 func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 	var dirs sync.Map
-	theSeparator := string(os.PathSeparator)
 
 	return func(object types.Object) {
 		defer cp.threads.release(1)
 		start := time.Now()
-		// Check File path and dir
-		theFilePath := cp.dest.Path + theSeparator + aws.ToString(object.Key)
+		theFilePath, err := localPath(cp.dest.Path, aws.ToString(object.Key))
+		if err != nil {
+			cp.errors <- copyError{error: err}
+			return
+		}
 
 		// A key ending in / is a folder marker (the S3 console's "Create folder"), not a file: make the folder, as an
 		// empty one would be, rather than fail to create a file over it (sethkor/s3kor#73).
@@ -517,6 +519,19 @@ func (cp *BucketCopier) checkPath(path string) (isDir bool, err error) {
 		}
 	}
 	return false, errors.New("The user-provided path " + path + " does not exist")
+}
+
+// localPath is where the object key downloads to under the local folder dest. A key that would land outside dest is
+// refused: S3 allows any key, so a bucket's ../ segments (or ..\ on Windows) could otherwise write anywhere the user
+// can (sethkor/s3kor#77). aws s3 cp refuses such keys too. The check is on the path's text: a symlink already inside
+// dest is followed, as before.
+func localPath(dest, key string) (string, error) {
+	path := filepath.Join(dest, filepath.FromSlash(key))
+	rel, err := filepath.Rel(filepath.Clean(dest), path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%s: not copied, its key would put it outside %s", key, dest)
+	}
+	return path, nil
 }
 
 // isFolderMarker reports whether object is a folder marker: an empty object whose key ends in /, as the S3 console's

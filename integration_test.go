@@ -556,6 +556,27 @@ func TestIntegrationCpDownload(t *testing.T) {
 		}
 	})
 
+	// sethkor/s3kor#77: a key with ../ segments that would leave the destination is refused, and the rest copied.
+	t.Run("recursive refuses a key outside the destination", func(t *testing.T) {
+		putObject(t, bucket, "esc/in.txt", []byte("in"))
+		putObject(t, bucket, "esc/../../outside.txt", []byte("out"))
+		if !slices.Contains(keys(t, bucket, "esc/"), "esc/../../outside.txt") {
+			t.Skip("the server or the aws CLI normalised the ../ key away")
+		}
+		root := t.TempDir()
+		dest := filepath.Join(root, "dest")
+		res := runS3kor(t, nil, "cp", "-r", "-q", "s3://"+bucket+"/esc/", dest)
+		if res.code != 1 || !strings.Contains(res.stderr, "outside") {
+			t.Errorf("exit %d, stderr %q: want exit 1 naming the refused key", res.code, res.stderr)
+		}
+		if _, err := os.Stat(filepath.Join(root, "outside.txt")); !os.IsNotExist(err) {
+			t.Errorf("outside.txt written outside the destination (%v)", err)
+		}
+		if data, err := os.ReadFile(filepath.Join(dest, "esc", "in.txt")); err != nil || string(data) != "in" {
+			t.Errorf("esc/in.txt: %q, %v", data, err)
+		}
+	})
+
 	t.Run("single object to a missing folder still fails", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "missing")
 		if res := runS3kor(t, nil, "cp", "-q", "s3://"+bucket+"/down/sub/b.txt", out); res.code == 0 {

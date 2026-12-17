@@ -150,6 +150,62 @@ func TestDownloadFolderMarker(t *testing.T) {
 	}
 }
 
+// sethkor/s3kor#77: a key can't put a download outside the destination folder.
+func TestLocalPath(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "dest")
+	for _, tt := range []struct {
+		key, want string // want "" means refused
+	}{
+		{"a/b.txt", filepath.Join(dest, "a", "b.txt")},
+		{"/a/b.txt", filepath.Join(dest, "a", "b.txt")}, // a leading / stays inside, as it always did
+		{"a//b.txt", filepath.Join(dest, "a", "b.txt")},
+		{"a/../b.txt", filepath.Join(dest, "b.txt")}, // .. that stays inside is fine
+		{"apps/", filepath.Join(dest, "apps")},
+		{"..dots/x", filepath.Join(dest, "..dots", "x")},
+		{"../x", ""},
+		{"a/../../x", ""},
+		{"..", ""},
+		{"../", ""},
+		{"a/../../dest2/x", ""}, // a sibling whose name starts with dest's
+	} {
+		got, err := localPath(dest, tt.key)
+		if tt.want == "" {
+			if err == nil {
+				t.Errorf("localPath(%q) = %q, want refused", tt.key, got)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("localPath(%q) = %q, %v; want %q", tt.key, got, err, tt.want)
+		}
+	}
+}
+
+// sethkor/s3kor#77: a download or folder marker whose key leaves the destination is a failure, and creates nothing.
+func TestDownloadRefusesKeyOutsideDestination(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "dest")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"../escaped.txt", "a/../../escaped/"} {
+		cp := &BucketCopier{dest: url.URL{Path: dest}, quiet: true, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
+		cp.threads.acquire(1)
+		cp.downloadObjects()(types.Object{Key: aws.String(key), Size: aws.Int64(0)})
+		close(cp.errors)
+		if n := len(cp.errors); n != 1 {
+			t.Errorf("%s: %d errors, want 1", key, n)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("created outside dest: %v", entries)
+	}
+}
+
 func TestNewBucketCopierRejectsMissingLocalSource(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	if _, err := NewBucketCopier(false, missing, "s3://bucket/key", 2, true, offlineSession(t), uploadTemplate(), "", false, false); err == nil {
