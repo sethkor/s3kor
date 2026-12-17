@@ -470,7 +470,14 @@ func TestDownloadLargeWaitsBeforeCreatingFile(t *testing.T) {
 		defer close(done)
 		cp.downloadObjects()(types.Object{Key: aws.String("big-000"), Size: aws.Int64(size)})
 	}()
-	time.Sleep(100 * time.Millisecond) // long enough to have created the file, were it allowed to
+	// Wait until the download is blocked in acquire, which holds mu while it waits for slots: past that point it
+	// would already have created the file, were it allowed to before its slots.
+	waitOrFail(t, func() {
+		for cp.downloadParts.mu.TryLock() {
+			cp.downloadParts.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+	})
 	got, err := os.ReadFile(path)
 	cp.downloadParts.release(slots)
 	waitOrFail(t, func() { <-done })
