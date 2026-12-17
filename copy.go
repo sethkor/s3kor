@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -349,7 +350,15 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			WriterAt: theFile,
 		}
 
-		out, err := cp.downloadManager.DownloadObject(context.Background(), &downloadInput)
+		var size int64
+		if object.Size != nil && *object.Size <= transferPartSize {
+			size, err = getObject(context.Background(), cp.svc, cp.source.Host, key, theFile)
+		} else {
+			var out *transfermanager.DownloadObjectOutput
+			if out, err = cp.downloadManager.DownloadObject(context.Background(), &downloadInput); err == nil {
+				size = aws.ToInt64(out.ContentLength)
+			}
+		}
 		if err != nil {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
 			cp.errors <- copyError{
@@ -359,7 +368,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 
-		cp.updateBars(1, aws.ToInt64(out.ContentLength), time.Since(start))
+		cp.updateBars(1, size, time.Since(start))
 
 		err = theFile.Close()
 		if err != nil {
@@ -367,6 +376,47 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 	}
+}
+
+// getObjectAttempts is how many times getObject reads an object whose body fails part way, as the transfer manager
+// retries a part's body (its PartBodyMaxRetries). The request itself is retried by the client's retryer.
+const getObjectAttempts = 3
+
+// getObject downloads a whole object into f with one GetObject, streamed through io.Copy's 32 KiB buffer, and returns
+// its size. It is for objects of at most one part, which the transfer manager would also fetch in one request, but
+// only after taking a part-sized (5 MiB) buffer from its pool for each: at --concurrent 200, a bucket of small
+// objects held about 1 GB that way (sethkor/s3kor#85). The checksum is validated, as the transfer manager does.
+func getObject(ctx context.Context, svc *s3.Client, bucket, key string, f *os.File) (int64, error) {
+	var err error
+	for attempt := 0; attempt < getObjectAttempts; attempt++ {
+		if attempt > 0 {
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return 0, err
+			}
+			if err := f.Truncate(0); err != nil {
+				return 0, err
+			}
+		}
+		var out *s3.GetObjectOutput
+		out, err = svc.GetObject(ctx, &s3.GetObjectInput{
+			Bucket:       aws.String(bucket),
+			Key:          aws.String(key),
+			ChecksumMode: types.ChecksumModeEnabled,
+		})
+		if err != nil {
+			return 0, err // the retryer has already had its attempts
+		}
+		var n int64
+		n, err = io.Copy(f, out.Body)
+		_ = out.Body.Close()
+		if err == nil && out.ContentLength != nil && n != *out.ContentLength {
+			err = fmt.Errorf("read %d bytes, want %d", n, *out.ContentLength)
+		}
+		if err == nil {
+			return n, nil
+		}
+	}
+	return 0, err
 }
 
 func (cp *BucketCopier) downloadAllObjects() {
@@ -477,14 +527,19 @@ func (cp *BucketCopier) copyAllObjects() {
 	close(cp.errors)
 }
 
+// counterWidth is the counters' fixed width, so the two bars line up. It isn't mpb's DSyncWidth: v5 starts a goroutine
+// per synced column on every render, and one that misses its bar's width waits forever, so a long copy gathered
+// thousands of them (sethkor/s3kor#85).
+var counterWidth = decor.WC{W: 24}
+
 func (cp *BucketCopier) setupBars() *mpb.Progress {
 	progress := mpb.New(mpb.WithWaitGroup(&cp.wg))
 
 	cp.bars.count = progress.AddBar(0,
 		mpb.PrependDecorators(
 			// simple name decorator
-			decor.Name("Files", decor.WC{W: 6, C: decor.DSyncWidth}),
-			decor.CountersNoUnit(" %d / %d", decor.WCSyncWidth),
+			decor.Name("Files", decor.WC{W: 6}),
+			decor.CountersNoUnit(" %d / %d", counterWidth),
 		),
 		mpb.AppendDecorators(
 			// replace empty decorator with "done" message, OnComplete event
@@ -497,13 +552,13 @@ func (cp *BucketCopier) setupBars() *mpb.Progress {
 
 	cp.bars.fileSize = progress.AddBar(0,
 		mpb.PrependDecorators(
-			decor.Name("Size ", decor.WC{W: 6, C: decor.DSyncWidth}),
-			decor.Counters(decor.UnitKB, "% .1f / % .1f", decor.WCSyncWidth),
+			decor.Name("Size ", decor.WC{W: 6}),
+			decor.Counters(decor.UnitKB, "% .1f / % .1f", counterWidth),
 		),
 		mpb.AppendDecorators(
-			decor.Percentage(decor.WCSyncWidth),
+			decor.Percentage(),
 			decor.Name(" "),
-			decor.AverageSpeed(decor.UnitKB, "% .1f", decor.WCSyncWidth),
+			decor.AverageSpeed(decor.UnitKB, "% .1f"),
 			decor.OnComplete(
 				// Empty decorator
 				decor.Name(""), " Done!",
