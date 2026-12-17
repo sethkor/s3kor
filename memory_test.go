@@ -1,0 +1,251 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// listingStub serves a ListObjectsV2 of n 10-byte keys, in pages of 1,000, and their body to any GetObject, so no
+// request leaves the process.
+func listingStub(n int) httpClientFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		if q.Get("list-type") != "2" {
+			h := http.Header{}
+			h.Set("Content-Length", "10")
+			h.Set("Content-Range", "bytes 0-9/10") // as S3 answers the transfer manager's ranged GET
+			return &http.Response{StatusCode: http.StatusOK, Header: h, ContentLength: 10,
+				Body: io.NopCloser(strings.NewReader("0123456789"))}, nil
+		}
+		start, _ := strconv.Atoi(q.Get("continuation-token"))
+		end := min(start+1000, n)
+		var b strings.Builder
+		b.WriteString(`<ListBucketResult><Name>bucket</Name>`)
+		if end < n {
+			fmt.Fprintf(&b, "<IsTruncated>true</IsTruncated><NextContinuationToken>%d</NextContinuationToken>", end)
+		} else {
+			b.WriteString("<IsTruncated>false</IsTruncated>")
+		}
+		for i := start; i < end; i++ {
+			fmt.Fprintf(&b, `<Contents><Key>d%02d/obj-%06d</Key><ETag>"e"</ETag><Size>10</Size></Contents>`, i%50, i)
+		}
+		fmt.Fprintf(&b, "<KeyCount>%d</KeyCount></ListBucketResult>", end-start)
+		return okResponse(b.String()), nil
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/85: cp -r of many small objects held a 5 MiB transfer manager buffer per download in flight (about
+// 1 GB at --concurrent 200), and the progress bars leaked a goroutine per synced column on each render. The live heap,
+// sampled after a GC, stays small, and no goroutine outlives the copy.
+func TestCopyS3ToFileMemoryBounded(t *testing.T) {
+	const objects, concurrent = 10000, 50
+	const maxHeap = 64 << 20 // the old code peaked at about concurrent × 5 MiB = 250 MiB
+
+	before := runtime.NumGoroutine()
+	dest := t.TempDir()
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
+		offlineSessionWith(t, listingStub(objects)), uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stop, peak := make(chan struct{}), make(chan uint64)
+	go func() {
+		var ms runtime.MemStats
+		var top uint64
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				peak <- top
+				return
+			case <-tick.C:
+				runtime.GC()
+				runtime.ReadMemStats(&ms)
+				top = max(top, ms.HeapAlloc)
+			}
+		}
+	}()
+	err = cp.copy()
+	close(stop)
+	heap := <-peak
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Counted on disk: the progress bar can mark itself complete when the downloads catch up with the listing.
+	copied := 0
+	err = filepath.WalkDir(dest, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			copied++
+		}
+		return err
+	})
+	if err != nil || copied != objects {
+		t.Errorf("copied %d files (%v), want %d", copied, err, objects)
+	}
+	if heap > maxHeap {
+		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", heap>>20, maxHeap>>20)
+	}
+
+	// The copy's goroutines, the progress bars' included, end with it: allow a moment for them to return. This holds
+	// only while no test in the package calls t.Parallel, whose goroutines would count too.
+	deadline := time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > before+5 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before+5 {
+		t.Errorf("%d goroutines after the copy, %d before", n, before)
+	}
+}
+
+// failingBody returns data, then a read error, as a connection dropped part way.
+type failingBody struct{ data *strings.Reader }
+
+func (b failingBody) Read(p []byte) (int, error) {
+	if b.data.Len() == 0 {
+		return 0, errors.New("connection reset")
+	}
+	return b.data.Read(p)
+}
+
+// objectResponse is a GetObject answer of length bytes whose body is body.
+func objectResponse(length int, body io.Reader) *http.Response {
+	h := http.Header{}
+	h.Set("Content-Length", strconv.Itoa(length))
+	h.Set("ETag", `"v1"`)
+	return &http.Response{StatusCode: http.StatusOK, Header: h, ContentLength: int64(length), Body: io.NopCloser(body)}
+}
+
+// downloadWhole reads a body that fails part way again from the start, pinned to the first ETag, and the file holds only
+// the good copy.
+func TestDownloadWholeRetriesBrokenBody(t *testing.T) {
+	var ifMatch []string
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		ifMatch = append(ifMatch, r.Header.Get("If-Match"))
+		if len(ifMatch) == 1 {
+			return objectResponse(10, failingBody{strings.NewReader("01234")}), nil
+		}
+		return objectResponse(10, strings.NewReader("0123456789")), nil
+	})).s3Client()
+	path := filepath.Join(t.TempDir(), "obj")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	n, err := downloadWhole(context.Background(), svc, "bucket", "obj", f)
+	if err != nil || n != 10 {
+		t.Fatalf("downloadWhole: %d, %v; want 10, nil", n, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "0123456789" {
+		t.Errorf("file %q, want 0123456789", got)
+	}
+	if len(ifMatch) != 2 || ifMatch[0] != "" || ifMatch[1] != `"v1"` {
+		t.Errorf("If-Match per request %q, want none then the first ETag", ifMatch)
+	}
+}
+
+// A body shorter than its Content-Length fails after downloadWholeAttempts reads.
+func TestDownloadWholeShortBody(t *testing.T) {
+	requests := 0
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return objectResponse(10, strings.NewReader("01234")), nil
+	})).s3Client()
+	f, err := os.Create(filepath.Join(t.TempDir(), "obj"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	if _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f); err == nil {
+		t.Error("downloadWhole of a short body: want an error, got nil")
+	}
+	if requests != downloadWholeAttempts {
+		t.Errorf("%d requests, want %d", requests, downloadWholeAttempts)
+	}
+}
+
+// A failed write to the file (here a file opened read-only, as a full disk would fail) isn't read again.
+func TestDownloadWholeWriteErrorNotRetried(t *testing.T) {
+	requests := 0
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return objectResponse(10, strings.NewReader("0123456789")), nil
+	})).s3Client()
+	path := filepath.Join(t.TempDir(), "obj")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	if _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f); err == nil {
+		t.Error("downloadWhole into a read-only file: want an error, got nil")
+	}
+	if requests != 1 {
+		t.Errorf("%d requests, want 1", requests)
+	}
+}
+
+// An object of up to one part is fetched whole with one GetObject; a larger one goes to the transfer manager, which
+// asks for ranges.
+func TestDownloadObjectsPathBySize(t *testing.T) {
+	for _, tt := range []struct {
+		size      int64
+		wantRange bool
+	}{{10, false}, {transferPartSize, false}, {transferPartSize + 1, true}} {
+		var ranges []string
+		client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			ranges = append(ranges, r.Header.Get("Range"))
+			body := strings.Repeat("x", int(tt.size))
+			resp := objectResponse(len(body), strings.NewReader(body))
+			if rng := r.Header.Get("Range"); rng != "" {
+				var s, e int64
+				_, _ = fmt.Sscanf(rng, "bytes=%d-%d", &s, &e)
+				e = min(e, tt.size-1)
+				resp = objectResponse(int(e-s+1), strings.NewReader(body[s:e+1]))
+				resp.StatusCode = http.StatusPartialContent
+				resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", s, e, tt.size))
+			}
+			return resp, nil
+		})
+		dest := t.TempDir()
+		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, true, offlineSessionWith(t, client), uploadTemplate(), "", true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp.threads.acquire(1)
+		cp.downloadObjects()(types.Object{Key: aws.String("obj"), Size: aws.Int64(tt.size)})
+		select {
+		case err := <-cp.errors:
+			t.Fatalf("size %d: %v", tt.size, err)
+		default:
+		}
+		if info, err := os.Stat(filepath.Join(dest, "obj")); err != nil || info.Size() != tt.size {
+			t.Errorf("size %d: file %v, %v", tt.size, info, err)
+		}
+		if gotRange := len(ranges) > 0 && ranges[0] != ""; gotRange != tt.wantRange {
+			t.Errorf("size %d: Range headers %q, want ranged %v", tt.size, ranges, tt.wantRange)
+		}
+	}
+}

@@ -274,8 +274,8 @@ func (sy *BucketSyncer) setupBars() *mpb.Progress {
 	sy.bars.count = progress.AddBar(0,
 		mpb.PrependDecorators(
 			// simple name decorator
-			decor.Name("Files", decor.WC{W: 6, C: decor.DSyncWidth}),
-			decor.CountersNoUnit(" %d / %d", decor.WCSyncWidth),
+			decor.Name("Files", decor.WC{W: 6}),
+			decor.CountersNoUnit(" %d / %d", counterWidth),
 		),
 		mpb.AppendDecorators(
 			// replace empty decorator with "done" message, OnComplete event
