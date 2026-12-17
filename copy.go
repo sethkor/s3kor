@@ -294,9 +294,9 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 
 		key := aws.ToString(object.Key)
-		if strings.HasSuffix(key, "/") && !isFolderMarker(object) {
-			// localPath cleans the trailing / away, so this would become a file named after the folder.
-			cp.errors <- copyError{error: fmt.Errorf("%s: not copied, its key ends in / but it has content", key)}
+		if !isFolderMarker(object) && !namesFile(key) {
+			// localPath cleans a trailing /, /. or /.. away, so this would become a file named after a folder.
+			cp.errors <- copyError{error: fmt.Errorf("%s: not copied, its key doesn't end in a file name", key)}
 			return
 		}
 		// A key ending in / is a folder marker (the S3 console's "Create folder"), not a file: make the folder, as an
@@ -538,6 +538,14 @@ func localPath(dest, key string) (string, error) {
 	return path, nil
 }
 
+// namesFile reports whether key's last element can be a file's name: not empty (a key ending in /, or \ on Windows),
+// . or .. (sethkor/s3kor#76).
+func namesFile(key string) bool {
+	k := filepath.FromSlash(key)
+	base := k[strings.LastIndexAny(k, "/"+string(filepath.Separator))+1:]
+	return base != "" && base != "." && base != ".."
+}
+
 // isFolderMarker reports whether object is a folder marker: an empty object whose key ends in /, as the S3 console's
 // "Create folder" makes. One with content isn't: skipping it would lose its data without a word, so it still fails.
 func isFolderMarker(object types.Object) bool {
@@ -553,7 +561,7 @@ func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {
 
 	//check to see if src and dest bucket are using the same credentials
 	if cp.destSvc == cp.svc {
-		cp.threads = make(semaphore, capConcurrent(cp.srcLister.threads*1000, openFileLimit()))
+		cp.threads = make(semaphore, serverSideCopies(cp.srcLister.threads))
 		cp.copyAllObjects()
 	} else {
 		rp := newRemoteCopier(cp, progress)

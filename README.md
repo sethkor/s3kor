@@ -170,8 +170,9 @@ here. Past the limit, opening files and connections fails ("too many open files"
 only while your bandwidth, the source drive and S3's request rates keep up.
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
-holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, capped at
-80% of the open file limit.
+holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, but no more
+than 30,000 (what the old default of 30 gave) and 80% of the open file limit. S3 takes about 3,500 copies a second per
+prefix, so more in flight would only add retries.
 
 ### Custom Endpoints
 

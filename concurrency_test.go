@@ -177,3 +177,19 @@ func TestDeleteProgressCount(t *testing.T) {
 		t.Errorf("last count %d, want %d", prev, batches)
 	}
 }
+
+// sethkor/s3kor#76: an S3 to S3 copy with the same credentials runs 1,000 times --concurrent copies, at most 30,000.
+func TestServerSideCopies(t *testing.T) {
+	saved := openFileLimit
+	t.Cleanup(func() { openFileLimit = saved })
+	openFileLimit = func() uint64 { return 0 }
+	for n, want := range map[int]int{1: 1000, 30: 30000, 100: 30000, 400: 30000} {
+		if got := serverSideCopies(n); got != want {
+			t.Errorf("serverSideCopies(%d) = %d, want %d", n, got, want)
+		}
+	}
+	openFileLimit = func() uint64 { return 10240 }
+	if got := serverSideCopies(100); got != 8192 {
+		t.Errorf("with a limit of 10240: %d, want 8192", got)
+	}
+}
