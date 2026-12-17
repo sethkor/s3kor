@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/alecthomas/kingpin"
+	"github.com/alecthomas/kingpin/v2"
 )
 
 // DefaultConcurrent is the default for rm's and ls's --concurrent flag, and DefaultTransferConcurrent cp's and sync's:
