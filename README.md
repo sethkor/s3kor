@@ -178,7 +178,7 @@ how many pages are buffered.
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
 faster well past the default. Measured from S3 in us-east-1 to a Mac over a home connection (sethkor/s3kor#73,
-2026-12-17, median of 3 runs): downloading 1,973 small objects (37 MB) took 19 s at `-c 30` (v0.2.2's default), 7.6 s at
+2026-12-17, median of 3 runs): downloading 1,973 small objects (37 MB) took 19 s at `-c 30` (v0.2.2 and its default; the rest on v0.3.0), 7.6 s at
 `-c 100` and 4.4 s at `-c 400`; 264 larger objects (110 MB) took 6.1 s at `-c 100` and 5.2 s at `-c 200`, where the link
 was nearly full.
 
