@@ -150,20 +150,28 @@ can hold bucket names and object keys, so delete it when you're done.
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
 ### Concurrency
-Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 30 for all of them. For
-`cp` and `sync` it is the most objects or files copied at once; for `rm`, the most delete requests (each of up to 1,000
-objects) at once. `ls` reads the listing one page at a time, so for it the value only sets how many pages are buffered.
+Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 100 for `cp` and `sync` and
+30 for `rm` and `ls`. For `cp` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
+requests (each of up to 1,000 objects) at once. `ls` reads the listing one page at a time, so for it the value only sets
+how many pages are buffered.
+
+`-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
+faster well past the default. Measured with v0.2.2 from S3 in us-east-1 to a Mac over a home connection
+(sethkor/s3kor#73, 2026-12-17): downloading 1,973 small objects (37 MB) took 19 s at `-c 30`, 7.6 s at `-c 100` and 4.2 s
+at `-c 400`; 264 larger objects (110 MB) gained little past `-c 200`, where the link was full.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
-per process: check it with `ulimit -n`. There is no 1 to 1 relation between that limit and `--concurrent`, so keep
-`--concurrent` at least 20% below it; raising the limit itself differs between operating systems and is not described
+per process: check it with `ulimit -n`. Go raises that limit to the hard limit when s3kor starts (on macOS, to
+`kern.maxfilesperproc`), so the shell's value can be lower than s3kor's. There is no 1 to 1 relation between that limit
+and `--concurrent`, so keep `--concurrent` at least 20% below it: `cp` and `sync` lower a higher value to 80% of the
+limit, and say so; raising the limit itself differs between operating systems and is not described
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
-holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, so a large
-one can still reach the `ulimit -n` limit.
+holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, capped at
+80% of the open file limit.
 
 ### Custom Endpoints
 
@@ -197,7 +205,7 @@ Please raise an issue if theres a specific feature you. would like considered or
 ```
   -q, --quiet                   Does not display the operations performed from the specified command.
   -r, --recursive               Recursively copy
-  -c, --concurrent=30           Maximum number of objects or files to work on at once.
+  -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n).
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
@@ -212,10 +220,15 @@ Args:
   <destination>  file or s3 location
 ```
 
+A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
+A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
+empty if nothing else is under it.
+
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
 If you hit the open file limit, each file that couldn't be opened is reported as a failure, the exit code is 1, and s3kor suggests
-lowering `--concurrent` or raising the limit (`ulimit -n` on Linux and macOS).
+lowering `--concurrent` or raising the hard limit (`ulimit -Hn` on Linux, `kern.maxfilesperproc` on macOS): s3kor
+already raises its own soft limit to the hard one.
 
 For optimal throughput consider using a S3 VPC Gateway endpoint if you are executing s3kor from within an AWS VPC.
 
@@ -275,7 +288,7 @@ Defaults to `STANDARD`
   -r, --recursive        Recurisvley delete
       --all-versions     Delete all versions and delete markers
       --multi-part       Abort all inprogress multipart uploads
-  -c, --concurrent=30    Maximum number of objects or files to work on at once.
+  -c, --concurrent=30    Maximum number of objects to work on at once.
 
 Args:
   <S3Uri>  S3 URL
@@ -294,7 +307,7 @@ You can list all versions if you like, the version id is outputted first:
 
 ```
       --all-versions     List all versions
-  -c, --concurrent=30    Maximum number of objects or files to work on at once.
+  -c, --concurrent=30    Maximum number of objects to work on at once.
 
 Args:
   <S3Uri>  S3 URL
@@ -312,7 +325,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
 
 ```
   -q, --quiet                   Does not display the operations performed from the specified command.
-  -c, --concurrent=30           Maximum number of objects or files to work on at once.
+  -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n).
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.

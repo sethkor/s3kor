@@ -73,7 +73,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	copyObjectsFunc := sy.copyObjects()
 
 	if sy.destSvc == sy.svc {
-		sy.threads = make(semaphore, sy.srcLister.threads*1000)
+		sy.threads = make(semaphore, capConcurrent(sy.srcLister.threads*1000, openFileLimit()))
 	}
 
 	allThreads := cap(sy.threads)

@@ -96,7 +96,7 @@ func reportError(w io.Writer, err error) int {
 		_, _ = fmt.Fprintf(w, "s3kor: %d failed\n", n)
 	}
 	if isTooManyOpenFiles(err) {
-		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the limit (ulimit -n on Linux and macOS)")
+		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the hard limit (ulimit -Hn on Linux; kern.maxfilesperproc on macOS)")
 	}
 	return exitCode(err)
 }

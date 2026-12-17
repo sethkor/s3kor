@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,6 +82,71 @@ func TestNewSyncCreatesMissingLocalDestination(t *testing.T) {
 	}
 	if info, err := os.Stat(dest); err != nil || !info.IsDir() {
 		t.Fatalf("destination directory was not created: %v", err)
+	}
+}
+
+// sethkor/s3kor#73: cp -r from S3 to a local folder that doesn't exist yet is accepted (copyS3ToFile creates it);
+// without -r a missing destination is still an error.
+func TestNewBucketCopierMissingLocalDestination(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "not", "there")
+	if _, err := NewBucketCopier(false, "s3://bucket/prefix", dest, 2, true, offlineSession(t), uploadTemplate(), "", true, false); err != nil {
+		t.Errorf("recursive: %v", err)
+	}
+	_, err := NewBucketCopier(false, "s3://bucket/key", dest, 2, true, offlineSession(t), uploadTemplate(), "", false, false)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("not recursive: %v, want a does not exist error", err)
+	}
+}
+
+// A key ending in / with content isn't a folder marker: making it a folder would drop its data silently.
+func TestIsFolderMarker(t *testing.T) {
+	for _, tt := range []struct {
+		key  string
+		size int64
+		want bool
+	}{{"apps/", 0, true}, {"apps/", 5, false}, {"apps", 0, false}} {
+		if got := isFolderMarker(types.Object{Key: aws.String(tt.key), Size: aws.Int64(tt.size)}); got != tt.want {
+			t.Errorf("isFolderMarker(%q, %d) = %v, want %v", tt.key, tt.size, got, tt.want)
+		}
+	}
+}
+
+// sethkor/s3kor#73: cp and sync lower --concurrent to 80% of the open file limit.
+func TestNewBucketCopierCapsConcurrent(t *testing.T) {
+	saved := openFileLimit
+	t.Cleanup(func() { openFileLimit = saved })
+	openFileLimit = func() uint64 { return 50 }
+	cp, err := NewBucketCopier(false, "s3://bucket/prefix", t.TempDir(), 100, true, offlineSession(t), uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cap(cp.threads); got != 40 {
+		t.Errorf("workers: %d, want 40", got)
+	}
+}
+
+// sethkor/s3kor#73: every S3 client leaves out the SDK's line per ranged GET about a checksum it can't validate.
+func TestS3ClientQuietChecksumLog(t *testing.T) {
+	if !offlineSession(t).s3Client().Options().DisableLogOutputChecksumValidationSkipped {
+		t.Error("DisableLogOutputChecksumValidationSkipped is false")
+	}
+}
+
+// sethkor/s3kor#73: a folder marker downloads as a folder, not a failed file.
+func TestDownloadFolderMarker(t *testing.T) {
+	dest := t.TempDir()
+	cp := &BucketCopier{dest: url.URL{Path: dest}, quiet: true, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
+	cp.threads.acquire(1)
+	cp.downloadObjects()(types.Object{Key: aws.String("apps/conf/"), Size: aws.Int64(0)})
+	close(cp.errors)
+	for err := range cp.errors {
+		t.Errorf("error: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(dest, "apps", "conf")); err != nil || !info.IsDir() {
+		t.Errorf("apps/conf/: want a folder, got %v", err)
+	}
+	if len(cp.threads) != 0 {
+		t.Errorf("worker slot not released")
 	}
 }
 
