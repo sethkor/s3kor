@@ -30,9 +30,10 @@ At scale: a bucket of 3.7 million small objects (66 GB) took 1 hour 31 minutes t
 us-east-1 to Australia), about 680 objects a second. Memory no longer grows with the number of objects (v0.3.0 used
 about 1.7 GB at 500,000; [issue 85](https://github.com/sethkor/s3kor/issues/85)): an object of up to 5 MiB streams to
 its file through a small buffer, so a download of 200,000 small objects at `-c 200` held under 50 MB of heap in a local
-test. An object over 5 MiB downloads in parallel 5 MiB parts, at most 40 parts at once across the whole copy whatever
-`-c` is, so large objects hold about 200 MB of part buffers at most (40 objects of 11 MiB at `-c 40` held 182 to 308
-MB before this limit; [issue 87](https://github.com/sethkor/s3kor/issues/87)).
+test. An object over 5 MiB downloads in parallel 5 MiB parts, at most 5 times `-c` parts at once across the whole
+copy and never more than 200, so large objects hold about 1 GB of part buffers at most however high `-c` goes (40
+objects of 11 MiB at `-c 40` held 182 to 308 MB before this limit, and `-c 200` about 2.5 GB;
+[issue 87](https://github.com/sethkor/s3kor/issues/87)).
 
 ## Requirements
 
@@ -185,6 +186,11 @@ faster well past the default. Measured from S3 in us-east-1 to a Mac over a home
 2026-12-17), each figure the median of 3 runs: downloading 1,973 small objects (37 MB) took 19 s at `-c 30` (v0.2.2,
 whose default it was), and on v0.3.0 7.6 s at `-c 100` and 4.4 s at `-c 400`; 264 larger objects (110 MB) took 6.1 s at
 `-c 100` and 5.2 s at `-c 200` (v0.3.0), where the link was nearly full.
+
+Downloads from S3 of objects over 5 MiB are also bounded by a part cap: they share at most 5 times `-c` parts in
+flight across the whole copy, and never more than 200 (about 1 GB of part buffers at most), each object taking up to 5
+parts. At the default `-c 100` that's 40 such objects at once (more if they're under 25 MiB); a higher `-c` adds no
+parallelism for them.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
