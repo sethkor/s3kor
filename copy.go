@@ -420,9 +420,10 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 // maxDownloadParts is the ceiling on the parts that large-object downloads (over transferPartSize, through the
 // transfer manager) hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer
 // from the transfer manager's pool, about 12 MiB per object in an offline test, so --concurrent 200 on a bucket of
-// large objects held about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). 200 parts is about 1 GB of part
-// buffers at most, and about 300 to 500 MB in practice: the figures above TestCopyS3ToFileLargeObjectsMemoryBounded
-// (memory_test.go), 182 to 308 MiB for 120 parts in flight, are about 1.5 to 2.5 MiB of heap per part.
+// large objects held about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). 200 parts is 1,000 MiB of part
+// buffers in use at most (plus the pool's idle ones), and about 300 to 500 MiB of heap in practice: the figures above
+// TestCopyS3ToFileLargeObjectsMemoryBounded (memory_test.go), 182 to 308 MiB for 120 parts in flight, are about 1.5
+// to 2.5 MiB per part.
 const maxDownloadParts = 200
 
 // downloadPartsFor is how many parts large-object downloads may hold in flight at once with threads objects in
