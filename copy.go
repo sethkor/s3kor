@@ -295,10 +295,17 @@ func (pb copyPb) updateBarListObjects(fileSize <-chan objectCounter) {
 	}
 }
 
+// downloadObjects returns the function that downloads one object. Its caller (downloader) holds a --concurrent thread
+// for it and, for a large object (isLargeDownload), its downloadPartSlots of cp.downloadParts; it gives back the thread,
+// then the slots.
 func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 	var dirs sync.Map
 
 	return func(object types.Object) {
+		large := isLargeDownload(object)
+		if large {
+			defer cp.downloadParts.release(downloadPartSlots(aws.ToInt64(object.Size)))
+		}
 		defer cp.threads.release(1)
 		start := time.Now()
 		theFilePath, err := localPath(cp.dest.Path, aws.ToString(object.Key))
@@ -322,16 +329,6 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			}
 			cp.updateBars(1, 0, time.Since(start))
 			return
-		}
-
-		// A large object takes its part slots before its file is created, so one waiting for them holds no open,
-		// empty file and leaves an existing one as it was. Taken only while this thread is held and given back
-		// before it (defers run last in, first out), so the two semaphores can't deadlock.
-		large := object.Size == nil || *object.Size > transferPartSize
-		if large {
-			parts := downloadPartSlots(aws.ToInt64(object.Size))
-			cp.downloadParts.acquire(parts)
-			defer cp.downloadParts.release(parts)
 		}
 
 		theDir := filepath.Dir(theFilePath)
@@ -515,22 +512,73 @@ func getWhole(ctx context.Context, svc *s3.Client, bucket, key string, ifMatch *
 
 func (cp *BucketCopier) downloadAllObjects() {
 	defer cp.wg.Done()
-	downloadObjectsFunc := cp.downloadObjects()
-
-	allThreads := cap(cp.threads)
-
-	//we need one thread to update the progress bar and another to do the downloads
-
+	d := cp.newDownloader()
 	for item := range cp.srcObjects {
 		for _, object := range item {
-			cp.threads.acquire(1)
-			go downloadObjectsFunc(object)
+			d.start(object)
 		}
-
 	}
-	cp.threads.acquire(allThreads)
+	d.wait()
 	close(cp.errors)
+}
 
+// isLargeDownload reports whether object downloads through the transfer manager in parts (over transferPartSize, or
+// of unknown size), holding part slots, rather than with one GetObject.
+func isLargeDownload(object types.Object) bool {
+	return object.Size == nil || *object.Size > transferPartSize
+}
+
+// largeQueueSize is how many large objects can wait for part slots before start waits too: a fixed number, not
+// scaled by --concurrent, so the queue stays well under 1 MB.
+const largeQueueSize = 1000
+
+// downloader starts downloads so that small objects never wait behind large ones waiting for part slots
+// (https://github.com/sethkor/s3kor/issues/90). A small object takes a --concurrent thread and starts at once. A large
+// one goes into a queue that one goroutine works through in order: it takes the object's part slots, then a thread,
+// then starts the download, which gives back the thread and then the slots. Nothing that holds a thread ever waits
+// for slots, so the two semaphores can't deadlock, and a large object waiting for its slots holds no thread,
+// goroutine or file. --concurrent still bounds the downloads in flight, large ones included.
+type downloader struct {
+	cp         *BucketCopier
+	download   func(types.Object)
+	large      chan types.Object
+	dispatched chan struct{} // closed once every queued large object has started
+}
+
+func (cp *BucketCopier) newDownloader() *downloader {
+	d := &downloader{
+		cp:         cp,
+		download:   cp.downloadObjects(),
+		large:      make(chan types.Object, largeQueueSize),
+		dispatched: make(chan struct{}),
+	}
+	go func() {
+		defer close(d.dispatched)
+		for object := range d.large {
+			cp.downloadParts.acquire(downloadPartSlots(aws.ToInt64(object.Size)))
+			cp.threads.acquire(1)
+			go d.download(object)
+		}
+	}()
+	return d
+}
+
+// start starts object's download. It waits for a thread (a small object) or for room in the queue (a large one), not
+// for the download. Safe to call from several goroutines, but not after wait.
+func (d *downloader) start(object types.Object) {
+	if isLargeDownload(object) {
+		d.large <- object
+		return
+	}
+	d.cp.threads.acquire(1)
+	go d.download(object)
+}
+
+// wait waits until every download started has ended.
+func (d *downloader) wait() {
+	close(d.large)
+	<-d.dispatched
+	d.cp.threads.acquire(cap(d.cp.threads))
 }
 
 // copyObjectTemplate is the server-side copy input for the upload template's flags: ACL, storage class and

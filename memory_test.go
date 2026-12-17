@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -241,8 +244,9 @@ func TestDownloadObjectsPathBySize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cp.threads.acquire(1)
-		cp.downloadObjects()(types.Object{Key: aws.String("obj"), Size: aws.Int64(tt.size)})
+		d := cp.newDownloader()
+		d.start(types.Object{Key: aws.String("obj"), Size: aws.Int64(tt.size)})
+		waitOrFail(t, d.wait)
 		select {
 		case err := <-cp.errors:
 			t.Fatalf("size %d: %v", tt.size, err)
@@ -424,17 +428,11 @@ func TestDownloadObjectsBoundsParts(t *testing.T) {
 	}
 	cp.downloadParts = newPartSemaphore(slots)
 
-	var wg sync.WaitGroup
-	download := cp.downloadObjects()
+	d := cp.newDownloader()
 	for i := range objects {
-		cp.threads.acquire(1)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			download(types.Object{Key: aws.String(fmt.Sprintf("big-%03d", i)), Size: aws.Int64(size)})
-		}()
+		d.start(types.Object{Key: aws.String(fmt.Sprintf("big-%03d", i)), Size: aws.Int64(size)})
 	}
-	waitOrFail(t, wg.Wait)
+	waitOrFail(t, d.wait)
 	select {
 	case err := <-cp.errors:
 		t.Fatal(err)
@@ -464,32 +462,12 @@ func TestDownloadLargeWaitsBeforeCreatingFile(t *testing.T) {
 	}
 
 	cp.downloadParts.acquire(slots) // every slot taken: the download must wait
-	done := make(chan struct{})
-	cp.threads.acquire(1)
-	go func() {
-		defer close(done)
-		cp.downloadObjects()(types.Object{Key: aws.String("big-000"), Size: aws.Int64(size)})
-	}()
-	// Wait until the download is inside acquire (it holds mu while it waits for slots): past that point it would
-	// already have created the file, were it allowed to before its slots.
-	waitOrFail(t, func() {
-		for cp.downloadParts.mu.TryLock() {
-			cp.downloadParts.mu.Unlock()
-			select {
-			case <-done:
-				return
-			case <-time.After(time.Millisecond):
-			}
-		}
-	})
-	select {
-	case <-done:
-		t.Fatal("the download returned before waiting for slots")
-	default:
-	}
+	d := cp.newDownloader()
+	d.start(types.Object{Key: aws.String("big-000"), Size: aws.Int64(size)})
+	waitForSlotWaiter(t, cp.downloadParts)
 	got, err := os.ReadFile(path)
 	cp.downloadParts.release(slots)
-	waitOrFail(t, func() { <-done })
+	waitOrFail(t, d.wait)
 	if err != nil || string(got) != old {
 		t.Errorf("while waiting for slots the file held %q (%v), want %q", got, err, old)
 	}
@@ -501,6 +479,136 @@ func TestDownloadLargeWaitsBeforeCreatingFile(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || info.Size() != size {
 		t.Errorf("after the download: %v, %v; want %d bytes", info, err, size)
 	}
+}
+
+// waitForSlotWaiter returns once a goroutine is inside p.acquire, which holds p.mu while it waits for slots. In these
+// tests only the downloader's queue goroutine takes slots, so it is then waiting for them: past the point where a
+// download would have created its file, were it allowed to before its slots.
+func waitForSlotWaiter(t *testing.T, p *partSemaphore) {
+	t.Helper()
+	waitOrFail(t, func() {
+		for p.mu.TryLock() {
+			p.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+	})
+}
+
+// sizedObjectsStub serves a listing of the keys in sizes, in key order, and each object's bytes (zeros), whole or
+// ranged.
+func sizedObjectsStub(sizes map[string]int64) httpClientFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("list-type") == "2" {
+			var b strings.Builder
+			b.WriteString(`<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>`)
+			for _, key := range slices.Sorted(maps.Keys(sizes)) {
+				fmt.Fprintf(&b, `<Contents><Key>%s</Key><ETag>"e"</ETag><Size>%d</Size></Contents>`, key, sizes[key])
+			}
+			fmt.Fprintf(&b, "<KeyCount>%d</KeyCount></ListBucketResult>", len(sizes))
+			return okResponse(b.String()), nil
+		}
+		size, ok := sizes[path.Base(r.URL.Path)]
+		if !ok {
+			return nil, fmt.Errorf("no object at %s", r.URL.Path)
+		}
+		rng := r.Header.Get("Range")
+		first, last := int64(0), size-1
+		if rng != "" {
+			_, _ = fmt.Sscanf(rng, "bytes=%d-%d", &first, &last)
+			last = min(last, size-1)
+		}
+		resp := objectResponse(int(last-first+1), io.LimitReader(zeros{}, last-first+1))
+		if rng != "" {
+			resp.StatusCode = http.StatusPartialContent
+			resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, size))
+		}
+		return resp, nil
+	}
+}
+
+// checkSizes fails the test for each key in sizes whose file in dest is missing or of another size.
+func checkSizes(t *testing.T, dest string, sizes map[string]int64) {
+	t.Helper()
+	for key, size := range sizes {
+		if info, err := os.Stat(filepath.Join(dest, key)); err != nil || info.Size() != size {
+			t.Errorf("%s: %v, %v; want %d bytes", key, info, err, size)
+		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/90: a large download waiting for part slots holds no --concurrent thread,
+// so small objects after it in the listing all download meanwhile, even with -c 1.
+func TestDownloadSmallNotBehindLarge(t *testing.T) {
+	const slots = transferConcurrency
+	sizes := map[string]int64{"big": transferPartSize + 1}
+	for i := range 5 {
+		sizes[fmt.Sprintf("small-%d", i)] = int64(100 + i)
+	}
+	dest := t.TempDir()
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, true, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.downloadParts = newPartSemaphore(slots)
+	cp.downloadParts.acquire(slots) // every slot taken: the large download must wait
+
+	d := cp.newDownloader()
+	d.start(types.Object{Key: aws.String("big"), Size: aws.Int64(sizes["big"])})
+	waitForSlotWaiter(t, cp.downloadParts)
+	for i := range 5 {
+		key := fmt.Sprintf("small-%d", i)
+		waitOrFail(t, func() { d.start(types.Object{Key: aws.String(key), Size: aws.Int64(sizes[key])}) })
+	}
+	waitOrFail(t, func() { cp.threads.acquire(1) }) // the last small download has ended
+	cp.threads.release(1)
+	if _, err := os.Stat(filepath.Join(dest, "big")); !os.IsNotExist(err) {
+		t.Errorf("big exists before its slots are free: %v", err)
+	}
+	cp.downloadParts.release(slots)
+	waitOrFail(t, d.wait)
+	select {
+	case err := <-cp.errors:
+		t.Fatal(err)
+	default:
+	}
+	checkSizes(t, dest, sizes)
+}
+
+// cp and sync with -c 1 and the fewest part slots, over a listing that mixes small and large objects, download
+// every object: the --concurrent thread and the part slots can't deadlock.
+func TestDownloadMixedOneThread(t *testing.T) {
+	sizes := map[string]int64{}
+	for i := range 4 {
+		sizes[fmt.Sprintf("big-%d", i)] = transferPartSize*int64(i+1) + 1 // two to five parts
+		sizes[fmt.Sprintf("small-%d", i)] = int64(10 * (i + 1))
+	}
+	t.Run("cp", func(t *testing.T) {
+		dest := t.TempDir()
+		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, true,
+			offlineSessionWith(t, sizedObjectsStub(sizes)), uploadTemplate(), "", true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitOrFail(t, func() { err = cp.copy() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkSizes(t, dest, sizes)
+	})
+	t.Run("sync", func(t *testing.T) {
+		dest := t.TempDir()
+		sy, err := NewSync(false, "s3://bucket/", dest, 1, true, offlineSessionWith(t, sizedObjectsStub(sizes)),
+			uploadTemplate(), "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitOrFail(t, func() { err = sy.sync() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkSizes(t, dest, sizes)
+	})
 }
 
 // waitOrFail runs f and fails the test if it hasn't returned within a minute, rather than hang until go test's timeout.

@@ -194,7 +194,9 @@ how many download at once. An object over 5 MiB downloads in 5 MiB parts, up to 
 a cap of 5 parts per `-c`, never more than 200 parts across the whole copy (about 1 GB of part buffers at most, about
 300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 100, the cap is 200 parts: 40
 objects over 20 MiB at once, more of smaller ones (up to 100 of 6 to 10 MiB). Past that a higher `-c` adds no
-parallelism or memory for large objects, while still helping small ones.
+parallelism or memory for large objects, while still helping small ones. A large object waiting for its parts takes
+none of the `-c` places until its parts are free, so small objects later in the listing keep downloading meanwhile, and
+objects can finish in a different order from the listing.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit

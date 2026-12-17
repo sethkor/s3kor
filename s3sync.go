@@ -185,17 +185,13 @@ func (sy *BucketSyncer) syncFileToS3() {
 	close(sy.errors)
 }
 
-func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup) func(item []types.Object) {
-
-	downloadFileFunc := sy.downloadObjects()
-
+func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(item []types.Object) {
 	return func(item []types.Object) {
 		defer wg.Done()
 
 		for _, object := range item {
 			if !sy.fileUpToDate(object) {
-				sy.threads.acquire(1)
-				downloadFileFunc(object)
+				d.start(object)
 			} else {
 				if !sy.quiet {
 					sy.bars.count.IncrInt64(1)
@@ -245,7 +241,8 @@ func (sy *BucketSyncer) syncS3ToFile() {
 
 	var total int64 = 1
 
-	syncObjToFileFunc := sy.syncObjToFile(&wg)
+	d := sy.newDownloader()
+	syncObjToFileFunc := sy.syncObjToFile(&wg, d)
 
 	wg.Wait()
 
@@ -264,6 +261,7 @@ func (sy *BucketSyncer) syncS3ToFile() {
 		sy.bars.count.SetTotal(total-1, false)
 	}
 	wg.Wait()
+	d.wait()
 	close(sy.errors)
 
 }
