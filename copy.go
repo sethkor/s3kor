@@ -255,6 +255,17 @@ func (cp *BucketCopier) processFiles() {
 
 }
 
+// ignoreCompleteUntilListed stops the bars completing before their final total is known. mpb v5's IncrInt64 completes a
+// bar once current >= total unless SetTotal(n, false) has turned that off, and a download can finish before the
+// listing's first SetTotal: the bar then completed at 0 and dropped every later increment
+// (https://github.com/sethkor/s3kor/issues/89). copy and sync complete the bars with SetTotal(n, true) at the end.
+func (pb copyPb) ignoreCompleteUntilListed() {
+	pb.count.SetTotal(0, false)
+	if pb.fileSize != nil {
+		pb.fileSize.SetTotal(0, false)
+	}
+}
+
 func (pb copyPb) updateBar(fileSize <-chan int64) {
 	var fileCount int64
 	var fileSizeTotal int64
@@ -598,8 +609,8 @@ func (cp *BucketCopier) copyAllObjects() {
 // thousands of them (https://github.com/sethkor/s3kor/issues/85).
 var counterWidth = decor.WC{W: 24}
 
-func (cp *BucketCopier) setupBars() *mpb.Progress {
-	progress := mpb.New(mpb.WithWaitGroup(&cp.wg))
+func (cp *BucketCopier) setupBars(opts ...mpb.ContainerOption) *mpb.Progress {
+	progress := mpb.New(append([]mpb.ContainerOption{mpb.WithWaitGroup(&cp.wg)}, opts...)...)
 
 	cp.bars.count = progress.AddBar(0,
 		mpb.PrependDecorators(
@@ -631,6 +642,8 @@ func (cp *BucketCopier) setupBars() *mpb.Progress {
 			),
 		),
 	)
+
+	cp.bars.ignoreCompleteUntilListed()
 
 	return progress
 }
