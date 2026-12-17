@@ -75,6 +75,7 @@ func TestFileUpToDate(t *testing.T) {
 		{"marker over the destination's prefix", obj("p/", 0, newer), true},
 		{"marker, folder missing", obj("p/missing/", 0, older), false},
 		{"marker, a file in the way", obj("p/file/", 0, older), false},
+		{"marker outside the destination", obj("../", 0, newer), false}, // its folder exists, but downloadObjects must refuse it
 		{"file, local newer and same size", obj("p/a.txt", 5, older), true},
 		{"file, object newer", obj("p/a.txt", 5, newer), false},
 		{"file, size differs", obj("p/a.txt", 6, older), false},

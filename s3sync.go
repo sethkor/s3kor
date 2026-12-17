@@ -210,7 +210,11 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup) func(item []types.Obje
 // folder check every sync would make its folder again and count it as copied (sethkor/s3kor#76).
 func (sy *BucketSyncer) fileUpToDate(object types.Object) bool {
 	if isFolderMarker(object) {
-		info, err := os.Stat(sy.dest.Path + string(os.PathSeparator) + aws.ToString(object.Key)) // as downloadObjects makes it
+		path, err := localPath(sy.dest.Path, aws.ToString(object.Key)) // as downloadObjects makes it
+		if err != nil {
+			return false // downloadObjects refuses it and reports it (sethkor/s3kor#77)
+		}
+		info, err := os.Stat(path)
 		return err == nil && info.IsDir()
 	}
 	details, ok := sy.destMap[aws.ToString(object.Key)]
