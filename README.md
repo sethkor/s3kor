@@ -7,6 +7,9 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/sethkor/s3kor.svg)](https://pkg.go.dev/github.com/sethkor/s3kor)
 [![Release](https://img.shields.io/github/v/release/sethkor/s3kor)](https://github.com/sethkor/s3kor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
+**Up to 12 times faster than the aws CLI** on buckets of many small objects (7 times at the default settings; see [Performance](#performance)).
+
 Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a seperate set of credentials which is not a feature of the aws cli.  It's intended as a drop in replacement for the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) set of commands so all flags, values and args should be the same with the exception of a few new ones.
 
 ## Performance
