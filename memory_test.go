@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -292,12 +294,13 @@ func largeListingStub(n int, size int64) httpClientFunc {
 }
 
 // https://github.com/sethkor/s3kor/issues/87: cp -r of objects over one part goes through the transfer manager, whose
-// parts each hold a part-sized buffer while in flight, about 12 MiB per object. The live heap stays small however many
-// large objects --concurrent lets start at once.
+// parts each hold a part-sized buffer while in flight. Before maxDownloadParts, 40 of these objects at -c 40 peaked at
+// 182 to 308 MiB on CI's runners, growing with --concurrent; now about maxDownloadParts parts are read at once,
+// however many large objects --concurrent lets start.
 func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
-	const objects, concurrent = 40, 40
+	const objects, concurrent = 60, 60
 	const size = 2*transferPartSize + 1<<20 // three parts
-	const maxHeap = 96 << 20
+	const maxHeap = 160 << 20               // maxDownloadParts parts of 5 MiB are 200 MiB at most; about half in practice
 
 	dest := t.TempDir()
 	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
@@ -327,5 +330,85 @@ func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
 	}
 	if heap > maxHeap {
 		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", heap>>20, maxHeap>>20)
+	}
+}
+
+// A download takes a slot per part, at most transferConcurrency, and the most when the listing gave no size.
+func TestDownloadPartSlots(t *testing.T) {
+	for _, tt := range []struct {
+		size int64
+		want int
+	}{
+		{0, transferConcurrency},
+		{transferPartSize + 1, 2},
+		{2 * transferPartSize, 2},
+		{3*transferPartSize + 1, 4},
+		{100 * transferPartSize, transferConcurrency},
+	} {
+		if got := downloadPartSlots(tt.size); got != tt.want {
+			t.Errorf("downloadPartSlots(%d) = %d, want %d", tt.size, got, tt.want)
+		}
+	}
+}
+
+// countingBody counts down the GetObjects in flight when the downloader closes it.
+type countingBody struct {
+	io.Reader
+	inFlight *atomic.Int32
+}
+
+func (b countingBody) Close() error {
+	b.inFlight.Add(-1)
+	return nil
+}
+
+// Large-object downloads hold at most cap(downloadParts) ranged GETs at once, however many objects --concurrent lets
+// start (https://github.com/sethkor/s3kor/issues/87).
+func TestDownloadObjectsBoundsParts(t *testing.T) {
+	const objects, concurrent, slots = 10, 10, 4
+	const size = transferPartSize + 1 // two parts: two slots each
+	var inFlight, most atomic.Int32
+	stub := largeListingStub(objects, size)
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		resp, err := stub(r)
+		if err != nil || r.URL.Query().Get("list-type") == "2" {
+			return resp, err
+		}
+		n := inFlight.Add(1)
+		for {
+			if m := most.Load(); n <= m || most.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond) // long enough for the others to start, were they allowed to
+		resp.Body = countingBody{Reader: resp.Body, inFlight: &inFlight}
+		return resp, nil
+	})
+	dest := t.TempDir()
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, true, offlineSessionWith(t, client),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.downloadParts = make(semaphore, slots)
+
+	var wg sync.WaitGroup
+	download := cp.downloadObjects()
+	for i := range objects {
+		cp.threads.acquire(1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			download(types.Object{Key: aws.String(fmt.Sprintf("big-%03d", i)), Size: aws.Int64(size)})
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-cp.errors:
+		t.Fatal(err)
+	default:
+	}
+	if got := most.Load(); got > slots {
+		t.Errorf("%d ranged GETs at once, want at most %d", got, slots)
 	}
 }
