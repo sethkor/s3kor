@@ -98,6 +98,19 @@ func TestNewBucketCopierMissingLocalDestination(t *testing.T) {
 	}
 }
 
+// A key ending in / with content isn't a folder marker: making it a folder would drop its data silently.
+func TestIsFolderMarker(t *testing.T) {
+	for _, tt := range []struct {
+		key  string
+		size int64
+		want bool
+	}{{"apps/", 0, true}, {"apps/", 5, false}, {"apps", 0, false}} {
+		if got := isFolderMarker(types.Object{Key: aws.String(tt.key), Size: aws.Int64(tt.size)}); got != tt.want {
+			t.Errorf("isFolderMarker(%q, %d) = %v, want %v", tt.key, tt.size, got, tt.want)
+		}
+	}
+}
+
 // sethkor/s3kor#73: cp and sync lower --concurrent to 80% of the open file limit.
 func TestNewBucketCopierCapsConcurrent(t *testing.T) {
 	saved := openFileLimit
@@ -124,7 +137,7 @@ func TestDownloadFolderMarker(t *testing.T) {
 	dest := t.TempDir()
 	cp := &BucketCopier{dest: url.URL{Path: dest}, quiet: true, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
 	cp.threads.acquire(1)
-	cp.downloadObjects()(types.Object{Key: aws.String("apps/conf/")})
+	cp.downloadObjects()(types.Object{Key: aws.String("apps/conf/"), Size: aws.Int64(0)})
 	close(cp.errors)
 	for err := range cp.errors {
 		t.Errorf("error: %v", err)

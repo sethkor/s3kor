@@ -519,10 +519,10 @@ func (cp *BucketCopier) checkPath(path string) (isDir bool, err error) {
 	return false, errors.New("The user-provided path " + path + " does not exist")
 }
 
-// isFolderMarker reports whether object is a folder marker: a key ending in /, as the S3 console's "Create folder"
-// makes.
+// isFolderMarker reports whether object is a folder marker: an empty object whose key ends in /, as the S3 console's
+// "Create folder" makes. One with content isn't: skipping it would lose its data without a word, so it still fails.
 func isFolderMarker(object types.Object) bool {
-	return strings.HasSuffix(aws.ToString(object.Key), "/")
+	return strings.HasSuffix(aws.ToString(object.Key), "/") && aws.ToInt64(object.Size) == 0
 }
 
 func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {

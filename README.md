@@ -221,8 +221,8 @@ Args:
 ```
 
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
-A folder marker (a key ending in `/`, as the S3 console's "Create folder" makes) becomes a folder, empty if nothing else
-is under it.
+A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
+empty if nothing else is under it.
 
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
