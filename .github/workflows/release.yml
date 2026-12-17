@@ -177,9 +177,9 @@ jobs:
           fail() { echo "::error::$*"; exit 1; }
           f=dist/scoop/bucket/s3kor.json
           [ -s "$f" ] || fail "GoReleaser wrote no Scoop manifest at $f"
-          jq -e '.architecture | has("64bit") and has("arm64")' "$f" >/dev/null || fail "$f lacks the amd64 or arm64 build"
-          # In the log, so a failed push can be finished by hand (CONTRIBUTING.md, Releases).
+          # In the log before any check, so a failed step can be finished by hand (CONTRIBUTING.md, Releases).
           echo "::group::$f"; cat "$f"; echo "::endgroup::"
+          jq -e '.architecture | has("64bit") and has("arm64")' "$f" >/dev/null || fail "$f lacks the amd64 or arm64 build"
           path=repos/sethkor/homebrew-tap/contents/bucket/s3kor.json
           # The blob sha, empty only if the file isn't there yet (the first release with a manifest); any other error
           # fails the step.

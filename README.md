@@ -223,7 +223,8 @@ Args:
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
 A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
 empty if nothing else is under it. `sync` from S3 to a local folder does the same, and skips a marker whose folder
-already exists.
+already exists. A key whose `../` segments would put it outside the destination folder isn't copied: it's reported as a
+failure (exit 1) and the rest are copied, as `aws s3 cp` does.
 
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 

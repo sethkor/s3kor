@@ -69,9 +69,11 @@ A run that fails after tagging leaves the tag (and perhaps an unpublished draft:
 with the next version. If only the Homebrew step failed (the release is out), copy the cask
 from that step's log into `Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or formula delete
 that didn't happen is done by the next release. If the Scoop step failed, copy the manifest from its log into
-`bucket/s3kor.json` there. If the Homebrew step failed, the Scoop step didn't run and logged nothing: the tap keeps
-the previous version's manifest, and the next release replaces it (or write it by hand from the previous one, with
-this version, its URLs and the hashes from `checksums.txt`).
+`bucket/s3kor.json` there; if it failed because the manifest lacks the amd64 or arm64 build, add that build to it
+first. Two failures leave no manifest in the log: GoReleaser wrote none (the step says so), or the Homebrew step
+failed, so the Scoop step didn't run. Then the tap keeps the previous version's manifest, and the next release
+replaces it (or write it by hand from the previous one, with this version, its URLs and the hashes from
+`checksums.txt`).
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
