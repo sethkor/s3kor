@@ -193,15 +193,7 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup) func(item []types.Obje
 		defer wg.Done()
 
 		for _, object := range item {
-			copyObj := true
-			if details, ok := sy.destMap[aws.ToString(object.Key)]; ok {
-				if details.lastModified.After(aws.ToTime(object.LastModified)) {
-					if *details.size == aws.ToInt64(object.Size) {
-						copyObj = false
-					}
-				}
-			}
-			if copyObj {
+			if !sy.fileUpToDate(object) {
 				sy.threads.acquire(1)
 				downloadFileFunc(object)
 			} else {
@@ -211,6 +203,22 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup) func(item []types.Obje
 			}
 		}
 	}
+}
+
+// fileUpToDate reports whether object needs no download: the local file is newer and the same size, or, for a folder
+// marker, its folder already exists. The local walk lists only files, so a marker is never in destMap, and without the
+// folder check every sync would make its folder again and count it as copied (sethkor/s3kor#76).
+func (sy *BucketSyncer) fileUpToDate(object types.Object) bool {
+	if isFolderMarker(object) {
+		path, err := localPath(sy.dest.Path, aws.ToString(object.Key)) // as downloadObjects makes it
+		if err != nil {
+			return false // downloadObjects refuses it and reports it (sethkor/s3kor#77)
+		}
+		info, err := os.Stat(path)
+		return err == nil && info.IsDir()
+	}
+	details, ok := sy.destMap[aws.ToString(object.Key)]
+	return ok && details.lastModified.After(aws.ToTime(object.LastModified)) && *details.size == aws.ToInt64(object.Size)
 }
 
 func (sy *BucketSyncer) syncS3ToFile() {
