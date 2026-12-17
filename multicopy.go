@@ -483,7 +483,8 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 	// CopyObject would copy the source's metadata and tags itself; a multipart upload is a new object, so they're set
 	// here.
 	headersFromHead(u.head).toMultipart(params)
-	tagging, err := sourceTagging(u.ctx, u.cfg.S3, aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount)
+	tagging, err := sourceTagging(u.ctx, u.cfg.S3, aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount,
+		u.cfg.RequestOptions...)
 	if err != nil {
 		return nil, err
 	}
