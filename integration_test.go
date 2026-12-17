@@ -907,6 +907,30 @@ func TestIntegrationSyncDownload(t *testing.T) {
 	})
 }
 
+// sethkor/s3kor#76: folder markers become folders through sync too (it downloads like cp), and a repeat sync leaves
+// them alone: the local walk lists only files, so a marker is matched against its folder instead.
+func TestIntegrationSyncDownloadFolderMarkers(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	putFixture(t, bucket, "marked/")
+	putObject(t, bucket, "marked/sub/", nil) // over files
+	putObject(t, bucket, "marked/empty/", nil)
+	out := filepath.Join(t.TempDir(), "made-by-sync")
+
+	s3kor(t, "sync", "s3://"+bucket+"/marked/", out)
+	checkFiles(t, filepath.Join(out, "marked"))
+	if info, err := os.Stat(filepath.Join(out, "marked", "empty")); err != nil || !info.IsDir() {
+		t.Errorf("marked/empty/: want an empty folder, got %v", err)
+	}
+
+	t.Run("repeat transfers nothing", func(t *testing.T) {
+		checkNoTransfers(t, s3kor(t, "sync", "-q", "s3://"+bucket+"/marked/", out))
+		if info, err := os.Stat(filepath.Join(out, "marked", "empty")); err != nil || !info.IsDir() {
+			t.Errorf("marked/empty/: want it kept, got %v", err)
+		}
+	})
+}
+
 func TestIntegrationSyncS3ToS3(t *testing.T) {
 	needServer(t)
 	src := newBucket(t, false)
