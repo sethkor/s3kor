@@ -345,7 +345,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 
 		out, err := cp.downloadManager.DownloadObject(context.Background(), &downloadInput)
 		if err != nil {
-			theFile.Close() // or every failed download holds a file descriptor until s3kor exits
+			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
 			cp.errors <- copyError{
 				error:    err,
 				download: &downloadInput,
