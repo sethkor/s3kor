@@ -115,31 +115,32 @@ usage: s3kor [<flags>] <command> [<args> ...]
 
 s3 tools using golang concurency
 
+
 Flags:
-  -h, --help             Show context-sensitive help (also try --help-long and --help-man).
+  -h, --[no-]help           Show context-sensitive help (also try --help-long and --help-man).
       --custom-endpoint-url=CUSTOM-ENDPOINT-URL
-                         AWS S3 Custom Endpoint URL
-      --profile=PROFILE  AWS credentials/config file profile to use
-      --region=REGION    AWS region
-      --detect-region    Auto detect region for the buckets
-      --verbose          Verbose logging to a log file (a new one in the temp folder unless --log-file is given)
-      --log-file=PATH    Write a log to this file (appended to; debug level with --verbose, info level without)
-      --version          Show application version.
+                            AWS S3 Custom Endpoint URL
+      --profile=PROFILE     AWS credentials/config file profile to use
+      --region=REGION       AWS region
+      --[no-]detect-region  Auto detect region for the buckets
+      --[no-]verbose        Verbose logging to a log file (a new one in the temp folder unless --log-file is given)
+      --log-file=PATH       Write a log to this file (appended to; debug level with --verbose, info level without)
+      --[no-]version        Show application version.
 
 Commands:
-  help [<command>...]
+help [<command>...]
     Show help.
 
-  rm [<flags>] <S3Uri>
+rm [<flags>] <S3Uri>
     remove
 
-  ls [<flags>] <S3Uri>
+ls [<flags>] <S3Uri>
     list
 
-  cp [<flags>] <source> <destination>
+cp [<flags>] <source> <destination>
     copy
 
-  sync [<flags>] <source> <destination>
+sync [<flags>] <source> <destination>
     sync
 ```
 
@@ -239,8 +240,8 @@ This is WIP, some further features to come.  Features available:
 Please raise an issue if theres a specific feature you. would like considered or prioritised.
 
 ```
-  -q, --quiet                   Does not display the operations performed from the specified command.
-  -r, --recursive               Recursively copy
+  -q, --[no-]quiet              Does not display the operations performed from the specified command.
+  -r, --[no-]recursive          Recursively copy
   -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
@@ -249,7 +250,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
-      --accelerate              Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
 
 Args:
   <source>       file or s3 location
@@ -322,11 +323,11 @@ Defaults to `STANDARD`
 
 ## Remove - rm
 ```
-  -q, --quiet            Does not display the operations performed from the specified command.
-  -r, --recursive        Recurisvley delete
-      --all-versions     Delete all versions and delete markers
-      --multi-part       Abort all inprogress multipart uploads
-  -c, --concurrent=30    Maximum number of objects to work on at once.
+  -q, --[no-]quiet          Does not display the operations performed from the specified command.
+  -r, --[no-]recursive      Recurisvley delete
+      --[no-]all-versions   Delete all versions and delete markers
+      --[no-]multi-part     Abort all inprogress multipart uploads
+  -c, --concurrent=30       Maximum number of objects to work on at once.
 
 Args:
   <S3Uri>  S3 URL
@@ -344,8 +345,8 @@ Nothing special here.  Just remember S3 has prefixes, not directory paths.
 You can list all versions if you like, the version id is outputted first:
 
 ```
-      --all-versions     List all versions
-  -c, --concurrent=30    Maximum number of objects to work on at once.
+      --[no-]all-versions   List all versions
+  -c, --concurrent=30       Maximum number of objects to work on at once.
 
 Args:
   <S3Uri>  S3 URL
@@ -362,7 +363,7 @@ Features available:
 Sync only compares mod timestamps and sizes as the only true way to get a MD5 or some other checksum of an S3 object is to download it comletley first.  An objects ETag is not the MD5 of the object.
 
 ```
-  -q, --quiet                   Does not display the operations performed from the specified command.
+  -q, --[no-]quiet              Does not display the operations performed from the specified command.
   -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
@@ -371,7 +372,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
-      --accelerate              Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
 
 Args:
   <source>       file or s3 location
