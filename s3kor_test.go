@@ -206,6 +206,21 @@ func TestDownloadRefusesKeyOutsideDestination(t *testing.T) {
 	}
 }
 
+// A key ending in / with content is a failure, not a file named after its folder (localPath drops the /).
+func TestDownloadRefusesSlashKeyWithContent(t *testing.T) {
+	dest := t.TempDir()
+	cp := &BucketCopier{dest: url.URL{Path: dest}, quiet: true, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
+	cp.threads.acquire(1)
+	cp.downloadObjects()(types.Object{Key: aws.String("apps/"), Size: aws.Int64(5)})
+	close(cp.errors)
+	if n := len(cp.errors); n != 1 {
+		t.Errorf("%d errors, want 1", n)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "apps")); !os.IsNotExist(err) {
+		t.Errorf("apps created (%v)", err)
+	}
+}
+
 func TestNewBucketCopierRejectsMissingLocalSource(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	if _, err := NewBucketCopier(false, missing, "s3://bucket/key", 2, true, offlineSession(t), uploadTemplate(), "", false, false); err == nil {

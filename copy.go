@@ -293,6 +293,12 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 
+		key := aws.ToString(object.Key)
+		if strings.HasSuffix(key, "/") && !isFolderMarker(object) {
+			// localPath cleans the trailing / away, so this would become a file named after the folder.
+			cp.errors <- copyError{error: fmt.Errorf("%s: not copied, its key ends in / but it has content", key)}
+			return
+		}
 		// A key ending in / is a folder marker (the S3 console's "Create folder"), not a file: make the folder, as an
 		// empty one would be, rather than fail to create a file over it (sethkor/s3kor#73).
 		if isFolderMarker(object) {
@@ -323,13 +329,11 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 
 			dirs.Store(theDir, true)
 
-			for {
-				theDir = filepath.Dir(theDir)
-				if theDir == "/" || theDir == "." {
-					break
-				} else {
-					dirs.Store(theDir, true)
-				}
+			// Up to the root: filepath.Dir returns a root (/, C:\, a UNC share) or . unchanged, so that ends the loop
+			// on every platform (on Windows, checking only / and . never ended for an absolute destination).
+			for parent := filepath.Dir(theDir); parent != theDir; parent = filepath.Dir(theDir) {
+				theDir = parent
+				dirs.Store(theDir, true)
 			}
 		}
 
