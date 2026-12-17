@@ -268,8 +268,8 @@ func (sy *BucketSyncer) syncS3ToFile() {
 
 }
 
-func (sy *BucketSyncer) setupBars() *mpb.Progress {
-	progress := mpb.New(mpb.WithWaitGroup(&sy.wg))
+func (sy *BucketSyncer) setupBars(opts ...mpb.ContainerOption) *mpb.Progress {
+	progress := mpb.New(append([]mpb.ContainerOption{mpb.WithWaitGroup(&sy.wg)}, opts...)...)
 
 	sy.bars.count = progress.AddBar(0,
 		mpb.PrependDecorators(
@@ -285,6 +285,8 @@ func (sy *BucketSyncer) setupBars() *mpb.Progress {
 			),
 		),
 	)
+
+	sy.bars.ignoreCompleteUntilListed()
 
 	return progress
 }
