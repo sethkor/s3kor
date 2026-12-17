@@ -207,8 +207,10 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 			o.UsePathStyle = true
 		}
 		o.UseAccelerate = s.accelerate
-		// A ranged GET, which every download is (newTransferManager), has no whole-object checksum to validate, so
-		// the SDK would log a line to stderr for every object (sethkor/s3kor#73).
+		// A whole GetObject (downloadWhole, copy.go) validates the object's full checksum, but the SDK skips a
+		// composite one (an object uploaded in parts) and a ranged GET (the transfer manager's parts of a large
+		// object, dest.go's chunks), and logs a line to stderr for every object it skips
+		// (https://github.com/sethkor/s3kor/issues/73).
 		o.DisableLogOutputChecksumValidationSkipped = true
 	}}, optFns...)
 	return s3.NewFromConfig(s.cfg, fns...)
