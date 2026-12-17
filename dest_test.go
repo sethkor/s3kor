@@ -147,6 +147,8 @@ func TestCopySingleOperationWithDestinationProfileGetsWhole(t *testing.T) {
 		return nil, errors.New("unexpected request")
 	})
 	svc := offlineSessionWith(t, client).s3Client()
+	template := uploadTemplate()
+	template.Bucket = aws.String("dst") // as NewBucketCopier sets it
 	cp := &BucketCopier{
 		source:        url.URL{Scheme: "s3", Host: "src", Path: "/"},
 		dest:          url.URL{Scheme: "s3", Host: "dst", Path: "/"},
@@ -154,7 +156,7 @@ func TestCopySingleOperationWithDestinationProfileGetsWhole(t *testing.T) {
 		svc:           svc,
 		destSvc:       svc,
 		uploadManager: newTransferManager(svc),
-		template:      uploadTemplate(),
+		template:      template,
 		errors:        make(chan copyError, 1),
 	}
 	newRemoteCopier(cp, nil).copySingleOperationWithDestinationProfile(
