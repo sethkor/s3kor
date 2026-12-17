@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -704,6 +705,7 @@ func TestIntegrationDestProfile(t *testing.T) {
 	})
 
 	// sethkor/s3kor#64's follow-ups: tags and Expires reach the new objects, and a gzip body stays gzip, as stored.
+	// sethkor/s3kor#70: a tag value with a space reads back with the space.
 	t.Run("tags, Expires and Content-Encoding", func(t *testing.T) {
 		var gz bytes.Buffer
 		zw := gzip.NewWriter(&gz)
@@ -712,7 +714,7 @@ func TestIntegrationDestProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		const expires = "Wed, 02 Jan 2030 03:04:05 GMT"
-		extra := []string{"--tagging", "team=s3kor", "--expires", expires}
+		extra := []string{"--tagging", "team=s3kor&note=two%20words", "--expires", expires}
 		putObjectArgs(t, src, "tags/small.txt.gz", gz.Bytes(), append(extra, "--content-encoding", "gzip")...)
 		putObjectArgs(t, src, "tags/big.bin", big, extra...)
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/tags/", "s3://"+dest+"/tags")
@@ -720,8 +722,12 @@ func TestIntegrationDestProfile(t *testing.T) {
 		for _, key := range []string{"tags/small.txt.gz", "tags/big.bin"} {
 			var tags struct{ TagSet []struct{ Key, Value string } }
 			awsJSON(t, &tags, "s3api", "get-object-tagging", "--bucket", dest, "--key", key)
-			if len(tags.TagSet) != 1 || tags.TagSet[0].Key != "team" || tags.TagSet[0].Value != "s3kor" {
-				t.Errorf("%s: tags %+v, want team=s3kor", key, tags.TagSet)
+			got := map[string]string{}
+			for _, tag := range tags.TagSet {
+				got[tag.Key] = tag.Value
+			}
+			if want := map[string]string{"team": "s3kor", "note": "two words"}; !maps.Equal(got, want) {
+				t.Errorf("%s: tags %v, want %v", key, got, want)
 			}
 			var h struct{ Expires, ExpiresString, ContentEncoding string }
 			awsJSON(t, &h, "s3api", "head-object", "--bucket", dest, "--key", key)
