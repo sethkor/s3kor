@@ -388,6 +388,10 @@ For optimal throughput consider using a S3 VPC Gateway endpoint if you are execu
 
 And remember the performance of the source storage device is important, you don't want to choke it reading lots of data at once.  Use an optimized iops device or SAN.
 
+An upload from disk (`cp` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
+built-in table for common web types (`.html`, `.css`, `.js`, `.json`, `.svg`, images, fonts and so on), then the
+system's MIME types; text types say `; charset=utf-8`, and a file with an extension neither knows gets S3's default.
+
 An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
 Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
 Tags need `s3:GetObjectTagging` on the source: without it S3 doesn't say an object has tags, so they're skipped
