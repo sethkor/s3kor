@@ -1419,6 +1419,10 @@ func TestIntegrationDryRun(t *testing.T) {
 	if res := runS3kor(t, nil, "--dry-run", "cp", "-r", "s3://"+bucket+"/keep/", "--tar", "-"); res.code != 2 {
 		t.Errorf("--dry-run with --tar: exit %d, want 2", res.code)
 	}
+	if res := runS3kor(t, nil, "--dry-run", "rb", "--force", "s3://"+bucket); res.code != 2 {
+		t.Errorf("--dry-run with rb: exit %d, want 2", res.code)
+	}
+	checkObjects(t, bucket, "keep/")
 }
 
 func TestIntegrationRm(t *testing.T) {

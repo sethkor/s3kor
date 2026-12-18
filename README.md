@@ -163,6 +163,10 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Remove - rm
 - [X] List - ls
 - [X] Syncronize - sync
+- [X] Make and remove a bucket - mb, rb
+- [X] Disk usage - du
+- [X] Object metadata - head
+- [X] Presigned URLs - presign
 
 Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above.
 
@@ -179,7 +183,7 @@ Flags:
       --profile=PROFILE     AWS credentials/config file profile to use
       --region=REGION       AWS region
       --[no-]detect-region  Auto detect region for the buckets
-  -v, --[no-]verbose        For cp, sync and rm, a line per object (chatty), unless --output or -q is given
+  -v, --[no-]verbose        For cp, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given
       --[no-]debug          Write a debug-level log: to --log-file if given, otherwise to stderr
       --log-file=PATH       Write a log to this file (appended to; debug level with --debug, info level without)
       --request-payer=requester
@@ -187,7 +191,7 @@ Flags:
       --[no-]no-sign-request
                             Send requests unsigned, without credentials, as for a public bucket.
       --[no-]no-verify-ssl  Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).
-      --output=MODE         What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.
+      --output=MODE         What cp, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.
       --[no-]dry-run        For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing
       --[no-]version        Show application version.
 
@@ -206,6 +210,23 @@ cp [<flags>] <source> <destination>
 
 sync [<flags>] <source> <destination>
     sync
+
+mb <S3Uri>
+    Make a bucket, in --region (or the profile's region)
+
+rb [<flags>] <S3Uri>
+    Remove a bucket. It must be empty, unless --force is given
+
+du [<flags>] <S3Uri>
+    Print the total size and number of the objects under a prefix
+
+head [<flags>] <S3Uri>
+    Print an object's metadata, size, ETag, checksums, storage class and tags as
+    JSON
+
+presign [<flags>] <S3Uri>
+    Print a presigned URL that downloads (GET) the object, or uploads it with
+    --put
 ```
 
 `--profile` will always look in the usual place for your aws `credentials` or `config` file. SSO (IAM Identity Center)
@@ -239,7 +260,7 @@ after any failure ([Deleting with --delete](#deleting-with---delete)).
 
 ### Output
 
-`--output` chooses what `cp`, `sync` and `rm` print on stdout (`ls` always prints its listing):
+`--output` chooses what `cp`, `sync`, `rm` and `rb --force` print on stdout (`ls` always prints its listing; `mb`, `rb`, `du`, `head` and `presign` print their result as described under each):
 
 ![pretty, chatty, summary and silent output, recorded against a local S3 server](docs/output-demo.gif)
 
@@ -299,7 +320,7 @@ delete, abort and create nothing: not even a missing local destination folder. C
 aws CLI's do, the summary starts `Dry run` instead of `Done`, says `to delete` for `deleted` and gives no speed, and a note on stderr says nothing will
 be changed. `rm --multi-part` names each upload it would abort on stderr. A dry run still checks what it can without
 changing anything (a key that would land outside a local folder still fails), but not what only the write would find,
-such as a file that can't be read or a bucket that refuses the write. `cp --tar` refuses `--dry-run`.
+such as a file that can't be read or a bucket that refuses the write. `cp --tar`, `mb` and `rb` refuse `--dry-run` (exit `2`) rather than run for real.
 
 ```
 s3kor --dry-run sync -v --delete photos s3://bucket/photos
@@ -667,6 +688,85 @@ You can list all versions if you like, the version id is outputted first:
 
 Args:
   <S3Uri>  S3 URL
+```
+
+## Make and remove a bucket - mb, rb
+
+`s3kor mb s3://bucket` creates the bucket in `--region` (or the profile's region; with neither it exits 2, and
+`--detect-region` has nothing to detect) and prints `make_bucket: bucket`;
+`s3kor rb s3://bucket` deletes it and prints `remove_bucket: bucket`, as `aws s3 mb` and `aws s3 rb` do. Either fails
+(exit 1) if S3 refuses, such as a bucket name already taken, or `rb` of a bucket that isn't empty. A bucket name with
+characters no bucket can have (anything but letters, digits, `.`, `-` and `_`) is refused (exit 2) by these commands,
+`du`, `head` and `presign`.
+
+```
+      --[no-]force          Empty the bucket first: delete every object, object version and delete marker, and abort its multipart uploads, as rm -r --all-versions --multi-part does
+  -c, --concurrent=30       With --force: maximum number of delete requests at once.
+
+Args:
+  <S3Uri>  s3://bucket
+```
+
+`rb --force` empties the bucket as `rm -r --all-versions --multi-part` would, reporting its deletes as `rm` does (see
+[Output](#output)), then deletes the bucket. Unlike `aws s3 rb --force`, it deletes old versions and delete markers
+too, so it empties a versioned bucket. A bucket that has never had versioning is emptied as `rm -r --multi-part` would
+(no version listing). If anything can't be deleted, the bucket is left, with what wasn't, and `rb` exits 1.
+
+## Disk usage - du
+
+`s3kor du s3://bucket/prefix` adds up the objects under the prefix, matched as `ls` matches it (`s3://bucket/photos`
+counts `photos/` and `photos.txt` alike), and prints the totals as `aws s3 ls --summarize` does:
+
+```
+Total Objects: 3
+   Total Size: 42
+```
+
+```
+      --[no-]humanize       Sizes in binary units (KiB, MiB, GiB), rather than bytes
+      --[no-]group-by-storage-class
+                            A line for each storage class, then the totals
+      --[no-]all-versions   Count every version of each object, not only the current one (delete markers have no size and aren't counted)
+
+Args:
+  <S3Uri>  s3://bucket or s3://bucket/prefix
+```
+
+`--group-by-storage-class` prints a line per storage class, sorted by name, before the totals:
+`GLACIER: Objects: 1, Size: 2048`. With `--all-versions`, an object deleted in a versioned bucket (whose current
+version is a delete marker) still counts its old versions.
+
+## Object metadata - head
+
+`s3kor head s3://bucket/key` prints the object's metadata as JSON, its fields named and ordered as
+`aws s3api head-object` prints them (size as `ContentLength`, `ETag`, `LastModified`, `ContentType`, user `Metadata`,
+the checksums S3 has for it, `StorageClass`, encryption, object lock and so on), followed by its tags as `TagSet`.
+S3 leaves the storage class out for `STANDARD`; `head` shows it. If the tags can't be read (no
+`s3:GetObjectTagging` permission, or `s3:GetObjectVersionTagging` with `--version-id`), it prints the rest with an
+empty `TagSet`, says why on stderr and still exits 0.
+
+```
+      --version-id=ID       The version of the object to show, rather than its current one
+
+Args:
+  <S3Uri>  s3://bucket/key
+```
+
+## Presigned URLs - presign
+
+`s3kor presign s3://bucket/key` prints a URL that downloads the object without credentials until it expires, as
+`aws s3 presign` does. With `--put`, the URL uploads it instead: `curl -T file '<url>'`. Signing makes no request
+(unless the bucket's region has to be found: `--detect-region`, or no region configured), so it works for an object
+that doesn't exist yet, and the URL's permissions are those of the credentials that signed it. `--request-payer
+requester` goes into the URL, so it works on a Requester Pays bucket; `--no-sign-request` is refused (exit 2), as
+there is nothing to sign with.
+
+```
+      --expires-in=3600     Seconds until the URL expires: 3600 (an hour) by default, 604800 (7 days) at most. A URL signed with temporary credentials stops working when they expire, whichever is sooner.
+      --[no-]put            A URL for uploading the object with an HTTP PUT, rather than downloading it
+
+Args:
+  <S3Uri>  s3://bucket/key
 ```
 
 ## Sync
