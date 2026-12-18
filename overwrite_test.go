@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // overwriteFlagNames is overwriteFlagsFor's flags, for TestFlagsUnchanged.
@@ -79,6 +81,8 @@ func (s *condStub) Do(r *http.Request) (*http.Response, error) {
 			body = "<Error><Code>PreconditionFailed</Code></Error>"
 		case http.StatusNotImplemented:
 			body = "<Error><Code>NotImplemented</Code></Error>"
+		case http.StatusConflict:
+			body = "<Error><Code>ConditionalRequestConflict</Code></Error>"
 		}
 	}
 	resp := okResponse(body)
@@ -161,6 +165,143 @@ func TestWriteOnce(t *testing.T) {
 			t.Errorf("If-None-Match per PUT %q, want * then none", stub.ifNoneMatch)
 		}
 	})
+	t.Run("409 ConditionalRequestConflict: a failure that says so", func(t *testing.T) {
+		stub := &condStub{put: http.StatusConflict}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		kept, err := cp.writeOnce("k", put(cp))
+		if kept || err == nil || !strings.Contains(err.Error(), "in flight at the same time") ||
+			!strings.Contains(err.Error(), "ConditionalRequestConflict") {
+			t.Errorf("kept %v, err %v; want a failure naming the conflict", kept, err)
+		}
+	})
+}
+
+// A write sent again (a 501 retry) counts its bytes only past what the first attempt reported, so the size bar isn't
+// counted twice.
+func TestPartProgressRetry(t *testing.T) {
+	rec := &recordingReporter{}
+	p := &partProgress{rep: rec}
+	for _, total := range []int64{5, 10, 4, 10, 12} { // the first attempt reaches 10, the retry starts again from 0
+		p.advance(total)
+	}
+	if rec.progressed != 12 || p.reported.Load() != 12 {
+		t.Errorf("progress %d, reported %d; want 12 each", rec.progressed, p.reported.Load())
+	}
+}
+
+// --tar writes one new archive, so the overwrite flags are refused with it.
+func TestTarRefusesOverwriteFlags(t *testing.T) {
+	tarPath, source, recursive, raw := *cpTar, *cpSource, *cpRecursive, cpRawArgs
+	nc, sd, sn := *cpOverwrite.noClobber, *cpOverwrite.ifSizeDiffer, *cpOverwrite.ifSourceNewer
+	defer func() {
+		*cpTar, *cpSource, *cpRecursive, cpRawArgs = tarPath, source, recursive, raw
+		*cpOverwrite.noClobber, *cpOverwrite.ifSizeDiffer, *cpOverwrite.ifSourceNewer = nc, sd, sn
+	}()
+	for _, flag := range []string{"--no-clobber", "--if-size-differ", "--if-source-newer"} {
+		args := []string{"cp", "-r", "s3://b", "--tar", "a.tar", flag}
+		*cpTar = ""
+		*cpOverwrite.noClobber, *cpOverwrite.ifSizeDiffer, *cpOverwrite.ifSourceNewer = false, false, false
+		cpRawArgs = func() []string { return args }
+		if _, err := app.Parse(args); err == nil || !strings.Contains(err.Error(), "have no use with it") {
+			t.Errorf("%s: error %v, want refused", flag, err)
+		}
+	}
+}
+
+// completeStub is an S3 endpoint for a --dest-profile multipart copy's CompleteMultipartUpload: each Complete answers
+// the next status of complete (200 once they run out), HEAD answers exists or 404, and it records each Complete's
+// If-None-Match and each AbortMultipartUpload.
+type completeStub struct {
+	complete []int
+	exists   bool
+
+	mu          sync.Mutex
+	ifNoneMatch []string
+	aborts      int
+}
+
+func (s *completeStub) Do(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q := r.URL.Query()
+	resp := okResponse("")
+	switch {
+	case r.Method == http.MethodHead:
+		if !s.exists {
+			resp.StatusCode = http.StatusNotFound
+		}
+	case r.Method == http.MethodPost && q.Has("uploadId"):
+		status := http.StatusOK
+		if n := len(s.ifNoneMatch); n < len(s.complete) {
+			status = s.complete[n]
+		}
+		s.ifNoneMatch = append(s.ifNoneMatch, r.Header.Get("If-None-Match"))
+		switch status {
+		case http.StatusOK:
+			resp = okResponse("<CompleteMultipartUploadResult><Key>k</Key><ETag>\"e\"</ETag></CompleteMultipartUploadResult>")
+		case http.StatusPreconditionFailed:
+			resp = okResponse("<Error><Code>PreconditionFailed</Code></Error>")
+		case http.StatusNotImplemented:
+			resp = okResponse("<Error><Code>NotImplemented</Code></Error>")
+		default:
+			resp = okResponse("<Error><Code>InvalidPart</Code></Error>")
+		}
+		resp.StatusCode = status
+	case r.Method == http.MethodDelete && q.Has("uploadId"):
+		s.aborts++
+		resp.StatusCode = http.StatusNoContent
+	}
+	return resp, nil
+}
+
+// A --dest-profile multipart copy under --no-clobber sends If-None-Match: * on its CompleteMultipartUpload, sends it
+// again without the condition to an endpoint that answers 501, counts a 412 with the destination there as kept, and
+// aborts the upload of a Complete that failed or was refused.
+func TestDestProfileCompleteNoClobber(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		stub        *completeStub
+		ifNoneMatch []string
+		aborts      int
+		op          op // "" for a failure
+	}{
+		{"written", &completeStub{}, []string{"*"}, 0, opCopy},
+		{"412 with the destination there: kept", &completeStub{complete: []int{412}, exists: true}, []string{"*"}, 1, opKept},
+		{"412 with nothing there: a failure", &completeStub{complete: []int{412}}, []string{"*"}, 1, ""},
+		{"a failed Complete: aborted", &completeStub{complete: []int{400}}, []string{"*"}, 1, ""},
+		{"501: sent again without the condition", &completeStub{complete: []int{501}}, []string{"*", ""}, 0, opCopy},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src, err := parseLocation("s3://src/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dest, err := parseLocation("s3://bucket/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := &recordingReporter{}
+			cp := &BucketCopier{source: *src, dest: *dest, destSvc: offlineSessionWith(t, tt.stub).s3Client(),
+				overwrite: overwritePolicy{noClobber: true}, rep: rec, errors: make(chan copyError, 4)}
+			chunks := make(chan chunk)
+			close(chunks) // no parts: the Complete is what's tested
+			newRemoteCopier(cp).uploadChunks(types.Object{Key: aws.String("k"), Size: aws.Int64(3)},
+				aws.String("bucket"), aws.String("k"), aws.String("up"), chunks, 0)
+			if fmt.Sprint(tt.stub.ifNoneMatch) != fmt.Sprint(tt.ifNoneMatch) || tt.stub.aborts != tt.aborts {
+				t.Errorf("Complete If-None-Match %q, %d aborts; want %q, %d", tt.stub.ifNoneMatch, tt.stub.aborts,
+					tt.ifNoneMatch, tt.aborts)
+			}
+			switch {
+			case tt.op == "" && (len(cp.errors) != 1 || len(rec.events) != 0):
+				t.Errorf("%d failures, events %+v; want one failure", len(cp.errors), rec.events)
+			case tt.op != "" && (len(cp.errors) != 0 || len(rec.events) != 1 || rec.events[0].op != tt.op):
+				t.Errorf("%d failures, events %+v; want one %s", len(cp.errors), rec.events, tt.op)
+			}
+		})
+	}
 }
 
 // --no-clobber creates a download's file exclusively; without it the file is truncated.

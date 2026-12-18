@@ -280,7 +280,7 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 			cp.errors <- copyError{error: closeErr}
 		default:
 			cp.rep.done(objectEvent{op: opUpload, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size(),
-				reported: parts.reported.Load()})
+				reported: parts.reported.Load(), modTime: file.info.ModTime()})
 		}
 	}
 }
@@ -510,13 +510,20 @@ type partProgress struct {
 // OnObjectBytesTransferred reports what moved since the last event. An event carries the object's running total, and
 // the parts' goroutines can deliver theirs out of order, so only a total higher than any before reports anything.
 func (p *partProgress) OnObjectBytesTransferred(_ context.Context, e *transfermanager.ObjectBytesTransferredEvent) {
+	p.advance(e.BytesTransferred)
+}
+
+// advance reports how far total, an attempt's running total, goes past the highest reported yet. A write sent again
+// (writeOnce's retry without If-None-Match) starts its total from 0, so its bytes count only once they pass the
+// first attempt's, and the progress bar isn't counted twice.
+func (p *partProgress) advance(total int64) {
 	for {
 		old := p.reported.Load()
-		if e.BytesTransferred <= old {
+		if total <= old {
 			return
 		}
-		if p.reported.CompareAndSwap(old, e.BytesTransferred) {
-			p.rep.progress(e.BytesTransferred - old)
+		if p.reported.CompareAndSwap(old, total) {
+			p.rep.progress(total - old)
 			return
 		}
 	}
@@ -694,8 +701,8 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		copyInput.CopySource = aws.String(copySource(cp.source.Host, key))
 		copyInput.CopySourceIfMatch = object.ETag // the listed version, whose size chose CopyObject or multipart
 		copyInput.Key = aws.String(cp.s3DestKey(key))
-		if cp.claim != nil && !cp.claim(s3URI(cp.dest.Host, aws.ToString(copyInput.Key))) {
-			cp.errors <- copyError{error: errClaimed(s3URI(cp.source.Host, key), s3URI(cp.dest.Host, aws.ToString(copyInput.Key)))}
+		if err := cp.claimCopy(s3URI(cp.source.Host, key), s3URI(cp.dest.Host, aws.ToString(copyInput.Key))); err != nil {
+			cp.errors <- copyError{error: err}
 			return
 		}
 		if cp.replaceMetadata { // --metadata-directive REPLACE; a multipart copy creates its upload with these too
@@ -720,7 +727,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			return
 		}
 
-		var reported atomic.Int64 // a multipart copy's parts, as they are copied
+		parts := &partProgress{rep: cp.rep} // a multipart copy's parts, as they are copied
 		if size <= MaxCopyPartSize {
 
 			// The uploader's client: the destination's, which is the source's for a server-side copy.
@@ -748,11 +755,10 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 
 			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), func(ifNoneMatch *string) error {
 				copyInput.IfNoneMatch = ifNoneMatch // on the CompleteMultipartUpload
+				// This attempt's parts: a retry without the condition copies them all again.
+				var attempt atomic.Int64
 				_, err := cm.Copy(&cmi, func(c *Copyer) {
-					c.PartCopied = func(bytes int64) {
-						reported.Add(bytes)
-						cp.rep.progress(bytes)
-					}
+					c.PartCopied = func(bytes int64) { parts.advance(attempt.Add(bytes)) }
 				})
 				return err
 			})
@@ -771,7 +777,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			op = opKept
 		}
 		cp.rep.done(objectEvent{op: op, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
-			bytes: size, reported: reported.Load()})
+			bytes: size, reported: parts.reported.Load()})
 	}
 }
 
@@ -864,8 +870,9 @@ func (cp *BucketCopier) copyFileToS3() {
 		cp.processFiles()
 
 	} else {
-		// A single file: NewBucketCopier refuses a directory without -r.
-		info, err := os.Lstat(cp.source.Path)
+		// A single file: NewBucketCopier refuses a directory without -r. Stat, so a symbolic link given as the source
+		// has its target's size, which is what is uploaded (and what mv checks before removing the link).
+		info, err := os.Stat(cp.source.Path)
 		if err != nil {
 			cp.errors <- copyError{error: err}
 		} else if !fileSelected(cp.sel, cp.source.Path, "") {

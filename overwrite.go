@@ -85,6 +85,13 @@ func conditionalUnsupported(err error) bool {
 	return errors.As(err, &ae) && ae.ErrorCode() == "NotImplemented"
 }
 
+// conditionalConflict reports whether err is S3's 409 ConditionalRequestConflict: a conditional write that lost to
+// another write of the same key in flight at the same time.
+func conditionalConflict(err error) bool {
+	var ae smithy.APIError
+	return errors.As(err, &ae) && ae.ErrorCode() == "ConditionalRequestConflict"
+}
+
 // keepObject reports whether the destination object key is kept under cp.overwrite, for a source of srcSize bytes
 // modified at srcTime: it heads the object (false when it doesn't exist). Without an overwrite flag it sends nothing.
 func (cp *BucketCopier) keepObject(key string, srcSize int64, srcTime time.Time) (bool, error) {
@@ -127,7 +134,8 @@ func (cp *BucketCopier) keepFile(path string, srcSize int64, srcTime time.Time) 
 // otherwise), so that an object created since keepObject's check is never overwritten: S3 refuses the write with 412,
 // and the object is kept. A 412 can also be a source precondition (the listed version is gone), so the destination is
 // headed again, and only a destination that exists now means kept. An endpoint that doesn't implement the condition
-// (501) gets the write again without it: keepObject's check, just before, is then all there is.
+// (501) gets the write again without it: keepObject's check, just before, is then all there is. A 409
+// ConditionalRequestConflict (another write of the key in flight at once) fails the object, with a message saying so.
 func (cp *BucketCopier) writeOnce(key string, write func(ifNoneMatch *string) error) (kept bool, err error) {
 	if !cp.overwrite.noClobber {
 		return false, write(nil)
@@ -143,6 +151,9 @@ func (cp *BucketCopier) writeOnce(key string, write func(ifNoneMatch *string) er
 		return false, err
 	case conditionalUnsupported(err):
 		return false, write(nil)
+	case conditionalConflict(err):
+		return false, fmt.Errorf("not written: another write of this key was in flight at the same time, "+
+			"so S3 refused this one (409); run again to copy it if the destination should still be checked: %w", err)
 	}
 	return false, err
 }
