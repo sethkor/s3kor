@@ -260,6 +260,12 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 			dst: s3URI(rp.dest.Host, destKey), bytes: aws.ToInt64(object.Size)})
 		return
 	}
+	if rp.dryRun {
+		key := aws.ToString(object.Key)
+		rp.wouldDo(objectEvent{op: opCopy, src: s3URI(rp.source.Host, key), dst: s3URI(rp.dest.Host, destKey),
+			bytes: aws.ToInt64(object.Size)})
+		return
+	}
 
 	if aws.ToInt64(object.Size) <= rp.sizes.multipartThreshold() {
 		rp.chunkThreads.acquire(1)

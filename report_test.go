@@ -204,8 +204,85 @@ func TestSummary(t *testing.T) {
 
 	var deletes tally // rm: no bytes, so no size or speed
 	deletes.add(objectEvent{op: opDelete, src: "s3://b/k"})
-	if got, want := deletes.summary(1500*time.Millisecond, false), "Done: 1 object in 1.5s"; got != want {
+	if got, want := deletes.summary(1500*time.Millisecond, false), "Done: 1 object deleted in 1.5s"; got != want {
 		t.Errorf("summary = %q, want %q", got, want)
+	}
+
+	var mirror tally // sync --delete: copies, deletes and skips counted apart
+	mirror.add(objectEvent{op: opUpload, bytes: 1024})
+	mirror.add(objectEvent{op: opDelete})
+	mirror.add(objectEvent{op: opDelete})
+	mirror.add(objectEvent{op: opSkip, bytes: 5})
+	if got, want := mirror.summary(time.Second, false), "Done: 1 object, 1.0 KiB in 1s (1.0 KiB/s), 2 deleted, 1 up to date"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+
+	var dry tally // --dry-run: no speed, as nothing moved
+	dry.add(objectEvent{op: opUpload, bytes: 1024, dryRun: true})
+	dry.add(objectEvent{op: opDelete, dryRun: true})
+	if got, want := dry.summary(time.Second, false), "Dry run: 1 object, 1.0 KiB in 1s, 1 to delete"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+}
+
+// A dry run with nothing to do still says so: switchCommand marks the reporter up front.
+func TestDryRunMarkedUpFront(t *testing.T) {
+	var out strings.Builder
+	c := &chattyReporter{out: &out, errOut: io.Discard, summaryOnly: true}
+	var rep reporter = c
+	m, ok := rep.(dryRunMarker)
+	if !ok {
+		t.Fatal("chattyReporter is not a dryRunMarker")
+	}
+	c.start(layoutCount)
+	m.markDryRun()
+	c.done(objectEvent{op: opSkip})
+	c.finish()
+	if got := out.String(); !strings.HasPrefix(got, "Dry run: 0 objects in ") {
+		t.Errorf("summary %q, want it to start Dry run", got)
+	}
+	if _, ok := reporter(discardPretty()).(dryRunMarker); !ok {
+		t.Error("prettyReporter is not a dryRunMarker")
+	}
+}
+
+// json: a dry run's records and summary say so, and a refused --max-delete is an error record.
+func TestJSONDryRunAndDeletes(t *testing.T) {
+	var out strings.Builder
+	rep := newReporter(outputJSON, &out, io.Discard, false)
+	rep.start(layoutCount)
+	rep.(dryRunMarker).markDryRun()
+	rep.done(objectEvent{op: opDelete, src: "s3://b/k", dryRun: true})
+	rep.done(objectEvent{op: opUpload, src: "a", dst: "s3://b/a", bytes: 1, dryRun: true})
+	rep.failed(copyError{error: errors.New("--delete: 9 to delete, more than --max-delete 1: nothing deleted")})
+	rep.finish()
+	want := []string{
+		`{"schema":1,"op":"delete","src":"s3://b/k","dry_run":true}`,
+		`{"schema":1,"op":"upload","src":"a","dst":"s3://b/a","size":1,"dry_run":true}`,
+		`{"schema":1,"op":"error","error":"--delete: 9 to delete, more than --max-delete 1: nothing deleted"}`,
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != len(want)+1 || !slices.Equal(lines[:len(want)], want) {
+		t.Fatalf("stdout lines\n%s\nwant\n%s\nthen the summary", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	_, summary := parseJSONLines(t, out.String())
+	if !summary.DryRun || summary.Deleted == nil || *summary.Deleted != 1 || *summary.Objects != 1 || *summary.Failed != 1 {
+		t.Errorf("summary %+v, want a dry run: 1 object, 1 deleted, 1 failed", summary)
+	}
+}
+
+// --dry-run's lines are marked as the aws CLI marks them.
+func TestChattyDryRun(t *testing.T) {
+	var out strings.Builder
+	c := &chattyReporter{out: &out, errOut: io.Discard}
+	c.start(layoutCount)
+	c.done(objectEvent{op: opDelete, src: "s3://b/k", dryRun: true})
+	c.done(objectEvent{op: opUpload, src: "a", dst: "s3://b/a", bytes: 1, dryRun: true})
+	c.finish()
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 || lines[0] != "(dryrun) delete: s3://b/k" || lines[1] != "(dryrun) upload: a to s3://b/a" ||
+		!strings.HasPrefix(lines[2], "Dry run: 1 object, 1 B in ") || !strings.HasSuffix(lines[2], ", 1 to delete") {
+		t.Errorf("output %q, want two (dryrun) lines and a dry run summary", lines)
 	}
 }
 
@@ -240,7 +317,7 @@ func TestChattyReporter(t *testing.T) {
 		t.Fatalf("stdout lines %q, want %q then the summary", lines, want)
 	}
 	summary := lines[len(want)]
-	if !strings.HasPrefix(summary, "Done: 4 objects, 30 B in ") || !strings.HasSuffix(summary, ", 1 up to date, 1 failed") {
+	if !strings.HasPrefix(summary, "Done: 3 objects, 30 B in ") || !strings.HasSuffix(summary, ", 1 deleted, 1 up to date, 1 failed") {
 		t.Errorf("summary %q", summary)
 	}
 	if strings.Contains(out.String(), "\x1b[") {
@@ -256,7 +333,7 @@ func TestSummaryReporter(t *testing.T) {
 	var out, errOut bytes.Buffer
 	fakeTransfer(newReporter(outputSummary, &out, &errOut, true))
 	got := out.String()
-	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "Done: 4 objects, 30 B in ") ||
+	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "Done: 3 objects, 30 B in ") ||
 		!strings.HasSuffix(got, ", 1 up to date, 1 failed\n") {
 		t.Errorf("stdout %q, want only the summary line", got)
 	}
@@ -309,8 +386,9 @@ func TestJSONReporter(t *testing.T) {
 		t.Fatalf("stdout lines\n%s\nwant\n%s\nthen the summary", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 	_, summary := parseJSONLines(t, out.String())
-	if *summary.Objects != 4 || *summary.Bytes != 30 || *summary.Skipped != 1 || *summary.Failed != 1 {
-		t.Errorf("summary %+v, want 4 objects, 30 bytes, 1 skipped, 1 failed", summary)
+	if *summary.Objects != 3 || *summary.Bytes != 30 || *summary.Skipped != 1 || summary.Deleted == nil ||
+		*summary.Deleted != 1 || *summary.Failed != 1 || summary.DryRun {
+		t.Errorf("summary %+v, want 3 objects, 30 bytes, 1 skipped, 1 deleted, 1 failed, not a dry run", summary)
 	}
 	if strings.Contains(out.String(), "\x1b[") {
 		t.Errorf("json stdout has colour codes: %q", out.String())
@@ -438,7 +516,7 @@ func TestPrettyReporter(t *testing.T) {
 	if !p.count.Completed() || !p.size.Completed() {
 		t.Error("bars not completed by finish")
 	}
-	if !strings.Contains(out.String(), "Done: 4 objects, 30 B in ") || !strings.Contains(out.String(), ", 1 failed\n") {
+	if !strings.Contains(out.String(), "Done: 3 objects, 30 B in ") || !strings.Contains(out.String(), ", 1 failed\n") {
 		t.Errorf("stdout has no summary: %q", out.String())
 	}
 	if got := errOut.String(); got != "s3kor: a note\n" {

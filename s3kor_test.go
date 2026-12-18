@@ -71,18 +71,27 @@ func TestNewSyncRejectsLocalToLocal(t *testing.T) {
 	}
 }
 
-// Issue #21: syncing a bucket to a local directory that doesn't exist panicked with a nil pointer dereference.
+// Issue 21: syncing a bucket to a local directory that doesn't exist panicked with a nil pointer dereference. The sync
+// makes the folder when it starts (not NewSync), so that a --dry-run makes none.
 func TestNewSyncCreatesMissingLocalDestination(t *testing.T) {
-	dest := filepath.Join(t.TempDir(), "not", "there", "yet")
-	sy, err := NewSync(false, "s3://bucket/prefix", dest, 2, nil, offlineSession(t), uploadTemplate(), "", false)
-	if err != nil {
-		t.Fatalf("NewSync: %v", err)
-	}
-	if sy == nil {
-		t.Fatal("NewSync returned a nil syncer")
-	}
-	if info, err := os.Stat(dest); err != nil || !info.IsDir() {
-		t.Fatalf("destination directory was not created: %v", err)
+	for _, dryRun := range []bool{false, true} {
+		dest := filepath.Join(t.TempDir(), "not", "there", "yet")
+		sy, err := NewSync(false, "s3://bucket/prefix", dest, 2, nil, offlineSessionWith(t, sizedObjectsStub(nil)),
+			uploadTemplate(), "", false)
+		if err != nil {
+			t.Fatalf("NewSync: %v", err)
+		}
+		if sy == nil {
+			t.Fatal("NewSync returned a nil syncer")
+		}
+		sy.dryRun = dryRun
+		if err := sy.sync(); err != nil {
+			t.Fatalf("dry run %v: sync: %v", dryRun, err)
+		}
+		info, err := os.Stat(dest)
+		if made := err == nil && info.IsDir(); made == dryRun {
+			t.Errorf("dry run %v: destination folder made %v (%v), want %v", dryRun, made, err, !dryRun)
+		}
 	}
 }
 
