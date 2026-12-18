@@ -942,6 +942,11 @@ func (cp *BucketCopier) copy() error {
 // finish reports the listers' failures with the others, ends the report and returns the copy's error: the list of
 // failures, or nil.
 func (cp *BucketCopier) finish(listers ...*BucketLister) error {
+	for _, l := range listers {
+		if note := l.filteredOutNote(); note != "" {
+			cp.rep.note(note)
+		}
+	}
 	for _, le := range listingErrors(listers...) {
 		cp.errorList.errorList = append(cp.errorList.errorList, le)
 		cp.rep.failed(le)

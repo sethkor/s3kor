@@ -304,7 +304,7 @@ func switchCommand(command string) (err error) {
 		if streams(command) {
 			return asSetupError(errors.New("--dry-run can't be used with cat, or with - as cp's source or destination"))
 		}
-		if quiet != nil { // cp, sync and rm: the commands with a -q have a dry run (mv, which has one too, is refused above)
+		if quiet != nil { // cp, sync and rm: the commands with a -q have a dry run (mv and rb, which have one too, are refused above)
 			rep.note("--dry-run: nothing will be changed")
 			if m, ok := rep.(dryRunMarker); ok {
 				m.markDryRun()

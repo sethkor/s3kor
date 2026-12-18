@@ -211,8 +211,11 @@ rm [<flags>] <S3Uri>
 ls [<flags>] <S3Uri>
     list
 
-cp [<flags>] <source> <destination>
+cp [<flags>] <source> [<destination>]
     copy
+
+cat [<flags>] <S3Uri>
+    Write an object to stdout, fetched in ranges of --part-size, several at once
 
 sync [<flags>] <source> <destination>
     sync
@@ -245,7 +248,7 @@ addressing included). Unlike `--custom-endpoint-url`, the variables apply to the
 
 `--request-payer requester` agrees to pay for the requests to a [Requester Pays](https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html)
 bucket: s3kor then sends `x-amz-request-payer: requester` with every request, which a bucket without Requester Pays
-ignores. `--no-sign-request` sends every request unsigned, with no credentials, for a public bucket such as those of
+ignores (`presign` puts it in the URL's query string instead: [Presigned URLs](#presigned-urls---presign)). `--no-sign-request` sends every request unsigned, with no credentials, for a public bucket such as those of
 the [Registry of Open Data on AWS](https://registry.opendata.aws/). With `--dest-profile` it applies to the source
 side only, so a public bucket can be copied into one of your own. `--no-verify-ssl` doesn't check the TLS certificate
 of the endpoint (both sides), for an S3-compatible endpoint with a self-signed certificate; anyone on the path can then
@@ -842,6 +845,7 @@ characters no bucket can have (anything but letters, digits, `.`, `-` and `_`) i
 `du`, `head` and `presign`.
 
 ```
+  -q, --[no-]quiet          With --force, report no deletes, only errors: --output=silent. remove_bucket is still printed.
       --[no-]force          Empty the bucket first: delete every object, object version and delete marker, and abort its multipart uploads, as rm -r --all-versions --multi-part does
   -c, --concurrent=30       With --force: maximum number of delete requests at once.
 
@@ -1202,9 +1206,10 @@ it's part of the key. `--version-id` names one object, so a wildcard there is re
 
 **`--include` and `--exclude`** (repeatable) filter what a command selects, with `aws s3`'s rules: every key or file is
 in until a filter matches it, and the last filter that matches decides. A pattern is matched against the key relative
-to the source's folder (the part after its last `/`; with `-r` and for `sync`, an S3 source with filters must end
-in `/` or have a wildcard, since `aws s3` reads `s3://bucket/logs` as the folder `logs/` while s3kor lists the prefix
-`logs`, and refuses it otherwise (exit 2); for a local source, the file's path below the folder, with `/`
+to the source's folder (the part after its last `/`; with `-r`, for `sync`, and for `cp` without `-r` (which copies
+every key its source prefixes), an S3 source with filters must end in `/` or have a wildcard, since `aws s3` reads
+`s3://bucket/logs` as the folder `logs/` while s3kor lists the prefix `logs`, and refuses it otherwise (exit 2);
+`cp --version-id`, which names one key, is exempt; for a local source, the file's path below the folder, with `/`
 between folders on Windows too, or a single file's name). In a filter, `*` and `?` match `/` too, as `aws s3`'s do.
 `[` is refused: `aws s3` reads `[...]` as a set of characters, which s3kor doesn't support, so the same filter would
 select other keys.

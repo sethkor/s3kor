@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -103,6 +105,9 @@ func runCp(sess *awsSession, rep reporter) error {
 		if err == nil && copier.srcLister != nil {
 			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
 		}
+		if err == nil && *cpVersionID == "" {
+			err = filtersNeedFolder(copier.source, copier.sel, *cpRecursive)
+		}
 	}
 	err = asSetupError(err)
 	if err == nil {
@@ -110,4 +115,20 @@ func runCp(sess *awsSession, rep reporter) error {
 		err = copier.copy()
 	}
 	return err
+}
+
+// filtersNeedFolder refuses --include/--exclude on cp without -r from an S3 source that is a prefix not ending in /,
+// as resolveSelection refuses them with -r: such a cp lists every key the prefix starts (s3://b/logs takes logs/... and
+// logs.txt alike) and matches the filters from the bucket's folder above it, so an --exclude 'secret/*' written for
+// the folder logs/ would protect nothing. A wildcard, a source ending in /, a whole bucket and --version-id (one exact
+// key) are fine.
+func filtersNeedFolder(source url.URL, sel *selection, recursive bool) error {
+	key := strings.TrimPrefix(source.Path, "/")
+	if recursive || source.Scheme != "s3" || sel == nil || sel.hasPattern() || len(sel.rules) == 0 || key == "" ||
+		strings.HasSuffix(key, "/") {
+		return nil
+	}
+	return fmt.Errorf("%s: cp without -r copies every key this prefix starts, so --include and --exclude need a "+
+		"source ending in / (s3://%s/%s/), so it's clear which folder their patterns start from", s3URI(source.Host, key),
+		source.Host, key)
 }
