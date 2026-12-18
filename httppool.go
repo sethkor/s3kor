@@ -7,10 +7,11 @@ import (
 )
 
 // transferConnections is how many idle connections cp and sync keep for reuse with threads objects or files in
-// flight: one per thread, plus one per part slot that large transfers can hold on top (maxDownloadParts, which the
-// uploads of large files stay under too). The SDK's default keeps only 10 per host
-// (awshttp.DefaultHTTPTransportMaxIdleConnsPerHost), so past -c 10 most workers closed their connection after each
-// request and opened a new one, TCP and TLS handshakes included, for the next.
+// flight: one per thread, plus one per part slot that large downloads can hold on top (maxDownloadParts). Large
+// uploads aren't counted: each can run transferConcurrency parts at once, so they may use more connections than
+// this, and those above it simply aren't kept when they go idle. The SDK's default keeps only 10 per host
+// (awshttp.DefaultHTTPTransportMaxIdleConnsPerHost), so past -c 10 a connection freed while 10 were idle was closed,
+// and the next request paid for a new one, TCP and TLS handshakes included.
 func transferConnections(threads int) int {
 	return threads + maxDownloadParts
 }
