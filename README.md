@@ -169,7 +169,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Presigned URLs - presign
 - [X] Move - mv
 
-Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above; the groups `cp`, `mv` and `sync` share are under [Flag groups for cp, mv and sync](#flag-groups-for-cp-mv-and-sync).
+Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above.
 
 ```
 usage: s3kor [<flags>] <command> [<args> ...]
@@ -398,7 +398,7 @@ makes little difference: 264 of them (110 MB, about 420 KB each) took 5.6 s at `
 [s5cmd](https://github.com/peak/s5cmd)'s default number of workers.
 
 What `-c` means differs by object size when downloading from S3 (the figures here are at the default part size;
-[Transfer sizes](#transfer-sizes---part-size---multipart-threshold) says how `--part-size` changes them). An object of up to 5 MiB is one request, so `-c` is
+[Multiparts](#multiparts) says how `--part-size` changes them). An object of up to 5 MiB is one request, so `-c` is
 how many download at once. An object over 5 MiB downloads in 5 MiB parts, up to 5 at once, and those downloads share
 a cap of 5 parts per `-c`, never more than 200 parts across the whole copy (about 1 GB of part buffers at most, about
 300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 256, the cap is 200 parts: 40
@@ -472,6 +472,25 @@ Please raise an issue if theres a specific feature you. would like considered or
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --part-size=SIZE          Size of the parts that uploads and downloads go in: 5MiB (the default) to 5GiB, e.g. 64MiB. Larger parts run fewer large uploads at once, to keep their memory the same.
+      --multipart-threshold=SIZE
+                                Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB.
+      --content-type=TYPE       Content-Type of the objects written, instead of one guessed from each file's extension.
+      --[no-]no-guess-mime-type Don't guess a Content-Type from the file's extension: objects without --content-type get S3's default.
+      --cache-control=CACHE-CONTROL
+                                Cache-Control header of the objects written.
+      --content-encoding=CONTENT-ENCODING
+                                Content-Encoding header of the objects written.
+      --content-disposition=CONTENT-DISPOSITION
+                                Content-Disposition header of the objects written.
+      --expires=TIME            Expires header of the objects written: a date and time, e.g. 2027-01-31T00:00:00Z.
+      --metadata-directive=COPY|REPLACE
+                                S3 to S3: COPY (the default, unless --metadata is given) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
+      --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
+      --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
+      --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
+      --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
+      --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
@@ -480,9 +499,6 @@ Args:
   <source>         file or s3 location
   [<destination>]  file or s3 location (none with --tar)
 ```
-
-`cp` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold), [object property](#object-properties---content-type---metadata---tags-and-more) and [overwrite](#not-overwriting---no-clobber---if-size-differ---if-source-newer)
-flags.
 
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
 A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
@@ -508,6 +524,33 @@ already raises its own soft limit to the hard one.
 For optimal throughput consider using a S3 VPC Gateway endpoint if you are executing s3kor from within an AWS VPC.
 
 And remember the performance of the source storage device is important, you don't want to choke it reading lots of data at once.  Use an optimized iops device or SAN.
+
+An upload from disk (`cp`, `mv` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
+built-in table for common web types (`.html`, `.css`, `.js`, `.json`, `.svg`, images, fonts and so on), then the
+system's MIME types; text types say `; charset=utf-8`, and a file with an extension neither knows gets S3's default.
+`--content-type` sets one type for every object instead, and `--no-guess-mime-type` turns the guess off.
+
+Uploads from disk (`cp`, `mv` and `sync`) also take `--cache-control`, `--content-encoding`,
+`--content-disposition`, `--expires`, `--metadata KEY=VALUE` and `--tags KEY=VALUE`, sent with the PutObject or, for a
+file in parts, the CreateMultipartUpload. `--metadata` and `--tags` can be repeated, or take several pairs separated
+by commas as the aws CLI's shorthand does (so a value can't hold a comma); JSON isn't read. `--expires` takes
+RFC 3339 (`2027-01-31T00:00:00Z`), ISO 8601 without a zone (UTC), a date alone (midnight UTC), seconds since 1970
+or an HTTP date. `--tags` needs `s3:PutObjectTagging` on the destination. Downloads ignore these flags, as they do
+`--sse` and `--acl`.
+
+An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
+Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
+Tags need `s3:GetObjectTagging` on the source (`s3:GetObjectVersionTagging` with `--version-id`): without it S3 doesn't say an object has tags, so they're skipped
+silently. Setting them needs `s3:PutObjectTagging` on the destination. Each object is copied from the version that was
+listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
+versions or copying a newer one; copy it again.
+
+`--metadata-directive REPLACE` gives an S3 to S3 copy (with or without `--dest-profile`) the flags' metadata and
+headers instead of the source's: the whole set, so anything not given is dropped, and a Content-Type from
+`--content-type` or else guessed from the key (unless `--no-guess-mime-type`). `--metadata` without `--metadata-directive` means REPLACE, as in `aws s3 cp`.
+Otherwise, without REPLACE (or with `COPY`, the default) the source's are kept, and s3kor refuses `--content-type`,
+`--cache-control`, `--content-encoding`, `--content-disposition` and `--expires`, which `aws s3 cp` would
+ignore. `--tags` needs no directive: the copy gets those tags instead of the source's.
 
 As well as the usual S3 storage classes, `cp` (not `sync`) takes some additional classes:
 * `S3KOR_OPT_IA`: `STANDARD_IA` for objects of 128 KiB or more, `STANDARD` below
@@ -589,6 +632,27 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
 say) is refused: only `-` means stdout. `--dest-profile` is refused (nothing is uploaded), and the
 upload flags (`--sse`, `--acl`, `--storage-class`, `--accelerate`) are ignored, as for any download.
 
+### Not overwriting (--no-clobber, --if-size-differ, --if-source-newer)
+By default `cp` overwrites a destination that exists. These flags keep it instead, so a big copy can be run again
+safely without `sync`; the summary counts what they kept as "not overwritten". They work for uploads, downloads and S3
+to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writes one new archive).
+
+- `--no-clobber` never overwrites. s3kor heads the destination first (so an existing object costs no transfer), then
+  writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if
+  the object appeared in between, so nothing is overwritten even by a copy running at the same time. An S3-compatible
+  endpoint that answers 501 Not Implemented to the condition gets the write again without it, so only the check before
+  it protects the object there; an endpoint that ignores the header is the same (a multipart `--dest-profile` copy
+  isn't written again: it fails). A local file is created with `O_EXCL`, so it is never truncated; one whose download
+  fails is removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
+- `--if-size-differ` overwrites only a destination whose size differs from the source's.
+- `--if-source-newer` overwrites only a destination modified before the source (a file's modification time, an
+  object's Last-Modified).
+
+The check before the write is a HeadObject, which needs `s3:GetObject` on the destination; without `s3:ListBucket`
+too, S3 answers 403 rather than 404 for an object that isn't there, and the copy of it fails. Given together, each
+must allow the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
+costs one HeadObject more.
+
 ### Transfer Acceleration
 `--accelerate` sends uploads to the destination bucket through its
 [S3 Transfer Acceleration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/transfer-acceleration.html) endpoint,
@@ -601,6 +665,18 @@ the flag has no effect, s3kor says so on stderr (unless the output is silent).
 ### Supports different AWS account credentials for source and destination buckets
 
 If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory. An object up to the multipart threshold is copied whole instead, also up to 5 at once, and held in memory twice over while it uploads: with a high `--multipart-threshold`, up to about 10 times the threshold.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
+
+### Multiparts
+Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, up to 5 parts at once per object.
+`cp`, `mv` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
+uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
+`KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts
+mean fewer requests, and faster single large files, but more memory per transfer, so s3kor keeps the memory caps below
+the same in bytes: with 64 MiB parts, 2 large uploads run at once instead of 28, and large downloads share 125 parts
+instead of 200 (a download part's buffer stops at 8 MiB). One upload always runs, so 5 GiB parts hold about 35 GiB.
+An upload that would need more than S3's 10,000 parts uses larger ones. A file under the threshold is read into memory
+whole, so a high threshold uses more memory too. Server-side S3 to S3 copies (no `--dest-profile`) and `--tar` keep
+their own part sizes. At the default part size, downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
 
 ### Progress Bar Behaviour
 `cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
@@ -634,13 +710,27 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
       --acl=private             Object ACL
       --storage-class=STANDARD  Storage Class
+      --part-size=SIZE          Size of the parts that uploads and downloads go in: 5MiB (the default) to 5GiB, e.g. 64MiB. Larger parts run fewer large uploads at once, to keep their memory the same.
+      --multipart-threshold=SIZE
+                                Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB.
+      --content-type=TYPE       Content-Type of the objects written, instead of one guessed from each file's extension.
+      --[no-]no-guess-mime-type Don't guess a Content-Type from the file's extension: objects without --content-type get S3's default.
+      --cache-control=CACHE-CONTROL
+                                Cache-Control header of the objects written.
+      --content-encoding=CONTENT-ENCODING
+                                Content-Encoding header of the objects written.
+      --content-disposition=CONTENT-DISPOSITION
+                                Content-Disposition header of the objects written.
+      --expires=TIME            Expires header of the objects written: a date and time, e.g. 2027-01-31T00:00:00Z.
+      --metadata-directive=COPY|REPLACE
+                                S3 to S3: COPY (the default, unless --metadata is given) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
+      --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
+      --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
 
 Args:
   <source>       file or s3 location
   <destination>  file or s3 location
 ```
-
-`mv` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold) and [object property](#object-properties---content-type---metadata---tags-and-more) flags.
 
 Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 
@@ -821,41 +911,9 @@ destination (there is no `--delete`).
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
-
-Args:
-  <source>       file or s3 location
-  <destination>  file or s3 location
-```
-
-`sync` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold) and [object property](#object-properties---content-type---metadata---tags-and-more) flags.
-
-## Flag groups for cp, mv and sync
-Flags that `cp`, `mv` and `sync` share come in groups, each added to a command as one.
-
-### Transfer sizes (--part-size, --multipart-threshold)
-`cp`, `mv` and `sync`.
-
-```
       --part-size=SIZE          Size of the parts that uploads and downloads go in: 5MiB (the default) to 5GiB, e.g. 64MiB. Larger parts run fewer large uploads at once, to keep their memory the same.
       --multipart-threshold=SIZE
                                 Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB.
-```
-
-Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, up to 5 parts at once per object.
-`cp`, `mv` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
-uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
-`KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts
-mean fewer requests, and faster single large files, but more memory per transfer, so s3kor keeps the memory caps of [Concurrency](#concurrency)
-the same in bytes: with 64 MiB parts, 2 large uploads run at once instead of 28, and large downloads share 125 parts
-instead of 200 (a download part's buffer stops at 8 MiB). One upload always runs, so 5 GiB parts hold about 35 GiB.
-An upload that would need more than S3's 10,000 parts uses larger ones. A file under the threshold is read into memory
-whole, so a high threshold uses more memory too. Server-side S3 to S3 copies (no `--dest-profile`) and `--tar` keep
-their own part sizes. At the default part size, downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
-
-### Object properties (--content-type, --metadata, --tags and more)
-`cp`, `mv` and `sync`.
-
-```
       --content-type=TYPE       Content-Type of the objects written, instead of one guessed from each file's extension.
       --[no-]no-guess-mime-type Don't guess a Content-Type from the file's extension: objects without --content-type get S3's default.
       --cache-control=CACHE-CONTROL
@@ -869,63 +927,11 @@ their own part sizes. At the default part size, downloads from S3 also share a c
                                 S3 to S3: COPY (the default, unless --metadata is given) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
       --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
       --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
+
+Args:
+  <source>       file or s3 location
+  <destination>  file or s3 location
 ```
-
-An upload from disk (`cp`, `mv` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
-built-in table for common web types (`.html`, `.css`, `.js`, `.json`, `.svg`, images, fonts and so on), then the
-system's MIME types; text types say `; charset=utf-8`, and a file with an extension neither knows gets S3's default.
-`--content-type` sets one type for every object instead, and `--no-guess-mime-type` turns the guess off.
-
-Uploads from disk (`cp`, `mv` and `sync`) also take `--cache-control`, `--content-encoding`,
-`--content-disposition`, `--expires`, `--metadata KEY=VALUE` and `--tags KEY=VALUE`, sent with the PutObject or, for a
-file in parts, the CreateMultipartUpload. `--metadata` and `--tags` can be repeated, or take several pairs separated
-by commas as the aws CLI's shorthand does (so a value can't hold a comma); JSON isn't read. `--expires` takes
-RFC 3339 (`2027-01-31T00:00:00Z`), ISO 8601 without a zone (UTC), a date alone (midnight UTC), seconds since 1970
-or an HTTP date. `--tags` needs `s3:PutObjectTagging` on the destination. Downloads ignore these flags, as they do
-`--sse` and `--acl`.
-
-An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
-Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
-Tags need `s3:GetObjectTagging` on the source (`s3:GetObjectVersionTagging` with `--version-id`): without it S3 doesn't say an object has tags, so they're skipped
-silently. Setting them needs `s3:PutObjectTagging` on the destination. Each object is copied from the version that was
-listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
-versions or copying a newer one; copy it again.
-
-`--metadata-directive REPLACE` gives an S3 to S3 copy (with or without `--dest-profile`) the flags' metadata and
-headers instead of the source's: the whole set, so anything not given is dropped, and a Content-Type from
-`--content-type` or else guessed from the key (unless `--no-guess-mime-type`). `--metadata` without `--metadata-directive` means REPLACE, as in `aws s3 cp`.
-Otherwise, without REPLACE (or with `COPY`, the default) the source's are kept, and s3kor refuses `--content-type`,
-`--cache-control`, `--content-encoding`, `--content-disposition` and `--expires`, which `aws s3 cp` would
-ignore. `--tags` needs no directive: the copy gets those tags instead of the source's.
-
-### Not overwriting (--no-clobber, --if-size-differ, --if-source-newer)
-`cp` only.
-
-```
-      --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
-      --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
-      --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
-```
-
-By default `cp` overwrites a destination that exists. These flags keep it instead, so a big copy can be run again
-safely without `sync`; the summary counts what they kept as "not overwritten". They work for uploads, downloads and S3
-to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writes one new archive).
-
-- `--no-clobber` never overwrites. s3kor heads the destination first (so an existing object costs no transfer), then
-  writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if
-  the object appeared in between, so nothing is overwritten even by a copy running at the same time. An S3-compatible
-  endpoint that answers 501 Not Implemented to the condition gets the write again without it, so only the check before
-  it protects the object there; an endpoint that ignores the header is the same (a multipart `--dest-profile` copy
-  isn't written again: it fails). A local file is created with `O_EXCL`, so it is never truncated; one whose download
-  fails is removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
-- `--if-size-differ` overwrites only a destination whose size differs from the source's.
-- `--if-source-newer` overwrites only a destination modified before the source (a file's modification time, an
-  object's Last-Modified).
-
-The check before the write is a HeadObject, which needs `s3:GetObject` on the destination; without `s3:ListBucket`
-too, S3 answers 403 rather than 404 for an object that isn't there, and the copy of it fails. Given together, each
-must allow the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
-costs one HeadObject more.
 
 ## Not supported yet
 

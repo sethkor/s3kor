@@ -4,16 +4,17 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// du: the total size and object count under a prefix. The command is made in the command table (commands.go).
+// du: the total size and object count under a prefix. Declared in init, as mb and rb are (bucket.go).
 var (
+	duCmd         *kingpin.CmdClause
 	duHumanize    *bool
 	duByClass     *bool
 	duAllVersions *bool
@@ -21,15 +22,13 @@ var (
 )
 
 func init() {
+	duCmd = app.Command("du", "Print the total size and number of the objects under a prefix")
 	duHumanize = duCmd.Flag("humanize", "Sizes in binary units (KiB, MiB, GiB), rather than bytes").Default("false").Bool()
 	duByClass = duCmd.Flag("group-by-storage-class", "A line for each storage class, then the totals").
 		Default("false").Bool()
 	duAllVersions = duCmd.Flag("all-versions", "Count every version of each object, not only the current one "+
 		"(delete markers have no size and aren't counted)").Default("false").Bool()
 	duPath = duCmd.Arg("S3Uri", "s3://bucket or s3://bucket/prefix").Required().String()
-	addCommand(duCmd, command{run: func(sess *awsSession, _ reporter) error {
-		return diskUsage(sess, *pDetectRegion, *duPath, *duHumanize, *duByClass, *duAllVersions, os.Stdout)
-	}, noJSON: true})
 }
 
 // duCount is an object count and their total size.

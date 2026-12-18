@@ -16,9 +16,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-// overwriteFlagNames is overwriteFlagsFor's flags, for TestFlagsUnchanged.
-var overwriteFlagNames = []string{"no-clobber  ", "if-size-differ  ", "if-source-newer  "}
-
 func TestOverwritePolicyKeep(t *testing.T) {
 	old, now := time.Unix(1000, 0), time.Unix(2000, 0)
 	for _, tt := range []struct {
