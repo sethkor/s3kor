@@ -358,6 +358,9 @@ func switchCommand(command string) error {
 		}
 		if _, changes := quiet[command]; changes { // cp, sync and rm
 			rep.note("--dry-run: nothing will be changed")
+			if m, ok := rep.(dryRunMarker); ok {
+				m.markDryRun()
+			}
 		}
 	}
 	sess, err := getAwsSession(rep)

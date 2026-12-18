@@ -135,6 +135,20 @@ func TestCheckDelete(t *testing.T) {
 	}
 }
 
+// A local source folder given as a symbolic link is refused with --delete: the walk doesn't follow a linked root, so it
+// would find nothing and everything in scope would be deleted.
+func TestCheckDeleteLinkedSource(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	sy := syncerFor(t, link, "s3://b/p", nil, nil)
+	if err := sy.checkDelete(); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("checkDelete = %v, want refused as a symbolic link", err)
+	}
+}
+
 // A local delete never follows a symbolic link below the destination folder, and deletes regular files only.
 func TestRemovableFile(t *testing.T) {
 	dest := t.TempDir()

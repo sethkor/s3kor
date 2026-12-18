@@ -219,6 +219,27 @@ func TestSummary(t *testing.T) {
 	}
 }
 
+// A dry run with nothing to do still says so: switchCommand marks the reporter up front.
+func TestDryRunMarkedUpFront(t *testing.T) {
+	var out strings.Builder
+	c := &chattyReporter{out: &out, errOut: io.Discard, summaryOnly: true}
+	var rep reporter = c
+	m, ok := rep.(dryRunMarker)
+	if !ok {
+		t.Fatal("chattyReporter is not a dryRunMarker")
+	}
+	c.start(layoutCount)
+	m.markDryRun()
+	c.done(objectEvent{op: opSkip})
+	c.finish()
+	if got := out.String(); !strings.HasPrefix(got, "Dry run: 0 objects in ") {
+		t.Errorf("summary %q, want it to start Dry run", got)
+	}
+	if _, ok := reporter(discardPretty()).(dryRunMarker); !ok {
+		t.Error("prettyReporter is not a dryRunMarker")
+	}
+}
+
 // --dry-run's lines are marked as the aws CLI marks them.
 func TestChattyDryRun(t *testing.T) {
 	var out strings.Builder

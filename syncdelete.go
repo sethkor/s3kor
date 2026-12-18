@@ -87,7 +87,8 @@ func (sy *BucketSyncer) deleteScope() string {
 
 // checkDelete refuses a --delete that could delete what it shouldn't, before anything is copied: an S3 to S3 sync
 // whose source and destination overlap in one bucket (the destination's deletes would include the source), or a
-// local source that isn't a folder (everything else at the destination would go).
+// local source that isn't a folder (everything else at the destination would go). A symbolic link to a folder is
+// refused too: the walk doesn't follow a linked root, so it would find no files and every key in scope would go.
 func (sy *BucketSyncer) checkDelete() error {
 	if !sy.deleteExtra {
 		return nil
@@ -99,9 +100,12 @@ func (sy *BucketSyncer) checkDelete() error {
 		}
 	}
 	if sy.source.Scheme != "s3" {
-		info, err := os.Stat(sy.source.Path)
+		info, err := os.Lstat(sy.source.Path)
 		if err != nil {
 			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("--delete: %s is a symbolic link: give the folder it points to", sy.source.Path)
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("--delete: %s is not a folder", sy.source.Path)

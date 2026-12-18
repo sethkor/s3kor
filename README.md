@@ -715,7 +715,9 @@ The safety rules:
 - `--max-delete N` counts the deletes first and, if there are more than `N`, deletes none of them, reports one failure
   and exits `1` (the copies have still run). `--max-delete 0` only ever copies. It needs `--delete`.
 - Refused before anything is copied (exit `2`): an S3 to S3 sync within one bucket whose source and destination
-  overlap (the deletes could take the source), and a local source that is a file, not a folder. The overlap check goes
+  overlap (the deletes could take the source), and a local source that is a file, not a folder, or a symbolic link
+  (the walk doesn't follow a linked source folder, so it would find nothing and every key in scope would go: give the
+  folder it points to). The overlap check goes
   by bucket name, so with `--dest-profile` it also refuses a same-named bucket elsewhere, which can't overlap.
 - Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.

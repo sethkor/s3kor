@@ -250,6 +250,9 @@ func (c *chattyReporter) done(ev objectEvent) {
 	c.println(c.out, line)
 }
 
+// markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
+func (c *chattyReporter) markDryRun() { c.t.dryRun.Store(true) }
+
 func (c *chattyReporter) note(msg string) { c.println(c.errOut, "s3kor: "+msg) }
 
 func (c *chattyReporter) finish() { c.println(c.out, c.t.summary(time.Since(c.t.started), false)) }
@@ -334,6 +337,13 @@ func (p *prettyReporter) done(ev objectEvent) {
 }
 
 func (p *prettyReporter) failed(error) { p.t.failures.Add(1) }
+
+// markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
+func (p *prettyReporter) markDryRun() { p.t.dryRun.Store(true) }
+
+// dryRunMarker is a reporter whose summary can be marked as a dry run's up front (--dry-run), so a dry run with
+// nothing to do still says so.
+type dryRunMarker interface{ markDryRun() }
 
 func (p *prettyReporter) note(msg string) { _, _ = fmt.Fprintln(p.errOut, "s3kor: "+msg) }
 
