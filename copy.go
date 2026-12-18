@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -197,7 +198,8 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 		if cp.optimize != nil {
 			input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(file.info.Size()))
 		}
-		_, err = cp.uploadManager.UploadObject(context.Background(), &input)
+		parts := &partProgress{rep: cp.rep}
+		_, err = cp.uploadManager.UploadObject(context.Background(), &input, parts.listen)
 
 		if err != nil {
 			cp.errors <- copyError{
@@ -205,7 +207,8 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 				upload: &input,
 			}
 		} else {
-			cp.rep.done(objectEvent{op: opUpload, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size()})
+			cp.rep.done(objectEvent{op: opUpload, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size(),
+				reported: parts.reported.Load()})
 		}
 		err = f.Close()
 		if err != nil {
@@ -331,9 +334,9 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			WriterAt: theFile,
 		}
 
-		var size int64
+		var size, reported int64
 		if large {
-			size, err = cp.downloadLarge(&downloadInput)
+			size, reported, err = cp.downloadLarge(&downloadInput)
 		} else {
 			size, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
@@ -351,7 +354,8 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			cp.errors <- copyError{error: err}
 			return
 		}
-		cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath, bytes: size})
+		cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath, bytes: size,
+			reported: reported})
 	}
 }
 
@@ -401,14 +405,44 @@ func downloadPartSlots(size int64) int {
 	return int(min((size+transferPartSize-1)/transferPartSize, transferConcurrency))
 }
 
-// downloadLarge downloads an object over one part through the transfer manager and returns its size. The caller
-// holds the object's downloadPartSlots of cp.downloadParts while it runs.
-func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput) (int64, error) {
-	out, err := cp.downloadManager.DownloadObject(context.Background(), in)
+// downloadLarge downloads an object over one part through the transfer manager and returns its size and how many of
+// its bytes it reported to cp.rep as progress, part by part. The caller holds the object's downloadPartSlots of
+// cp.downloadParts while it runs.
+func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput) (size, reported int64, err error) {
+	parts := &partProgress{rep: cp.rep}
+	out, err := cp.downloadManager.DownloadObject(context.Background(), in, parts.listen)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return aws.ToInt64(out.ContentLength), nil
+	return aws.ToInt64(out.ContentLength), parts.reported.Load(), nil
+}
+
+// partProgress is a transfer manager progress listener for one object's download or upload: it reports the bytes to
+// rep as each part moves, so a large object moves the size bar as it goes rather than all at once at the end. reported
+// is how many it has reported, for the object's done event.
+type partProgress struct {
+	rep      reporter
+	reported atomic.Int64
+}
+
+// OnObjectBytesTransferred reports what moved since the last event. An event carries the object's running total, and
+// the parts' goroutines can deliver theirs out of order, so only a total higher than any before reports anything.
+func (p *partProgress) OnObjectBytesTransferred(_ context.Context, e *transfermanager.ObjectBytesTransferredEvent) {
+	for {
+		old := p.reported.Load()
+		if e.BytesTransferred <= old {
+			return
+		}
+		if p.reported.CompareAndSwap(old, e.BytesTransferred) {
+			p.rep.progress(e.BytesTransferred - old)
+			return
+		}
+	}
+}
+
+// listen is a transfer manager option that registers p for one call (the call's options are a copy).
+func (p *partProgress) listen(o *transfermanager.Options) {
+	o.ObjectProgressListeners.Register(p)
 }
 
 // downloadWhole downloads a whole object into f with getWhole, streamed through io.Copy's 32 KiB buffer, and returns
@@ -572,6 +606,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			copyInput.StorageClass = types.StorageClass(cp.optimizeStorageClass(size))
 		}
 
+		var reported atomic.Int64 // a multipart copy's parts, as they are copied
 		if size <= MaxCopyPartSize {
 
 			// The uploader's client: the destination's, which is the source's for a server-side copy.
@@ -593,7 +628,12 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				Key:    aws.String(key),
 			}
 
-			_, err := cm.Copy(&cmi)
+			_, err := cm.Copy(&cmi, func(c *Copyer) {
+				c.PartCopied = func(bytes int64) {
+					reported.Add(bytes)
+					cp.rep.progress(bytes)
+				}
+			})
 
 			if err != nil {
 				cp.errors <- copyError{
@@ -605,7 +645,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		}
 
 		cp.rep.done(objectEvent{op: opCopy, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
-			bytes: size})
+			bytes: size, reported: reported.Load()})
 	}
 }
 
