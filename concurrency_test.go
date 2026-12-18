@@ -104,7 +104,7 @@ func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 
 	bd := &BucketDeleter{
 		source:  url.URL{Scheme: "s3", Host: "bucket"},
-		rep:     silentReporter{},
+		rep:     &recordingReporter{},
 		objects: make(chan []types.Object),
 		svc:     svc,
 		errors:  make(chan deleteError, limit),
@@ -124,8 +124,8 @@ func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 	if len(bd.errorList.errorList) > 0 {
 		t.Fatalf("deleteAllObjects: %v", bd.errorList)
 	}
-	if bd.total != batches {
-		t.Errorf("deleted %d objects, want %d", bd.total, batches)
+	if n := len(bd.rep.(*recordingReporter).events); n != batches {
+		t.Errorf("deleted %d objects, want %d", n, batches)
 	}
 	if peak > limit {
 		t.Errorf("%d DeleteObjects calls ran at once, want at most %d", peak, limit)

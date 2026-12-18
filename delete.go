@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -30,7 +29,6 @@ type BucketDeleter struct {
 	rep       reporter // what rm says it does (--output)
 	recursive bool
 	multiPart bool
-	total     int64
 	objects   chan []types.Object
 	versions  chan []types.ObjectIdentifier
 	wg        sync.WaitGroup
@@ -69,12 +67,12 @@ func (bd *BucketDeleter) collectErrors() {
 
 // keyFailed is a key that DeleteObjects reported it couldn't delete.
 type keyFailed struct {
-	key, versionID string
+	uri, versionID string // the object's S3 URI, and its version if one was given
 	code, message  string
 }
 
 func (kf keyFailed) Error() string {
-	what := kf.key
+	what := kf.uri
 	if kf.versionID != "" {
 		what += " (version " + kf.versionID + ")"
 	}
@@ -113,17 +111,17 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 		}
 
 		// With Quiet set, S3 lists only the keys it couldn't delete; every other key in the batch is gone.
+		// An error without a version ID (an S3-compatible server may leave it out) fails every version of its key.
 		failed := make(map[string]bool, len(out.Errors))
 		for _, e := range out.Errors {
 			failed[objectID(e.Key, e.VersionId)] = true
-			bd.errors <- deleteError{error: keyFailed{key: aws.ToString(e.Key), versionID: aws.ToString(e.VersionId),
-				code: aws.ToString(e.Code), message: aws.ToString(e.Message)}}
+			bd.errors <- deleteError{error: keyFailed{uri: s3URI(bd.source.Host, aws.ToString(e.Key)),
+				versionID: aws.ToString(e.VersionId), code: aws.ToString(e.Code), message: aws.ToString(e.Message)}}
 		}
 		for _, id := range item {
-			if failed[objectID(id.Key, id.VersionId)] {
+			if failed[objectID(id.Key, id.VersionId)] || failed[objectID(id.Key, nil)] {
 				continue
 			}
-			atomic.AddInt64(&bd.total, 1)
 			bd.rep.done(objectEvent{op: opDelete, src: bd.deletedURI(aws.ToString(id.Key), aws.ToString(id.VersionId))})
 		}
 	}
@@ -248,16 +246,14 @@ func (bd *BucketDeleter) deleteAll() error {
 	// deleteAllObjects may not have added its first delete yet.
 	bd.ewg.Wait()
 	if err != nil {
+		// Listed with the other failures, so the summary's count and main's agree (failureCount).
+		bd.errorList.errorList = append([]deleteError{{error: err}}, bd.errorList.errorList...)
 		bd.rep.failed(err)
 	}
-
 	if len(bd.errorList.errorList) > 0 {
-		if err != nil {
-			return errors.Join(err, bd.errorList)
-		}
 		return bd.errorList
 	}
-	return err
+	return nil
 }
 
 // NewBucketDeleter creates a new BucketDeleter struct initialized with all variables needed to list a bucket
@@ -295,7 +291,6 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 		source:    *sourceURL,
 		rep:       rep,
 		wg:        sync.WaitGroup{},
-		total:     0,
 		recursive: recursive,
 		multiPart: multiPart,
 		errors:    make(chan deleteError, threads),

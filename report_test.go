@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -449,7 +450,7 @@ func TestDeleteReportsEachKey(t *testing.T) {
 	bd.deleteAllObjects(false)
 	bd.ewg.Wait()
 
-	if len(bd.errorList.errorList) != 1 || !strings.Contains(bd.errorList.Error(), "7: AccessDenied: Access Denied") {
+	if len(bd.errorList.errorList) != 1 || !strings.Contains(bd.errorList.Error(), "s3://bucket/7: AccessDenied: Access Denied") {
 		t.Errorf("errors %v, want key 7's AccessDenied", bd.errorList)
 	}
 	if len(rec.failures) != 1 {
@@ -476,9 +477,6 @@ func TestDeleteReportsEachKey(t *testing.T) {
 	if !slices.Equal(keys, want) {
 		t.Errorf("deleted %q, want every key but 7", keys)
 	}
-	if bd.total != batches-1 {
-		t.Errorf("total %d, want %d", bd.total, batches-1)
-	}
 }
 
 // A deleted version is named with its version ID.
@@ -489,5 +487,99 @@ func TestDeletedURI(t *testing.T) {
 	}
 	if got := bd.deletedURI("k", "v1"); got != "s3://b/k (version v1)" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// An error without a version ID fails every version of its key in the batch: none of them is reported deleted.
+func TestDeleteErrorWithoutVersion(t *testing.T) {
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		return okResponse("<DeleteResult><Error><Key>k</Key><Code>AccessDenied</Code><Message>no</Message></Error>" +
+			"</DeleteResult>"), nil
+	})).s3Client()
+	rec := &recordingReporter{}
+	bd := &BucketDeleter{
+		source:   url.URL{Scheme: "s3", Host: "bucket"},
+		rep:      rec,
+		versions: make(chan []types.ObjectIdentifier, 1),
+		svc:      svc,
+		errors:   make(chan deleteError, 2),
+		threads:  make(semaphore, 1),
+	}
+	bd.versions <- []types.ObjectIdentifier{{Key: aws.String("k"), VersionId: aws.String("v1")},
+		{Key: aws.String("other"), VersionId: aws.String("v1")}}
+	close(bd.versions)
+	bd.ewg.Add(1)
+	go bd.collectErrors()
+	bd.deleteAllObjects(true)
+	bd.ewg.Wait()
+	if len(rec.events) != 1 || rec.events[0].src != "s3://bucket/other (version v1)" {
+		t.Errorf("events %+v, want only other's version deleted", rec.events)
+	}
+	if len(bd.errorList.errorList) != 1 {
+		t.Errorf("errors %v, want k's", bd.errorList)
+	}
+}
+
+// rm's listing failure is one of its failures: the summary and main's count agree.
+func TestDeleteListingFailureCounted(t *testing.T) {
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		resp := okResponse("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
+		resp.StatusCode = http.StatusForbidden
+		return resp, nil
+	})).s3Client()
+	rec := &recordingReporter{}
+	bd := &BucketDeleter{
+		source:    url.URL{Scheme: "s3", Host: "bucket", Path: "/p"},
+		rep:       rec,
+		recursive: true,
+		objects:   make(chan []types.Object, 1),
+		svc:       svc,
+		errors:    make(chan deleteError, 1),
+		threads:   make(semaphore, 1),
+	}
+	var err error
+	bd.lister, err = NewBucketListerWithSvc("s3://bucket/p", false, 1, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bd.lister.objects = bd.objects
+	err = bd.delete()
+	rec.check(t)
+	if failureCount(err) != 1 || len(rec.failures) != 1 || exitCode(err) != exitFailed {
+		t.Errorf("error %v (%d failed), reported %d failures; want 1 each, exit 1", err, failureCount(err),
+			len(rec.failures))
+	}
+}
+
+// sync reports up-to-date objects as skipped and the rest as downloads, between one start and one finish.
+func TestSyncReportsSkips(t *testing.T) {
+	sizes := map[string]int64{"old": 10, "new": 20}
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "old"), make([]byte, 10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour) // newer than the listing's (zero) LastModified
+	if err := os.Chtimes(filepath.Join(dest, "old"), future, future); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sy.sync(); err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	if rec.layout != layoutCount || rec.objects != 2 {
+		t.Errorf("layout %d, %d found; want count only, 2", rec.layout, rec.objects)
+	}
+	got := map[string]op{}
+	for _, ev := range rec.events {
+		got[ev.src] = ev.op
+	}
+	if got["s3://bucket/old"] != opSkip || got["s3://bucket/new"] != opDownload || len(rec.events) != 2 {
+		t.Errorf("events %+v, want old skipped and new downloaded", rec.events)
 	}
 }

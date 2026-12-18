@@ -123,7 +123,7 @@ Flags:
       --profile=PROFILE     AWS credentials/config file profile to use
       --region=REGION       AWS region
       --[no-]detect-region  Auto detect region for the buckets
-  -v, --[no-]verbose        Verbose logging to a log file (a new one in the temp folder unless --log-file is given); for cp, sync and rm, also a line per object unless --output is given
+  -v, --[no-]verbose        Verbose logging to a log file (a new one in the temp folder unless --log-file is given); for cp, sync and rm, also a line per object (chatty), unless --output or -q is given
       --log-file=PATH       Write a log to this file (appended to; debug level with --verbose, info level without)
       --output=MODE         What cp, sync and rm print: silent (nothing but errors), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary; the default otherwise). -q is silent, -v chatty.
       --[no-]version        Show application version.
@@ -348,7 +348,7 @@ If you ever need to copy objects to an account which you don't own and need a se
 Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`); see [Concurrency](#concurrency).
 
 ### Progress Bar Behaviour
-The size bar follows the parts of an S3 to S3 copy with `--dest-profile`. Uploads, downloads and server-side copies move it only once each object is done.
+`cp`'s size bar follows the parts of an S3 to S3 copy with `--dest-profile`; uploads, downloads and server-side copies move it only once each object is done. A part already copied stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
 
 ### S3 to S3 Large objects over 5GB
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
