@@ -1153,8 +1153,9 @@ func TestIntegrationOutput(t *testing.T) {
 	t.Run("-v is chatty", func(t *testing.T) {
 		out := t.TempDir()
 		res := s3kor(t, "-v", "cp", "-r", "s3://"+bucket+"/out/", out)
-		if res.stderr != "" { // -v writes no log: no "s3kor: logging to …", no debug lines
-			t.Errorf("stderr = %q, want nothing", res.stderr)
+		// -v writes no log: no "s3kor: logging to …", no debug lines (notes, such as the custom endpoint's, stay).
+		if strings.Contains(res.stderr, "logging to") || strings.Contains(res.stderr, "DEBUG") {
+			t.Errorf("stderr = %q, want no log", res.stderr)
 		}
 		var want []string
 		for _, key := range fixtureKeys("out/") {
