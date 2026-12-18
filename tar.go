@@ -281,10 +281,10 @@ func namesStdout(tarPath string) bool {
 	return err == nil && os.SameFile(named, out)
 }
 
-// reportStdout is where command's reporter writes what it would write to stdout: stderr for cp --tar to stdout, whose
-// stdout carries the archive and nothing else.
+// reportStdout is where command's reporter writes what it would write to stdout: stderr for cp --tar to stdout, cp to
+// - and cat, whose stdout carries the archive or the object and nothing else (stdoutTakenBy).
 func reportStdout(command string) *os.File {
-	if command == cp.FullCommand() && namesStdout(*cpTar) {
+	if stdoutTakenBy(command) != "" {
 		return os.Stderr
 	}
 	return os.Stdout
@@ -446,7 +446,7 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	if etag == nil {
 		etag = object.ETag
 	}
-	body := newPartReader(cp.svc, cp.source.Host, key, etag, size)
+	body := newPartReader(cp.svc, cp.source.Host, key, etag, size, transferPartSize, tarStreamParts)
 	defer body.close()
 	if err := body.prime(); err != nil {
 		cp.reportObject(key, err)
@@ -484,8 +484,9 @@ type partResult struct {
 	err error
 }
 
-// partReader reads an object of a known size in order, fetching up to tarStreamParts of its parts
-// (transferPartSize) ahead, each with a ranged GetObject pinned to etag, so the parts are all of one version. It is
+// partReader reads an object of a known size in order, fetching up to window of its parts (of partSize: tar's
+// transferPartSize and tarStreamParts, or a stream's --part-size and streamParts) ahead, each with a ranged GetObject
+// pinned to etag, so the parts are all of one version. It is
 // the transfer manager's GetObject reader without its cost: that one starts goroutines and busy-waits on every Read.
 // A part is fetched whole into memory and retried from its start (fetchPart); after that, its error is the reader's.
 type partReader struct {
@@ -495,14 +496,14 @@ type partReader struct {
 	err    error
 }
 
-func newPartReader(svc *s3.Client, bucket, key string, etag *string, size int64) *partReader {
+func newPartReader(svc *s3.Client, bucket, key string, etag *string, size, partSize int64, window int) *partReader {
 	ctx, cancel := context.WithCancel(context.Background())
 	// One part is being read from while the window holds the next ones, so the window takes one fewer.
-	r := &partReader{cancel: cancel, window: make(chan chan partResult, tarStreamParts-1)}
+	r := &partReader{cancel: cancel, window: make(chan chan partResult, max(0, window-1))}
 	go func() {
 		defer close(r.window)
-		for first := int64(0); first < size; first += transferPartSize {
-			last := min(first+transferPartSize, size) - 1
+		for first := int64(0); first < size; first += partSize {
+			last := min(first+partSize, size) - 1
 			ch := make(chan partResult, 1) // so a fetch never waits for a reader that stopped
 			select {
 			case r.window <- ch:

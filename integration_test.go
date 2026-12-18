@@ -222,6 +222,12 @@ type result struct {
 // runS3kor runs the binary against the server with the given arguments; env adds to the environment.
 func runS3kor(t *testing.T, env []string, args ...string) result {
 	t.Helper()
+	return runS3korIn(t, env, nil, args...)
+}
+
+// runS3korIn is runS3kor with stdin as the binary's stdin (none if nil).
+func runS3korIn(t *testing.T, env []string, stdin []byte, args ...string) result {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
 	defer cancel()
 	full := append([]string{"--custom-endpoint-url", itProxyURL, "--region", itRegion}, args...)
@@ -229,6 +235,9 @@ func runS3kor(t *testing.T, env []string, args ...string) result {
 	cmd.Env = isolatedEnv(t, env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	itLog.take() // drop anything left over from the last command
 	err := cmd.Run()
 	res := result{stdout: stdout.String(), stderr: stderr.String(), reqs: itLog.take()}
