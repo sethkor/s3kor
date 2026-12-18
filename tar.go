@@ -778,17 +778,17 @@ func spoolDirs(tarPath string, tarIsFile bool, manifestPath string) []string {
 // newTarArchive makes the archive, with its manifest spooled in the first of dirs where a file can be made.
 func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dirs []string) (*tarArchive, error) {
 	var spool *os.File
-	var errs []error
+	var errs []string
 	for _, dir := range dirs {
 		f, err := os.CreateTemp(dir, ".s3kor-manifest-*.jsonl")
 		if err == nil {
 			spool = f
 			break
 		}
-		errs = append(errs, err)
+		errs = append(errs, err.Error())
 	}
-	if spool == nil {
-		return nil, fmt.Errorf("the manifest's temporary file: %w", errors.Join(errs...))
+	if spool == nil { // one line, as every error on stderr and in --output=json is
+		return nil, fmt.Errorf("the manifest's temporary file: %s", strings.Join(errs, "; "))
 	}
 	if runtime.GOOS != "windows" {
 		// Unlinked at once, so it goes when s3kor does, however it ends (a closed pipe's SIGPIPE, Ctrl-C). Windows

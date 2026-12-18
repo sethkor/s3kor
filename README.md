@@ -577,8 +577,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   `name`, `key`, `size`, `etag`, `last_modified`, `storage_class` and the SHA-256 s3kor computed while writing it.
   `--tar-manifest FILE` writes a copy beside the archive. While the archive is written, the manifest is spooled to a
   file `.s3kor-manifest-*.jsonl` beside it (when the archive isn't a regular file, such as stdout or a tape, beside
-  `--tar-manifest`'s file, else in `TMPDIR`; a folder it can't be made in, such as a read-only one holding a
-writable archive, passes to the next), about 250 bytes per object, so it takes room where the output goes rather
+  `--tar-manifest`'s file, else in `TMPDIR`; where a folder can't take it, such as a read-only one holding a
+  writable archive, the next is tried), about 250 bytes per object, so it takes room where the output goes rather
   than in memory. On Linux and macOS it is unlinked at once, so it never shows; Windows can't unlink an open file, so
   there it is removed at the end, and an interrupted run leaves it behind. The ETag of an object uploaded in parts isn't an MD5, so the
   SHA-256 is what to check the archive against. It is of the bytes as received: an object of up to 5 MiB is fetched
