@@ -46,6 +46,7 @@ var (
 			PlaceHolder("FILE"))
 	cpVersionID = cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
 		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID").String()
+	cpSelect = selectFlagsFor(cp)
 )
 
 func init() {
@@ -71,13 +72,14 @@ func runCp(sess *awsSession, rep reporter) error {
 	var err error
 	inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 	var copier *BucketCopier
-	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != ""); err == nil && *cpTar != "" {
-		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
+	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && *cpTar != "" {
+		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect))
 	} else if err == nil {
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
 			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 			withObjectProps(cpProps),
-			withOverwrite(cpOverwrite))
+			withOverwrite(cpOverwrite),
+			withSelection(cpSelect))
 		if err == nil && copier.srcLister != nil {
 			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
 		}

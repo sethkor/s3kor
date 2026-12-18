@@ -1315,15 +1315,11 @@ func TestIntegrationSyncDelete(t *testing.T) {
 		}
 	})
 
-	// url.Parse reads s3://bucket/m#x/ as s3://bucket/m: --delete would then delete under m. It's refused instead.
-	t.Run("a # in the destination: refused, nothing deleted, exit 2", func(t *testing.T) {
-		res := runS3kor(t, nil, "sync", "--delete", src, "s3://"+bucket+"/m#x/")
-		if res.code != 2 || !strings.Contains(res.stderr, "would be read as another key") {
-			t.Errorf("exit %d, stderr %q; want 2 and the refusal", res.code, res.stderr)
-		}
-		if len(res.reqs) != 0 {
-			t.Errorf("requests sent: %v", res.reqs)
-		}
+	// A # is part of the key (url.Parse once read s3://bucket/m#x/ as s3://bucket/m): --delete works in m#x/ alone.
+	t.Run("a # in the destination: that key's prefix only", func(t *testing.T) {
+		putObject(t, bucket, "m#x/extra.txt", []byte("extra\n"))
+		s3kor(t, "sync", "--delete", src, "s3://"+bucket+"/m#x/")
+		checkObjects(t, bucket, "m#x/")
 		if got := keys(t, bucket, "m/"); len(got) != len(fixture)+2 {
 			t.Errorf("keys %q, want the fixture and both extras untouched", got)
 		}

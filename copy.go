@@ -108,6 +108,20 @@ type BucketCopier struct {
 	// claim, when set (mv), is asked for each download's file and server-side copy's key before it is written, and
 	// refuses (false) one that another object of this run has claimed: see destinationClaims.
 	claim func(dst string) bool
+
+	// selectFlags are the command's --include, --exclude and --raw (withSelection), nil for none; sel is the source's
+	// selection worked out from them (resolveSelection), nil for every key or file under the source.
+	selectFlags *selectFlags
+	sel         *selection
+}
+
+// withSelection gives the copier the command's --include, --exclude and --raw. Without it, a wildcard in an S3 key is
+// refused.
+func withSelection(sf *selectFlags) copierOption {
+	return func(cp *BucketCopier) error {
+		cp.selectFlags = sf
+		return nil
+	}
 }
 
 // collectErrors processes any any errors passed via the error channel
@@ -837,7 +851,7 @@ func (cp *BucketCopier) copyFileToS3() {
 
 	if cp.recursive {
 
-		go walkFiles(cp.source.Path, cp.files, cp.fileCounter, cp.errors)
+		go walkFiles(cp.source.Path, cp.sel, cp.files, cp.fileCounter, cp.errors)
 		cp.reportTotals(func() { foundFiles(cp.rep, cp.fileCounter) })
 		cp.processFiles()
 
@@ -846,6 +860,8 @@ func (cp *BucketCopier) copyFileToS3() {
 		info, err := os.Lstat(cp.source.Path)
 		if err != nil {
 			cp.errors <- copyError{error: err}
+		} else if !fileSelected(cp.sel, cp.source.Path, "") {
+			cp.rep.note(cp.source.Path + ": left out by --include/--exclude, so nothing is copied")
 		} else {
 			cp.rep.found(1, info.Size())
 			cp.copyFile(fileJob{
@@ -1014,6 +1030,12 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 			return nil, err
 		}
 	}
+	if cp.sel, err = resolveSelection(&cp.source, cp.selectFlags, recursive); err != nil {
+		return nil, err
+	}
+	if err = literalDest(&cp.dest, cp.selectFlags); err != nil {
+		return nil, err
+	}
 
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later
 	switch class := string(template.StorageClass); class {
@@ -1103,10 +1125,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	if cp.source.Scheme == "s3" {
 		cp.downloadManager = newTransferManager(cp.svc, cp.sizes)
 		cp.downloadParts = newPartSemaphore(cp.sizes.downloadPartsFor(threads))
-		cp.srcLister, err = NewBucketListerWithSvc(source, false, threads, cp.svc)
-		if err != nil {
-			return nil, err
-		}
+		cp.srcLister = NewBucketListerWithSvc(cp.source, cp.sel, false, threads, cp.svc)
 		cp.srcObjects = make(chan []types.Object, threads)
 		cp.srcLister.objects = cp.srcObjects
 		cp.srcLister.threads = threads

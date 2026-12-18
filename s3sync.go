@@ -141,7 +141,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 		return
 	}
 
-	go walkFiles(sy.source.Path, sy.files, sy.fileCounter, sy.errors)
+	go walkFiles(sy.source.Path, sy.sel, sy.files, sy.fileCounter, sy.errors)
 	sy.reportTotals(func() { foundFiles(sy.rep, sy.fileCounter) })
 
 	allThreads := cap(sy.threads)
@@ -325,10 +325,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 
 	// Thee attributes are specific to a syncer
 	if sy.dest.Scheme == "s3" {
-		sy.destLister, err = NewBucketListerWithSvc(dest, false, threads, sy.destSvc)
-		if err != nil {
-			return nil, err
-		}
+		sy.destLister = NewBucketListerWithSvc(sy.dest, nil, false, threads, sy.destSvc) // all of it: deleteCandidates filters
 		sy.destObjects = make(chan []types.Object, threads)
 		sy.destLister.objects = sy.destObjects
 	}

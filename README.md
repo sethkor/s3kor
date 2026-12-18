@@ -35,7 +35,10 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Size-optimised storage classes** (`S3KOR_OPT_IA`, `S3KOR_OPT_GLACIER`, `S3KOR_OPT_DEEPARCHIVE`): small objects
   stay in `STANDARD` where the cheaper class would cost more, with no lifecycle transitions to pay for.
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
-  (with `-r` or `--all-versions`) aborts every unfinished multipart upload in the bucket.
+  (with `-r` or `--all-versions`) aborts the unfinished multipart uploads under the prefix.
+- **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `ls` and `du`: `*`, `**` and `?` in an S3 source, `aws s3`'s
+  repeatable `--include`/`--exclude`, and `--raw` for keys with `*` or `?` in them. Keys with spaces, `#`, `%` and any
+  Unicode are taken exactly as typed ([Wildcards and filters](#wildcards-and-filters)).
 - **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
 - **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object,
@@ -707,11 +710,14 @@ Args:
 
 It is possible to remove all versions of an object recursively in a single command which is not possible with the AWS cli.
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
-everything under the prefix. A key with `?`, `#` or `%`, or a bucket that isn't a bucket name, is refused (exit
-2): s3kor would read it as another key and delete that one. `--dry-run` lists what it would delete ([--dry-run](#--dry-run)).
+everything under the prefix. Wildcards, `--include`, `--exclude` and `--raw` narrow either
+([Wildcards and filters](#wildcards-and-filters)): `rm 's3://bucket/logs/*.gz'` deletes the `.gz` keys in `logs/`
+and nothing below it. A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
+([--dry-run](#--dry-run)).
 
-`--multi-part`, with `-r` or `--all-versions`, also aborts every in-progress multipart upload in the bucket, whatever
-the prefix: their parts are billed until they're aborted.
+`--multi-part`, with `-r` or `--all-versions`, also aborts the in-progress multipart uploads of the keys `rm` selects
+(under its prefix, and matching its wildcards and filters): their parts are billed until they're aborted. `rm -r
+--multi-part s3://bucket/` aborts every one in the bucket.
 
 `--version-id` deletes one version of one object for good, as `aws s3api delete-object --version-id` does; the output
 names it as `delete: s3://bucket/key (version ID)`. Given a delete marker's ID, it removes the marker, which makes the
@@ -725,7 +731,8 @@ When deleting a large number of objects, the final outcome may not be reflected 
 `ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
 folders, and prints no sizes or dates. `--output=json` gives each object's size, date, ETag, storage class and, with
 `--all-versions`, version ID ([JSON output](#json-output)). Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
-`a/b` and `ab` alike.
+`a/b` and `ab` alike. `ls 's3://bucket/logs/*.gz'` lists only the keys that match
+([Wildcards and filters](#wildcards-and-filters)).
 
 You can list all versions if you like, the version id is outputted first:
 
@@ -866,6 +873,12 @@ source doesn't, within the part of the destination the source maps onto:
 As with the listing, a prefix is plain text: `s3://bucket/photos` covers `photos2/` as well as `photos/`; end it in
 `/` to mean the folder only.
 
+Wildcards, `--include` and `--exclude` apply to the destination too ([Wildcards and filters](#wildcards-and-filters)):
+a key or file at the destination is deleted only if the source's pattern and filters select the name it would be
+copied from. So `sync --delete --exclude '*.tmp' dir s3://bucket/m/` never deletes `m/x.tmp`, and
+`sync --delete 's3://a/logs/*.gz' s3://b/w/` deletes only `.gz` keys directly in `w/`. A destination key whose source
+name can't be worked out exactly (`w//x.gz`, which no copy writes) is kept.
+
 The safety rules:
 
 - Deletes start only after every copy has ended, and only if nothing failed: a failed copy, a failed or partial
@@ -986,13 +999,70 @@ too, S3 answers 403 rather than 404 for an object that isn't there, and the copy
 must allow the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
 costs one HeadObject more.
 
+## Wildcards and filters
+
+`cp`, `mv`, `sync`, `rm`, `ls` and `du` select keys by pattern as well as by prefix
+(https://github.com/sethkor/s3kor/issues/114). Quote a pattern, so the shell leaves it alone.
+
+**Wildcards in an S3 source.** In the key of an `s3://` source:
+
+| Pattern | Matches |
+|---|---|
+| `*` | any run of characters, none of them `/` (empty too) |
+| `**` | any run of characters, `/` included |
+| `?` | exactly one character (a whole UTF-8 character, such as `é` or U+202F), not `/` |
+
+Everything else, `#`, `%`, `[`, `\`, spaces and other Unicode included, is a plain character of the key, compared
+byte for byte (case matters, nothing is decoded or normalised). The pattern must match the whole key after its folder
+(the part up to the last `/` before the first wildcard), and the listing asks S3 only for the literal start of the
+pattern, so `s3://bucket/logs/2024-*.gz` lists `logs/2024-` and nothing else.
+
+```
+s3kor ls 's3://bucket/logs/*.gz'          # logs/a.gz, not logs/old/b.gz or logs.gz
+s3kor ls 's3://bucket/logs/**.gz'         # every .gz key under logs/, at any depth
+s3kor cp 's3://bucket/report-202?.csv' .  # report-2024.csv, report-2025.csv
+s3kor rm -r 's3://bucket/tmp/2024-*'      # every key in each tmp/2024-... folder, and tmp/2024-x itself
+```
+
+Without `-r`, a pattern selects the keys it matches and no others; with `-r`, also everything in a folder it matches,
+as `rm -r dir/*` does in a shell. A wildcard source needs no `-r` for several keys: the pattern names them, so
+`rm 's3://bucket/*.tmp'` deletes every `.tmp` key at the top of the bucket. A copy names its destinations relative to
+the pattern's folder, as for a source ending in `/`: `cp -r 's3://a/logs/2024-*' s3://b/old/` writes
+`old/2024-01/...`. `mv` with a pattern refuses a destination in the same bucket that overlaps the pattern's folder,
+as `mv -r` does, since `**` could reach what it has just written.
+
+**`--raw`** takes `*` and `?` in an S3 key as part of the key: `rm --raw 's3://bucket/what?.txt'` deletes the key
+`what?.txt` only. A destination's key is never a pattern: a `*` or `?` in it is refused (exit 2) unless `--raw` says
+it's part of the key. `--version-id` names one object, so a wildcard there is refused too. `head` and `presign` take
+the key as typed. A local source is taken as typed: the shell expands wildcards in a local path, and on Windows a
+`*` in it is a file name that doesn't exist.
+
+**`--include` and `--exclude`** (repeatable) filter what a command selects, with `aws s3`'s rules: every key or file is
+in until a filter matches it, and the last filter that matches decides. A pattern is matched against the key relative
+to the source's folder (the part after its last `/`; for a local source, the file's path below the folder, with `/`
+between folders on Windows too, or a single file's name). In a filter, `*` and `?` match `/` too, as `aws s3`'s do.
+`[` is refused: `aws s3` reads `[...]` as a set of characters, which s3kor doesn't support, so the same filter would
+select other keys.
+
+```
+s3kor cp -r --exclude '*' --include '*.jpg' s3://bucket/photos/ ./photos   # only the .jpg keys
+s3kor sync --exclude '*.tmp' --exclude '.git/*' ./site s3://bucket/site/
+s3kor rm -r --exclude '*' --include '2023-*' s3://bucket/logs/             # logs/2023-... only
+```
+
+They apply to every key the command would list, to `rm`'s one key without `-r` (an excluded key is left alone, with a
+note), to `--multi-part`'s uploads, and to `sync --delete`'s deletes ([Deleting with --delete](#deleting-with---delete)).
+
+**`?`, `#` and `%` in keys.** An `s3://` URI's key is everything after the bucket's `/`, as typed: `#` and `%` are
+plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket
+name with a character a bucket can't have is refused (exit 2).
+
 ## Not supported yet
 
 - Reading from stdin or writing to stdout (`-`), except a tar archive with `cp -r --tar -`.
-- Wildcards, `--include` and `--exclude`: a command works on one key, or with `-r` on every key under a prefix.
-- Keys with `?`, `#` or `%` in `cp`, `sync`, `mv`, `rm` and `ls`, and bucket names with characters a bucket can't have:
-  they're refused (exit 2) rather than read as another key (wildcards and `--raw` come with
-  https://github.com/sethkor/s3kor/issues/114). `du`, `head` and `presign` take a key as typed.
+- Character classes (`[0-9]`) in wildcards and filters: `[` is a plain character in a source key, and refused in
+  `--include` and `--exclude` ([Wildcards and filters](#wildcards-and-filters)).
+- Wildcards in a local source (the shell expands those) or in a destination.
 - `sync` by checksum.
 - `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 

@@ -32,6 +32,7 @@ var (
 	syncProps                   = objectPropsFlagsFor(syncOp)
 	syncDelete                  = syncOp.Flag("delete", "Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.").Default("false").Bool()
 	syncMaxDelete               = syncOp.Flag("max-delete", "With --delete, delete nothing (and exit 1) if there are more than N to delete").PlaceHolder("N").IsSetByUser(&syncMaxDeleteSet).Int()
+	syncSelect                  = selectFlagsFor(syncOp)
 )
 
 // syncMaxDeleteSet is whether --max-delete was given: 0 is a limit too.
@@ -53,7 +54,8 @@ func runSync(sess *awsSession, rep reporter) error {
 
 	syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
 		withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}),
-		withObjectProps(syncProps))
+		withObjectProps(syncProps),
+		withSelection(syncSelect))
 	err = asSetupError(err)
 	if err == nil {
 		syncer.dryRun = *pDryRun

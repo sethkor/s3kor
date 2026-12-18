@@ -75,23 +75,26 @@ func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Cl
 	return sess.s3Client(withRegion(normalizeBucketLocation(aws.ToString(head.BucketRegion)))), nil
 }
 
-// parseLocation parses a command's source or destination argument. An s3:// URI is parsed as a URL, and refused when
-// that reads it as another bucket or key than typed (literalS3URI: a ?, # or % in the key); anything else is a local
-// path, taken as is. (url.Parse would read a Windows path such as C:\data as the scheme "c" with an
-// empty path, and would mangle a local name containing ?, # or %.) An empty one is refused: kingpin/v2 passes a lone -
-// through as an empty argument, which kingpin v2.2.6 refused as an unknown short flag (s3kor has no stdin or stdout
-// streaming, as aws s3 cp - has).
+// parseLocation parses a command's source or destination argument. An s3:// URI's bucket is what follows s3:// up to
+// the next /, and its key everything after that, taken as typed (splitS3URI): a ?, # or % is part of the key, never a
+// query, a fragment or an escape, and nothing is decoded. The returned URL holds them as the copier, lister and
+// deleter read them: Host is the bucket and Path the key after a /, or "" for s3://bucket. Whether * and ? are
+// wildcards is the command's to say (resolveSelection, literalDest). Anything else is a local path, taken as is
+// (url.Parse would read a Windows path such as C:\data as the scheme "c"). An empty one is refused: kingpin/v2 passes
+// a lone - through as an empty argument, which kingpin v2.2.6 refused as an unknown short flag (s3kor has no stdin
+// or stdout streaming, as aws s3 cp - has).
 func parseLocation(location string) (*url.URL, error) {
 	if location == "" {
 		return nil, errors.New("a source or destination can't be empty (s3kor doesn't read or write - as a stream)")
 	}
 	if strings.HasPrefix(strings.ToLower(location), "s3://") {
-		u, err := url.Parse(location)
-		if err != nil { // a % that isn't an escape: a key s3kor can't read as typed either
-			return nil, fmt.Errorf("%s: a ?, # or %% in the key would be read as another key, so it's refused (%w)", location, err)
-		}
-		if err = literalS3URI(location, u); err != nil { // cp, sync, mv and --tar list, copy and delete by u
+		bucket, key, err := splitS3URI(location)
+		if err != nil {
 			return nil, err
+		}
+		u := &url.URL{Scheme: "s3", Host: bucket}
+		if strings.Contains(location[len("s3://"):], "/") {
+			u.Path = "/" + key
 		}
 		return u, nil
 	}
