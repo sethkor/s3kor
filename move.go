@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -48,19 +49,52 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 
 // destinationClaims is mv's BucketCopier.claim: the first object to claim a destination gets it, and any other is
 // refused, so it isn't copied and its source is kept. Two sources can name one destination: keys a local path cleans
-// to one file (a//b and a/b, x/../a), keys joinKey makes one, and keys differing only in case on a case-insensitive
-// file system (macOS's and Windows' defaults). cp would just overwrite; mv would then delete both sources and lose
-// the first. Local paths are compared case-folded everywhere, which on a case-sensitive file system refuses a few
-// moves that were safe.
+// to one file (a//b and a/b, x/../a), keys joinKey makes one, keys differing only in case on a case-insensitive file
+// system (macOS's and Windows' defaults), and on Windows names differing only by trailing dots or spaces (a. and a).
+// cp would just overwrite; mv would then delete both sources and lose the first. Local paths are compared as
+// localClaim folds them everywhere, which on Linux refuses a few moves that were safe. Keys differing only in Unicode
+// normalisation (é as one code point or two), which macOS also stores as one file, aren't folded (the README says
+// so). The claims are kept for the whole run: about 100 bytes and the destination's name for each object moved.
 func destinationClaims() func(dst string) bool {
 	var claimed sync.Map
 	return func(dst string) bool {
 		if !strings.HasPrefix(dst, "s3://") {
-			dst = strings.ToLower(dst)
+			dst = localClaim(dst)
 		}
 		_, taken := claimed.LoadOrStore(dst, true)
 		return !taken
 	}
+}
+
+// localClaim is the form of a local destination path that destinationClaims compares: lower case, with each element's
+// trailing dots and spaces removed, as Windows does to a file name (an element of only dots, . or .., is kept). The
+// elements are split at / and the OS's own separator (\ on Windows only).
+func localClaim(path string) string {
+	elems := strings.FieldsFunc(strings.ToLower(path), func(r rune) bool { return r == '/' || r == filepath.Separator })
+	for i, e := range elems {
+		if t := strings.TrimRight(e, ". "); t != "" {
+			elems[i] = t
+		}
+	}
+	return strings.Join(elems, "/")
+}
+
+// claimCopy is asked before an S3 to S3 copy of src to dst is sent. Under mv (cp.claim set) it refuses an object that
+// would be copied onto itself, before the copy could rewrite it (--metadata-directive REPLACE, --metadata, --tags), and
+// one whose destination another source has claimed. cp sends every copy.
+func (cp *BucketCopier) claimCopy(src, dst string) error {
+	if cp.claim == nil {
+		return nil
+	}
+	// Claimed first, even onto itself: another source going to that key would overwrite an object that is kept.
+	claimed := cp.claim(dst)
+	switch {
+	case src == dst:
+		return fmt.Errorf("%s: not moved, as it would be copied onto itself", src)
+	case !claimed:
+		return errClaimed(src, dst)
+	}
+	return nil
 }
 
 // errClaimed is the failure of an object whose destination another source of the move has taken.
@@ -121,8 +155,8 @@ func splitURI(uri string) (bucket, key string, ok bool) {
 
 // removeSource checks that ev's destination has the source's size (a HeadObject of an S3 destination, a stat of a
 // local one; a folder marker's folder only has to exist), then deletes the source: a DeleteObject, which in a
-// versioned bucket adds a delete marker as aws s3 mv does, or removing the local file. An object copied onto itself
-// is never deleted.
+// versioned bucket adds a delete marker as aws s3 mv does, or removing the local file, which is kept if its size or
+// modification time changed since it was opened. An object copied onto itself is never deleted.
 func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	if ev.src == ev.dst {
 		return fmt.Errorf("%s: not moved, as it would be copied onto itself", ev.src)
@@ -146,9 +180,12 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	}
 
 	if _, _, ok := splitURI(ev.src); !ok {
-		// A file that changed size since it was uploaded keeps its change: it isn't removed.
+		// A file that changed since it was opened for the upload keeps its change: it isn't removed. An edit that keeps
+		// the size still changes the modification time.
 		if info, err := os.Stat(ev.src); err == nil && info.Size() != ev.bytes {
 			return fmt.Errorf("%s: copied to %s, but it has changed since (%d bytes, not %d), so it is kept", ev.src, ev.dst, info.Size(), ev.bytes)
+		} else if err == nil && !ev.modTime.IsZero() && !info.ModTime().Equal(ev.modTime) {
+			return fmt.Errorf("%s: copied to %s, but it was modified since it was opened, so it is kept", ev.src, ev.dst)
 		}
 	}
 
