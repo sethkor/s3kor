@@ -596,7 +596,9 @@ Args:
 `s3kor mb s3://bucket` creates the bucket in `--region` (or the profile's region; with neither it exits 2, and
 `--detect-region` has nothing to detect) and prints `make_bucket: bucket`;
 `s3kor rb s3://bucket` deletes it and prints `remove_bucket: bucket`, as `aws s3 mb` and `aws s3 rb` do. Either fails
-(exit 1) if S3 refuses, such as a bucket name already taken, or `rb` of a bucket that isn't empty.
+(exit 1) if S3 refuses, such as a bucket name already taken, or `rb` of a bucket that isn't empty. A bucket name with
+characters no bucket can have (anything but letters, digits, `.`, `-` and `_`) is refused (exit 2) by these commands,
+`du`, `head` and `presign`.
 
 ```
       --[no-]force          Empty the bucket first: delete every object, object version and delete marker, and abort its multipart uploads, as rm -r --all-versions --multi-part does

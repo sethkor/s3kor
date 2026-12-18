@@ -57,6 +57,11 @@ func TestSplitS3URI(t *testing.T) {
 		{"s3:///k", "", "", false},
 		{"b/k", "", "", false},
 		{"/tmp/b", "", "", false},
+		{"s3://prod?x", "", "", false}, // url.Parse would read the bucket as prod
+		{"s3://prod#x/k", "", "", false},
+		{"s3://user@prod/", "", "", false},
+		{"s3://prod:80/k", "", "", false},
+		{"s3://my_Old.bucket-1/k", "my_Old.bucket-1", "k", true},
 	} {
 		bucket, key, err := splitS3URI(tc.uri)
 		if (err == nil) != tc.ok || bucket != tc.bucket || key != tc.key {
@@ -140,6 +145,16 @@ func TestRemoveBucket(t *testing.T) {
 		}
 		if out.Len() != 0 {
 			t.Errorf("printed %q, want nothing", out.String())
+		}
+	})
+
+	t.Run("--force with a bucket name url.Parse would read as another: nothing sent", func(t *testing.T) {
+		for _, uri := range []string{"s3://prod?x", "s3://prod#x", "s3://user@prod"} {
+			fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 200, nil, "" }}
+			err := removeBucket(offlineSessionWith(t, fake), false, uri, true, 4, nil, io.Discard)
+			if exitCode(err) != exitUsage || len(fake.calls) != 0 {
+				t.Errorf("rb --force %s: %v, requests %q; want a usage error and none sent", uri, err, fake.calls)
+			}
 		}
 	})
 

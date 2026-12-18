@@ -46,7 +46,25 @@ func splitS3URI(uri string) (bucket, key string, err error) {
 	if bucket == "" {
 		return "", "", fmt.Errorf("%q has no bucket name", uri)
 	}
+	if !validBucketName(bucket) {
+		return "", "", fmt.Errorf("%q: %q isn't a bucket name: letters, digits, dots, hyphens and underscores only", uri, bucket)
+	}
 	return bucket, key, nil
+}
+
+// validBucketName reports whether name has only the characters a bucket name can: letters, digits, dots, hyphens and
+// underscores (the last two and capitals only in old us-east-1 names, but S3 itself refuses the rest). It refuses
+// anything url.Parse would read as more than a host, such as ?, #, @ or :, so a name can't reach rb --force's deleter
+// (which parses an s3:// URI) as a different bucket from the one rb removes.
+func validBucketName(name string) bool {
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // bucketOnly is the bucket of an S3 URI that must name a bucket alone (s3://bucket or s3://bucket/).
