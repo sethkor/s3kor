@@ -281,8 +281,9 @@ delete: s3://bucket/photos/a.jpg
 delete: s3://bucket/photos/a.jpg (version 3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY)
 ```
 
-`sync` prints no line for an object already up to date. The summary, in summary, pretty and chatty alike, gives the objects
-done, their size, the time taken and the average speed, then how many were up to date and how many failed, where
+`sync` prints no line for an object already up to date, nor `cp` for one its `--no-clobber`, `--if-size-differ` or
+`--if-source-newer` kept. The summary, in summary, pretty and chatty alike, gives the objects done, their size, the
+time taken and the average speed, then how many were up to date (`sync`), not overwritten (`cp`) and failed, where
 there were any:
 
 ```
@@ -416,6 +417,9 @@ Please raise an issue if theres a specific feature you. would like considered or
                                 S3 to S3: COPY (the default, unless --metadata is given) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
       --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
       --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
+      --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
+      --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
+      --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
 
@@ -546,6 +550,27 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
 `--tar` needs `-r` and an `s3://` source, and takes no destination argument. An empty `--tar ""` (an unset variable,
 say) is refused: only `-` means stdout. `--dest-profile` is refused (nothing is uploaded), and the
 upload flags (`--sse`, `--acl`, `--storage-class`, `--accelerate`) are ignored, as for any download.
+
+### Not overwriting (--no-clobber, --if-size-differ, --if-source-newer)
+By default `cp` overwrites a destination that exists. These flags keep it instead, so a big copy can be run again
+safely without `sync`; the summary counts what they kept as "not overwritten". They work for uploads, downloads and S3
+to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writes one new archive).
+
+- `--no-clobber` never overwrites. s3kor heads the destination first (so an existing object costs no transfer), then
+  writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if
+  the object appeared in between, so nothing is overwritten even by a copy running at the same time. An S3-compatible
+  endpoint that answers 501 Not Implemented to the condition gets the write again without it, so only the check before
+  it protects the object there; an endpoint that ignores the header is the same (a multipart `--dest-profile` copy
+  isn't written again: it fails). A local file is created with `O_EXCL`, so it is never truncated; one whose download
+  fails is removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
+- `--if-size-differ` overwrites only a destination whose size differs from the source's.
+- `--if-source-newer` overwrites only a destination modified before the source (a file's modification time, an
+  object's Last-Modified).
+
+The check before the write is a HeadObject, which needs `s3:GetObject` on the destination; without `s3:ListBucket`
+too, S3 answers 403 rather than 404 for an object that isn't there, and the copy of it fails. Given together, each
+must allow the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
+costs one HeadObject more.
 
 ### Transfer Acceleration
 `--accelerate` sends uploads to the destination bucket through its
