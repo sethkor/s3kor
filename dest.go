@@ -226,6 +226,13 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 
 	defer rp.threads.release(1)
 
+	if rp.dryRun {
+		key := aws.ToString(object.Key)
+		rp.wouldDo(objectEvent{op: opCopy, src: s3URI(rp.source.Host, key), dst: s3URI(rp.dest.Host, rp.s3DestKey(key)),
+			bytes: aws.ToInt64(object.Size)})
+		return
+	}
+
 	if aws.ToInt64(object.Size) <= chunkSize {
 		rp.chunkThreads.acquire(1)
 		rp.copySingleOperationWithDestinationProfile(object)

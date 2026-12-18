@@ -39,6 +39,8 @@ type objectEvent struct {
 	bytes int64  // the object's size
 	// reported is how much of bytes was already reported through progress, part by part, so it isn't counted twice.
 	reported int64
+	// dryRun marks what --dry-run would have done: nothing was changed.
+	dryRun bool
 }
 
 // layout is what the progress bars show: an object count, and a byte count where the totals are known.
@@ -129,35 +131,57 @@ type tally struct {
 	objects  atomic.Int64
 	bytes    atomic.Int64
 	skipped  atomic.Int64
+	deleted  atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
 	failures atomic.Int64
+	dryRun   atomic.Bool // set by a --dry-run event
 }
 
 func (t *tally) begin() { t.started = time.Now() }
 
 func (t *tally) add(ev objectEvent) {
-	if ev.op == opSkip {
+	if ev.dryRun {
+		t.dryRun.Store(true)
+	}
+	switch ev.op {
+	case opSkip:
 		t.skipped.Add(1)
+		return
+	case opDelete:
+		t.deleted.Add(1)
 		return
 	}
 	t.objects.Add(1)
 	t.bytes.Add(ev.bytes)
 }
 
-// summary is the closing line: objects and bytes done, the time taken and the average speed, then what was up to
-// date and what failed, where there were any. failed is coloured red and Done green when color is set.
+// summary is the closing line: objects and bytes done, the time taken and the average speed, then what was deleted,
+// up to date and failed, where there were any. Deletes alone (rm) are "N objects deleted". A --dry-run says "Dry run"
+// for "Done", and gives no speed: nothing moved. failed is coloured red and Done green when color is set.
 func (t *tally) summary(elapsed time.Duration, color bool) string {
 	done := "Done"
-	if color {
-		done = "\x1b[32mDone\x1b[0m"
+	if t.dryRun.Load() {
+		done = "Dry run"
 	}
-	objects, bytes := t.objects.Load(), t.bytes.Load()
-	s := done + ": " + plural(objects, "object")
+	if color {
+		done = "\x1b[32m" + done + "\x1b[0m"
+	}
+	objects, bytes, deleted := t.objects.Load(), t.bytes.Load(), t.deleted.Load()
+	onlyDeletes := objects == 0 && deleted > 0
+	var s string
+	if onlyDeletes {
+		s = done + ": " + plural(deleted, "object") + " deleted"
+	} else {
+		s = done + ": " + plural(objects, "object")
+	}
 	if bytes > 0 {
 		s += ", " + humanBytes(bytes)
 	}
 	s += " in " + elapsed.Round(10*time.Millisecond).String()
-	if secs := elapsed.Seconds(); bytes > 0 && secs > 0 {
+	if secs := elapsed.Seconds(); bytes > 0 && secs > 0 && !t.dryRun.Load() {
 		s += fmt.Sprintf(" (%s/s)", humanBytes(int64(float64(bytes)/secs)))
+	}
+	if !onlyDeletes && deleted > 0 {
+		s += fmt.Sprintf(", %d deleted", deleted)
 	}
 	if n := t.skipped.Load(); n > 0 {
 		s += fmt.Sprintf(", %d up to date", n)
@@ -213,6 +237,9 @@ func (c *chattyReporter) done(ev objectEvent) {
 		return
 	}
 	line := string(ev.op) + ": " + ev.src
+	if ev.dryRun {
+		line = "(dryrun) " + line // as the aws CLI marks it
+	}
 	if ev.dst != "" {
 		line += " to " + ev.dst
 	}

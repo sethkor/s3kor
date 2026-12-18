@@ -1,0 +1,433 @@
+package main
+
+import (
+	"encoding/xml"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestSyncDeleteLimit(t *testing.T) {
+	tests := []struct {
+		name        string
+		deleteExtra bool
+		max         int
+		set         bool
+		want        int
+		wantErr     bool
+	}{
+		{"no --max-delete", true, 0, false, -1, false},
+		{"neither flag", false, 0, false, -1, false},
+		{"a limit", true, 5, true, 5, false},
+		{"0 is a limit", true, 0, true, 0, false},
+		{"--max-delete without --delete", false, 5, true, 0, true},
+		{"negative", true, -1, true, 0, true},
+	}
+	for _, tt := range tests {
+		got, err := syncDeleteLimit(tt.deleteExtra, tt.max, tt.set)
+		if (err != nil) != tt.wantErr || (err == nil && got != tt.want) {
+			t.Errorf("%s: syncDeleteLimit = %d, %v; want %d, error %v", tt.name, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
+// syncerFor is a syncer from source to dest with --delete, holding destMap's keys and what the source has (seen),
+// without any client: for the parts of --delete that are only about keys.
+func syncerFor(t *testing.T, source, dest string, destKeys, seen []string) *BucketSyncer {
+	t.Helper()
+	src, err := parseLocation(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, err := parseLocation(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{source: *src, dest: *dst}, destMap: map[string]objDateSize{}}
+	sy.withDelete(-1)
+	for _, k := range destKeys {
+		sy.destMap[k] = objDateSize{}
+	}
+	for _, k := range seen {
+		sy.sawSource(k)
+	}
+	return sy
+}
+
+// --delete deletes only within the part of the destination the source maps onto, and only what the source lacks.
+func TestDeleteCandidates(t *testing.T) {
+	tests := []struct {
+		name, source, dest string
+		destKeys, seen     []string
+		wantScope          string
+		want               []string
+	}{
+		{"S3 to S3, a source folder", "s3://src/orig/", "s3://dest/mirror",
+			[]string{"mirror/a", "mirror/b", "mirrored/c", "other/d"}, []string{"mirror/a"},
+			"mirror/", []string{"mirror/b"}},
+		{"S3 to S3, a source prefix keeps it", "s3://src/orig", "s3://dest/mirror",
+			[]string{"mirror/orig/a", "mirror/orig/x", "mirror/y"}, []string{"mirror/orig/a"},
+			"mirror/orig", []string{"mirror/orig/x"}},
+		{"S3 to S3, whole buckets", "s3://src", "s3://dest",
+			[]string{"a", "b"}, []string{"a"}, "", []string{"b"}},
+		{"local to S3, a prefix; a folder marker is left", "dir", "s3://dest/p/",
+			[]string{"p/a", "p/b", "p/sub/", "pq/c", "x"}, []string{"p/a"},
+			"p/", []string{"p/b"}},
+		{"local to S3, the whole bucket", "dir", "s3://dest",
+			[]string{"a", "x", "y/z"}, []string{"a"}, "", []string{"x", "y/z"}},
+		{"S3 to local: the source prefix below the folder; a case-only match is left", "s3://src/from", "out",
+			[]string{"from/a", "from/B.txt", "fromage", "other"}, []string{"from/a", "from/b.txt"},
+			"from", []string{"fromage"}},
+		{"S3 to local, the whole bucket", "s3://src", "out",
+			[]string{"a", "b/c"}, []string{"a"}, "", []string{"b/c"}},
+	}
+	for _, tt := range tests {
+		sy := syncerFor(t, tt.source, tt.dest, tt.destKeys, tt.seen)
+		if got := sy.deleteScope(); got != tt.wantScope {
+			t.Errorf("%s: deleteScope = %q, want %q", tt.name, got, tt.wantScope)
+		}
+		if got := sy.deleteCandidates(); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: deleteCandidates = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// --delete is refused before anything is copied where it could delete the source, or everything but one file.
+func TestCheckDelete(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		source, dest string
+		wantErr      bool
+	}{
+		{"s3://b/src/", "s3://b/", true},               // the destination holds the source
+		{"s3://b/", "s3://b/backup/", true},            // the source holds the destination
+		{"s3://b/src", "s3://b/", true},                // to src/..., within the source's listing
+		{"s3://b/a/", "s3://b/c/", false},              // apart
+		{"s3://b/src/", "s3://other/", false},          // another bucket
+		{"s3://b/x", "s3://b/y", false},                // x's keys go to y/x...: neither covers the other
+		{dir, "s3://b/p", false},                       // a folder
+		{file, "s3://b/p", true},                       // a file
+		{filepath.Join(dir, "none"), "s3://b/p", true}, // missing
+		{"s3://b/p/", dir, false},
+	}
+	for _, tt := range tests {
+		sy := syncerFor(t, tt.source, tt.dest, nil, nil)
+		err := sy.checkDelete()
+		if (err != nil) != tt.wantErr {
+			t.Errorf("sync %s %s --delete: checkDelete = %v, want an error %v", tt.source, tt.dest, err, tt.wantErr)
+		}
+	}
+	sy := syncerFor(t, "s3://b/src/", "s3://b/", nil, nil)
+	sy.deleteExtra = false
+	if err := sy.checkDelete(); err != nil {
+		t.Errorf("without --delete: checkDelete = %v, want nil", err)
+	}
+}
+
+// A local delete never follows a symbolic link below the destination folder, and deletes regular files only.
+func TestRemovableFile(t *testing.T) {
+	dest := t.TempDir()
+	outside := t.TempDir()
+	write := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dest, "sub", "plain"))
+	write(filepath.Join(outside, "victim"))
+	if err := os.Mkdir(filepath.Join(dest, "folder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sy := syncerFor(t, "s3://b/", dest, nil, nil)
+
+	if path, err := sy.removableFile("sub/plain"); err != nil || path != filepath.Join(dest, "sub", "plain") {
+		t.Errorf("sub/plain: %q, %v; want its path", path, err)
+	}
+	if _, err := sy.removableFile("folder"); err == nil {
+		t.Error("a folder: want refused")
+	}
+	if _, err := sy.removableFile("missing"); err == nil {
+		t.Error("a missing file: want an error")
+	}
+
+	if err := os.Symlink(outside, filepath.Join(dest, "link")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "victim"), filepath.Join(dest, "filelink")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sy.removableFile("link/victim"); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("through a linked folder: %v, want refused as a symbolic link", err)
+	}
+	if _, err := sy.removableFile("filelink"); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("a linked file: %v, want refused as a symbolic link", err)
+	}
+
+	// The destination folder itself may be a link.
+	linkedDest := filepath.Join(t.TempDir(), "dest-link")
+	if err := os.Symlink(dest, linkedDest); err != nil {
+		t.Fatal(err)
+	}
+	sy = syncerFor(t, "s3://b/", linkedDest, nil, nil)
+	if _, err := sy.removableFile("sub/plain"); err != nil {
+		t.Errorf("below a linked destination folder: %v, want allowed", err)
+	}
+}
+
+// syncDownloadWithDelete syncs the stub's objects (sizes) into dest with --delete, and returns what was reported.
+func syncDownloadWithDelete(t *testing.T, sizes map[string]int64, dest string, maxDelete int, dryRun bool) (*recordingReporter, error) {
+	t.Helper()
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.dryRun = dryRun
+	sy.withDelete(maxDelete)
+	err = sy.sync()
+	rec.check(t)
+	return rec, err
+}
+
+// localExtras makes dest with "keep" up to date for the stub's keep object, and two files the bucket doesn't have.
+func localExtras(t *testing.T) string {
+	t.Helper()
+	dest := t.TempDir()
+	for _, name := range []string{"keep", "extra", filepath.Join("sub", "extra2")} {
+		path := filepath.Join(dest, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, make([]byte, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	future := time.Now().Add(time.Hour) // newer than the listing's (zero) LastModified
+	if err := os.Chtimes(filepath.Join(dest, "keep"), future, future); err != nil {
+		t.Fatal(err)
+	}
+	return dest
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// S3 to local with --delete: what the bucket lacks is deleted after the copies, and reported as deletes; a limit
+// below the count, a dry run, or a failed copy deletes nothing.
+func TestSyncDeleteDownload(t *testing.T) {
+	sizes := map[string]int64{"keep": 10, "new": 5}
+	extras := []string{"extra", filepath.Join("sub", "extra2")}
+
+	t.Run("deletes", func(t *testing.T) {
+		dest := localExtras(t)
+		rec, err := syncDownloadWithDelete(t, sizes, dest, -1, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range extras {
+			if exists(filepath.Join(dest, name)) {
+				t.Errorf("%s: still there, want deleted", name)
+			}
+		}
+		if !exists(filepath.Join(dest, "keep")) || !exists(filepath.Join(dest, "new")) {
+			t.Error("keep or new: missing, want both")
+		}
+		var deleted []string
+		for _, ev := range rec.events {
+			if ev.op == opDelete {
+				deleted = append(deleted, ev.src)
+			}
+		}
+		slices.Sort(deleted)
+		if want := []string{filepath.Join(dest, "extra"), filepath.Join(dest, "sub", "extra2")}; !slices.Equal(deleted, want) {
+			t.Errorf("delete events %q, want %q", deleted, want)
+		}
+	})
+
+	t.Run("more than --max-delete deletes nothing", func(t *testing.T) {
+		dest := localExtras(t)
+		rec, err := syncDownloadWithDelete(t, sizes, dest, 1, false)
+		if err == nil || !strings.Contains(err.Error(), "--max-delete 1") || failureCount(err) != 1 || len(rec.failures) != 1 {
+			t.Errorf("error %v (%d failures reported), want one: more than --max-delete 1", err, len(rec.failures))
+		}
+		for _, name := range extras {
+			if !exists(filepath.Join(dest, name)) {
+				t.Errorf("%s: deleted, want kept", name)
+			}
+		}
+		if !exists(filepath.Join(dest, "new")) {
+			t.Error("new: not copied; the copies still run")
+		}
+	})
+
+	t.Run("--max-delete at the count deletes", func(t *testing.T) {
+		dest := localExtras(t)
+		if _, err := syncDownloadWithDelete(t, sizes, dest, 2, false); err != nil {
+			t.Fatal(err)
+		}
+		if exists(filepath.Join(dest, "extra")) {
+			t.Error("extra: still there, want deleted")
+		}
+	})
+
+	t.Run("dry run changes nothing", func(t *testing.T) {
+		dest := localExtras(t)
+		rec, err := syncDownloadWithDelete(t, sizes, dest, -1, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range extras {
+			if !exists(filepath.Join(dest, name)) {
+				t.Errorf("%s: deleted by a dry run", name)
+			}
+		}
+		if exists(filepath.Join(dest, "new")) {
+			t.Error("new: downloaded by a dry run")
+		}
+		ops := map[op]int{}
+		for _, ev := range rec.events {
+			if !ev.dryRun && ev.op != opSkip {
+				t.Errorf("event %+v not marked as a dry run", ev)
+			}
+			ops[ev.op]++
+		}
+		if ops[opDelete] != 2 || ops[opDownload] != 1 || ops[opSkip] != 1 {
+			t.Errorf("events %v, want 2 deletes, 1 download and 1 skip", ops)
+		}
+	})
+
+	t.Run("a failed copy deletes nothing", func(t *testing.T) {
+		dest := localExtras(t)
+		bad := map[string]int64{"keep": 10, "../escape": 3} // a key outside the folder is refused (localPath)
+		rec, err := syncDownloadWithDelete(t, bad, dest, -1, false)
+		if err == nil {
+			t.Fatal("want the refused key's error")
+		}
+		for _, name := range extras {
+			if !exists(filepath.Join(dest, name)) {
+				t.Errorf("%s: deleted after a failed copy", name)
+			}
+		}
+		for _, ev := range rec.events {
+			if ev.op == opDelete {
+				t.Errorf("delete event %+v after a failed copy", ev)
+			}
+		}
+	})
+}
+
+// deleteStub is a bucket for a sync to S3: it lists keys, each one byte and newer than any local file, so nothing is
+// uploaded, and records each DeleteObjects call's keys.
+type deleteStub struct {
+	keys    []string
+	mu      sync.Mutex
+	batches [][]string
+}
+
+func (s *deleteStub) client() httpClientFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Query().Get("list-type") == "2":
+			var b strings.Builder
+			b.WriteString(`<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>`)
+			for _, key := range s.keys {
+				fmt.Fprintf(&b, `<Contents><Key>%s</Key><LastModified>2099-01-01T00:00:00.000Z</LastModified>`+
+					`<ETag>"e"</ETag><Size>1</Size></Contents>`, key)
+			}
+			fmt.Fprintf(&b, "<KeyCount>%d</KeyCount></ListBucketResult>", len(s.keys))
+			return okResponse(b.String()), nil
+		case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
+			var body struct {
+				Objects []struct{ Key string } `xml:"Object"`
+			}
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			if err := xml.Unmarshal(data, &body); err != nil {
+				return nil, err
+			}
+			var keys []string
+			for _, o := range body.Objects {
+				keys = append(keys, o.Key)
+			}
+			s.mu.Lock()
+			s.batches = append(s.batches, keys)
+			s.mu.Unlock()
+			return okResponse(`<DeleteResult></DeleteResult>`), nil
+		}
+		return nil, fmt.Errorf("unexpected %s %s", r.Method, r.URL)
+	}
+}
+
+// Local to S3 with --delete: keys under the destination path that no local file has are deleted, in batches of up
+// to 1,000; keys outside it, and folder markers, are left.
+func TestSyncDeleteUpload(t *testing.T) {
+	src := t.TempDir()
+	past := time.Now().Add(-time.Hour)
+	if err := os.WriteFile(filepath.Join(src, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(src, "a"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	stub := &deleteStub{keys: []string{"p/a", "p/marker/", "pq/other", "top"}}
+	var want []string
+	for i := range 1500 {
+		k := fmt.Sprintf("p/gone-%04d", i)
+		stub.keys = append(stub.keys, k)
+		want = append(want, k)
+	}
+	slices.Sort(stub.keys)
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, src, "s3://bucket/p", 4, rec, offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	waitOrFail(t, func() { err = sy.sync() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	var got []string
+	sizes := map[int]int{}
+	for _, b := range stub.batches {
+		got = append(got, b...)
+		sizes[len(b)]++
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("deleted %d keys, want the %d p/gone-* keys only", len(got), len(want))
+	}
+	if sizes[1000] != 1 || sizes[500] != 1 || len(stub.batches) != 2 {
+		t.Errorf("batch sizes %v, want one of 1000 and one of 500", sizes)
+	}
+	deletes := 0
+	for _, ev := range rec.events {
+		if ev.op == opDelete {
+			deletes++
+		}
+	}
+	if deletes != 1500 {
+		t.Errorf("%d delete events, want 1500", deletes)
+	}
+}

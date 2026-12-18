@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,6 +35,7 @@ var (
 	pDebug             = app.Flag("debug", "Write a debug-level log: to --log-file if given, otherwise to stderr").Default("false").Bool()
 	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --debug, info level without)").PlaceHolder("PATH").String()
 	pOutput            = app.Flag("output", "What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty)
+	pDryRun            = app.Flag("dry-run", "For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
 
 	rm            = app.Command("rm", "remove")
 	rmQuiet       = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
@@ -100,7 +102,12 @@ var (
 		string(types.StorageClassIntelligentTiering))
 	syncDestProfile = syncOp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
+	syncDelete      = syncOp.Flag("delete", "Once every copy has succeeded, delete what the destination has under the destination path and the source doesn't. Nothing is deleted if anything failed.").Default("false").Bool()
+	syncMaxDelete   = syncOp.Flag("max-delete", "With --delete, delete nothing (and exit 1) if there are more than N to delete").PlaceHolder("N").IsSetByUser(&syncMaxDeleteSet).Int()
 )
+
+// syncMaxDeleteSet is whether --max-delete was given: 0 is a limit too.
+var syncMaxDeleteSet bool
 
 // version variable which can be overidden at compile time
 var (
@@ -321,6 +328,14 @@ func switchCommand(command string) error {
 	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
 	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(stdout)
 	rep := newReporter(mode, stdout, os.Stderr, color)
+	if *pDryRun {
+		if command == cp.FullCommand() && *cpTar != "" {
+			return asSetupError(errors.New("--dry-run can't be used with --tar"))
+		}
+		if _, changes := quiet[command]; changes { // cp, sync and rm
+			rep.note("--dry-run: nothing will be changed")
+		}
+	}
 	sess, err := getAwsSession(rep)
 	if err != nil {
 		return asSetupError(err)
@@ -332,6 +347,7 @@ func switchCommand(command string) error {
 		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
 		err = asSetupError(err)
 		if err == nil {
+			deleter.dryRun = *pDryRun
 			err = deleter.delete()
 		}
 
@@ -354,6 +370,7 @@ func switchCommand(command string) error {
 		}
 		err = asSetupError(err)
 		if err == nil {
+			copier.dryRun = *pDryRun
 			err = copier.copy()
 		}
 
@@ -361,10 +378,18 @@ func switchCommand(command string) error {
 
 		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 		var syncer *BucketSyncer
+		maxDelete, limitErr := syncDeleteLimit(*syncDelete, *syncMaxDelete, syncMaxDeleteSet)
+		if limitErr != nil {
+			return asSetupError(limitErr)
+		}
 
 		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
 		err = asSetupError(err)
 		if err == nil {
+			syncer.dryRun = *pDryRun
+			if *syncDelete {
+				syncer.withDelete(maxDelete)
+			}
 			err = syncer.sync()
 		}
 

@@ -90,6 +90,8 @@ type BucketCopier struct {
 	errors        chan copyError
 	errorList     copyErrorList
 	tar           *tarCopier // --tar (tar.go), or nil
+	// dryRun (--dry-run) reports each object as it would be copied, and copies nothing (wouldDo).
+	dryRun bool
 
 	// largeUploads and smallUploads bound the memory of uploads in flight (uploader.go).
 	largeUploads semaphore
@@ -104,6 +106,12 @@ func (cp *BucketCopier) collectErrors() {
 		cp.errorList.errorList = append(cp.errorList.errorList, err)
 		cp.rep.failed(err)
 	}
+}
+
+// wouldDo reports, for --dry-run, an object that would be copied (or deleted) without --dry-run.
+func (cp *BucketCopier) wouldDo(ev objectEvent) {
+	ev.dryRun = true
+	cp.rep.done(ev)
 }
 
 func (cp *BucketCopier) optimizeStorageClass(size int64) string {
@@ -186,6 +194,10 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 	var logger = zap.S()
 
 	local, key := cp.uploadPaths(file)
+	if cp.dryRun {
+		cp.wouldDo(objectEvent{op: opUpload, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size()})
+		return
+	}
 	f, err := os.Open(local)
 	if err != nil {
 		logger.Debugf("failed to open file %q, %v", file.path, err)
@@ -283,6 +295,10 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		if !isFolderMarker(object) && !namesFile(key) {
 			// localPath cleans a trailing /, /. or /.. away, so this would become a file named after a folder.
 			cp.errors <- copyError{error: fmt.Errorf("%s: not copied, its key doesn't end in a file name", key)}
+			return
+		}
+		if cp.dryRun {
+			cp.wouldDo(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath, bytes: aws.ToInt64(object.Size)})
 			return
 		}
 		// A key ending in / is a folder marker (the S3 console's "Create folder"), not a file: make the folder, as an
@@ -606,6 +622,10 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		if cp.optimize != nil {
 			copyInput.StorageClass = types.StorageClass(cp.optimizeStorageClass(size))
 		}
+		if cp.dryRun {
+			cp.wouldDo(objectEvent{op: opCopy, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)), bytes: size})
+			return
+		}
 
 		var reported atomic.Int64 // a multipart copy's parts, as they are copied
 		if size <= MaxCopyPartSize {
@@ -760,8 +780,11 @@ func (cp *BucketCopier) copyFileToS3() {
 func (cp *BucketCopier) copyS3ToFile() {
 	var err error
 	if cp.recursive {
-		// Like aws s3 cp --recursive, a local destination folder that doesn't exist yet is created (sethkor/s3kor#73).
-		err = os.MkdirAll(cp.dest.Path, 0o755)
+		// Like aws s3 cp --recursive, a local destination folder that doesn't exist yet is created (sethkor/s3kor#73);
+		// not by a --dry-run, which changes nothing.
+		if !cp.dryRun {
+			err = os.MkdirAll(cp.dest.Path, 0o755)
+		}
 	} else {
 		_, err = cp.checkPath(cp.dest.Path)
 	}

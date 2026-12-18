@@ -18,6 +18,12 @@ type BucketSyncer struct {
 	destObjects   chan []types.Object
 	destLister    *BucketLister
 	destMap       map[string]objDateSize //map where the key is the absolute path and the value is objDateSize
+
+	// --delete (syncdelete.go): deleteExtra turns it on, maxDelete is --max-delete or -1 for no limit, and seen holds
+	// what the source has, keyed as destMap is, so the rest of destMap can be deleted.
+	deleteExtra bool
+	maxDelete   int
+	seen        map[string]struct{}
 }
 
 // objDateSize stores mod time and sizes to use when checking if a file or object should by synced
@@ -88,7 +94,9 @@ func (sy *BucketSyncer) syncS3ToS3() {
 		for _, object := range item {
 			copyObj := true
 			// The destination's key, prefix and all, as the copy writes it (sethkor/s3kor#39).
-			if details, ok := sy.destMap[sy.s3DestKey(aws.ToString(object.Key))]; ok {
+			destKey := sy.s3DestKey(aws.ToString(object.Key))
+			sy.sawSource(destKey)
+			if details, ok := sy.destMap[destKey]; ok {
 				if details.lastModified.After(aws.ToTime(object.LastModified)) && *details.size == aws.ToInt64(object.Size) {
 					copyObj = false
 				}
@@ -151,6 +159,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 	for file := range sy.files {
 		copyFile := true
 		_, key := sy.uploadPaths(file) // the key the upload writes, prefix and all (sethkor/s3kor#39)
+		sy.sawSource(key)
 		if details, ok := sy.destMap[key]; ok {
 			if details.lastModified.After(file.info.ModTime()) && *details.size == file.info.Size() {
 				copyFile = false
@@ -200,14 +209,16 @@ func (sy *BucketSyncer) fileUpToDate(object types.Object) bool {
 func (sy *BucketSyncer) syncS3ToFile() {
 	defer sy.wg.Done()
 
-	_, err := sy.checkPath(sy.dest.Path)
-	if err != nil {
-		sy.errors <- copyError{error: err}
-		close(sy.errors) // or sync() waits forever for the error collector
-		return
+	if _, err := os.Lstat(sy.dest.Path); sy.dryRun && os.IsNotExist(err) {
+		close(sy.files) // a dry run doesn't make the folder (sync): there is nothing in it to compare with yet
+	} else {
+		if _, err := sy.checkPath(sy.dest.Path); err != nil {
+			sy.errors <- copyError{error: err}
+			close(sy.errors) // or sync() waits forever for the error collector
+			return
+		}
+		go walkFilesQuiet(sy.dest.Path, sy.files, sy.errors)
 	}
-
-	go walkFilesQuiet(sy.dest.Path, sy.files, sy.errors)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go sy.file2Map(&wg)
@@ -221,6 +232,13 @@ func (sy *BucketSyncer) syncS3ToFile() {
 	wg.Wait()
 
 	for item := range sy.srcObjects {
+		if sy.seen != nil {
+			for _, object := range item {
+				if rel, ok := sy.localRel(aws.ToString(object.Key)); ok {
+					sy.sawSource(rel)
+				}
+			}
+		}
 		sy.rep.found(int64(len(item)), 0)
 		wg.Add(1)
 		go syncObjToFileFunc(item)
@@ -232,6 +250,17 @@ func (sy *BucketSyncer) syncS3ToFile() {
 }
 
 func (sy *BucketSyncer) sync() error {
+	// Refused before anything is copied (exit 2), as a missing local source is.
+	if err := sy.checkDelete(); err != nil {
+		return asSetupError(err)
+	}
+	// Like aws s3 sync, a local destination folder that doesn't exist yet is created; not by a --dry-run.
+	if sy.source.Scheme == "s3" && sy.dest.Scheme != "s3" && sy.dest.Path != "" && !sy.dryRun {
+		if err := os.MkdirAll(sy.dest.Path, 0o755); err != nil {
+			return asSetupError(err)
+		}
+	}
+
 	sy.wg.Add(1)
 	// A count only: the totals include objects already up to date, which transfer no bytes.
 	sy.rep.start(layoutCount)
@@ -250,6 +279,9 @@ func (sy *BucketSyncer) sync() error {
 
 	sy.wg.Wait()
 	sy.ewg.Wait()
+	if sy.deleteExtra {
+		sy.deleteMissing() // after every copy has ended, and only if none failed
+	}
 	return sy.finish(sy.srcLister, sy.destLister)
 }
 
@@ -273,12 +305,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 		return nil, errors.New("usage: s3kor sync <LocalPath> <S3Uri> or <S3Uri> <LocalPath> or <S3Uri> <S3Uri>")
 	}
 
-	// Like aws s3 sync, a local destination directory that doesn't exist yet is created.
-	if sourceURL.Scheme == "s3" && destURL.Scheme != "s3" && destURL.Path != "" {
-		if err = os.MkdirAll(destURL.Path, 0o755); err != nil {
-			return nil, err
-		}
-	}
+	// A missing local destination folder is made when the sync starts (sync), so a --dry-run makes none.
 
 	sy.BucketCopier, err = NewBucketCopier(detectRegion, source, dest, threads, rep, sess, template, destProfile, true, accelerate)
 	if err != nil {

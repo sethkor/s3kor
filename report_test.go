@@ -198,8 +198,39 @@ func TestSummary(t *testing.T) {
 
 	var deletes tally // rm: no bytes, so no size or speed
 	deletes.add(objectEvent{op: opDelete, src: "s3://b/k"})
-	if got, want := deletes.summary(1500*time.Millisecond, false), "Done: 1 object in 1.5s"; got != want {
+	if got, want := deletes.summary(1500*time.Millisecond, false), "Done: 1 object deleted in 1.5s"; got != want {
 		t.Errorf("summary = %q, want %q", got, want)
+	}
+
+	var mirror tally // sync --delete: copies, deletes and skips counted apart
+	mirror.add(objectEvent{op: opUpload, bytes: 1024})
+	mirror.add(objectEvent{op: opDelete})
+	mirror.add(objectEvent{op: opDelete})
+	mirror.add(objectEvent{op: opSkip, bytes: 5})
+	if got, want := mirror.summary(time.Second, false), "Done: 1 object, 1.0 KiB in 1s (1.0 KiB/s), 2 deleted, 1 up to date"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+
+	var dry tally // --dry-run: no speed, as nothing moved
+	dry.add(objectEvent{op: opUpload, bytes: 1024, dryRun: true})
+	dry.add(objectEvent{op: opDelete, dryRun: true})
+	if got, want := dry.summary(time.Second, false), "Dry run: 1 object, 1.0 KiB in 1s, 1 deleted"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+}
+
+// --dry-run's lines are marked as the aws CLI marks them.
+func TestChattyDryRun(t *testing.T) {
+	var out strings.Builder
+	c := &chattyReporter{out: &out, errOut: io.Discard}
+	c.start(layoutCount)
+	c.done(objectEvent{op: opDelete, src: "s3://b/k", dryRun: true})
+	c.done(objectEvent{op: opUpload, src: "a", dst: "s3://b/a", bytes: 1, dryRun: true})
+	c.finish()
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 || lines[0] != "(dryrun) delete: s3://b/k" || lines[1] != "(dryrun) upload: a to s3://b/a" ||
+		!strings.HasPrefix(lines[2], "Dry run: 1 object, 1 B in ") || !strings.HasSuffix(lines[2], ", 1 deleted") {
+		t.Errorf("output %q, want two (dryrun) lines and a dry run summary", lines)
 	}
 }
 

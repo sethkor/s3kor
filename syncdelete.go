@@ -1,0 +1,256 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// sync --delete: once every copy has ended without a failure, sync deletes what the destination has under the part
+// the source maps onto and the source doesn't (https://github.com/sethkor/s3kor/issues/115). A failed copy, listing or
+// walk means nothing is deleted. --max-delete N refuses, deleting nothing, when there would be more than N.
+
+// deleteBatchSize is the most keys in one DeleteObjects call: S3's limit, as rm's batches.
+const deleteBatchSize = 1000
+
+// syncDeleteLimit checks sync's --delete and --max-delete and gives the limit: max, or -1 when --max-delete wasn't
+// given (maxSet).
+func syncDeleteLimit(deleteExtra bool, maxDelete int, maxSet bool) (int, error) {
+	if !maxSet {
+		return -1, nil
+	}
+	if !deleteExtra {
+		return 0, errors.New("--max-delete needs --delete")
+	}
+	if maxDelete < 0 {
+		return 0, fmt.Errorf("--max-delete %d: give 0 or more", maxDelete)
+	}
+	return maxDelete, nil
+}
+
+// withDelete turns on --delete, with at most maxDelete deletes (-1: no limit).
+func (sy *BucketSyncer) withDelete(maxDelete int) {
+	sy.deleteExtra = true
+	sy.maxDelete = maxDelete
+	sy.seen = make(map[string]struct{})
+}
+
+// sawSource records, for --delete, that the source has dest: a destination key, or a local path below the destination
+// folder with / between folders, as destMap keys it.
+func (sy *BucketSyncer) sawSource(dest string) {
+	if sy.seen != nil {
+		sy.seen[dest] = struct{}{}
+	}
+}
+
+// localRel is where a download of key goes below the local destination folder, with / between folders, as the walk
+// (file2Map) gives it. false: the download refuses the key (localPath).
+func (sy *BucketSyncer) localRel(key string) (string, bool) {
+	path, err := localPath(sy.dest.Path, key)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(filepath.Clean(sy.dest.Path), path)
+	if err != nil {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// sourcePrefix is the prefix the source listing asks for.
+func (sy *BucketSyncer) sourcePrefix() string {
+	return strings.TrimPrefix(sy.source.Path, "/")
+}
+
+// deleteScope is the part of the destination the source maps onto, as a prefix of destMap's keys: --delete deletes
+// nothing outside it. A listing's prefix is a plain string, so s3://bucket/a covers ab too, on both sides alike.
+//   - S3 to S3: where s3DestKey puts the source prefix's keys.
+//   - Local to S3: everything under the destination path ("" for a whole bucket).
+//   - S3 to local: a download keeps each key's whole path under the folder, so the source prefix below it.
+func (sy *BucketSyncer) deleteScope() string {
+	switch {
+	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
+		return sy.s3DestKey(sy.sourcePrefix())
+	case sy.dest.Scheme == "s3":
+		return joinKey(sy.dest.Path, "")
+	default:
+		return strings.TrimLeft(sy.sourcePrefix(), "/")
+	}
+}
+
+// checkDelete refuses a --delete that could delete what it shouldn't, before anything is copied: an S3 to S3 sync
+// whose source and destination overlap in one bucket (the destination's deletes would include the source), or a
+// local source that isn't a folder (everything else at the destination would go).
+func (sy *BucketSyncer) checkDelete() error {
+	if !sy.deleteExtra {
+		return nil
+	}
+	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" && sy.source.Host == sy.dest.Host {
+		src, scope := sy.sourcePrefix(), sy.deleteScope()
+		if strings.HasPrefix(src, scope) || strings.HasPrefix(scope, src) {
+			return fmt.Errorf("--delete: the source and destination overlap in s3://%s, so the deletes could include the source", sy.source.Host)
+		}
+	}
+	if sy.source.Scheme != "s3" {
+		info, err := os.Stat(sy.source.Path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("--delete: %s is not a folder", sy.source.Path)
+		}
+	}
+	return nil
+}
+
+// deleteCandidates is what --delete would delete, sorted: what the destination has in deleteScope that the source
+// doesn't. Left alone:
+//   - local to S3, a key ending in /: a walk lists files only, so it can't say whether its folder is still there.
+//   - S3 to local, a file whose path matches one the source has but for case: on a case-insensitive file system
+//     (macOS, Windows) it is the file just downloaded.
+//
+// The include/exclude filters (https://github.com/sethkor/s3kor/issues/114) belong here too, when they come: a key
+// they leave out must be left out of seen and of the candidates alike.
+func (sy *BucketSyncer) deleteCandidates() []string {
+	scope := sy.deleteScope()
+	var folded map[string]bool
+	if sy.dest.Scheme != "s3" {
+		folded = make(map[string]bool, len(sy.seen))
+		for k := range sy.seen {
+			folded[strings.ToLower(k)] = true
+		}
+	}
+	var out []string
+	for k := range sy.destMap {
+		if !strings.HasPrefix(k, scope) {
+			continue
+		}
+		if _, ok := sy.seen[k]; ok {
+			continue
+		}
+		if sy.source.Scheme != "s3" && strings.HasSuffix(k, "/") {
+			continue
+		}
+		if folded != nil && folded[strings.ToLower(k)] {
+			continue
+		}
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// deleteMissing runs --delete, once every copy has ended: nothing if any copy, listing or walk failed, and nothing,
+// with a failure, if there are more to delete than --max-delete.
+func (sy *BucketSyncer) deleteMissing() {
+	if len(sy.errorList.errorList) > 0 || len(listingErrors(sy.srcLister, sy.destLister)) > 0 {
+		sy.rep.note("--delete: nothing deleted, as the sync had failures")
+		return
+	}
+	candidates := sy.deleteCandidates()
+	if sy.maxDelete >= 0 && len(candidates) > sy.maxDelete {
+		sy.syncFailed(fmt.Errorf("--delete: %d to delete, more than --max-delete %d: nothing deleted", len(candidates), sy.maxDelete))
+		return
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	if sy.dest.Scheme == "s3" {
+		sy.deleteObjects(candidates)
+	} else {
+		sy.deleteFiles(candidates)
+	}
+}
+
+// syncFailed records a failure after the copies have ended (their error collector has stopped).
+func (sy *BucketSyncer) syncFailed(err error) {
+	sy.errorList.errorList = append(sy.errorList.errorList, copyError{error: err})
+	sy.rep.failed(err)
+}
+
+// deleteObjects deletes keys from the destination bucket in batches of up to deleteBatchSize, as rm does, through its
+// BucketDeleter.
+func (sy *BucketSyncer) deleteObjects(keys []string) {
+	threads := cap(sy.threads)
+	bd := &BucketDeleter{
+		source:  url.URL{Scheme: "s3", Host: sy.dest.Host},
+		rep:     sy.rep,
+		svc:     sy.destSvc,
+		objects: make(chan []types.Object, threads),
+		errors:  make(chan deleteError, threads),
+		threads: make(semaphore, threads),
+		dryRun:  sy.dryRun,
+	}
+	bd.ewg.Add(1)
+	go bd.collectErrors() // reports each failure
+	go bd.deleteAllObjects(false)
+	for start := 0; start < len(keys); start += deleteBatchSize {
+		end := min(start+deleteBatchSize, len(keys))
+		batch := make([]types.Object, 0, end-start)
+		for _, k := range keys[start:end] {
+			batch = append(batch, types.Object{Key: aws.String(k)})
+		}
+		bd.objects <- batch
+	}
+	close(bd.objects)
+	bd.ewg.Wait()
+	for _, e := range bd.errorList.errorList {
+		sy.errorList.errorList = append(sy.errorList.errorList, copyError{error: e})
+	}
+}
+
+// deleteFiles deletes rels, paths below the local destination folder, one by one.
+func (sy *BucketSyncer) deleteFiles(rels []string) {
+	for _, rel := range rels {
+		sy.rep.found(1, 0)
+		path, err := sy.removableFile(rel)
+		if err == nil && sy.dryRun {
+			sy.wouldDo(objectEvent{op: opDelete, src: path})
+			continue
+		}
+		if err == nil {
+			err = os.Remove(path)
+		}
+		if err != nil {
+			sy.syncFailed(err)
+			continue
+		}
+		sy.rep.done(objectEvent{op: opDelete, src: path})
+	}
+}
+
+// removableFile is the local file rel (below the destination folder, / between folders) for --delete: a regular file,
+// reached through folders, none of them a symbolic link, so a delete never leaves the destination folder. The folder
+// itself may be a link.
+func (sy *BucketSyncer) removableFile(rel string) (string, error) {
+	path, err := localPath(sy.dest.Path, rel)
+	if err != nil {
+		return "", fmt.Errorf("not deleted: %w", err)
+	}
+	at := filepath.Clean(sy.dest.Path)
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		at = filepath.Join(at, part)
+		info, err := os.Lstat(at)
+		if err != nil {
+			return "", err
+		}
+		last := i == len(parts)-1
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			return "", fmt.Errorf("%s: not deleted, %s is a symbolic link", path, at)
+		case !last && !info.IsDir():
+			return "", fmt.Errorf("%s: not deleted, %s is not a folder", path, at)
+		case last && !info.Mode().IsRegular():
+			return "", fmt.Errorf("%s: not deleted, not a regular file", path)
+		}
+	}
+	return path, nil
+}

@@ -182,6 +182,7 @@ Flags:
       --[no-]debug          Write a debug-level log: to --log-file if given, otherwise to stderr
       --log-file=PATH       Write a log to this file (appended to; debug level with --debug, info level without)
       --output=MODE         What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.
+      --[no-]dry-run        For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing
       --[no-]version        Show application version.
 
 Commands:
@@ -219,7 +220,8 @@ Errors go to stderr. The exit code is:
 
 A bucket listing that fails part way still copies what was listed before the failure, then exits `1`. `sync` to a
 bucket transfers nothing if the destination bucket can't be listed, since there is nothing to compare against. `sync`
-from a bucket also counts errors walking the local destination folder as failures.
+from a bucket also counts errors walking the local destination folder as failures. `sync --delete` deletes nothing
+after any failure ([Deleting with --delete](#deleting-with---delete)).
 
 ### Output
 
@@ -268,11 +270,27 @@ delete: s3://bucket/photos/a.jpg (version 3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY)
 ```
 
 `sync` prints no line for an object already up to date. The summary, in summary, pretty and chatty alike, gives the objects
-done, their size, the time taken and the average speed, then how many were up to date and how many failed, where
-there were any:
+copied, their size, the time taken and the average speed, then how many were deleted (`sync --delete`), up to date and
+failed, where there were any. Deletes alone (`rm`) read `Done: 12 objects deleted in 1.2s`:
 
 ```
-Done: 1204 objects, 3.1 GiB in 42.17s (75.3 MiB/s), 18 up to date, 2 failed
+Done: 1204 objects, 3.1 GiB in 42.17s (75.3 MiB/s), 3 deleted, 18 up to date, 2 failed
+```
+
+#### --dry-run
+
+`--dry-run` (before or after the command) makes `cp`, `sync` and `rm` list, compare and report as usual, but copy,
+delete, abort and create nothing: not even a missing local destination folder. Chatty lines start `(dryrun)`, as the
+aws CLI's do, the summary starts `Dry run` instead of `Done` and gives no speed, and a note on stderr says nothing will
+be changed. `rm --multi-part` names each upload it would abort on stderr. A dry run still checks what it can without
+changing anything (a key that would land outside a local folder still fails), but not what only the write would find,
+such as a file that can't be read or a bucket that refuses the write. `cp --tar` refuses `--dry-run`.
+
+```
+s3kor --dry-run sync -v --delete photos s3://bucket/photos
+(dryrun) upload: photos/new.jpg to s3://bucket/photos/new.jpg
+(dryrun) delete: s3://bucket/photos/gone.jpg
+Dry run: 1 object, 2.1 MiB in 310ms, 1 deleted, 1203 up to date
 ```
 
 The errors themselves go to stderr, then the exit code says how it went ([Errors and exit codes](#errors-and-exit-codes)).
@@ -546,7 +564,7 @@ Args:
 
 It is possible to remove all versions of an object recursively in a single command which is not possible with the AWS cli.
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
-everything under the prefix.
+everything under the prefix. `--dry-run` lists what it would delete ([--dry-run](#--dry-run)).
 
 `--multi-part`, with `-r` or `--all-versions`, also aborts every in-progress multipart upload in the bucket, whatever
 the prefix: their parts are billed until they're aborted.
@@ -581,8 +599,8 @@ Features available:
 `sync` copies every source object or file except one whose destination has the same size and a newer modification
 time (Last-Modified on S3), or, from S3 to a local folder, a folder marker (an empty object whose key ends in `/`)
 whose folder already exists. It compares no checksums, as the only true way to get an MD5 or some other checksum of an S3
-object is to download it completely first, and an object's ETag is not the MD5 of the object. It never deletes from the
-destination (there is no `--delete`).
+object is to download it completely first, and an object's ETag is not the MD5 of the object. It deletes nothing from
+the destination unless given `--delete`.
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
@@ -595,17 +613,51 @@ destination (there is no `--delete`).
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --[no-]delete             Once every copy has succeeded, delete what the destination has under the destination path and the source doesn't. Nothing is deleted if anything failed.
+      --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
   <source>       file or s3 location
   <destination>  file or s3 location
 ```
 
+### Deleting with --delete
+
+`sync --delete` makes the destination a mirror: once the copies are done, it deletes what the destination has and the
+source doesn't, within the part of the destination the source maps onto:
+
+- local folder to S3: every key under the destination path (the whole bucket for `s3://bucket`), except keys ending in
+  `/` (folder markers): a local folder walk lists files only, so it can't tell whether a marker's folder is gone.
+- S3 to S3: the keys the source's prefix maps to, as the copies name them: `sync s3://a/photos/ s3://b/mirror` covers
+  `mirror/`, and `sync s3://a/photos s3://b/mirror` (no trailing `/`, so the prefix is kept) covers `mirror/photos`.
+- S3 to a local folder: the files under the source's prefix inside the folder (a download keeps each key's whole path),
+  so `sync s3://a/photos/ out` covers `out/photos/` and leaves the rest of `out` alone.
+
+As with the listing, a prefix is plain text: `s3://bucket/photos` covers `photos2/` as well as `photos/`; end it in
+`/` to mean the folder only.
+
+The safety rules:
+
+- Deletes start only after every copy has ended, and only if nothing failed: a failed copy, a failed or partial
+  listing, or an error walking a local folder means nothing is deleted (a note on stderr says so) and exit `1`.
+- `--max-delete N` counts the deletes first and, if there are more than `N`, deletes none of them, reports one failure
+  and exits `1` (the copies have still run). `--max-delete 0` only ever copies. It needs `--delete`.
+- Refused before anything is copied (exit `2`): an S3 to S3 sync within one bucket whose source and destination
+  overlap (the deletes could take the source), and a local source that is a file, not a folder.
+- Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
+  S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
+- Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
+  folder (the folder itself may be one): such a file is a failure instead. Folders left empty are kept.
+- A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
+  Windows by default) it is the file the download just wrote.
+- The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
+  the deletes without making them.
+
 ## Not supported yet
 
 - Reading from stdin or writing to stdout (`-`), except a tar archive with `cp -r --tar -`.
 - Wildcards, `--include` and `--exclude`: a command works on one key, or with `-r` on every key under a prefix.
-- `sync --delete`, and `sync` by checksum.
+- `sync` by checksum.
 - Setting the part size.
 - `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 

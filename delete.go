@@ -38,6 +38,7 @@ type BucketDeleter struct {
 	errors    chan deleteError
 	errorList deleteErrorList
 	threads   semaphore // bounds the DeleteObjects calls in flight to --concurrent
+	dryRun    bool      // --dry-run: report what would be deleted or aborted, and change nothing
 }
 
 func (de deleteError) Error() string {
@@ -101,6 +102,12 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 		}
 
 		bd.rep.found(int64(len(item)), 0)
+		if bd.dryRun {
+			for _, id := range item {
+				bd.rep.done(objectEvent{op: opDelete, src: bd.deletedURI(aws.ToString(id.Key), aws.ToString(id.VersionId)), dryRun: true})
+			}
+			return
+		}
 		out, err := bd.svc.DeleteObjects(context.Background(), &deleteInput)
 		if err != nil {
 			bd.errors <- deleteError{
@@ -180,6 +187,11 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 		}
 
 		for _, upload := range result.Uploads {
+			if bd.dryRun {
+				bd.rep.note(fmt.Sprintf("--dry-run: would abort the multipart upload of %s (upload ID %s)",
+					s3URI(bd.source.Host, aws.ToString(upload.Key)), aws.ToString(upload.UploadId)))
+				continue
+			}
 			_, err := bd.svc.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
 				Bucket:   result.Bucket,
 				Key:      upload.Key,
@@ -209,6 +221,10 @@ func (bd *BucketDeleter) deleteAll() error {
 	if !versions && !bd.recursive {
 		key := bd.source.Path[1:]
 		bd.rep.found(1, 0)
+		if bd.dryRun {
+			bd.rep.done(objectEvent{op: opDelete, src: s3URI(bd.source.Host, key), dryRun: true})
+			return nil
+		}
 		_, err := bd.svc.DeleteObject(context.Background(), &s3.DeleteObjectInput{
 			Bucket: aws.String(bd.source.Host),
 			Key:    aws.String(key),

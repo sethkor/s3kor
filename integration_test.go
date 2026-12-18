@@ -1000,6 +1000,133 @@ func TestIntegrationSyncS3ToS3(t *testing.T) {
 	})
 }
 
+// deleteCalls are the DeleteObjects requests (a bucket-level POST ?delete, which writes doesn't count).
+func deleteCalls(reqs []s3Request) []s3Request {
+	var out []s3Request
+	for _, r := range reqs {
+		if r.method == http.MethodPost && r.query.Has("delete") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// https://github.com/sethkor/s3kor/issues/115: sync --delete, --max-delete and --dry-run, both ways.
+func TestIntegrationSyncDelete(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	src := localTree(t)
+	dest := "s3://" + bucket + "/m/"
+	s3kor(t, "sync", src, dest)
+	putObject(t, bucket, "m/extra.txt", []byte("extra\n"))
+	putObject(t, bucket, "m/sub/extra.txt", []byte("extra\n"))
+	putObject(t, bucket, "mx/outside.txt", []byte("outside\n")) // under the listing's prefix "m", outside m/
+
+	t.Run("dry run deletes nothing and says what it would", func(t *testing.T) {
+		res := s3kor(t, "--dry-run", "sync", "-v", "--delete", src, dest)
+		if d := deleteCalls(res.reqs); len(d) != 0 {
+			t.Errorf("DeleteObjects sent by a dry run: %v", d)
+		}
+		for _, k := range []string{"m/extra.txt", "m/sub/extra.txt"} {
+			if !strings.Contains(res.stdout, "(dryrun) delete: s3://"+bucket+"/"+k+"\n") {
+				t.Errorf("stdout has no dry run line for %s:\n%s", k, res.stdout)
+			}
+		}
+		if got := keys(t, bucket, "m/"); len(got) != len(fixture)+2 {
+			t.Errorf("keys %q after a dry run, want the fixture and both extras", got)
+		}
+	})
+
+	t.Run("more than --max-delete deletes nothing, exit 1", func(t *testing.T) {
+		res := runS3kor(t, nil, "sync", "--delete", "--max-delete", "1", src, dest)
+		if res.code != 1 || !strings.Contains(res.stderr, "more than --max-delete 1") {
+			t.Errorf("exit %d, stderr %q; want 1 and the limit named", res.code, res.stderr)
+		}
+		if d := deleteCalls(res.reqs); len(d) != 0 {
+			t.Errorf("DeleteObjects sent past the limit: %v", d)
+		}
+	})
+
+	t.Run("--max-delete without --delete is a usage error", func(t *testing.T) {
+		if res := runS3kor(t, nil, "sync", "--max-delete", "1", src, dest); res.code != 2 {
+			t.Errorf("exit %d, want 2", res.code)
+		}
+	})
+
+	t.Run("deletes what the source lacks, within the destination", func(t *testing.T) {
+		res := s3kor(t, "sync", "--delete", src, dest)
+		checkObjects(t, bucket, "m/")
+		if got := keys(t, bucket, "mx/"); !slices.Equal(got, []string{"mx/outside.txt"}) {
+			t.Errorf("mx/: %q, want mx/outside.txt kept", got)
+		}
+		if !strings.Contains(res.stdout, ", 2 deleted") && !strings.Contains(res.stdout, "2 objects deleted") {
+			t.Errorf("summary %q, want 2 deleted", res.stdout)
+		}
+	})
+
+	t.Run("S3 to local", func(t *testing.T) {
+		out := t.TempDir()
+		extra := filepath.Join(out, "m", "local-only.txt")
+		if err := os.MkdirAll(filepath.Dir(extra), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(extra, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		other := filepath.Join(out, "elsewhere.txt") // outside the source prefix m/
+		if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s3kor(t, "--dry-run", "sync", "--delete", dest, out)
+		if _, err := os.Stat(extra); err != nil {
+			t.Errorf("dry run: %v, want the file kept", err)
+		}
+		s3kor(t, "sync", "--delete", dest, out)
+		checkFiles(t, filepath.Join(out, "m"))
+		if _, err := os.Stat(other); err != nil {
+			t.Errorf("elsewhere.txt: %v, want kept", err)
+		}
+	})
+}
+
+// --dry-run copies and deletes nothing, for cp and rm too.
+func TestIntegrationDryRun(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	src := localTree(t)
+
+	res := s3kor(t, "--dry-run", "cp", "-r", "-v", src, "s3://"+bucket+"/dry/")
+	if got := keys(t, bucket, ""); len(got) != 0 {
+		t.Errorf("cp --dry-run wrote %q", got)
+	}
+	if !strings.Contains(res.stdout, "(dryrun) upload: ") || !strings.Contains(res.stdout, "Dry run: 3 objects") {
+		t.Errorf("stdout %q, want (dryrun) lines and a dry run summary", res.stdout)
+	}
+
+	putFixture(t, bucket, "keep/")
+	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", "-r", "s3://"+bucket+"/keep/", "s3://"+bucket+"/copy/"))
+	out := filepath.Join(t.TempDir(), "not-made")
+	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", "-r", "s3://"+bucket+"/keep/", out))
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("cp --dry-run made %s: %v", out, err)
+	}
+
+	res = s3kor(t, "--dry-run", "rm", "-r", "s3://"+bucket+"/keep/")
+	if d := deleteCalls(res.reqs); len(d) != 0 {
+		t.Errorf("rm --dry-run sent %v", d)
+	}
+	checkObjects(t, bucket, "keep/")
+	res = s3kor(t, "--dry-run", "rm", "s3://"+bucket+"/keep/a.txt")
+	if w := writes(res.reqs); len(w) != 0 {
+		t.Errorf("rm --dry-run of one key sent %v", w)
+	}
+	checkObjects(t, bucket, "keep/")
+
+	if res := runS3kor(t, nil, "--dry-run", "cp", "-r", "s3://"+bucket+"/keep/", "--tar", "-"); res.code != 2 {
+		t.Errorf("--dry-run with --tar: exit %d, want 2", res.code)
+	}
+}
+
 func TestIntegrationRm(t *testing.T) {
 	needServer(t)
 	bucket := newBucket(t, false)

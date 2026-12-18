@@ -227,11 +227,11 @@ func TestFlagsUnchanged(t *testing.T) {
 		"storage-class  STANDARD", "dest-profile  ", "accelerate  false"}
 	want := map[string][]string{
 		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose v false",
-			"debug  false", "log-file  ", "output  "},
+			"debug  false", "log-file  ", "output  ", "dry-run  false"},
 		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30"},
 		"ls":   {"all-versions  false", "concurrent c 30"},
 		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  "}, upload...),
-		"sync": upload,
+		"sync": append([]string{"delete  false", "max-delete  "}, upload...),
 	}
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {
 		got := map[string]bool{}
