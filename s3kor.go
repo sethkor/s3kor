@@ -224,7 +224,7 @@ func getAwsSession(rep reporter) (*awsSession, error) {
 }
 
 // newTransferManager makes the upload and download manager for svc: parts of 5 MiB, 5 at once per object, and one
-// PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Multiparts"), or the part size
+// PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Transfer sizes"), or the part size
 // and threshold of --part-size and --multipart-threshold (sizes). Downloads use
 // ranged GETs of a part's size, as s3manager did, whatever parts the object was uploaded in. It sends checksums as
 // svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default.
