@@ -605,7 +605,8 @@ Features available:
 - [X] Copy S3 to S3 in another account with seperate credentials
 
 `sync` copies every source object or file except one whose destination has the same size and a newer modification
-time (Last-Modified on S3). It compares no checksums, as the only true way to get an MD5 or some other checksum of an S3
+time (Last-Modified on S3), or, from S3 to a local folder, a folder marker (an empty object whose key ends in `/`)
+whose folder already exists. It compares no checksums, as the only true way to get an MD5 or some other checksum of an S3
 object is to download it completely first, and an object's ETag is not the MD5 of the object. It never deletes from the
 destination (there is no `--delete`).
 
