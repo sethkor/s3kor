@@ -28,6 +28,8 @@ var (
 	mvSSEKMSKeyID  *string
 	mvACL          *string
 	mvStorageClass *string
+	mvPartSize     *int64
+	mvThreshold    *int64
 )
 
 func init() {
@@ -59,15 +61,18 @@ func init() {
 		StorageClassOptimizeIA,
 		StorageClassOptimizeGlacier,
 		StorageClassOptimizeDeepArchive)
+	mvPartSize = sizeFlag(mvCmd, "part-size", partSizeHelp)
+	mvThreshold = sizeFlag(mvCmd, "multipart-threshold", multipartThresholdHelp)
 }
 
-// newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate and --tar, whose reporter
+// newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate and --tar (opts are cp's, such as
+// withTransferSizes), whose reporter
 // deletes each source once its copy is checked (moveReporter). Without -r an S3 source moves that one key, not the
 // keys it prefixes as cp's listing would: mv deletes what it lists. A recursive move within one bucket whose source
 // and destination prefixes overlap is refused: the listing could find the objects it has just written, and one
 // object could be copied over another still to be moved.
 func newMover(detectRegion bool, source, dest string, threads int, recursive bool, rep reporter, sess *awsSession,
-	template transfermanager.UploadObjectInput) (*BucketCopier, error) {
+	template transfermanager.UploadObjectInput, opts ...copierOption) (*BucketCopier, error) {
 	src, err := parseLocation(source)
 	if err != nil {
 		return nil, err
@@ -85,7 +90,7 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 	if rep == nil {
 		rep = silentReporter{}
 	}
-	cp, err := NewBucketCopier(detectRegion, source, dest, threads, rep, sess, template, "", recursive, false)
+	cp, err := NewBucketCopier(detectRegion, source, dest, threads, rep, sess, template, "", recursive, false, opts...)
 	if err != nil {
 		return nil, err
 	}

@@ -224,16 +224,16 @@ func TestMultipartCopyRefusesTooManyParts(t *testing.T) {
 // ones) and --version (added in main) aren't listed.
 func TestFlagsUnchanged(t *testing.T) {
 	upload := []string{"quiet q false", "concurrent c 256", "sse  AES256", "sse-kms-key-id  ", "acl  private",
-		"storage-class  STANDARD", "dest-profile  ", "accelerate  false"}
+		"storage-class  STANDARD", "dest-profile  ", "accelerate  false", "part-size  ", "multipart-threshold  "}
 	want := map[string][]string{
 		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose v false",
-			"debug  false", "log-file  ", "output  "},
+			"debug  false", "log-file  ", "request-payer  ", "no-sign-request  ", "no-verify-ssl  ", "output  "},
 		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30"},
 		"ls":   {"all-versions  false", "concurrent c 30"},
 		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  "}, upload...),
 		"sync": upload,
 		"mv": {"quiet q false", "recursive r false", "concurrent c 256", "sse  AES256", "sse-kms-key-id  ", "acl  private",
-			"storage-class  STANDARD"},
+			"storage-class  STANDARD", "part-size  ", "multipart-threshold  "},
 	}
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {
 		got := map[string]bool{}

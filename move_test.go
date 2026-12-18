@@ -117,6 +117,15 @@ func TestNewMoverNeedsAKey(t *testing.T) {
 	}
 }
 
+// mv takes cp's --part-size and --multipart-threshold, checked the same way.
+func TestNewMoverTransferSizes(t *testing.T) {
+	_, err := newMover(false, t.TempDir(), "s3://b/k", 4, true, nil, offlineSession(t), uploadTemplate(),
+		withTransferSizes(transferSizes{part: 1024}))
+	if err == nil || !strings.Contains(err.Error(), "--part-size") {
+		t.Errorf("mv --part-size 1KiB: %v, want a refusal", err)
+	}
+}
+
 func TestSplitURI(t *testing.T) {
 	if b, k, ok := splitURI("s3://b/dir/k?x"); !ok || b != "b" || k != "dir/k?x" {
 		t.Errorf("got %q %q %v", b, k, ok)
