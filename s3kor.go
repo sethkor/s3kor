@@ -30,8 +30,9 @@ var (
 	pProfile           = app.Flag("profile", "AWS credentials/config file profile to use").String()
 	pRegion            = app.Flag("region", "AWS region").String()
 	pDetectRegion      = app.Flag("detect-region", "Auto detect region for the buckets").Default("false").Bool()
-	pVerbose           = app.Flag("verbose", "Verbose logging to a log file (a new one in the temp folder unless --log-file is given); for cp, sync and rm, also a line per object (chatty), unless --output or -q is given").Short('v').Default("false").Bool()
-	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --verbose, info level without)").PlaceHolder("PATH").String()
+	pVerbose           = app.Flag("verbose", "For cp, sync and rm, a line per object (chatty), unless --output or -q is given").Short('v').Default("false").Bool()
+	pDebug             = app.Flag("debug", "Write a debug-level log: to --log-file if given, otherwise to stderr").Default("false").Bool()
+	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --debug, info level without)").PlaceHolder("PATH").String()
 	pRequestPayer      = app.Flag("request-payer", "Agree to pay for requests to a Requester Pays bucket: requester.").PlaceHolder("requester").Enum("requester")
 	pNoSignRequest     = app.Flag("no-sign-request", "Send requests unsigned, without credentials, as for a public bucket.").Bool()
 	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
@@ -115,10 +116,21 @@ var (
 	date    = "unknown"
 )
 
-// newLogger builds the logger. Errors always go to stderr. A log file is written only when asked for: logFile names
-// it, or verbose alone creates a new one in the temp folder. The returned path is the log file written, or "" when
-// there is none; the returned closer closes it.
-func newLogger(verbose bool, logFile string, stderr io.Writer) (*zap.Logger, string, func(), error) {
+// newLogger builds the logger. Errors always go to stderr. A log file is written only when logFile names it, at debug
+// level with debug and info level without; debug without logFile writes the debug log to stderr instead. Nothing is
+// ever written to the temp folder. The returned path is the log file written, or "" when there is none; the returned
+// closer closes it.
+func newLogger(debug bool, logFile string, stderr io.Writer) (*zap.Logger, string, func(), error) {
+	var opts []zap.Option
+	if debug {
+		opts = append(opts, zap.AddCaller(), zap.AddStacktrace(zapcore.WarnLevel))
+	}
+	if debug && logFile == "" {
+		core := zapcore.NewCore(zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()),
+			zapcore.Lock(zapcore.AddSync(stderr)), zapcore.DebugLevel)
+		return zap.New(core, opts...), "", func() {}, nil
+	}
+
 	stderrEncoder := zapcore.NewConsoleEncoder(zapcore.EncoderConfig{
 		LevelKey:         "level",
 		MessageKey:       "msg",
@@ -126,29 +138,17 @@ func newLogger(verbose bool, logFile string, stderr io.Writer) (*zap.Logger, str
 		ConsoleSeparator: ": ",
 	})
 	stderrCore := zapcore.NewCore(stderrEncoder, zapcore.Lock(zapcore.AddSync(stderr)), zapcore.ErrorLevel)
-
-	path := logFile
-	var file *os.File
-	var err error
-	switch {
-	case path != "":
-		file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600) //nolint:gosec // the user names the file
-	case verbose:
-		file, err = os.CreateTemp("", "s3kor-*.log")
-		if file != nil {
-			path = file.Name()
-		}
-	}
-	if err != nil {
-		return zap.New(stderrCore), "", func() {}, fmt.Errorf("cannot open the log file: %w", err)
-	}
-	if file == nil {
+	if logFile == "" {
 		return zap.New(stderrCore), "", func() {}, nil
 	}
 
+	file, err := os.OpenFile(logFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600) //nolint:gosec // the user names the file
+	if err != nil {
+		return zap.New(stderrCore), "", func() {}, fmt.Errorf("cannot open the log file: %w", err)
+	}
 	var fileEncoder zapcore.Encoder
 	var level zapcore.Level
-	if verbose {
+	if debug {
 		fileEncoder = zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig())
 		level = zapcore.DebugLevel
 	} else {
@@ -157,15 +157,12 @@ func newLogger(verbose bool, logFile string, stderr io.Writer) (*zap.Logger, str
 	}
 	fileCore := zapcore.NewCore(fileEncoder, zapcore.AddSync(file), level)
 	closer := func() { _ = file.Close() }
-	var opts []zap.Option
-	if verbose {
-		opts = append(opts, zap.AddCaller(), zap.AddStacktrace(zapcore.WarnLevel))
-	}
-	return zap.New(zapcore.NewTee(fileCore, stderrCore), opts...), path, closer, nil
+	return zap.New(zapcore.NewTee(fileCore, stderrCore), opts...), logFile, closer, nil
 }
 
-func setUpLogger() (*zap.Logger, func()) {
-	logger, path, closer, err := newLogger(*pVerbose, *pLogFile, os.Stderr)
+// setUpLogger also returns the log file's path, or "" when there is none.
+func setUpLogger() (*zap.Logger, string, func()) {
+	logger, path, closer, err := newLogger(*pDebug, *pLogFile, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "s3kor:", err)
 		os.Exit(exitUsage)
@@ -176,7 +173,7 @@ func setUpLogger() (*zap.Logger, func()) {
 	zap.ReplaceGlobals(logger)
 	zap.RedirectStdLog(logger)
 	logger.Debug("Logging enabled")
-	return logger, closer
+	return logger, path, closer
 }
 
 // retryMaxAttempts is every client's attempts per request: 30 retries, as with aws-sdk-go v1's MaxRetries 30.
@@ -423,11 +420,12 @@ func main() {
 		app.Errorf("%s, try --help", err)
 		os.Exit(exitUsage)
 	}
-	logger, closeLog := setUpLogger()
+	logger, logPath, closeLog := setUpLogger()
 
 	err = switchCommand(command)
-	if err != nil {
-		// reportError prints it on stderr; this keeps it in the log file, if there is one.
+	if err != nil && logPath != "" {
+		// reportError prints it on stderr; this keeps it in the log file. Without one (--debug alone logs to stderr) it
+		// would print the error twice.
 		logger.Warn("command failed", zap.Error(err))
 	}
 	_ = logger.Sync()
