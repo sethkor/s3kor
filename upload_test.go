@@ -204,6 +204,32 @@ func TestSingleFileUpload(t *testing.T) {
 	}
 }
 
+// A symbolic link given as the single source uploads its target, and reports the target's size (mv checks that size
+// before it removes the link).
+func TestSingleFileSymlinkUpload(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"target.txt": "the target"})
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(filepath.Join(dir, "target.txt"), link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	httpClient, puts := stubS3(t)
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, link, "s3://bucket/prefix", 4, rec, offlineSessionWith(t, httpClient), uploadTemplate(), "", false, false)
+	if err != nil {
+		t.Fatalf("NewBucketCopier: %v", err)
+	}
+	if err := within(t, "cp of a symbolic link", cp.copy); err != nil {
+		t.Errorf("copy: %v", err)
+	}
+	checkPuts(t, puts(), map[string]string{"prefix/link.txt": "the target"})
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.events) != 1 || rec.events[0].bytes != int64(len("the target")) {
+		t.Errorf("events %+v, want one of %d bytes", rec.events, len("the target"))
+	}
+}
+
 // sethkor/s3kor#54: sync from a local folder uploads through the same path as cp -r.
 func TestSyncUploadKeepsSubfolders(t *testing.T) {
 	for _, quiet := range []bool{true, false} {
