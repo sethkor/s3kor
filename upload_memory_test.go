@@ -32,12 +32,14 @@ type multipartStub struct {
 	putsNow   atomic.Int32
 	mostPuts  atomic.Int32
 	mu        sync.Mutex
-	parts     map[string]int64 // bytes received per key, so far
-	done      map[string]int64 // size per key, once uploaded
+	parts     map[string]int64  // bytes received per key, so far
+	done      map[string]int64  // size per key, once uploaded
+	types     map[string]string // Content-Type per key, from its PutObject or CreateMultipartUpload
 }
 
 func newMultipartStub(partDelay time.Duration) *multipartStub {
-	return &multipartStub{partDelay: partDelay, parts: map[string]int64{}, done: map[string]int64{}}
+	return &multipartStub{partDelay: partDelay, parts: map[string]int64{}, done: map[string]int64{},
+		types: map[string]string{}}
 }
 
 // bodySize reads r's body to the end and returns its data's size, decoding aws-chunked (the SDK's trailing checksum).
@@ -82,6 +84,7 @@ func (s *multipartStub) Do(r *http.Request) (*http.Response, error) {
 	switch {
 	case r.Method == http.MethodPost && q.Has("uploads"): // CreateMultipartUpload
 		raiseTo(&s.most, s.inFlight.Add(1))
+		s.setType(key, r)
 		return okResponse(fmt.Sprintf(`<InitiateMultipartUploadResult><Bucket>bucket</Bucket><Key>%s</Key>`+
 			`<UploadId>up-%s</UploadId></InitiateMultipartUploadResult>`, key, key)), nil
 	case r.Method == http.MethodPut && q.Has("partNumber"): // UploadPart
@@ -110,6 +113,7 @@ func (s *multipartStub) Do(r *http.Request) (*http.Response, error) {
 	case r.Method == http.MethodPut: // PutObject
 		raiseTo(&s.mostPuts, s.putsNow.Add(1))
 		defer s.putsNow.Add(-1)
+		s.setType(key, r)
 		n, err := bodySize(r)
 		if err != nil {
 			return nil, err
@@ -121,6 +125,24 @@ func (s *multipartStub) Do(r *http.Request) (*http.Response, error) {
 		return etag(okResponse("")), nil
 	}
 	return okResponse(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></ListBucketResult>`), nil
+}
+
+// setType records the Content-Type that r, a PutObject or CreateMultipartUpload, gives key: "" for none.
+func (s *multipartStub) setType(key string, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.types[key] = r.Header.Get("Content-Type")
+}
+
+// contentTypes returns a copy of the Content-Type each key was uploaded with.
+func (s *multipartStub) contentTypes() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.types))
+	for k, v := range s.types {
+		out[k] = v
+	}
+	return out
 }
 
 // raiseTo raises most to n if n is higher.
