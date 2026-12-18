@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go/middleware"
@@ -14,6 +15,28 @@ import (
 
 // --version-id on cp and rm: act on one version of one object (https://github.com/sethkor/s3kor/issues/122). The
 // flags are cp.go's and rm.go's, last in each.
+
+// versionIDValue is --version-id's value: a string that refuses to be set empty. An empty value given (--version-id
+// "", an unset shell variable) would otherwise read as no flag at all: rm would delete the current object and cp copy
+// it, with every key it prefixes. kingpin sets a value only when the flag is given, so an absent flag stays "".
+type versionIDValue struct{ s *string }
+
+func (v versionIDValue) Set(s string) error {
+	if s == "" {
+		return errors.New("--version-id needs a version ID: it was given empty")
+	}
+	*v.s = s
+	return nil
+}
+
+func (v versionIDValue) String() string { return *v.s }
+
+// versionIDFlag makes f a --version-id flag (versionIDValue) and returns its value.
+func versionIDFlag(f *kingpin.FlagClause) *string {
+	s := new(string)
+	f.SetValue(versionIDValue{s})
+	return s
+}
 
 // versionedObject checks a --version-id's S3 URI and returns its bucket and key. One version of one object only:
 // many is set when the command was also asked for many objects (-r, --all-versions, --tar), which is refused, and so

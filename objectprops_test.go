@@ -71,8 +71,13 @@ func TestParseExpiresFlag(t *testing.T) {
 			t.Errorf("parseExpiresFlag(%q) = %v, %v; want %v", s, got, err, want)
 		}
 	}
-	if _, err := parseExpiresFlag("next tuesday"); err == nil {
-		t.Error("next tuesday: no error")
+	for _, bad := range []string{"next tuesday", "20270131", "0", "-1", "946684799"} {
+		if _, err := parseExpiresFlag(bad); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+	if got, err := parseExpiresFlag("946684800"); err != nil || !got.Equal(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("946684800: %v, %v; want the start of 2000", got, err)
 	}
 }
 
