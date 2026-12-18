@@ -1321,11 +1321,14 @@ func TestIntegrationSyncDelete(t *testing.T) {
 		if res.code != 2 || !strings.Contains(res.stderr, "would be read as another key") {
 			t.Errorf("exit %d, stderr %q; want 2 and the refusal", res.code, res.stderr)
 		}
-		if d := deleteCalls(res.reqs); len(d) != 0 {
-			t.Errorf("DeleteObjects sent: %v", d)
+		if len(res.reqs) != 0 {
+			t.Errorf("requests sent: %v", res.reqs)
 		}
 		if got := keys(t, bucket, "m/"); len(got) != len(fixture)+2 {
 			t.Errorf("keys %q, want the fixture and both extras untouched", got)
+		}
+		if got := keys(t, bucket, "mx/"); !slices.Equal(got, []string{"mx/outside.txt"}) {
+			t.Errorf("mx/: %q, want mx/outside.txt kept", got)
 		}
 	})
 

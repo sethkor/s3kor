@@ -87,8 +87,8 @@ func parseLocation(location string) (*url.URL, error) {
 	}
 	if strings.HasPrefix(strings.ToLower(location), "s3://") {
 		u, err := url.Parse(location)
-		if err != nil {
-			return nil, err
+		if err != nil { // a % that isn't an escape: a key s3kor can't read as typed either
+			return nil, fmt.Errorf("%s: a ?, # or %% in the key would be read as another key, so it's refused (%w)", location, err)
 		}
 		if err = literalS3URI(location, u); err != nil { // cp, sync, mv and --tar list, copy and delete by u
 			return nil, err

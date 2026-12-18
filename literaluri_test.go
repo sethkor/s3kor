@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,7 @@ var misreadURIs = map[string]string{
 	"s3://b/notes#old/": "would be read as another key",
 	"s3://b/k?":         "would be read as another key", // url.Parse's ForceQuery
 	"s3://b/a%20b":      "would be read as another key",
+	"s3://b/100%":       "would be read as another key", // not an escape: url.Parse fails
 	"s3://user@b/k":     "isn't a bucket name",
 	"s3://b:1/k":        "isn't a bucket name",
 }
@@ -37,7 +39,10 @@ func TestCommandsRefuseMisreadURIs(t *testing.T) {
 				t.Errorf("%s %s: %v, want a refusal (%s)", cmd, uri, err, want)
 			}
 		}
-		sess := offlineSession(t)
+		sess := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("%s: a request was sent: %s %s", uri, r.Method, r.URL)
+			return nil, nil
+		}))
 		_, err := NewBucketCopier(false, uri, t.TempDir(), 4, nil, sess, uploadTemplate(), "", true, false)
 		check("cp (source)", err)
 		_, err = NewBucketCopier(false, t.TempDir(), uri, 4, nil, sess, uploadTemplate(), "", true, false)
@@ -52,5 +57,7 @@ func TestCommandsRefuseMisreadURIs(t *testing.T) {
 		check("ls", err)
 		_, err = NewBucketDeleter(false, uri, nil, 4, false, true, false, sess)
 		check("rm", err)
+		_, err = newMover(false, uri, t.TempDir(), 4, true, nil, sess, uploadTemplate())
+		check("mv", err)
 	}
 }
