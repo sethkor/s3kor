@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -115,7 +116,13 @@ func TestTransferSizesBudgets(t *testing.T) {
 }
 
 func TestSizeFlags(t *testing.T) {
-	t.Cleanup(func() { *cpPartSize, *cpThreshold = 0, 0 })
+	// Every value these parses set, cp's and sync's, so no later test sees them.
+	cpPart, cpThresh, tarPath, recursive, source, dest := *cpPartSize, *cpThreshold, *cpTar, *cpRecursive, *cpSource, *cpDestination
+	syPart, sySource, syDest := *syncPartSize, *syncSource, *syncDestination
+	t.Cleanup(func() {
+		*cpPartSize, *cpThreshold, *cpTar, *cpRecursive, *cpSource, *cpDestination = cpPart, cpThresh, tarPath, recursive, source, dest
+		*syncPartSize, *syncSource, *syncDestination = syPart, sySource, syDest
+	})
 	if _, err := app.Parse([]string{"cp", "a", "s3://b", "--part-size", "64MiB", "--multipart-threshold", "1GB"}); err != nil {
 		t.Fatal(err)
 	}
@@ -220,6 +227,51 @@ func TestNoVerifySSL(t *testing.T) {
 	}
 	if err := headBucket(sessionFor(t, server.URL, true, false, false)); err != nil {
 		t.Errorf("--no-verify-ssl: %v", err)
+	}
+}
+
+// getAwsSession's own path, config.LoadDefaultConfig with the command line's flags, takes --no-verify-ssl: a command's
+// session trusts an endpoint's self-signed certificate with the flag, and refuses it without.
+func TestGetAwsSessionNoVerifySSL(t *testing.T) {
+	server := httptest.NewTLSServer(&headers{}) // a certificate no client trusts
+	defer server.Close()
+	destProfileEnvWith(t, "") // no config or credentials of the developer's reach the test
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKID")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "SECRET")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	endpoint, region, profile, noVerify := *pCustomEndpointURL, *pRegion, *pProfile, *pNoVerifySSL
+	defer func() { *pCustomEndpointURL, *pRegion, *pProfile, *pNoVerifySSL = endpoint, region, profile, noVerify }()
+	*pCustomEndpointURL, *pRegion, *pProfile = server.URL, "us-east-1", ""
+
+	for _, flag := range []bool{false, true} {
+		*pNoVerifySSL = flag
+		sess, err := getAwsSession(silentReporter{})
+		if err != nil {
+			t.Fatalf("--no-verify-ssl %v: %v", flag, err)
+		}
+		err = headBucket(sess)
+		if flag && err != nil {
+			t.Errorf("--no-verify-ssl: %v", err)
+		}
+		if !flag && err == nil {
+			t.Error("an untrusted certificate was accepted without --no-verify-ssl")
+		}
+	}
+}
+
+// maxDownloadWriteBuffer copies feature/s3/transfermanager's maxWriteSize, which isn't exported, so the download
+// memory bounds hold only for the version it was read from. This fails when go.mod moves to another version: read
+// maxWriteSize in the new one, update maxDownloadWriteBuffer if it changed, then the version here.
+func TestTransferManagerWriteBufferVersion(t *testing.T) {
+	const checked = "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.7"
+	mod, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mod), checked) {
+		t.Errorf("go.mod no longer requires %s: check that version's maxWriteSize against maxDownloadWriteBuffer (%d), "+
+			"then update this test", checked, maxDownloadWriteBuffer)
 	}
 }
 
