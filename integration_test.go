@@ -1,8 +1,9 @@
 //go:build integration
 
-// End-to-end tests: every command, run as the built binary against a real S3 API. CI runs them against SeaweedFS
-// (ci.yml, job integration); CONTRIBUTING.md says how to run them locally. They need the integration build tag and
-// S3KOR_TEST_ENDPOINT, so `go test ./...` stays offline.
+// End-to-end tests: every command, run as the built binary against a real S3 API. CI runs them against SeaweedFS and
+// moto (ci.yml, job integration-backend); CONTRIBUTING.md says how to run them locally. They need the integration build
+// tag and S3KOR_TEST_ENDPOINT, so `go test ./...` stays offline. S3KOR_TEST_BACKEND names the server, so that a test
+// it can't run skips itself by name (skipOn).
 //
 // The binary talks to the server through a recording proxy, so a test can check which requests a command made (a
 // repeat sync must transfer nothing). The tests set up and check buckets with the aws CLI, not the Go SDK, so they
@@ -17,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	mathrand "math/rand/v2"
@@ -41,12 +43,22 @@ const (
 	bigSize   = 12 << 20        // above the 5 MiB part size, so uploads and downloads go in parts
 )
 
+// The servers CI runs the tests against, as S3KOR_TEST_BACKEND names them.
+const (
+	backendSeaweed = "seaweedfs"
+	backendMoto    = "moto"
+)
+
 var (
+	itBackend  string    // which server itEndpoint is, as S3KOR_TEST_BACKEND says: "" runs every test
 	itEndpoint string    // the S3 server, which the aws CLI uses directly
 	itProxyURL string    // the recording proxy in front of it, which s3kor uses
 	itBinary   string    // the s3kor binary under test
 	itLog      *recorder // the requests s3kor made
-	itBuckets  atomic.Int64
+	// itOnResponse, when a test sets it, sees each response before s3kor does, so the test can change the server in
+	// between (onResponse).
+	itOnResponse atomic.Pointer[func(*http.Response)]
+	itBuckets    atomic.Int64
 )
 
 func TestMain(m *testing.M) {
@@ -56,6 +68,12 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv("AWS_ACCESS_KEY_ID") == "" || os.Getenv("AWS_SECRET_ACCESS_KEY") == "" {
 		fmt.Fprintln(os.Stderr, "S3KOR_TEST_ENDPOINT needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the server")
+		os.Exit(2)
+	}
+	switch itBackend = os.Getenv("S3KOR_TEST_BACKEND"); itBackend {
+	case "", backendSeaweed, backendMoto:
+	default:
+		fmt.Fprintf(os.Stderr, "S3KOR_TEST_BACKEND %q: want %s, %s or unset\n", itBackend, backendSeaweed, backendMoto)
 		os.Exit(2)
 	}
 	code, err := runIntegration(m)
@@ -90,6 +108,11 @@ func runIntegration(m *testing.M) (int, error) {
 		itLog.add(pr.In)
 		pr.SetURL(target)
 		pr.Out.Host = pr.In.Host // the Host header is signed
+	}, ModifyResponse: func(resp *http.Response) error {
+		if hook := itOnResponse.Load(); hook != nil {
+			(*hook)(resp)
+		}
+		return nil
 	}}
 	server := httptest.NewServer(proxy)
 	defer server.Close()
@@ -159,6 +182,14 @@ func needServer(t *testing.T) {
 	t.Helper()
 	if itEndpoint == "" {
 		t.Skip("S3KOR_TEST_ENDPOINT is not set")
+	}
+}
+
+// skipOn skips the test on backend, which can't run it, saying why: never silently.
+func skipOn(t *testing.T, backend, why string) {
+	t.Helper()
+	if itBackend == backend {
+		t.Skipf("not on %s: %s", backend, why)
 	}
 }
 
@@ -234,12 +265,18 @@ func s3kor(t *testing.T, args ...string) result {
 // awsCLI runs the aws CLI against the server directly (not through the proxy) and returns its output.
 func awsCLI(t *testing.T, args ...string) []byte {
 	t.Helper()
+	return awsCLIEnv(t, nil, args...)
+}
+
+// awsCLIEnv is awsCLI with env added to its environment.
+func awsCLIEnv(t *testing.T, env []string, args ...string) []byte {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "aws", append([]string{"--endpoint-url", itEndpoint, "--output", "json"}, args...)...)
 	// Checksums only where an API requires them, so a new aws CLI default on the runner can't change what the
 	// server is sent for set-up. s3kor itself runs with the SDK's defaults, as its users do.
-	cmd.Env = isolatedEnv(t, "AWS_REQUEST_CHECKSUM_CALCULATION=when_required")
+	cmd.Env = isolatedEnv(t, append([]string{"AWS_REQUEST_CHECKSUM_CALCULATION=when_required"}, env...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -269,6 +306,26 @@ func newBucket(t *testing.T, versioned bool) string {
 	}
 	name := fmt.Sprintf("s3kor-it-%d-%s", itBuckets.Add(1), hex.EncodeToString(suffix))
 	awsCLI(t, "s3api", "create-bucket", "--bucket", name)
+	// Removed, with every version and upload in it, once the test ends: SeaweedFS gives each bucket a collection of
+	// volumes, and at about the 85th bucket of a run it logged "failed to find writable volumes" and answered
+	// InternalError. s3kor's own rb --force does it, straight to the server, not through the recording proxy. A failure
+	// is only logged, since a bucket left behind costs only room, but a data race (exit 66) fails the test.
+	env := isolatedEnv(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, itBinary, "--custom-endpoint-url", itEndpoint, "--region", itRegion,
+			"rb", "--force", "s3://"+name)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		switch {
+		case errors.As(err, &exitErr) && exitErr.ExitCode() == 66:
+			t.Errorf("removing bucket %s: a data race\n%s", name, out)
+		case err != nil && !bytes.Contains(out, []byte("NoSuchBucket")): // the test removed it itself
+			t.Logf("removing bucket %s: %v\n%s", name, err, out)
+		}
+	})
 	if versioned {
 		awsCLI(t, "s3api", "put-bucket-versioning", "--bucket", name, "--versioning-configuration", "Status=Enabled")
 	}
@@ -867,7 +924,20 @@ func TestIntegrationMultipart(t *testing.T) {
 	// One CopyObject: 12 MiB is far below MaxCopyPartSize (5 GiB), so multicopy.go's part copy isn't covered.
 	t.Run("server-side copy", func(t *testing.T) {
 		s3kor(t, "cp", "-r", "s3://"+bucket+"/mp/", "s3://"+other+"/mp2")
-		if got := getObject(t, other, "mp2/big.bin"); !bytes.Equal(got, big) {
+		var env []string
+		if itBackend == backendMoto {
+			// moto gives the copy the source's composite part checksum as a full-object one, which the aws CLI
+			// rejects: this one read checks no response checksum, and the bytes are compared below.
+			t.Log("on moto: reading the copy back without response checksum validation")
+			env = []string{"AWS_RESPONSE_CHECKSUM_VALIDATION=when_required"}
+		}
+		file := filepath.Join(t.TempDir(), "body")
+		awsCLIEnv(t, env, "s3api", "get-object", "--bucket", other, "--key", "mp2/big.bin", file)
+		got, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, big) {
 			t.Errorf("mp2/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
 		}
 	})
@@ -1000,7 +1070,7 @@ func TestIntegrationObjectProps(t *testing.T) {
 	}
 
 	// --no-guess-mime-type isn't checked here: SeaweedFS guesses a Content-Type itself for an upload without one.
-	// TestNoGuessMimeType checks that s3kor sends none.
+	// TestNoGuessMimeType checks that s3kor sends none, and TestIntegrationComboNoGuessMimeType the result on moto.
 
 	t.Run("S3 to S3", func(t *testing.T) {
 		res := runS3kor(t, nil, "cp", "-r", "--cache-control", "no-cache", "s3://"+bucket+"/up/", "s3://"+bucket+"/refused")
