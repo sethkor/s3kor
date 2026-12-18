@@ -3,7 +3,6 @@ package main
 import (
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,16 +119,28 @@ func TestNewMoverNeedsAKey(t *testing.T) {
 
 // mv refuses an S3 URI it would read as other objects than the ones named (PR 133's bucket name check too).
 func TestNewMoverLiteralURI(t *testing.T) {
-	for _, uri := range []string{"s3://b/k?x", "s3://b/k#x", "s3://b/a%20b", "s3://user@b/k", "s3://b:1/k"} {
+	for uri, want := range map[string]string{
+		"s3://b/k?x":    "would be read as another key",
+		"s3://b/k#x":    "would be read as another key",
+		"s3://b/a%20b":  "would be read as another key",
+		"s3://user@b/k": "isn't a bucket name",
+		"s3://b:1/k":    "isn't a bucket name",
+	} {
 		for _, args := range [][2]string{{uri, t.TempDir()}, {t.TempDir(), uri}} {
 			_, err := newMover(false, args[0], args[1], 4, true, nil, offlineSession(t), uploadTemplate())
-			if err == nil {
-				t.Errorf("mv -r %s %s: no refusal", args[0], args[1])
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("mv -r %s %s: %v, want a refusal (%s)", args[0], args[1], err, want)
 			}
 		}
 	}
-	if err := literalS3URI("s3://b/dir/k.txt", &url.URL{Scheme: "s3", Host: "b", Path: "/dir/k.txt"}); err != nil {
-		t.Errorf("a plain key: %v", err)
+	for _, uri := range []string{"s3://b/dir/k.txt", "S3://b/a b+ü", "s3://b", "s3://b/"} {
+		u, err := parseLocation(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := literalS3URI(uri, u); err != nil {
+			t.Errorf("%s: %v, want it passed", uri, err)
+		}
 	}
 }
 
