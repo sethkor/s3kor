@@ -304,12 +304,13 @@ s3kor cp -r s3://bucket/prefix/ --tar prefix.tar
 s3kor cp -r s3://bucket --tar - | zstd -T0 > bucket.tar.zst
 ```
 
-With `--tar -`, stdout carries the archive and nothing else: the progress bars and every message go to stderr.
+With `--tar -`, stdout carries the archive and nothing else: the progress bars and every message go to stderr. As
+with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it (to a tape, give its path to `--tar`).
 
-- **Names:** each entry is named by its key, as a download to a folder would place it (a leading `/` or an empty
-  segment is dropped; the PAX record `user.s3.key` keeps the key when the name differs). A key with a `..` segment, or
-  one ending in `/` that isn't an empty folder marker, isn't archived and is reported (exit 1), as downloads do. A folder
-  marker becomes a directory entry.
+- **Names:** each entry is named by its key, as a download to a folder would place it (a leading `/`, and empty and
+  `.` segments, are dropped; the PAX record `user.s3.key` keeps the key when the name differs). A key with a `..`
+  segment (`/` or `\`), or one ending in `/` that isn't an empty folder marker, isn't archived and is reported (exit 1),
+  wherever the archive may be extracted. A folder marker becomes a directory entry.
 - **Order:** entries are written as their downloads finish, not sorted: a sorted archive would have to hold back
   every object that finished early. The manifest gives the archive's order.
 - **Metadata:** each entry's time is the object's Last-Modified, and PAX records carry its ETag, storage class,
@@ -333,10 +334,11 @@ With `--tar -`, stdout carries the archive and nothing else: the progress bars a
 - **Failures:** an object that fails before its entry starts is left out and reported (exit 1); the rest are archived.
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
-  itself can't be written (a full disk, a closed pipe), s3kor stops and reports that once. An interrupted run can't
+  itself can't be written (a full disk), s3kor stops downloading, finishes the listing and reports that once. A pipe
+  closed by its reader ends s3kor at once, as it would any command. An interrupted run can't
   resume: run it again.
-- **Size:** expect about 1.5 KB of tar headers and padding per object on top of the data: 512-byte blocks, and a PAX
-  header for the metadata.
+- **Size:** expect about 2 KB per object on top of the data: tar's 512-byte header and padding, a PAX header for the
+  metadata, and the object's manifest line (2.1 KB measured on buckets of 2,000 and 264 objects).
 - **Compression** isn't built in: pipe it. It pays only for text (logs, CSV, JSON, templates, source code), which
   typically shrinks 70 to 97%. Data that's already compressed or dense (images, video, `.gz`/`.zip`/`.zst`,
   Parquet, most binaries and packages) saves 0 to 1%, and gzip made archives of small result files slightly bigger.

@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,12 +33,13 @@ import (
 var (
 	cpTar = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout) "+
 		"instead of a folder. No destination argument then.").PlaceHolder("FILE"))
-	cpTarManifest = cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
-			PlaceHolder("FILE").String()
+	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
+			PlaceHolder("FILE"))
 )
 
-// tarPathValue is --tar's value. kingpin hands a bare - to a flag as "" (its tokenizer drops the dash), so "" given
-// means stdout, as - does.
+// tarPathValue is --tar's and --tar-manifest's value. kingpin hands a bare - to a flag as "" (its tokenizer drops the
+// dash), so "" given means -, which is stdout for --tar and refused for --tar-manifest. An empty --tar "" (an unset
+// variable) is stdout too, which stdoutIsTerminal keeps off a terminal.
 type tarPathValue string
 
 func (v *tarPathValue) Set(s string) error {
@@ -82,6 +84,8 @@ func validateCpArgs(source, dest, tarPath, manifest string, recursive bool, dest
 		return errors.New("--tar needs -r (--recursive)")
 	case destProfile != "":
 		return errors.New("--tar uploads nothing, so --dest-profile has no use with it")
+	case manifest == "-":
+		return errors.New("--tar-manifest needs a file: stdout is for the archive")
 	case manifest != "" && manifest == tarPath:
 		return errors.New("--tar-manifest must be a different file from --tar")
 	}
@@ -131,6 +135,9 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 	}
 	var out io.Writer = os.Stdout
 	var closer io.Closer
+	if tarPath == "-" && stdoutIsTerminal() {
+		return nil, errors.New("--tar -: refusing to write an archive to a terminal; redirect or pipe stdout")
+	}
 	if tarPath != "-" {
 		f, err := os.Create(tarPath)
 		if err != nil {
@@ -163,6 +170,18 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 		toStdout: tarPath == "-",
 	}
 	return cp, nil
+}
+
+// stdoutIsTerminal reports whether stdout is a character device other than the null device: a terminal, as tar
+// itself refuses to write to. Checked without a terminal library, so a tape on stdout is refused too: give its path
+// to --tar instead.
+func stdoutIsTerminal() bool {
+	info, err := os.Stdout.Stat()
+	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(info, null)
 }
 
 // barOptions are the progress bars' options: with --tar -, stdout carries the archive, so they go to stderr.
@@ -244,6 +263,10 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 	if t.archive.broken() {
 		return
 	}
+	if isFolderMarker(object) && name == "" {
+		cp.updateBars(1, 0, 0) // the archive's top folder: nothing to add, as a download makes the folder it has
+		return
+	}
 	if isFolderMarker(object) {
 		meta := objectMeta{}.withListing(object)
 		if err := t.archive.add(tarHeader(name, tar.TypeDir, 0, key, meta), nil, key, meta); err != nil {
@@ -304,10 +327,11 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	defer cancel() // stops the reader's part downloads if the entry ends early
 	var size int64
 	err = t.archive.locked(func(a *tarArchive) error {
+		// No IfMatch: the transfer manager's HeadObject ignores it and pins the ranged GETs to the ETag it heads, so
+		// the entry is one version of the object, the one headed, with the headed size.
 		out, err := cp.downloadManager.GetObject(ctx, &transfermanager.GetObjectInput{
-			Bucket:  aws.String(cp.source.Host),
-			Key:     object.Key,
-			IfMatch: object.ETag,
+			Bucket: aws.String(cp.source.Host),
+			Key:    object.Key,
 		}, func(o *transfermanager.Options) { o.GetObjectBufferSize = tarStreamBuffer })
 		if err != nil {
 			return err
@@ -336,7 +360,7 @@ func tarName(key string, dir bool) (string, error) {
 	name := strings.TrimPrefix(path.Clean("/"+key), "/")
 	if dir {
 		if name == "" {
-			return "", fmt.Errorf("%s: not archived, a folder marker for the archive's top folder", key)
+			return "", nil // the archive's top folder (a key of /): no entry
 		}
 		return name + "/", nil
 	}
@@ -485,6 +509,11 @@ func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File) (*tarArchive
 	spool, err := os.CreateTemp("", "s3kor-manifest-*.jsonl")
 	if err != nil {
 		return nil, fmt.Errorf("the manifest's temporary file: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		// Unlinked at once, so it goes when s3kor does, however it ends (a closed pipe's SIGPIPE, Ctrl-C). Windows
+		// can't remove an open file: finish removes it there.
+		_ = os.Remove(spool.Name())
 	}
 	out := bufio.NewWriterSize(w, 1<<20)
 	return &tarArchive{

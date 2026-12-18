@@ -32,7 +32,7 @@ func TestIntegrationCpTar(t *testing.T) {
 			names[e.hdr.Name] = e.hdr
 		}
 		if len(entries) != 7 { // 3 fixture files, meta.png, empty/, big.bin and the manifest
-			t.Errorf("%d entries, want 7: %v", len(entries), names)
+			t.Fatalf("%d entries, want 7: %v", len(entries), names)
 		}
 		if last := entries[len(entries)-1].hdr.Name; last != tarManifestName {
 			t.Errorf("last entry %s, want the manifest", last)

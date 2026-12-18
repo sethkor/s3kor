@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestValidateCpArgs(t *testing.T) {
@@ -39,6 +40,8 @@ func TestValidateCpArgs(t *testing.T) {
 		{name: "tar without -r", source: "s3://b", tarPath: "a.tar", wantErr: "needs -r"},
 		{name: "tar with --dest-profile", source: "s3://b", tarPath: "a.tar", recursive: true, destProfile: "p",
 			wantErr: "--dest-profile"},
+		{name: "manifest to stdout", source: "s3://b", tarPath: "a.tar", manifest: "-", recursive: true,
+			wantErr: "needs a file"},
 		{name: "manifest over the archive", source: "s3://b", tarPath: "a.tar", manifest: "a.tar", recursive: true,
 			wantErr: "different file"},
 	}
@@ -57,8 +60,8 @@ func TestValidateCpArgs(t *testing.T) {
 
 // kingpin hands a bare - to a flag as "": --tar - is still stdout.
 func TestTarFlagBareDash(t *testing.T) {
-	saved := *cpTar
-	defer func() { *cpTar = saved }()
+	tarPath, manifest, source, recursive := *cpTar, *cpTarManifest, *cpSource, *cpRecursive
+	defer func() { *cpTar, *cpTarManifest, *cpSource, *cpRecursive = tarPath, manifest, source, recursive }()
 	for _, args := range [][]string{{"--tar", "-"}, {"--tar=-"}} {
 		*cpTar = ""
 		if _, err := app.Parse(append([]string{"cp", "-r", "s3://b"}, args...)); err != nil {
@@ -68,7 +71,12 @@ func TestTarFlagBareDash(t *testing.T) {
 			t.Errorf("%v: --tar is %q, want -", args, *cpTar)
 		}
 	}
-	*cpTar = ""
+	// --tar-manifest - is refused, not dropped as unset.
+	*cpTar, *cpTarManifest = "", ""
+	if _, err := app.Parse([]string{"cp", "-r", "s3://b", "--tar", "a.tar", "--tar-manifest", "-"}); err == nil ||
+		!strings.Contains(err.Error(), "--tar-manifest needs a file") {
+		t.Errorf("--tar-manifest -: error %v, want refused", err)
+	}
 }
 
 func TestTarName(t *testing.T) {
@@ -82,7 +90,6 @@ func TestTarName(t *testing.T) {
 		{key: "a//b/./c", want: "a/b/c"},
 		{key: "a/", dir: true, want: "a/"},
 		{key: "a/b//", dir: true, want: "a/b/"},
-		{key: "/", dir: true},
 		{key: "../x"},
 		{key: "a/../../x"},
 		{key: "a/../b"}, // inside the top folder, but refused as downloads refuse it on Windows
@@ -91,6 +98,10 @@ func TestTarName(t *testing.T) {
 		{key: "a/b/"},
 		{key: tarManifestName},
 		{key: "sub/" + tarManifestName, want: "sub/" + tarManifestName},
+	}
+	// A folder marker for the top folder itself has no entry, and isn't a failure.
+	if got, err := tarName("/", true); got != "" || err != nil {
+		t.Errorf(`tarName("/", dir) = %q, %v; want no entry and no error`, got, err)
 	}
 	for _, tt := range tests {
 		got, err := tarName(tt.key, tt.dir)
@@ -108,8 +119,9 @@ func TestTarName(t *testing.T) {
 
 // tarObject is an object of tarStub's bucket.
 type tarObject struct {
-	body    []byte
-	headers map[string]string
+	body     []byte
+	headers  map[string]string
+	failOnce *atomic.Bool // set: the first whole GetObject's body fails part way
 }
 
 // tarStub serves a listing of objects, and their HeadObject, GetObject and ranged GetObject, so no request leaves the
@@ -142,6 +154,9 @@ func tarStub(objects map[string]tarObject, failFrom int64) httpClientFunc {
 			last = min(last, size-1)
 		}
 		var body io.Reader = bytes.NewReader(obj.body[first : last+1])
+		if obj.failOnce != nil && rng == "" && r.Method == http.MethodGet && obj.failOnce.CompareAndSwap(true, false) {
+			body = failingBody{data: strings.NewReader(string(obj.body[:len(obj.body)/2]))}
+		}
 		if failFrom > 0 && rng != "" && first >= failFrom {
 			body = failingBody{data: strings.NewReader(string(obj.body[first : first+1000]))}
 		}
@@ -239,6 +254,8 @@ func copyToTar(t *testing.T, stub httpClientFunc, concurrent int, manifest strin
 // folder fails on its own; the manifest, last, lists every entry with its SHA-256, and the sidecar is the same.
 func TestCopyS3ToTar(t *testing.T) {
 	big := pattern(2*transferPartSize + 1000) // three parts, streamed
+	flaky := &atomic.Bool{}
+	flaky.Store(true)
 	objects := map[string]tarObject{
 		"data/a.txt": {body: []byte("hello"), headers: map[string]string{
 			"x-amz-meta-owner": "me", "Content-Type": "text/plain", "Cache-Control": "max-age=60"}},
@@ -247,7 +264,7 @@ func TestCopyS3ToTar(t *testing.T) {
 		"data/big.bin":     {body: big, headers: map[string]string{"x-amz-meta-kind": "big"}},
 		"data/../evil":     {body: []byte("no")},
 		"data/sub/c.json":  {body: []byte(`{"c":1}`), headers: map[string]string{"x-amz-storage-class": "STANDARD_IA"}},
-		"data/sub/d/e.txt": {body: pattern(transferPartSize)}, // exactly one part: the small path
+		"data/sub/d/e.txt": {body: pattern(transferPartSize), failOnce: flaky}, // one part: the small path, read twice
 	}
 	sidecar := filepath.Join(t.TempDir(), "manifest.jsonl")
 	entries, err := copyToTar(t, tarStub(objects, 0), 3, sidecar)
@@ -320,6 +337,9 @@ func TestCopyS3ToTar(t *testing.T) {
 			}
 		}
 	}
+	if flaky.Load() {
+		t.Error("data/sub/d/e.txt: its first read didn't fail, so the retry from the start wasn't tested")
+	}
 	side, err := os.ReadFile(sidecar)
 	if err != nil || !bytes.Equal(side, manifestData) {
 		t.Errorf("--tar-manifest: %d bytes (%v), want the archive's manifest (%d bytes)", len(side), err, len(manifestData))
@@ -388,9 +408,7 @@ func TestCopyS3ToTarWriteFails(t *testing.T) {
 	}
 	w := &failingWriter{}
 	w.n.Store(2 << 20) // two of the archive's 1 MiB writes
-	if cp.tar.archive, err = newTarArchive(w, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	replaceArchive(t, cp, w)
 	var copyErr error
 	waitOrFail(t, func() { copyErr = cp.copy() })
 	var list copyErrorList
@@ -454,9 +472,7 @@ func TestCopyS3ToTarLargeObjectsMemoryBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	counter := &countingWriter{}
-	if cp.tar.archive, err = newTarArchive(counter, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	replaceArchive(t, cp, counter)
 	type result struct {
 		heap uint64
 		err  error
@@ -506,5 +522,62 @@ func TestBufferUnits(t *testing.T) {
 		if got := bufferUnits(size); got != want {
 			t.Errorf("bufferUnits(%d) = %d, want %d", size, got, want)
 		}
+	}
+}
+
+// replaceArchive points cp's archive at w, closing the one NewTarCopier opened.
+func replaceArchive(t *testing.T, cp *BucketCopier, w io.Writer) {
+	t.Helper()
+	_ = cp.tar.archive.closeFiles()
+	_ = os.Remove(cp.tar.archive.spool.Name())
+	var err error
+	if cp.tar.archive, err = newTarArchive(w, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// slowWriter keeps what is written to it from nobody, but takes its time, as a slow disk or pipe would: downloads
+// then outpace the archive and wait in memory.
+type slowWriter struct{ countingWriter }
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	time.Sleep(10 * time.Millisecond)
+	return w.countingWriter.Write(p)
+}
+
+// The memory cap binds: 100 objects of 4 MiB at -c 100, faster to download than to write, would hold about 400 MiB
+// without it. With a 16 MiB cap the live heap stays near the cap (each buffer is the object plus bytes.MinRead).
+func TestCopyS3ToTarMemoryCap(t *testing.T) {
+	const objects, concurrent, size = 100, 100, 4 << 20
+	const capBytes = 16 << 20
+	const maxHeap = 64 << 20
+
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", concurrent, true,
+		offlineSessionWith(t, largeListingStub(objects, size)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.tar.buffer = newPartSemaphore(capBytes / tarBufferUnit)
+	w := &slowWriter{}
+	replaceArchive(t, cp, w)
+	type result struct {
+		heap uint64
+		err  error
+	}
+	results := make(chan result, 1)
+	waitOrFail(t, func() {
+		heap, err := peakHeap(cp.copy)
+		results <- result{heap, err}
+	})
+	r := <-results
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	t.Logf("live heap peaked at %d MiB", r.heap>>20)
+	if r.heap > maxHeap {
+		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", r.heap>>20, maxHeap>>20)
+	}
+	if n := w.n.Load(); n < objects*size {
+		t.Errorf("archive of %d bytes, want over %d", n, objects*size)
 	}
 }
