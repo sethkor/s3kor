@@ -712,3 +712,129 @@ func TestSyncReportsSkips(t *testing.T) {
 		t.Errorf("events %+v, want old skipped and new downloaded", rec.events)
 	}
 }
+
+// A key is printed as it is: one that really starts with "/" keeps it.
+func TestS3URI(t *testing.T) {
+	for key, want := range map[string]string{"k": "s3://b/k", "a/k": "s3://b/a/k", "/k": "s3://b//k", "": "s3://b/"} {
+		if got := s3URI("b", key); got != want {
+			t.Errorf("s3URI(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// A --dest-profile multipart copy moves the bar part by part, and its done event says so, so the bytes are counted
+// once.
+func TestDestProfileMultipartReportsParts(t *testing.T) {
+	const size = 2*chunkSize + 7 // three parts
+	gets := sizedObjectsStub(map[string]int64{"big": size})
+	var mu sync.Mutex
+	var errs []string
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			_, _ = io.Copy(io.Discard, r.Body)
+		}
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodHead:
+			return objectResponse(int(size), strings.NewReader("")), nil
+		case r.Method == http.MethodGet:
+			return gets(r)
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			return okResponse(`<InitiateMultipartUploadResult><Bucket>dst</Bucket><Key>big</Key>` +
+				`<UploadId>up</UploadId></InitiateMultipartUploadResult>`), nil
+		case r.Method == http.MethodPut && q.Has("partNumber"):
+			resp := okResponse("")
+			resp.Header.Set("ETag", `"p`+q.Get("partNumber")+`"`)
+			return resp, nil
+		case r.Method == http.MethodPost && q.Has("uploadId"):
+			return okResponse(`<CompleteMultipartUploadResult><Bucket>dst</Bucket><Key>big</Key><ETag>"e"</ETag>` +
+				`</CompleteMultipartUploadResult>`), nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		errs = append(errs, "unexpected "+r.Method+" "+r.URL.String())
+		return nil, errors.New("unexpected request")
+	})
+	rec := &recordingReporter{}
+	template := uploadTemplate()
+	template.Bucket = aws.String("dst")
+	cp := &BucketCopier{
+		source:   url.URL{Scheme: "s3", Host: "src", Path: "/"},
+		dest:     url.URL{Scheme: "s3", Host: "dst", Path: "/"},
+		rep:      rec,
+		svc:      offlineSessionWith(t, client).s3Client(),
+		destSvc:  offlineSessionWith(t, client).s3Client(), // another client: the --dest-profile path
+		template: template,
+		threads:  make(semaphore, 1),
+		errors:   make(chan copyError, 10),
+	}
+	cp.threads.acquire(1) // remoteCopyObject gives back its thread
+	newRemoteCopier(cp).remoteCopyObject(types.Object{Key: aws.String("big"), Size: aws.Int64(size), ETag: aws.String(`"e"`)})
+
+	select {
+	case err := <-cp.errors:
+		t.Fatal(err)
+	default:
+	}
+	mu.Lock()
+	for _, e := range errs {
+		t.Error(e)
+	}
+	mu.Unlock()
+	if rec.progressed != size {
+		t.Errorf("progress %d bytes, want %d: every part", rec.progressed, size)
+	}
+	if len(rec.events) != 1 || rec.events[0].bytes != size || rec.events[0].reported != size {
+		t.Errorf("events %+v, want one copy of %d bytes, all of them reported", rec.events, size)
+	}
+}
+
+// A quiet S3 to S3 copy whose listing has more pages than --concurrent finishes: the listing's page sizes are read
+// even with no bar to show them, or the listing blocks sending them and the copy never ends.
+func TestQuietCopyManyPages(t *testing.T) {
+	const pages = 5
+	var mu sync.Mutex
+	var errs []string
+	var copies int
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		switch {
+		case q.Get("list-type") == "2":
+			page := 0
+			if tok := q.Get("continuation-token"); tok != "" {
+				page, _ = strconv.Atoi(tok)
+			}
+			next := ""
+			if page < pages-1 {
+				next = fmt.Sprintf("<IsTruncated>true</IsTruncated><NextContinuationToken>%d</NextContinuationToken>", page+1)
+			}
+			return okResponse(fmt.Sprintf(`<ListBucketResult><Name>bucket</Name>%s<Contents><Key>k%d</Key>`+
+				`<ETag>"e"</ETag><Size>1</Size></Contents><KeyCount>1</KeyCount></ListBucketResult>`, next, page)), nil
+		case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":
+			mu.Lock()
+			copies++
+			mu.Unlock()
+			return okResponse(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`), nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		errs = append(errs, "unexpected "+r.Method+" "+r.URL.String())
+		return nil, errors.New("unexpected request")
+	})
+	cp, err := NewBucketCopier(false, "s3://bucket/", "s3://dest/", 1, silentReporter{}, offlineSessionWith(t, client),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := within(t, "a quiet cp of 5 pages with -c 1", cp.copy); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, e := range errs {
+		t.Error(e)
+	}
+	if copies != pages {
+		t.Errorf("%d copies, want %d", copies, pages)
+	}
+}
