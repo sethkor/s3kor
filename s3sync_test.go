@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -75,5 +76,54 @@ func TestMarkerUpToDate(t *testing.T) {
 		if got := sy.markerUpToDate(obj(tt.key)); got != tt.want {
 			t.Errorf("%s: markerUpToDate(%q) = %v, want %v", tt.name, tt.key, got, tt.want)
 		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/157: syncObjToFile in the default mode, through its destMap lookup: a local
+// file of the same size that is newer than its object is skipped; one that is older, one of another size, and a
+// missing one are downloaded. A dry run, so the stub serves listings only.
+func TestSyncObjToFileDefaultMode(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	dest := t.TempDir()
+	past := time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, size := range map[string]int{"same": 1, "older": 1, "resized": 2} {
+		path := filepath.Join(dest, "p", name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(filepath.Join(dest, "p", "older"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	stub := &bucketsStub{buckets: map[string][]stubObject{
+		"src": {{"p/missing", old}, {"p/older", newer}, {"p/resized", old}, {"p/same", old}},
+	}}
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://src/", dest, 2, rec, offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.dryRun = true
+	waitOrFail(t, func() { err = sy.sync() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	var downloaded, skipped []string
+	for _, ev := range rec.events {
+		switch ev.op {
+		case opDownload:
+			downloaded = append(downloaded, ev.src)
+		case opSkip:
+			skipped = append(skipped, ev.src)
+		}
+	}
+	slices.Sort(downloaded)
+	wantDown := []string{"s3://src/p/missing", "s3://src/p/older", "s3://src/p/resized"}
+	if !slices.Equal(downloaded, wantDown) || !slices.Equal(skipped, []string{"s3://src/p/same"}) {
+		t.Errorf("downloaded %q, skipped %q; want downloaded %q, skipped s3://src/p/same", downloaded, skipped, wantDown)
 	}
 }
