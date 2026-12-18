@@ -16,11 +16,19 @@ func transferConnections(threads int) int {
 }
 
 // withConnectionPool returns sess with its HTTP client keeping up to conns idle connections, per host and in all,
-// or sess itself if its client isn't the SDK's default (a test's stub). Only how many idle connections are kept
-// changes: the SDK's other transport settings, a custom CA bundle included, stay as they were.
+// or sess itself if its client isn't the SDK's (a test's stub). LoadDefaultConfig leaves the client nil unless the
+// profile has a CA bundle, and each S3 client then makes its own BuildableClient (s3's resolveHTTPClient), so nil
+// starts from a new one, as the S3 client would. Only how many idle connections are kept changes: the SDK's other
+// transport settings, a custom CA bundle included, stay as they were, and the S3 client still applies its own
+// timeouts on top.
 func withConnectionPool(sess *awsSession, conns int) *awsSession {
-	client, ok := sess.cfg.HTTPClient.(*awshttp.BuildableClient)
-	if !ok {
+	var client *awshttp.BuildableClient
+	switch c := sess.cfg.HTTPClient.(type) {
+	case nil:
+		client = awshttp.NewBuildableClient()
+	case *awshttp.BuildableClient:
+		client = c
+	default:
 		return sess
 	}
 	pooled := *sess

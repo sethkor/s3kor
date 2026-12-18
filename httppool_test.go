@@ -38,15 +38,22 @@ func TestWithConnectionPool(t *testing.T) {
 	}
 }
 
-// LoadDefaultConfig, as getAwsSession and destinationSession call it, gives the SDK's BuildableClient, which is what
-// withConnectionPool resizes: if a new SDK gave something else, the pool would silently stay at the SDK's 10.
-func TestDefaultConfigClientIsBuildable(t *testing.T) {
+// A session from LoadDefaultConfig, as getAwsSession and destinationSession make it, has a nil HTTP client (the S3
+// client makes its own): the S3 clients made from the pooled session must still get the pool, or it would silently
+// stay at the SDK's 10.
+func TestConnectionPoolReachesS3Client(t *testing.T) {
 	cfg, err := config.LoadDefaultConfig(context.Background(), config.WithRegion("us-east-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := cfg.HTTPClient.(*awshttp.BuildableClient); !ok {
-		t.Errorf("HTTPClient is %T, want *awshttp.BuildableClient", cfg.HTTPClient)
+	sess := withConnectionPool(&awsSession{cfg: cfg}, 456)
+	client, ok := sess.s3Client().Options().HTTPClient.(*awshttp.BuildableClient)
+	if !ok {
+		t.Fatalf("S3 client's HTTPClient is %T, want *awshttp.BuildableClient", sess.s3Client().Options().HTTPClient)
+	}
+	if tr := client.GetTransport(); tr.MaxIdleConns != 456 || tr.MaxIdleConnsPerHost != 456 {
+		t.Errorf("S3 client keeps %d idle connections, %d per host; want 456 and 456", tr.MaxIdleConns,
+			tr.MaxIdleConnsPerHost)
 	}
 }
 
