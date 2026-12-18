@@ -5,12 +5,13 @@ import (
 	"sync"
 )
 
-// uploadPartBuffers is how many part-sized (5 MiB) buffers an upload of a file over transferPartSize holds while in
-// flight, whatever the file's size: the transfer manager reads the first part into a buffer of its own, then fills a
+// uploadPartBuffers is how many part-sized (5 MiB by default) buffers an upload of a file over the multipart threshold
+// holds while in flight, whatever the file's size: the transfer manager reads the first part into a buffer of its own, then fills a
 // pool of transferConcurrency+1 part buffers for the rest (feature/s3/transfermanager's UploadObject). About 35 MiB.
 const uploadPartBuffers = transferConcurrency + 2
 
-// maxLargeUploads is the ceiling on uploads of files over transferPartSize in flight at once: 28, whose part buffers
+// maxLargeUploads is the ceiling on uploads of files over the multipart threshold in flight at once, at the default
+// part size (transferSizes.largeUploadsFor keeps its bytes for larger parts): 28, whose part buffers
 // come to 196 (980 MiB) at most, as many as large downloads may hold (maxDownloadParts). Without it each such upload
 // --concurrent allowed held its own, about 9 GB at -c 256.
 const maxLargeUploads = maxDownloadParts / uploadPartBuffers

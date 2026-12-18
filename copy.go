@@ -381,8 +381,8 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// maxDownloadParts is the ceiling on the parts that large-object downloads (over transferPartSize, through the
-// transfer manager) hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer
+// maxDownloadParts is the ceiling, at the default part size (transferSizes.maxDownloadParts), on the parts that
+// large-object downloads (over the multipart threshold, through the transfer manager) hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer
 // from the transfer manager's pool, about 12 MiB per object in an offline test, so --concurrent 200 on a bucket of
 // large objects held about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). 200 parts is 1,000 MiB of part
 // buffers in use at most (plus the pool's idle ones), and about 300 to 500 MiB of heap in practice: the figures above

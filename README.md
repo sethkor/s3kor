@@ -274,7 +274,8 @@ makes little difference: 264 of them (110 MB, about 420 KB each) took 5.6 s at `
 5.5 s at 256 and 5.6 s at 400 (medians of 10, taking turns; each setting's runs spread over a second or more). 256 is
 [s5cmd](https://github.com/peak/s5cmd)'s default number of workers.
 
-What `-c` means differs by object size when downloading from S3. An object of up to 5 MiB is one request, so `-c` is
+What `-c` means differs by object size when downloading from S3 (the figures here are at the default part size;
+[Multiparts](#multiparts) says how `--part-size` changes them). An object of up to 5 MiB is one request, so `-c` is
 how many download at once. An object over 5 MiB downloads in 5 MiB parts, up to 5 at once, and those downloads share
 a cap of 5 parts per `-c`, never more than 200 parts across the whole copy (about 1 GB of part buffers at most, about
 300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 256, the cap is 200 parts: 40
@@ -339,7 +340,7 @@ Please raise an issue if theres a specific feature you. would like considered or
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -r, --[no-]recursive          Recursively copy
-  -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
+  -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
@@ -477,11 +478,10 @@ the flag has no effect, s3kor says so on stderr (unless the output is silent).
 
 ### Supports different AWS account credentials for source and destination buckets
 
-If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
+If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory. An object up to the multipart threshold is copied whole instead, also up to 5 at once, and held in memory twice over while it uploads: with a high `--multipart-threshold`, up to about 10 times the threshold.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
 
 ### Multiparts
-Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object.
-
+Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, up to 5 parts at once per object.
 `cp` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
 uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
 `KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts
@@ -490,7 +490,7 @@ the same in bytes: with 64 MiB parts, 2 large uploads run at once instead of 28,
 instead of 200 (a download part's buffer stops at 8 MiB). One upload always runs, so 5 GiB parts hold about 35 GiB.
 An upload that would need more than S3's 10,000 parts uses larger ones. A file under the threshold is read into memory
 whole, so a high threshold uses more memory too. Server-side S3 to S3 copies (no `--dest-profile`) and `--tar` keep
-their own part sizes. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
+their own part sizes. At the default part size, downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
 
 ### Progress Bar Behaviour
 `cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
@@ -551,7 +551,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
-  -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
+  -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.

@@ -51,7 +51,8 @@ func (s transferSizes) multipartThreshold() int64 {
 }
 
 // validate refuses a part size outside S3's 5 MiB to 5 GiB, and a threshold above 5 GiB, which one PutObject can't
-// upload. A threshold of 0 (unset) or more is fine: below the part size, an object between the two goes as one part.
+// upload. A threshold below the part size is fine: an object between the two goes as one part. 0 is unset (sizeValue
+// refuses an explicit 0).
 func (s transferSizes) validate() error {
 	if s.part != 0 && (s.part < minPartSize || s.part > maxPartSize) {
 		return fmt.Errorf("--part-size must be between 5MiB and 5GiB, got %s", formatSize(s.part))
@@ -147,6 +148,9 @@ func (v *sizeValue) Set(s string) error {
 	n, err := parseSize(s)
 	if err != nil {
 		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%q: a size must be more than 0", s) // 0 is the unset default
 	}
 	*v = sizeValue(n)
 	return nil

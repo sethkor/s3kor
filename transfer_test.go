@@ -112,14 +112,21 @@ func TestTransferSizesBudgets(t *testing.T) {
 }
 
 func TestSizeFlags(t *testing.T) {
+	t.Cleanup(func() { *cpPartSize, *cpThreshold = 0, 0 })
 	if _, err := app.Parse([]string{"cp", "a", "s3://b", "--part-size", "64MiB", "--multipart-threshold", "1GB"}); err != nil {
 		t.Fatal(err)
 	}
 	if *cpPartSize != 64*mib || *cpThreshold != 1<<30 {
 		t.Errorf("--part-size %d, --multipart-threshold %d", *cpPartSize, *cpThreshold)
 	}
-	if _, err := app.Parse([]string{"sync", "a", "s3://b", "--part-size", "lots"}); err == nil {
-		t.Error("--part-size lots: no error")
+	for _, bad := range []string{"lots", "0"} {
+		if _, err := app.Parse([]string{"sync", "a", "s3://b", "--part-size", bad}); err == nil {
+			t.Errorf("--part-size %s: no error", bad)
+		}
+	}
+	if _, err := app.Parse([]string{"cp", "-r", "s3://b", "--tar", "a.tar", "--part-size", "8MiB"}); err == nil ||
+		!strings.Contains(err.Error(), "--tar keeps") {
+		t.Errorf("--tar with --part-size: %v", err)
 	}
 	if _, err := app.Parse([]string{"cp", "a", "s3://b", "--request-payer", "someone"}); err == nil {
 		t.Error("--request-payer someone: no error")
