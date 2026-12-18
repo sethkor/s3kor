@@ -29,9 +29,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
 
 Commands:
 help [<command>...]
@@ -101,9 +102,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
 
 Args:
   [<command>]  Show help on command.
@@ -139,9 +141,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recurisvley delete
       --[no-]all-versions        Delete all versions and delete markers
@@ -186,9 +189,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
       --[no-]all-versions        List all versions
   -c, --concurrent=30            Maximum number of objects to work on at once.
 
@@ -226,9 +230,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively copy
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -334,9 +339,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -c, --concurrent=256           Maximum number of objects or files to copy
                                  at once: the main tuning knob for many small
@@ -427,9 +433,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
 
 Args:
   <S3Uri>  s3://bucket
@@ -465,9 +472,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
       --[no-]force               Empty the bucket first: delete every object,
                                  object version and delete marker, and abort
                                  its multipart uploads, as rm -r --all-versions
@@ -509,9 +517,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
       --[no-]humanize            Sizes in binary units (KiB, MiB, GiB), rather
                                  than bytes
       --[no-]group-by-storage-class  
@@ -555,9 +564,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
       --version-id=ID            The version of the object to show, rather than
                                  its current one
 
@@ -595,9 +605,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively move
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -683,9 +694,10 @@ Flags:
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
-                                 the default on a terminal) or chatty (a line
-                                 per object and a summary). -q is silent,
-                                 -v chatty.
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
       --expires-in=3600          Seconds until the URL expires: 3600 (an hour)
                                  by default, 604800 (7 days) at most. A URL
                                  signed with temporary credentials stops working
