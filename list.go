@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -42,6 +43,8 @@ type BucketLister struct {
 	// onlyKey, when set (mv without -r), keeps only the object with this key from listObjects' pages, rather than
 	// every key the source prefixes.
 	onlyKey string
+	// onlyKeyFound is set once listObjects has found onlyKey (mv: a key that doesn't exist is a failure).
+	onlyKeyFound atomic.Bool
 	// versionID, when set (cp --version-id), makes listObjects give the one version of the source's object instead of
 	// listing its prefix: see listVersion.
 	versionID string
@@ -238,6 +241,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		contents := result.Contents
 		if bl.onlyKey != "" {
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
+			if len(contents) > 0 {
+				bl.onlyKeyFound.Store(true)
+			}
 		}
 		if len(contents) > 0 {
 			bl.wg.Add(1)

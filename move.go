@@ -231,7 +231,7 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	return nil
 }
 
-// literalS3URI refuses an S3 URI whose bucket and key as typed (splitS3URI, which checks the bucket name) aren't
+// literalS3URI (mv's source and destination, rm's URI) refuses an S3 URI whose bucket and key as typed (splitS3URI, which checks the bucket name) aren't
 // what u, its url.Parse reading that the copier lists and deletes by, says: a ?, # or % in the key, or a name that
 // isn't a bucket's, would otherwise move and delete objects other than the ones named. A local path passes.
 func literalS3URI(uri string, u *url.URL) error {
@@ -243,7 +243,16 @@ func literalS3URI(uri string, u *url.URL) error {
 		return err
 	}
 	if bucket != u.Host || key != strings.TrimPrefix(u.Path, "/") {
-		return fmt.Errorf("mv %s: a ?, # or %% in the key would be read as another key, so mv refuses it", uri)
+		return fmt.Errorf("%s: a ?, # or %% in the key would be read as another key, so it's refused", uri)
 	}
 	return nil
+}
+
+// missingKey is the error for a one-key mv (no -r) whose key the listing didn't find: aws s3 mv fails there too, and
+// a script checking the exit code would otherwise take the object as moved.
+func missingKey(cp *BucketCopier) error {
+	if cp.srcLister == nil || cp.srcLister.onlyKey == "" || cp.srcLister.onlyKeyFound.Load() {
+		return nil
+	}
+	return fmt.Errorf("%s: no such object, nothing moved", s3URI(cp.source.Host, cp.srcLister.onlyKey))
 }

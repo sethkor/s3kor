@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,11 +121,14 @@ func TestNewMoverNeedsAKey(t *testing.T) {
 // mv refuses an S3 URI it would read as other objects than the ones named (PR 133's bucket name check too).
 func TestNewMoverLiteralURI(t *testing.T) {
 	for uri, want := range map[string]string{
-		"s3://b/k?x":    "would be read as another key",
-		"s3://b/k#x":    "would be read as another key",
-		"s3://b/a%20b":  "would be read as another key",
-		"s3://user@b/k": "isn't a bucket name",
-		"s3://b:1/k":    "isn't a bucket name",
+		"s3://b/k?x":         "would be read as another key",
+		"s3://b/notes#old/":  "would be read as another key", // -r would list and delete under notes
+		"s3://b/report?.csv": "would be read as another key", // would move report
+		"s3://b/report?":     "would be read as another key", // url.Parse's ForceQuery
+		"s3://b/k#x":         "would be read as another key",
+		"s3://b/a%20b":       "would be read as another key",
+		"s3://user@b/k":      "isn't a bucket name",
+		"s3://b:1/k":         "isn't a bucket name",
 	} {
 		for _, args := range [][2]string{{uri, t.TempDir()}, {t.TempDir(), uri}} {
 			_, err := newMover(false, args[0], args[1], 4, true, nil, offlineSession(t), uploadTemplate())
@@ -307,5 +311,32 @@ func TestListOnlyKey(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != "x.txt" {
 		t.Errorf("listed %q, want x.txt alone", got)
+	}
+}
+
+// rm takes the same check: s3://b/k?x would otherwise delete s3://b/k.
+func TestNewBucketDeleterLiteralURI(t *testing.T) {
+	for _, uri := range []string{"s3://b/k?x", "s3://b/notes#old/", "s3://b/a%20b"} {
+		_, err := NewBucketDeleter(false, uri, nil, 4, false, true, false, offlineSession(t))
+		if err == nil || !strings.Contains(err.Error(), "would be read as another key") {
+			t.Errorf("rm -r %s: %v, want a refusal", uri, err)
+		}
+	}
+}
+
+// A one-key mv whose key the listing didn't find fails, as aws s3 mv does.
+func TestMissingKey(t *testing.T) {
+	cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b", Path: "/k"}, srcLister: &BucketLister{onlyKey: "k"}}
+	if err := missingKey(cp); err == nil || !strings.Contains(err.Error(), "s3://b/k: no such object") {
+		t.Errorf("not found: %v, want an error", err)
+	}
+	cp.srcLister.onlyKeyFound.Store(true)
+	if err := missingKey(cp); err != nil {
+		t.Errorf("found: %v", err)
+	}
+	for _, other := range []*BucketCopier{{}, {srcLister: &BucketLister{}}} { // a local source; mv -r
+		if err := missingKey(other); err != nil {
+			t.Errorf("%+v: %v", other.srcLister, err)
+		}
 	}
 }

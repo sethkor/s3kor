@@ -119,6 +119,31 @@ func TestIntegrationMv(t *testing.T) {
 		checkObjects(t, bucket, "")
 	})
 
+	t.Run("one key that doesn't exist: exit 1", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		putFixture(t, bucket, "")
+		res := runS3kor(t, nil, "mv", "s3://"+bucket+"/no-such-key.txt", t.TempDir())
+		if res.code != 1 || !strings.Contains(res.stderr, "no such object") {
+			t.Errorf("exit %d, want 1 and no such object\nstderr: %s", res.code, res.stderr)
+		}
+		checkObjects(t, bucket, "")
+	})
+
+	t.Run("a ? or # in the source: refused, exit 2", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		putFixture(t, bucket, "")
+		for _, args := range [][]string{
+			{"mv", "s3://" + bucket + "/a.txt?x", t.TempDir()},
+			{"mv", "-r", "s3://" + bucket + "/sub#x/", t.TempDir()},
+			{"rm", "s3://" + bucket + "/a.txt?x"},
+		} {
+			if res := runS3kor(t, nil, args...); res.code != exitUsage {
+				t.Errorf("%q: exit %d, want %d\nstderr: %s", args, res.code, exitUsage, res.stderr)
+			}
+		}
+		checkObjects(t, bucket, "")
+	})
+
 	t.Run("into its own prefix: refused, exit 2", func(t *testing.T) {
 		bucket := newBucket(t, false)
 		putFixture(t, bucket, "a/")

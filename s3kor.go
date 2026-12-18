@@ -418,6 +418,9 @@ func switchCommand(command string) error {
 		if err == nil {
 			err = mover.copy()
 		}
+		if err == nil {
+			err = missingKey(mover)
+		}
 
 	default:
 		err = runObjectCommand(command, sess, rep)

@@ -695,6 +695,7 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   in case (one file on macOS's and Windows' default file systems; compared that way on Linux too).
 - An S3 URI whose key has `?`, `#` or `%`, or whose bucket isn't a bucket name, is refused (exit 2): s3kor would read
   it as another key, and move and delete other objects.
+- Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`.
 - An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1). The copy still runs
   first, so flags that change the object (`--metadata-directive REPLACE`, `--metadata`, `--tags`, `--storage-class`,
   `--sse`) have already rewritten it, as `cp` would.
@@ -730,7 +731,8 @@ Args:
 
 It is possible to remove all versions of an object recursively in a single command which is not possible with the AWS cli.
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
-everything under the prefix.
+everything under the prefix. A key with `?`, `#` or `%`, or a bucket that isn't a bucket name, is refused (exit
+2): s3kor would read it as another key and delete that one.
 
 `--multi-part`, with `-r` or `--all-versions`, also aborts every in-progress multipart upload in the bucket, whatever
 the prefix: their parts are billed until they're aborted.
