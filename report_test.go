@@ -396,6 +396,7 @@ func TestJSONErrorNamesObject(t *testing.T) {
 			Input: &s3.CopyObjectInput{Bucket: aws.String("b"), Key: aws.String("y")}}}, "s3://a/x", "s3://b/y", ""},
 		{deleteError{error: keyFailed{uri: "s3://b/k", versionID: "v1", code: "AccessDenied", message: "no"}},
 			"s3://b/k", "", "v1"},
+		{objectError{err: cause, src: "s3://b/k", versionID: "v1"}, "s3://b/k", "", "v1"},
 		{copyError{error: cause}, "", "", ""},
 		{cause, "", "", ""},
 	}

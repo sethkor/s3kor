@@ -45,7 +45,8 @@ type objectEvent struct {
 	bytes int64  // the object's size
 	// reported is how much of bytes was already reported through progress, part by part, so it isn't counted twice.
 	reported int64
-	// versionID is the version deleted, where rm named one (--all-versions); src is then the object's URI alone.
+	// versionID is the version deleted, where rm named one (--all-versions, --version-id); src is then the object's
+	// URI alone.
 	versionID string
 }
 
@@ -413,10 +414,24 @@ func (j *jsonReporter) failed(err error) {
 	j.write(rec)
 }
 
+// objectError is a failure of the one object src (at versionID, if given) that the error itself doesn't name in a
+// form failedObject reads: rm's single DeleteObject. Its text is err's, unchanged.
+type objectError struct {
+	err            error
+	src, versionID string
+}
+
+func (oe objectError) Error() string { return oe.err.Error() }
+func (oe objectError) Unwrap() error { return oe.err }
+
 // failedObject names the object an error is about, where it is one object's and s3kor knows which: the S3 object a
 // download read (src), the S3 object an upload or copy wrote (dst), or the object, and version, a delete refused (src,
 // version_id). A local path isn't kept with the error, so an upload's src and a download's dst stay empty.
 func failedObject(err error) (src, dst, versionID string) {
+	var oe objectError
+	if errors.As(err, &oe) {
+		return oe.src, "", oe.versionID
+	}
 	var kf keyFailed
 	if errors.As(err, &kf) {
 		return kf.uri, "", kf.versionID

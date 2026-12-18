@@ -191,7 +191,7 @@ Flags:
       --[no-]no-sign-request
                             Send requests unsigned, without credentials, as for a public bucket.
       --[no-]no-verify-ssl  Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).
-      --output=MODE         What cp, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts; ls too, not mb, rb, du, head or presign). -q is silent, -v chatty.
+      --output=MODE         What cp, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, sync, rm and ls only). -q is silent, -v chatty.
       --[no-]version        Show application version.
 
 Commands:
@@ -345,7 +345,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 |---|---|---|
 | `schema` | every object | The schema's version, `1`. It goes up only if a field changes meaning or is removed; new fields and new `op` values can be added without it, so ignore what you don't know. |
 | `op` | every object | `upload`, `download`, `copy`, `skip` (`sync`: already up to date), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `list` (`ls`), `error` or `summary` |
-| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or a delete refused, where the failure is one object's |
+| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), listed (`ls --all-versions`) or refused |

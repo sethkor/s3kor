@@ -221,7 +221,8 @@ func TestIntegrationJSONOutput(t *testing.T) {
 	})
 
 	t.Run("commands that print their own result refuse it", func(t *testing.T) {
-		for _, args := range [][]string{{"du", "s3://" + bucket + "/out/"}, {"head", "s3://" + bucket + "/out/a.txt"}} {
+		for _, args := range [][]string{{"du", "s3://" + bucket + "/out/"}, {"head", "s3://" + bucket + "/out/a.txt"},
+			{"mb", "s3://" + bucket + "-new"}, {"rb", "--force", "s3://" + bucket}, {"presign", "s3://" + bucket + "/out/a.txt"}} {
 			res := runS3kor(t, nil, append([]string{"--output", "json"}, args...)...)
 			if res.code != exitUsage || res.stdout != "" || !strings.Contains(res.stderr, "--output=json") {
 				t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit %d, nothing on stdout and why on stderr", args,

@@ -215,7 +215,7 @@ func (bd *BucketDeleter) deleteAll() error {
 		}
 		_, err := bd.svc.DeleteObject(context.Background(), in)
 		if err != nil {
-			bd.rep.failed(err)
+			bd.rep.failed(objectError{err: err, src: s3URI(bd.source.Host, key), versionID: bd.versionID})
 			return err
 		}
 		bd.rep.done(bd.deleted(key, bd.versionID))
