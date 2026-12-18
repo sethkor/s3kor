@@ -107,20 +107,51 @@ func setUpLogger() (*zap.Logger, string, func()) {
 	return logger, path, closer
 }
 
-// retryMaxAttempts is every client's attempts per request: 30 retries, as with aws-sdk-go v1's MaxRetries 30.
+// retryMaxAttempts is every client's attempts per request that S3 throttles (SlowDown): 30 retries, as with
+// aws-sdk-go v1's MaxRetries 30, backing off up to v1's 300 s.
 const retryMaxAttempts = 31
 
-// withRetries gives every client aws-sdk-go v1's retry behaviour: retryMaxAttempts, backoff up to v1's 300 s, and no
+// retryMaxAttemptsOther is the attempts per request for any other retryable error: a 500 InternalError, a 502 or 504,
+// a dropped connection. The SDK backs these off from 50 ms, doubling each retry, so 10 attempts wait at most 25.6 s in
+// all (about 13 s on average) before the error is reported. With retryMaxAttempts for these too, a request backed off
+// up to 300 s before each of its last 17 retries, about 46 minutes in all on average, so a server that failed every
+// write (out of space: 500 InternalError) left cp and sync running silently for what looked like ever
+// (sethkor/s3kor#161).
+const retryMaxAttemptsOther = 10
+
+// withRetries gives every client s3kor's retryer (newRetryer).
+func withRetries() config.LoadOptionsFunc {
+	return config.WithRetryer(newRetryer)
+}
+
+// newRetryer is aws-sdk-go v1's retry behaviour for throttling: retryMaxAttempts, backoff up to v1's 300 s, and no
 // client-side retry quota. v2's standard retryer has a quota (500 tokens, 5 to 14 a retry) shared by every request of a
 // client, so a burst of errors across s3kor's many parallel transfers would leave later requests no retries at all.
-func withRetries() config.LoadOptionsFunc {
-	return config.WithRetryer(func() aws.Retryer {
-		return retry.NewStandard(func(o *retry.StandardOptions) {
+// Other retryable errors get retryMaxAttemptsOther attempts.
+func newRetryer() aws.Retryer {
+	return boundedRetryer{
+		Standard: retry.NewStandard(func(o *retry.StandardOptions) {
 			o.MaxAttempts = retryMaxAttempts
 			o.MaxBackoff = 300 * time.Second
 			o.RateLimiter = ratelimit.None
-		})
-	})
+		}),
+		throttle: retry.IsErrorThrottles(retry.DefaultThrottles),
+	}
+}
+
+// boundedRetryer is retry.Standard that stops retrying an error that isn't throttling after retryMaxAttemptsOther
+// attempts. The SDK asks RetryDelay before every retry, with the attempt that failed, and an error from it ends the
+// request with that error.
+type boundedRetryer struct {
+	*retry.Standard
+	throttle retry.IsErrorThrottle
+}
+
+func (r boundedRetryer) RetryDelay(attempt int, err error) (time.Duration, error) {
+	if attempt >= retryMaxAttemptsOther && r.throttle.IsErrorThrottle(err) != aws.TrueTernary {
+		return 0, &retry.MaxAttemptsError{Attempt: attempt, Err: err}
+	}
+	return r.Standard.RetryDelay(attempt, err)
 }
 
 // awsSession is what an aws-sdk-go v1 session was to s3kor: the loaded AWS config, plus the S3 client options that

@@ -25,8 +25,10 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Consistent copies:** an S3 to S3 copy, or a tar archive, takes each object from the version that was listed: one
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags, or
   sets them from flags (`--metadata-directive REPLACE`, `--tags`).
-- **Built to keep going:** 30 retries per request, backing off up to 5 minutes, with no shared retry quota, so a burst
-  of errors across thousands of parallel transfers doesn't leave later requests without retries.
+- **Built to keep going:** a request S3 throttles (SlowDown) is retried 30 times, backing off up to 5 minutes, with no
+  shared retry quota, so a burst of errors across thousands of parallel transfers doesn't leave later requests without
+  retries. Other transient errors (a 500, a dropped connection) get 9 retries in about 25 seconds at most, so a server
+  that fails every write ends the copy with its error rather than leaving it running for an hour.
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
   `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
   refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
