@@ -18,9 +18,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 [s5cmd](https://github.com/peak/s5cmd)'s best was 5.5 s. At their default settings, now 256 workers each, s3kor is
 faster too: 4.8 s against 6.3 s.
 
-**Larger objects:** s3kor and s5cmd are level once tuned, both about twice as fast as the aws CLI. At its default of
-256, s3kor is slower here (6.8 s against s5cmd's 5.8 s): the link is already full, so use `-c 100` to `-c 200` for a
-bucket of mostly larger objects.
+**Larger objects:** s3kor and s5cmd are level, all about twice as fast as the aws CLI: the link is full, so the
+setting makes little difference.
 
 1,973 small objects, 37 MB:
 
@@ -38,14 +37,16 @@ bucket of mostly larger objects.
 |---|---|---|---|
 | s3kor | `-c 200` | **5.0 s, fastest** | 2x |
 | s5cmd | `--numworkers 200` | 5.2 s | 2x |
+| s3kor | default, `-c 256` | 5.5 s | 1.9x |
 | s5cmd | default, 256 workers | 5.8 s | 1.8x |
-| s3kor | default, `-c 256` | 6.8 s | 1.5x |
 | aws CLI | default | 10.3 s | 1x |
 
-The top two here are within the spread between runs. How it was measured: whole-bucket downloads from S3 (us-east-1)
+Everything above the aws CLI here is within the spread between runs. How it was measured: whole-bucket downloads from S3 (us-east-1)
 to a Mac over a home connection in Australia, s3kor v0.4.1, s5cmd v2.3.0, median of 3 runs each, the tools taking turns
-run by run (2026-12-18). The `-c 256` rows are from a later run that day, of the build that made 256 the default,
-taking turns with `-c 100`, which took 8.0 s and 5.7 s in that run (7.5 s and 5.5 s above).
+run by run (2026-12-18). The `-c 256` rows are from later runs that day, of the build that made 256 the default: on the
+small objects, median of 3 taking turns with `-c 100` (8.0 s in that run, 7.5 s above); on the larger ones, median of
+10 in a sweep taking turns with `-c 100`, 150, 200 and 400 (5.6 s, 6.1 s, 5.0 s and 5.6 s; see
+[Concurrency](#concurrency)).
 
 The more objects and the smaller they are, the bigger the gain: each one is mostly a round trip, and s3kor runs many at
 once. `-c` (`--concurrent`) is the knob to turn; see [Concurrency](#concurrency). Larger objects soon fill the link, so
@@ -254,8 +255,9 @@ how many pages are buffered.
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
 faster well past 100. Measured from S3 in us-east-1 to a Mac over a home connection (2026-12-18), each figure the
 median of 3 runs: downloading 1,973 small objects (37 MB) took 8.0 s at `-c 100`, 4.8 s at the default 256 and 4.1 s at
-`-c 400` (that last figure from [Performance](#performance)). Larger objects soon fill the link instead: 264 of them
-(110 MB) took 5.7 s at `-c 100` and 6.8 s at 256, so for those a lower `-c` can be faster. 256 is
+`-c 400` (that last figure from [Performance](#performance)). Larger objects soon fill the link instead, and then `-c`
+makes little difference: 264 of them (110 MB, about 420 KB each) took 5.6 s at `-c 100`, 6.1 s at 150, 5.0 s at 200,
+5.5 s at 256 and 5.6 s at 400 (medians of 10, taking turns; each setting's runs spread over a second or more). 256 is
 [s5cmd](https://github.com/peak/s5cmd)'s default number of workers.
 
 What `-c` means differs by object size when downloading from S3. An object of up to 5 MiB is one request, so `-c` is
