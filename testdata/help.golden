@@ -25,7 +25,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -33,9 +34,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
 
 Commands:
 help [<command>...]
@@ -49,6 +50,9 @@ ls [<flags>] <S3Uri>
 
 cp [<flags>] <source> [<destination>]
     copy
+
+cat [<flags>] <S3Uri>
+    Write an object to stdout, fetched in ranges of --part-size, several at once
 
 sync [<flags>] <source> <destination>
     sync
@@ -101,7 +105,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -109,9 +114,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
 
 Args:
   [<command>]  Show help on command.
@@ -143,7 +148,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -151,9 +157,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recurisvley delete
       --[no-]all-versions        Delete all versions and delete markers
@@ -194,7 +200,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -202,9 +209,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
       --[no-]all-versions        List all versions
   -c, --concurrent=30            Maximum number of objects to work on at once.
 
@@ -238,7 +245,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -246,9 +254,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively copy
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -318,10 +326,66 @@ Flags:
       --version-id=ID            Copy this version of the source object rather
                                  than its current one: an S3 source naming one
                                  object, without -r or --tar
+      --expected-size=SIZE       With - as the source: stdin's size, or more,
+                                 e.g. 200GiB. Parts are sized to fit it in S3's
+                                 10,000 parts (without it, a stream from stdin
+                                 can be 10,000 parts of --part-size, 64MiB for
+                                 stdin by default: 625 GiB).
 
 Args:
-  <source>         file or s3 location
-  [<destination>]  file or s3 location (none with --tar)
+  <source>         file or s3 location, or - for stdin
+  [<destination>]  file or s3 location, or - for stdout (none with --tar)
+
+=== s3kor cat --help
+usage: s3kor cat [<flags>] <S3Uri>
+
+Write an object to stdout, fetched in ranges of --part-size, several at once
+
+
+Flags:
+  -h, --[no-]help                Show context-sensitive help (also try
+                                 --help-long and --help-man).
+      --custom-endpoint-url=CUSTOM-ENDPOINT-URL  
+                                 AWS S3 Custom Endpoint URL
+      --profile=PROFILE          AWS credentials/config file profile to use
+      --region=REGION            AWS region
+      --[no-]detect-region       Auto detect region for the buckets
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
+                                 object (chatty), unless --output or -q is given
+      --[no-]debug               Write a debug-level log: to --log-file if
+                                 given, otherwise to stderr
+      --log-file=PATH            Write a log to this file (appended to; debug
+                                 level with --debug, info level without)
+      --request-payer=requester  Agree to pay for requests to a Requester Pays
+                                 bucket: requester.
+      --[no-]no-sign-request     Send requests unsigned, without credentials,
+                                 as for a public bucket.
+      --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
+                                 S3-compatible endpoint with a self-signed one
+                                 (warns on stderr).
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm and ls
+                                 only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
+  -c, --concurrent=20            Ranges of the object fetched at once:
+                                 at most 100 MiB of them (20 at the default
+                                 --part-size), at least 2.
+      --part-size=SIZE           Size of the ranges the object is fetched in:
+                                 5MiB (the default) to 5GiB, e.g. 64MiB.
+      --version-id=ID            Write this version of the object rather than
+                                 its current one
+      --[no-]force               Write to stdout even when it's a terminal.
+
+Args:
+  <S3Uri>  s3://bucket/key
 
 === s3kor sync --help
 usage: s3kor sync [<flags>] <source> <destination>
@@ -350,7 +414,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -358,9 +423,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -c, --concurrent=256           Maximum number of objects or files to copy
                                  at once: the main tuning knob for many small
@@ -460,7 +525,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -468,9 +534,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
 
 Args:
   <S3Uri>  s3://bucket
@@ -502,7 +568,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -510,9 +577,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
       --[no-]force               Empty the bucket first: delete every object,
                                  object version and delete marker, and abort
                                  its multipart uploads, as rm -r --all-versions
@@ -550,7 +617,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -558,9 +626,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
       --[no-]humanize            Sizes in binary units (KiB, MiB, GiB), rather
                                  than bytes
       --[no-]group-by-storage-class  
@@ -600,7 +668,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -608,9 +677,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
       --version-id=ID            The version of the object to show, rather than
                                  its current one
 
@@ -644,7 +713,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -652,9 +722,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively move
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -736,7 +806,8 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm and rb --force print:
+      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
+                                 (cat prints nothing but errors unless asked):
                                  silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
@@ -744,9 +815,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp, sync and rm, print what would be done
-                                 (chatty marks each line (dryrun)) and change
-                                 nothing
+      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
+                                 print what would be done (chatty marks each
+                                 line (dryrun)) and change nothing
       --expires-in=3600          Seconds until the URL expires: 3600 (an hour)
                                  by default, 604800 (7 days) at most. A URL
                                  signed with temporary credentials stops working
