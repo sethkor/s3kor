@@ -99,9 +99,9 @@ const (
 	// archive: each is downloaded whole into memory, then written in one go. tarBufferUnit is the cap's granularity.
 	tarBufferBytes = 256 << 20
 	tarBufferUnit  = 64 << 10
-	// tarStreamBuffer is the transfer manager's read-ahead for the one large object streamed into the archive at a
-	// time: its 5 parts in flight.
-	tarStreamBuffer = transferConcurrency * transferPartSize
+	// tarStreamParts is how many parts (transferPartSize) of the one large object being streamed into the archive are
+	// fetched ahead of the archive, at once: about 25 MiB of buffers, with the part being written.
+	tarStreamParts = transferConcurrency
 	// tarXattr prefixes the PAX records that carry each object's S3 metadata. They are extended attributes in the
 	// user namespace (SCHILY.xattr.user.s3.*), which every tar reads: GNU tar ignores them silently, and restores them
 	// as xattrs with --xattrs, as bsdtar does. A namespace of s3kor's own would make GNU tar warn for every record.
@@ -308,10 +308,10 @@ func bufferUnits(size int64) int {
 	return int(max(1, (size+tarBufferUnit-1)/tarBufferUnit))
 }
 
-// addLarge streams an object over one part into the archive through the transfer manager's GetObject, which reads
-// up to transferConcurrency parts ahead. The archive is held from the HeadObject that gives the entry's size until the
-// last byte. A read that fails part way, after the transfer manager's retries, can't take back the header already
-// written: the rest of the entry is zeros, the manifest gives the error, and the object is reported as failed.
+// addLarge streams an object over one part into the archive: a HeadObject pinned to the listed ETag gives the
+// entry's size and metadata, then partReader fetches its parts in order. The archive is held from the HeadObject to
+// the last byte. A read that fails part way, after its retries, can't take back the header already written: the rest
+// of the entry is zeros, the manifest gives the error, and the object is reported as failed.
 func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	key := aws.ToString(object.Key)
 	name, err := tarName(key, false)
@@ -323,28 +323,121 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 		return
 	}
 	start := time.Now()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel() // stops the reader's part downloads if the entry ends early
 	var size int64
 	err = t.archive.locked(func(a *tarArchive) error {
-		// No IfMatch: the transfer manager's HeadObject ignores it and pins the ranged GETs to the ETag it heads, so
-		// the entry is one version of the object, the one headed, with the headed size.
-		out, err := cp.downloadManager.GetObject(ctx, &transfermanager.GetObjectInput{
-			Bucket: aws.String(cp.source.Host),
-			Key:    object.Key,
-		}, func(o *transfermanager.Options) { o.GetObjectBufferSize = tarStreamBuffer })
+		head, err := cp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{
+			Bucket:  aws.String(cp.source.Host),
+			Key:     object.Key,
+			IfMatch: object.ETag,
+		})
 		if err != nil {
 			return err
 		}
-		size = aws.ToInt64(out.ContentLength)
-		meta := metaFromTransfer(out).withListing(object)
-		return a.addLocked(tarHeader(name, tar.TypeReg, size, key, meta), out.Body, key, meta)
+		size = aws.ToInt64(head.ContentLength)
+		etag := head.ETag
+		if etag == nil {
+			etag = object.ETag
+		}
+		body := newPartReader(cp.svc, cp.source.Host, key, etag, size)
+		defer body.close()
+		meta := metaFromHead(head).withListing(object)
+		return a.addLocked(tarHeader(name, tar.TypeReg, size, key, meta), body, key, meta)
 	})
 	if err != nil {
 		cp.reportObject(key, err)
 		return
 	}
 	cp.updateBars(1, size, time.Since(start))
+}
+
+// partResult is one part fetched by partReader.
+type partResult struct {
+	buf []byte
+	err error
+}
+
+// partReader reads an object of a known size in order, fetching up to tarStreamParts of its parts
+// (transferPartSize) ahead, each with a ranged GetObject pinned to etag, so the parts are all of one version. It is
+// the transfer manager's GetObject reader without its cost: that one starts goroutines and busy-waits on every Read.
+// A part is fetched whole into memory and retried from its start (fetchPart); after that, its error is the reader's.
+type partReader struct {
+	cancel context.CancelFunc
+	window chan chan partResult // the parts being fetched, in order
+	cur    []byte
+	err    error
+}
+
+func newPartReader(svc *s3.Client, bucket, key string, etag *string, size int64) *partReader {
+	ctx, cancel := context.WithCancel(context.Background())
+	// One part is being read from while the window holds the next ones, so the window takes one fewer.
+	r := &partReader{cancel: cancel, window: make(chan chan partResult, tarStreamParts-1)}
+	go func() {
+		defer close(r.window)
+		for first := int64(0); first < size; first += transferPartSize {
+			last := min(first+transferPartSize, size) - 1
+			ch := make(chan partResult, 1) // so a fetch never waits for a reader that stopped
+			select {
+			case r.window <- ch:
+			case <-ctx.Done():
+				return
+			}
+			go func() {
+				buf, err := fetchPart(ctx, svc, bucket, key, etag, first, last)
+				ch <- partResult{buf, err}
+			}()
+		}
+	}()
+	return r
+}
+
+func (r *partReader) Read(p []byte) (int, error) {
+	for len(r.cur) == 0 {
+		if r.err != nil {
+			return 0, r.err
+		}
+		ch, ok := <-r.window
+		if !ok {
+			r.err = io.EOF
+			continue
+		}
+		res := <-ch
+		r.cur, r.err = res.buf, res.err
+	}
+	n := copy(p, r.cur)
+	r.cur = r.cur[n:]
+	return n, nil
+}
+
+// close stops the fetches of a reader not read to the end.
+func (r *partReader) close() { r.cancel() }
+
+// fetchPart fetches bytes first to last of key, pinned to etag, into a buffer of their size. A body that fails part
+// way is read again from the part's start, downloadWholeAttempts times in all; a failed request has already had the
+// client's retries.
+func fetchPart(ctx context.Context, svc *s3.Client, bucket, key string, etag *string, first, last int64) ([]byte, error) {
+	buf := make([]byte, last-first+1)
+	var err error
+	for attempt := 0; attempt < downloadWholeAttempts; attempt++ {
+		var out *s3.GetObjectOutput
+		out, err = svc.GetObject(ctx, &s3.GetObjectInput{
+			Bucket:  aws.String(bucket),
+			Key:     aws.String(key),
+			IfMatch: etag,
+			Range:   aws.String(fmt.Sprintf("bytes=%d-%d", first, last)),
+		})
+		if err != nil {
+			return nil, err
+		}
+		_, err = io.ReadFull(out.Body, buf)
+		_ = out.Body.Close()
+		if err == nil {
+			return buf, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, err
 }
 
 // tarName is the archive entry name for key: the key with its empty and . segments removed and no leading /, as a
@@ -397,7 +490,7 @@ func metaFromGet(out *s3.GetObjectOutput) objectMeta {
 	}
 }
 
-func metaFromTransfer(out *transfermanager.GetObjectOutput) objectMeta {
+func metaFromHead(out *s3.HeadObjectOutput) objectMeta {
 	return objectMeta{
 		etag:               aws.ToString(out.ETag),
 		storageClass:       string(out.StorageClass),

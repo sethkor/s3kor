@@ -346,7 +346,7 @@ func TestCopyS3ToTar(t *testing.T) {
 	}
 }
 
-// A large object whose read fails part way, after the transfer manager's retries, keeps its entry's size with zeros,
+// A large object whose read fails part way, after fetchPart's retries, keeps its entry's size with zeros,
 // so the archive stays readable; the manifest and the copy's error say so, and the other objects are archived.
 func TestCopyS3ToTarStreamFailsPartWay(t *testing.T) {
 	big := pattern(3 * transferPartSize)
@@ -459,8 +459,8 @@ func TestCopyS3ToTarMemoryBounded(t *testing.T) {
 	}
 }
 
-// Large objects stream one at a time, so their memory doesn't grow with --concurrent: the transfer manager's
-// read-ahead (tarStreamBuffer) and its part buffers, not 40 objects' worth.
+// Large objects stream one at a time, so their memory doesn't grow with --concurrent: partReader's parts fetched
+// ahead (tarStreamParts), not 40 objects' worth. The transfer manager's reader, used before, took over a minute here.
 func TestCopyS3ToTarLargeObjectsMemoryBounded(t *testing.T) {
 	const objects, concurrent = 40, 40
 	const size = 2*transferPartSize + 1<<20
