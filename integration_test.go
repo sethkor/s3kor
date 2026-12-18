@@ -912,12 +912,8 @@ func TestIntegrationObjectProps(t *testing.T) {
 		}
 	}
 
-	t.Run("no guess", func(t *testing.T) {
-		s3kor(t, "cp", "--no-guess-mime-type", filepath.Join(dir, "small.html"), "s3://"+bucket+"/plain/")
-		if got := headOf("plain/small.html").ContentType; strings.HasPrefix(got, "text/html") {
-			t.Errorf("Content-Type %q, want S3's default, not a guess", got)
-		}
-	})
+	// --no-guess-mime-type isn't checked here: SeaweedFS guesses a Content-Type itself for an upload without one.
+	// TestNoGuessMimeType checks that s3kor sends none.
 
 	t.Run("S3 to S3", func(t *testing.T) {
 		res := runS3kor(t, nil, "cp", "-r", "--cache-control", "no-cache", "s3://"+bucket+"/up/", "s3://"+bucket+"/refused")

@@ -259,3 +259,25 @@ func TestUploadSendsObjectProps(t *testing.T) {
 		})
 	}
 }
+
+// --no-guess-mime-type: an upload from disk sends no Content-Type, in one PutObject or a multipart upload.
+func TestUploadNoGuessSendsNoType(t *testing.T) {
+	sizes := map[string]int64{"small.html": 10, "big.html": transferPartSize + 1}
+	src := t.TempDir()
+	sparseFiles(t, src, sizes)
+	stub := newMultipartStub(0)
+	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 4, nil, offlineSessionWith(t, stub),
+		uploadTemplate(), "", true, false, withObjectProps(props{noGuess: true}.flags()))
+	if err == nil {
+		waitOrFail(t, func() { err = cp.copy() })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	types := stub.contentTypes()
+	for name := range sizes {
+		if got, ok := types["prefix/"+name]; !ok || got != "" {
+			t.Errorf("%s: Content-Type %q (sent: %v), want none", name, got, ok)
+		}
+	}
+}
