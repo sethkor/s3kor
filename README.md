@@ -153,8 +153,9 @@ Flags:
       --profile=PROFILE     AWS credentials/config file profile to use
       --region=REGION       AWS region
       --[no-]detect-region  Auto detect region for the buckets
-  -v, --[no-]verbose        Verbose logging to a log file (a new one in the temp folder unless --log-file is given); for cp, sync, rm and rb --force, also a line per object (chatty), unless --output or -q is given
-      --log-file=PATH       Write a log to this file (appended to; debug level with --verbose, info level without)
+  -v, --[no-]verbose        For cp, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given
+      --[no-]debug          Write a debug-level log: to --log-file if given, otherwise to stderr
+      --log-file=PATH       Write a log to this file (appended to; debug level with --debug, info level without)
       --output=MODE         What cp, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.
       --[no-]version        Show application version.
 
@@ -216,6 +217,9 @@ from a bucket also counts errors walking the local destination folder as failure
 
 `--output` chooses what `cp`, `sync`, `rm` and `rb --force` print on stdout (`ls` always prints its listing; `mb`, `rb`, `du`, `head` and `presign` print their result as described under each):
 
+![pretty, chatty, summary and silent output, recorded against a local S3 server](docs/output-demo.gif)
+
+
 | Mode | Prints | Default |
 |---|---|---|
 | `pretty` | Progress bars (files, and bytes for `cp`; drawn live on a terminal only), then a summary | when stdout is a terminal |
@@ -226,8 +230,24 @@ from a bucket also counts errors walking the local destination folder as failure
 Off a terminal the default is `summary`, not a line per object: a copy of millions of objects would otherwise write
 millions of lines into a cron or CI log. Ask for the lines with `-v` or `--output=chatty`.
 
-`-q` (`--quiet`) is `--output=silent` and `-v` (`--verbose`) `--output=chatty`, as well as a debug log (see
-[Logging](#logging)). `--output` wins over both, and `-q` over `-v`.
+To keep a record in a file, redirect stdout. That alone gives the summary; add `-v` for a line per object. Errors go
+to stderr, so add `2>&1` to put them in the same file, or `2>` a file of their own:
+
+```
+s3kor cp -r photos s3://bucket/photos > copy.log                        # the summary line only
+s3kor cp -r -v photos s3://bucket/photos > copy.log 2>&1                # a line per object, the summary and any errors
+s3kor cp -r -v photos s3://bucket/photos > copy.log 2> copy-errors.log  # errors in a file of their own
+```
+
+That file is a record of what was done. To find out why something went wrong, ask for s3kor's own debug log too,
+with `--debug`, in a file of its own ([Logging](#logging)):
+
+```
+s3kor cp -r -v --debug --log-file=debug.log photos s3://bucket/photos > copy.log 2>&1
+```
+
+`-q` (`--quiet`) is `--output=silent` and `-v` (`--verbose`) `--output=chatty`. `--output` wins over both, and `-q`
+over `-v`. A debug log is a separate thing, `--debug` ([Logging](#logging)).
 
 chatty's lines:
 
@@ -260,10 +280,11 @@ failure with its own error, and exits `1`.
 Logged errors always go to stderr. A log file is written only when you ask for one:
 
 - `--log-file=PATH` appends an info-level log to `PATH` (created, owner-only on Unix, if it doesn't exist).
-- `--verbose` (`-v`) writes a debug-level log: to `--log-file` if given, otherwise to a new `s3kor-*.log` file in the temp folder.
+- `--debug` makes the log debug level: to `--log-file` if given, otherwise to stderr, whatever `--output` is.
 
-When a log file is written, s3kor says where on stderr (`s3kor: logging to …`). It isn't removed afterwards, and it
-can hold bucket names and object keys, so delete it when you're done.
+`-v` (`--verbose`) writes no log: it only asks for a line per object ([Output](#output)). Nothing is written to the
+temp folder. When a log file is written, s3kor says where on stderr (`s3kor: logging to …`); it can hold bucket names
+and object keys, so delete it when you're done.
 
 ### Automatic region detection for your buckets
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
