@@ -233,6 +233,8 @@ func TestFlagsUnchanged(t *testing.T) {
 		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  "}, upload...),
 		"sync": upload,
 	}
+	// cp's overwrite flags (overwrite.go).
+	want["cp"] = append(want["cp"], "no-clobber  ", "if-size-differ  ", "if-source-newer  ")
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {
 		got := map[string]bool{}
 		for _, f := range fs {

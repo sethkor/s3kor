@@ -838,6 +838,81 @@ func TestIntegrationMultipart(t *testing.T) {
 	})
 }
 
+// https://github.com/sethkor/s3kor/issues/121: --no-clobber, --if-size-differ and --if-source-newer keep a
+// destination that exists, for uploads, downloads and S3 to S3 copies, and the summary counts what they kept.
+func TestIntegrationOverwriteControl(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f.txt")
+	write := func(body string, mtime time.Time) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past, future := time.Now().Add(-48*time.Hour), time.Now().Add(48*time.Hour)
+	putObject(t, bucket, "up/f.txt", []byte("old"))
+	check := func(t *testing.T, key, want string) {
+		t.Helper()
+		if got := string(getObject(t, bucket, key)); got != want {
+			t.Errorf("%s: %q, want %q", key, got, want)
+		}
+	}
+	kept := func(t *testing.T, res result, n int) {
+		t.Helper()
+		if want := fmt.Sprintf("%d not overwritten", n); !strings.Contains(res.stdout, want) {
+			t.Errorf("summary %q, want %q", res.stdout, want)
+		}
+	}
+
+	t.Run("upload no-clobber", func(t *testing.T) {
+		write("new", future)
+		kept(t, s3kor(t, "cp", "--no-clobber", file, "s3://"+bucket+"/up/"), 1)
+		check(t, "up/f.txt", "old")
+		s3kor(t, "cp", "--no-clobber", file, "s3://"+bucket+"/fresh/")
+		check(t, "fresh/f.txt", "new")
+	})
+	t.Run("upload if-size-differ", func(t *testing.T) {
+		write("abc", future) // the same size as "old"
+		kept(t, s3kor(t, "cp", "--if-size-differ", file, "s3://"+bucket+"/up/"), 1)
+		check(t, "up/f.txt", "old")
+		write("longer", future)
+		s3kor(t, "cp", "--if-size-differ", file, "s3://"+bucket+"/up/")
+		check(t, "up/f.txt", "longer")
+	})
+	t.Run("upload if-source-newer", func(t *testing.T) {
+		write("older!", past)
+		kept(t, s3kor(t, "cp", "--if-source-newer", file, "s3://"+bucket+"/up/"), 1)
+		check(t, "up/f.txt", "longer")
+		write("newer!", future)
+		s3kor(t, "cp", "--if-source-newer", file, "s3://"+bucket+"/up/")
+		check(t, "up/f.txt", "newer!")
+	})
+	t.Run("download no-clobber", func(t *testing.T) {
+		out := t.TempDir()
+		local := filepath.Join(out, "up", "f.txt")
+		if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(local, []byte("mine"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		kept(t, s3kor(t, "cp", "-r", "--no-clobber", "s3://"+bucket+"/up/", out), 1)
+		if b, _ := os.ReadFile(local); string(b) != "mine" {
+			t.Errorf("local file now %q, want it kept", b)
+		}
+	})
+	t.Run("S3 to S3 no-clobber", func(t *testing.T) {
+		putObject(t, bucket, "dst/f.txt", []byte("there"))
+		kept(t, s3kor(t, "cp", "-r", "--no-clobber", "s3://"+bucket+"/up/", "s3://"+bucket+"/dst"), 1)
+		check(t, "dst/f.txt", "there")
+	})
+}
+
 // https://github.com/sethkor/s3kor/issues/124: an upload from disk stores each object with its file's Content-Type,
 // whether it is one PutObject (page.HTML) or a multipart upload (big.css); sync uploads the same way.
 func TestIntegrationUploadContentType(t *testing.T) {
