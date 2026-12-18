@@ -326,8 +326,11 @@ Flags:
       --version-id=ID            Copy this version of the source object rather
                                  than its current one: an S3 source naming one
                                  object, without -r or --tar
-      --[no-]force               Write to stdout even when it's a terminal (cat,
-                                 or - as the destination).
+      --expected-size=SIZE       With - as the source: stdin's size, or more,
+                                 e.g. 200GiB. Parts are sized to fit it in S3's
+                                 10,000 parts (without it, a stream from stdin
+                                 can be 10,000 parts of --part-size, 64MiB for
+                                 stdin by default: 625 GiB).
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -379,8 +382,7 @@ Flags:
                                  5MiB (the default) to 5GiB, e.g. 64MiB.
       --version-id=ID            Write this version of the object rather than
                                  its current one
-      --[no-]force               Write to stdout even when it's a terminal (cat,
-                                 or - as the destination).
+      --[no-]force               Write to stdout even when it's a terminal.
 
 Args:
   <S3Uri>  s3://bucket/key
