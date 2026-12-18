@@ -838,6 +838,41 @@ func TestIntegrationMultipart(t *testing.T) {
 	})
 }
 
+// https://github.com/sethkor/s3kor/issues/124: an upload from disk stores each object with its file's Content-Type,
+// whether it is one PutObject (page.HTML) or a multipart upload (big.css); sync uploads the same way.
+func TestIntegrationUploadContentType(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	src := t.TempDir()
+	files := map[string][]byte{"page.HTML": []byte("<p>hi</p>"), "data.json": []byte(`{}`), "big.css": bigBody()}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(src, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{
+		"page.HTML": "text/html; charset=utf-8",
+		"data.json": "application/json",
+		"big.css":   "text/css; charset=utf-8",
+	}
+	for _, cmd := range []string{"cp", "sync"} {
+		t.Run(cmd, func(t *testing.T) {
+			args := []string{"sync", src, "s3://" + bucket + "/" + cmd}
+			if cmd == "cp" {
+				args = []string{"cp", "-r", src, "s3://" + bucket + "/" + cmd}
+			}
+			s3kor(t, args...)
+			for name, typ := range want {
+				var h struct{ ContentType string }
+				awsJSON(t, &h, "s3api", "head-object", "--bucket", bucket, "--key", cmd+"/"+name)
+				if h.ContentType != typ {
+					t.Errorf("%s/%s: Content-Type %q, want %q", cmd, name, h.ContentType, typ)
+				}
+			}
+		})
+	}
+}
+
 func TestIntegrationSyncUpload(t *testing.T) {
 	needServer(t)
 	bucket := newBucket(t, false)

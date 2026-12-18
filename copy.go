@@ -195,6 +195,8 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 		input := cp.template
 		input.Key = aws.String(key)
 		input.Body = f
+		// The transfer manager sends it with the PutObject, or the CreateMultipartUpload of a file over one part.
+		input.ContentType = cp.uploadContentType(local)
 
 		if cp.optimize != nil {
 			input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(file.info.Size()))
