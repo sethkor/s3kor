@@ -122,7 +122,7 @@ func TestCopyFileReportsOpenFailure(t *testing.T) {
 	if err := os.WriteFile(src, []byte("a"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cp, err := NewBucketCopier(false, src, "s3://bucket/key", 2, true, offlineSession(t), uploadTemplate(), "", false, false)
+	cp, err := NewBucketCopier(false, src, "s3://bucket/key", 2, nil, offlineSession(t), uploadTemplate(), "", false, false)
 	if err != nil {
 		t.Fatalf("NewBucketCopier: %v", err)
 	}

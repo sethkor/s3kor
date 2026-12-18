@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -18,8 +17,6 @@ import (
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/vbauerster/mpb/v5"
-	"github.com/vbauerster/mpb/v5/decor"
 	"go.uber.org/zap"
 )
 
@@ -64,23 +61,16 @@ func (cel copyErrorList) Error() string {
 	return ""
 }
 
-// The different type of progress bars.  We have one for counting files and another for counting sizes
-type copyPb struct {
-	count    *mpb.Bar
-	fileSize *mpb.Bar
-}
-
 // BucketCopier stores everything we need to copy srcObjects to or from a bucket
 type BucketCopier struct {
 	source          url.URL
 	dest            url.URL
 	recursive       bool
-	quiet           bool
+	rep             reporter // what the copy says it does (--output)
 	uploadManager   *transfermanager.Client
 	downloadManager *transfermanager.Client
 	svc             *s3.Client
 	destSvc         *s3.Client
-	bars            copyPb
 	wg              sync.WaitGroup
 	ewg             sync.WaitGroup
 	files           chan fileJob
@@ -95,6 +85,7 @@ type BucketCopier struct {
 	template      transfermanager.UploadObjectInput
 	optimize      *string
 	srcLister     *BucketLister
+	totals        sync.WaitGroup // the goroutines reporting the totals (reportTotals)
 	errors        chan copyError
 	errorList     copyErrorList
 }
@@ -105,17 +96,7 @@ func (cp *BucketCopier) collectErrors() {
 	defer cp.ewg.Done()
 	for err := range cp.errors {
 		cp.errorList.errorList = append(cp.errorList.errorList, err)
-		//fmt.Println("ERROR: " + err.Error())
-	}
-}
-
-func (cp *BucketCopier) updateBars(count int64, size int64, timeSince time.Duration) {
-	if !cp.quiet {
-
-		cp.bars.count.IncrInt64(count)
-		if cp.bars.fileSize != nil {
-			cp.bars.fileSize.IncrInt64(size)
-		}
+		cp.rep.failed(err)
 	}
 }
 
@@ -219,6 +200,8 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 				error:  err,
 				upload: &input,
 			}
+		} else {
+			cp.rep.done(objectEvent{op: opUpload, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size()})
 		}
 		err = f.Close()
 		if err != nil {
@@ -234,9 +217,7 @@ func (cp *BucketCopier) uploadFile() func(file fileJob) {
 
 	return func(file fileJob) {
 		defer cp.threads.release(1)
-		start := time.Now()
 		cp.copyFile(file) // the walk sends regular files only
-		cp.updateBars(1, file.info.Size(), time.Since(start))
 	}
 }
 
@@ -255,43 +236,28 @@ func (cp *BucketCopier) processFiles() {
 
 }
 
-// ignoreCompleteUntilListed stops the bars completing before their final total is known. mpb v5's IncrInt64 completes a
-// bar once current >= total unless SetTotal(n, false) has turned that off, and a download can finish before the
-// listing's first SetTotal: the bar then completed at 0 and dropped every later increment
-// (https://github.com/sethkor/s3kor/issues/89). copy and sync complete the bars with SetTotal(n, true) at the end.
-func (pb copyPb) ignoreCompleteUntilListed() {
-	pb.count.SetTotal(0, false)
-	if pb.fileSize != nil {
-		pb.fileSize.SetTotal(0, false)
+// reportTotals runs feed, one of foundFiles or foundObjects, in a goroutine; finish waits for it, so every total is
+// reported before the summary.
+func (cp *BucketCopier) reportTotals(feed func()) {
+	cp.totals.Add(1)
+	go func() {
+		defer cp.totals.Done()
+		feed()
+	}()
+}
+
+// foundFiles reports the walk's file sizes to rep as they come, until the walk closes sizes.
+func foundFiles(rep reporter, sizes <-chan int64) {
+	for size := range sizes {
+		rep.found(1, size)
 	}
 }
 
-func (pb copyPb) updateBar(fileSize <-chan int64) {
-	var fileCount int64
-	var fileSizeTotal int64
-
-	for size := range fileSize {
-		fileCount++
-		fileSizeTotal += size
-		pb.count.SetTotal(fileCount, false)
-		if pb.fileSize != nil {
-			pb.fileSize.SetTotal(fileSizeTotal, false)
-		}
-	}
-
-}
-
-func (pb copyPb) updateBarListObjects(fileSize <-chan objectCounter) {
-	var fileCount int64
-	var fileSizeTotal int64
-
-	for size := range fileSize {
-		fileCount += int64(size.count)
-		fileSizeTotal += size.size
-		pb.count.SetTotal(fileCount, false)
-		if pb.fileSize != nil {
-			pb.fileSize.SetTotal(fileSizeTotal, false)
-		}
+// foundObjects reports the listing's pages (their object count and size) to rep as they come, until the listing
+// closes pages.
+func foundObjects(rep reporter, pages <-chan objectCounter) {
+	for page := range pages {
+		rep.found(int64(page.count), page.size)
 	}
 }
 
@@ -308,7 +274,6 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		if large {
 			defer cp.downloadParts.release(downloadPartSlots(aws.ToInt64(object.Size)))
 		}
-		start := time.Now()
 		theFilePath, err := localPath(cp.dest.Path, aws.ToString(object.Key))
 		if err != nil {
 			cp.errors <- copyError{error: err}
@@ -328,7 +293,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 				cp.errors <- copyError{error: err}
 				return
 			}
-			cp.updateBars(1, 0, time.Since(start))
+			cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath})
 			return
 		}
 
@@ -386,13 +351,12 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 
-		cp.updateBars(1, size, time.Since(start))
-
 		err = theFile.Close()
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
 		}
+		cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath, bytes: size})
 	}
 }
 
@@ -601,7 +565,6 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 
 	return func(object types.Object) {
 		defer cp.threads.release(1)
-		start := time.Now()
 		copyInput := copyTemplate
 		key := aws.ToString(object.Key)
 		size := aws.ToInt64(object.Size)
@@ -646,8 +609,8 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			}
 		}
 
-		cp.updateBars(1, size, time.Since(start))
-
+		cp.rep.done(objectEvent{op: opCopy, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
+			bytes: size})
 	}
 }
 
@@ -668,50 +631,6 @@ func (cp *BucketCopier) copyAllObjects() {
 	}
 	cp.threads.acquire(allThreads)
 	close(cp.errors)
-}
-
-// counterWidth is the counters' fixed width, so the two bars line up. It isn't mpb's DSyncWidth: v5 starts a goroutine
-// per synced column on every render, and one that misses its bar's width waits forever, so a long copy gathered
-// thousands of them (https://github.com/sethkor/s3kor/issues/85).
-var counterWidth = decor.WC{W: 24}
-
-func (cp *BucketCopier) setupBars(opts ...mpb.ContainerOption) *mpb.Progress {
-	progress := mpb.New(append([]mpb.ContainerOption{mpb.WithWaitGroup(&cp.wg)}, opts...)...)
-
-	cp.bars.count = progress.AddBar(0,
-		mpb.PrependDecorators(
-			// simple name decorator
-			decor.Name("Files", decor.WC{W: 6}),
-			decor.CountersNoUnit(" %d / %d", counterWidth),
-		),
-		mpb.AppendDecorators(
-			// replace empty decorator with "done" message, OnComplete event
-			decor.OnComplete(
-				// Empty decorator
-				decor.Name(""), "Done!",
-			),
-		),
-	)
-
-	cp.bars.fileSize = progress.AddBar(0,
-		mpb.PrependDecorators(
-			decor.Name("Size ", decor.WC{W: 6}),
-			decor.Counters(decor.UnitKB, "% .1f / % .1f", counterWidth),
-		),
-		mpb.AppendDecorators(
-			decor.Percentage(),
-			decor.Name(" "),
-			decor.AverageSpeed(decor.UnitKB, "% .1f"),
-			decor.OnComplete(
-				// Empty decorator
-				decor.Name(""), " Done!",
-			),
-		),
-	)
-
-	cp.bars.ignoreCompleteUntilListed()
-
-	return progress
 }
 
 func (cp *BucketCopier) checkPath(path string) (isDir bool, err error) {
@@ -752,10 +671,8 @@ func isFolderMarker(object types.Object) bool {
 	return strings.HasSuffix(aws.ToString(object.Key), "/") && aws.ToInt64(object.Size) == 0
 }
 
-func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {
-	if !cp.quiet {
-		go cp.bars.updateBarListObjects(cp.srcLister.sizeChan)
-	}
+func (cp *BucketCopier) copyS3ToS3() {
+	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
 	// List Objects
 	go listObjectsReported(cp.srcLister, true, "source")
 
@@ -764,7 +681,7 @@ func (cp *BucketCopier) copyS3ToS3(progress *mpb.Progress) {
 		cp.threads = make(semaphore, serverSideCopies(cp.srcLister.threads))
 		cp.copyAllObjects()
 	} else {
-		rp := newRemoteCopier(cp, progress)
+		rp := newRemoteCopier(cp)
 		rp.remoteCopy()
 	}
 }
@@ -775,19 +692,14 @@ func (cp *BucketCopier) copyFileToS3() {
 	if err != nil {
 		cp.errors <- copyError{error: err}
 		close(cp.errors)
-		cp.wg.Done() // copy() added one whatever --quiet is, so it's done here too, or copy() waits forever
+		cp.wg.Done() // copy() added one, so it's done here too, or copy() waits forever
 		return
 	}
 
 	if cp.recursive {
 
-		if !cp.quiet {
-			go walkFiles(cp.source.Path, cp.files, cp.fileCounter, cp.errors)
-			go cp.bars.updateBar(cp.fileCounter)
-
-		} else {
-			go walkFilesQuiet(cp.source.Path, cp.files, cp.errors)
-		}
+		go walkFiles(cp.source.Path, cp.files, cp.fileCounter, cp.errors)
+		cp.reportTotals(func() { foundFiles(cp.rep, cp.fileCounter) })
 		cp.processFiles()
 
 	} else {
@@ -796,20 +708,15 @@ func (cp *BucketCopier) copyFileToS3() {
 		if err != nil {
 			cp.errors <- copyError{error: err}
 		} else {
+			cp.rep.found(1, info.Size())
 			cp.copyFile(fileJob{
 				path: cp.source.Path,
 				info: info,
 			})
 		}
 
-		if !cp.quiet {
-			cp.bars.count.SetTotal(1, true)
-			if cp.bars.fileSize != nil && info != nil {
-				cp.bars.fileSize.SetTotal(info.Size(), true)
-			}
-		}
 		close(cp.errors)
-		cp.wg.Done() // copy() added one whatever --quiet is
+		cp.wg.Done() // copy() added one
 
 	}
 }
@@ -830,36 +737,20 @@ func (cp *BucketCopier) copyS3ToFile() {
 		return
 	}
 
-	withSize := false
-
-	if !cp.quiet {
-		withSize = true
-		go cp.bars.updateBarListObjects(cp.srcLister.sizeChan)
-	} else {
-		close(cp.sizeChan)
-	}
-	// List Objects
-	go listObjectsReported(cp.srcLister, withSize, "source")
+	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
+	go listObjectsReported(cp.srcLister, true, "source")
 	cp.downloadAllObjects()
 	cp.ewg.Wait()
 }
 
 func (cp *BucketCopier) copy() error {
-
-	var progress *mpb.Progress
 	cp.wg.Add(1)
-
-	if !cp.quiet {
-		progress = cp.setupBars()
-	}
-
-	var err error
-
+	cp.rep.start(layoutCountAndBytes)
 	go cp.collectErrors()
 
 	if cp.source.Scheme == "s3" && cp.dest.Scheme == "s3" {
 		// S3 to S3
-		cp.copyS3ToS3(progress)
+		cp.copyS3ToS3()
 	} else if cp.source.Scheme != "s3" {
 		// Upload to S3
 		cp.copyFileToS3()
@@ -869,24 +760,23 @@ func (cp *BucketCopier) copy() error {
 	}
 
 	cp.wg.Wait()
-
-	if progress != nil {
-
-		if !cp.quiet {
-			cp.bars.count.SetTotal(cp.bars.count.Current(), true)
-			if cp.bars.fileSize != nil {
-				cp.bars.fileSize.SetTotal(cp.bars.fileSize.Current(), true)
-			}
-		}
-		progress.Wait()
-	}
-
 	cp.ewg.Wait()
-	cp.errorList.errorList = append(cp.errorList.errorList, listingErrors(cp.srcLister)...)
-	if len(cp.errorList.errorList) > 0 {
-		err = cp.errorList
+	return cp.finish(cp.srcLister)
+}
+
+// finish reports the listers' failures with the others, ends the report and returns the copy's error: the list of
+// failures, or nil.
+func (cp *BucketCopier) finish(listers ...*BucketLister) error {
+	for _, le := range listingErrors(listers...) {
+		cp.errorList.errorList = append(cp.errorList.errorList, le)
+		cp.rep.failed(le)
 	}
-	return err
+	cp.totals.Wait()
+	cp.rep.finish()
+	if len(cp.errorList.errorList) > 0 {
+		return cp.errorList
+	}
+	return nil
 }
 
 // destinationSession returns the session for the destination bucket's client: a new one for destProfile if given,
@@ -934,7 +824,7 @@ func checkAccelerate(sess *awsSession) error {
 
 // NewBucketCopier creates a new BucketCopier struct initialized with all variables needed to copy srcObjects in and out of
 // a bucket
-func NewBucketCopier(detectRegion bool, source string, dest string, threads int, quiet bool, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, recursive bool, accelerate bool) (*BucketCopier, error) {
+func NewBucketCopier(detectRegion bool, source string, dest string, threads int, rep reporter, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, recursive bool, accelerate bool) (*BucketCopier, error) {
 
 	sourceURL, err := parseLocation(source)
 	if err != nil {
@@ -952,12 +842,13 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	}
 
 	template.Bucket = aws.String(destURL.Host)
+	if rep == nil {
+		rep = silentReporter{}
+	}
 
 	if limit := openFileLimit(); capConcurrent(threads, limit) < threads {
 		capped := capConcurrent(threads, limit)
-		if !quiet {
-			fmt.Fprintf(os.Stderr, "s3kor: --concurrent %d is near the open file limit (%d): using %d\n", threads, limit, capped)
-		}
+		rep.note(fmt.Sprintf("--concurrent %d is near the open file limit (%d): using %d", threads, limit, capped))
 		threads = capped
 	}
 
@@ -965,7 +856,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		source:    *sourceURL,
 		dest:      *destURL,
 		recursive: recursive,
-		quiet:     quiet,
+		rep:       rep,
 		threads:   make(semaphore, threads),
 		sizeChan:  make(chan objectCounter, threads),
 		wg:        sync.WaitGroup{},
@@ -1015,12 +906,12 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		}()
 	}
 
-	if accelerate && !quiet && accelerateIgnored(sourceURL.Scheme == "s3", destURL.Scheme == "s3", destProfile) {
+	if accelerate && accelerateIgnored(sourceURL.Scheme == "s3", destURL.Scheme == "s3", destProfile) {
 		why := "it speeds up uploads to the destination bucket only, not downloads"
 		if destURL.Scheme == "s3" {
 			why = "an S3 to S3 copy without --dest-profile runs inside AWS"
 		}
-		fmt.Fprintln(os.Stderr, "s3kor: --accelerate has no effect here:", why)
+		rep.note("--accelerate has no effect here: " + why)
 	}
 
 	if destURL.Scheme == "s3" {

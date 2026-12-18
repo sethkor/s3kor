@@ -30,11 +30,12 @@ var (
 	pProfile           = app.Flag("profile", "AWS credentials/config file profile to use").String()
 	pRegion            = app.Flag("region", "AWS region").String()
 	pDetectRegion      = app.Flag("detect-region", "Auto detect region for the buckets").Default("false").Bool()
-	pVerbose           = app.Flag("verbose", "Verbose logging to a log file (a new one in the temp folder unless --log-file is given)").Default("false").Bool()
+	pVerbose           = app.Flag("verbose", "Verbose logging to a log file (a new one in the temp folder unless --log-file is given); for cp, sync and rm, also a line per object unless --output is given").Short('v').Default("false").Bool()
 	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --verbose, info level without)").PlaceHolder("PATH").String()
+	pOutput            = app.Flag("output", "What cp, sync and rm print: silent (nothing but errors), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary; the default otherwise). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputPretty, outputChatty)
 
 	rm            = app.Command("rm", "remove")
-	rmQuiet       = rm.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
+	rmQuiet       = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	rmRecursive   = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
 	rmAllVersions = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
 	rmMultiParts  = rm.Flag("multi-part", "Abort all inprogress multipart uploads").Default("false").Bool()
@@ -49,7 +50,7 @@ var (
 	cp            = app.Command("cp", "copy")
 	cpSource      = cp.Arg("source", "file or s3 location").Required().String()
 	cpDestination = cp.Arg("destination", "file or s3 location").Required().String()
-	cpQuiet       = cp.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
+	cpQuiet       = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
 	cpSSE         = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
@@ -78,7 +79,7 @@ var (
 	syncOp          = app.Command("sync", "sync")
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
 	syncDestination = syncOp.Arg("destination", "file or s3 location").Required().String()
-	syncQuiet       = syncOp.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
+	syncQuiet       = syncOp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	syncConcurrent  = concurrentFlag(syncOp, DefaultTransferConcurrent, transferConcurrentHelp)
 	syncSSE         = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
 	syncSSEKMSKeyID = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
@@ -314,6 +315,11 @@ func init() {
 func switchCommand(command string) error {
 	logger := zap.S()
 	logger.Debug("func switchCommand(command string) error")
+	terminal := isTerminal(os.Stdout)
+	newCommandReporter := func(quiet bool) reporter {
+		return newReporter(outputMode(*pOutput, quiet, *pVerbose, terminal), os.Stdout, os.Stderr,
+			useColor(terminal, os.Getenv))
+	}
 	sess, err := getAwsSession()
 	if err != nil {
 		return asSetupError(err)
@@ -322,7 +328,7 @@ func switchCommand(command string) error {
 	switch command {
 	case rm.FullCommand():
 		var deleter *BucketDeleter
-		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, *rmQuiet, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
+		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, newCommandReporter(*rmQuiet), *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
 		err = asSetupError(err)
 		if err == nil {
 			err = deleter.delete()
@@ -340,7 +346,7 @@ func switchCommand(command string) error {
 
 		inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 		var copier *BucketCopier
-		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, *cpQuiet, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, newCommandReporter(*cpQuiet), sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
 		err = asSetupError(err)
 		if err == nil {
 			err = copier.copy()
@@ -351,7 +357,7 @@ func switchCommand(command string) error {
 		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 		var syncer *BucketSyncer
 
-		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, *syncQuiet, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
+		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, newCommandReporter(*syncQuiet), sess, inputTemplate, *syncDestProfile, *syncAccelerate)
 		err = asSetupError(err)
 		if err == nil {
 			err = syncer.sync()

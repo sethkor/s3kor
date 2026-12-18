@@ -21,7 +21,7 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 	dir := t.TempDir()
 
 	t.Run("local to s3", func(t *testing.T) {
-		cp, err := NewBucketCopier(false, dir, "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "", true, true)
+		cp, err := NewBucketCopier(false, dir, "s3://dest/prefix", 2, nil, offlineSession(t), uploadTemplate(), "", true, true)
 		if err != nil {
 			t.Fatalf("NewBucketCopier: %v", err)
 		}
@@ -31,7 +31,7 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 	})
 
 	t.Run("local to s3 without the flag", func(t *testing.T) {
-		cp, err := NewBucketCopier(false, dir, "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "", true, false)
+		cp, err := NewBucketCopier(false, dir, "s3://dest/prefix", 2, nil, offlineSession(t), uploadTemplate(), "", true, false)
 		if err != nil {
 			t.Fatalf("NewBucketCopier: %v", err)
 		}
@@ -41,7 +41,7 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 	})
 
 	t.Run("s3 to local", func(t *testing.T) {
-		cp, err := NewBucketCopier(false, "s3://src/prefix", dir, 2, true, offlineSession(t), uploadTemplate(), "", true, true)
+		cp, err := NewBucketCopier(false, "s3://src/prefix", dir, 2, nil, offlineSession(t), uploadTemplate(), "", true, true)
 		if err != nil {
 			t.Fatalf("NewBucketCopier: %v", err)
 		}
@@ -52,7 +52,7 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 
 	// Same credentials: the copy runs server-side through the source's client, which stays unaccelerated.
 	t.Run("s3 to s3", func(t *testing.T) {
-		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "", true, true)
+		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, nil, offlineSession(t), uploadTemplate(), "", true, true)
 		if err != nil {
 			t.Fatalf("NewBucketCopier: %v", err)
 		}
@@ -65,7 +65,7 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 	})
 
 	t.Run("sync local to s3", func(t *testing.T) {
-		sy, err := NewSync(false, dir, "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "", true)
+		sy, err := NewSync(false, dir, "s3://dest/prefix", 2, nil, offlineSession(t), uploadTemplate(), "", true)
 		if err != nil {
 			t.Fatalf("NewSync: %v", err)
 		}
@@ -76,7 +76,7 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 
 	t.Run("s3 to s3 with dest-profile", func(t *testing.T) {
 		destProfileEnv(t)
-		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "other", true, false)
+		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, nil, offlineSession(t), uploadTemplate(), "other", true, false)
 		if err != nil {
 			t.Fatalf("NewBucketCopier: %v", err)
 		}
@@ -87,7 +87,7 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 
 	t.Run("s3 to s3 with dest-profile and accelerate", func(t *testing.T) {
 		destProfileEnv(t)
-		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, true, offlineSession(t), uploadTemplate(), "other", true, true)
+		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, nil, offlineSession(t), uploadTemplate(), "other", true, true)
 		if err != nil {
 			t.Fatalf("NewBucketCopier: %v", err)
 		}
