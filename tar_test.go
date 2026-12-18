@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -804,5 +805,35 @@ func TestNewTarCopierFailedStartKeepsArchive(t *testing.T) {
 		if data, err := os.ReadFile(archive); err != nil || string(data) != "keep" {
 			t.Errorf("--tar-manifest %s: the archive is %q (%v), want it kept", manifest, data, err)
 		}
+	}
+}
+
+// A failed start removes a --tar-manifest file it made: here the archive's folder is missing.
+func TestNewTarCopierFailedStartRemovesNewManifest(t *testing.T) {
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "m.jsonl")
+	if _, err := NewTarCopier(false, "s3://bucket/", filepath.Join(dir, "missing", "a.tar"), manifest, 2, nil,
+		offlineSessionWith(t, listingStub(1))); err == nil {
+		t.Fatal("an archive in a missing folder: no error")
+	}
+	if _, err := os.Stat(manifest); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the manifest file made for a failed start is still there (%v)", err)
+	}
+}
+
+// --tar - with stdout redirected to the --tar-manifest file is refused: the sidecar would overwrite the archive.
+func TestNewTarCopierManifestIsStdout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.tar")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	saved := os.Stdout
+	os.Stdout = f
+	_, err = NewTarCopier(false, "s3://bucket/", "-", path, 2, nil, offlineSessionWith(t, listingStub(1)))
+	os.Stdout = saved
+	if err == nil || !strings.Contains(err.Error(), "different file") {
+		t.Errorf("error %v, want the manifest refused as stdout's file", err)
 	}
 }

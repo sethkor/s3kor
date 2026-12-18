@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -195,12 +196,17 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 	}
 	var sidecar *os.File
 	if manifestPath != "" {
+		_, statErr := os.Stat(manifestPath)
+		made := errors.Is(statErr, fs.ErrNotExist) // made here, so removed again if the start fails
 		if sidecar, err = os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE, 0o666); err != nil {
 			return nil, err
 		}
 		defer func() {
 			if err != nil {
 				_ = sidecar.Close()
+				if made {
+					_ = os.Remove(manifestPath)
+				}
 			}
 		}()
 		if info, err := sidecar.Stat(); err == nil && existing != nil && os.SameFile(info, existing) {
@@ -218,6 +224,10 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 		}
 	}()
 	if tarPath == "-" {
+		// stdout redirected to the sidecar's file (--tar-manifest out.tar > out.tar) would be overwritten by it.
+		if err := sameFileCheck(os.Stdout, sidecar); err != nil {
+			return nil, err
+		}
 		archive.out.Reset(os.Stdout)
 	} else {
 		f, err := os.Create(tarPath)
