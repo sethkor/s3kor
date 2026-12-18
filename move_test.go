@@ -322,6 +322,15 @@ func TestNewBucketDeleterLiteralURI(t *testing.T) {
 			t.Errorf("rm -r %s: %v, want a refusal", uri, err)
 		}
 	}
+	for _, uri := range []string{"s3://b/", "s3://b", "S3://b/k", "s3://b/a b+é"} { // rb --force empties s3://b/
+		u, err := url.Parse(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := literalS3URI(uri, u); err != nil {
+			t.Errorf("rm %s: %v, want it passed", uri, err)
+		}
+	}
 }
 
 // A one-key mv whose key the listing didn't find fails, as aws s3 mv does.
