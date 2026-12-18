@@ -49,7 +49,7 @@ var (
 
 	cp            = app.Command("cp", "copy")
 	cpSource      = cp.Arg("source", "file or s3 location").Required().String()
-	cpDestination = cp.Arg("destination", "file or s3 location").Required().String()
+	cpDestination = cp.Arg("destination", "file or s3 location (none with --tar)").Default("").String()
 	cpQuiet       = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
@@ -317,12 +317,13 @@ func init() {
 func switchCommand(command string) error {
 	logger := zap.S()
 	logger.Debug("func switchCommand(command string) error")
-	terminal := isTerminal(os.Stdout)
+	stdout := reportStdout(command) // stderr with --tar -, whose stdout is the archive
+	terminal := isTerminal(stdout)
 	quiet := map[string]bool{rm.FullCommand(): *rmQuiet, cp.FullCommand(): *cpQuiet, syncOp.FullCommand(): *syncQuiet}
 	mode := outputMode(*pOutput, quiet[command], *pVerbose, terminal)
 	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
-	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(os.Stdout)
-	rep := newReporter(mode, os.Stdout, os.Stderr, color)
+	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(stdout)
+	rep := newReporter(mode, stdout, os.Stderr, color)
 	sess, err := getAwsSession(rep)
 	if err != nil {
 		return asSetupError(err)
@@ -349,7 +350,11 @@ func switchCommand(command string) error {
 
 		inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 		var copier *BucketCopier
-		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+		if *cpTar != "" {
+			copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
+		} else {
+			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+		}
 		err = asSetupError(err)
 		if err == nil {
 			err = copier.copy()

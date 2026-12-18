@@ -89,6 +89,7 @@ type BucketCopier struct {
 	totals        sync.WaitGroup // the goroutines reporting the totals (reportTotals)
 	errors        chan copyError
 	errorList     copyErrorList
+	tar           *tarCopier // --tar (tar.go), or nil
 
 	// largeUploads and smallUploads bound the memory of uploads in flight (uploader.go).
 	largeUploads semaphore
@@ -787,6 +788,9 @@ func (cp *BucketCopier) copy() error {
 	} else if cp.source.Scheme != "s3" {
 		// Upload to S3
 		cp.copyFileToS3()
+	} else if cp.tar != nil {
+		// Download from S3 into a tar archive
+		cp.copyS3ToTar()
 	} else {
 		// Download from S3
 		cp.copyS3ToFile()

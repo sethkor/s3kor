@@ -335,10 +335,12 @@ Please raise an issue if theres a specific feature you. would like considered or
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
+      --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
 
 Args:
-  <source>       file or s3 location
-  <destination>  file or s3 location
+  <source>         file or s3 location
+  [<destination>]  file or s3 location (none with --tar)
 ```
 
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
@@ -372,6 +374,77 @@ As well as the usualy S3 storage classes, you can specify some additional classe
 These additional storage classes instruct s3kor to optimise the storage class based on the source object/file size.  Doing
 this when copying the object/file removes the need for a lifecycle transition event to do the transition for you which can become
 very expensive when you have a bucket with a lot of objects.
+
+### Archiving to a tar stream (--tar)
+
+`cp -r` from S3 with `--tar FILE` writes the objects as one tar archive instead of a folder of files, so archiving a
+bucket takes one pass and no disk for the loose files. `-` is stdout, so compression or anything else is a pipe:
+
+```
+s3kor cp -r s3://bucket/prefix/ --tar prefix.tar
+s3kor cp -r s3://bucket --tar - | zstd -T0 > bucket.tar.zst
+```
+
+With `--tar -` (or another name for stdout, such as `/dev/stdout`), stdout carries the archive and nothing else: what `--output` prints (bars, lines, the summary) and every message go to stderr, and the default mode follows whether stderr is a terminal. With `--output=chatty`, each object is listed as `download: s3://bucket/key to FILE:name` (`stdout:name` with `--tar -`). As
+with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it (to a tape, give its path to `--tar`).
+
+- **Names:** each entry is named by its key, as a download to a folder would place it (a leading `/`, and empty and
+  `.` segments, are dropped; the PAX record `user.s3.key` keeps the key when the name differs). A key with a `..`
+  segment (`/` or `\`), or one ending in `/` or `\` that isn't an empty folder marker, isn't archived and is reported (exit 1),
+  wherever the archive may be extracted, and so is a key named `s3kor-manifest.jsonl` at the top, which the manifest
+  would replace. Keys that differ only in what is dropped (`a//b` and `a/b`, `/x` and `x`) get the same name: both are archived and listed in the manifest, and extracting keeps whichever came later, as a download to a folder overwrites. A folder marker becomes a directory entry; a marker for the top folder itself (the key `/`) adds
+  no entry, though it is counted and listed (`--output=chatty`) as done.
+- **Order:** entries are written as their downloads finish, not sorted: a sorted archive would have to hold back
+  every object that finished early. The manifest gives the archive's order.
+- **Metadata:** each entry's time is the object's Last-Modified, and PAX records carry its ETag, storage class,
+  Last-Modified, Content-Type, Cache-Control, Content-Disposition, Content-Encoding, Content-Language and user metadata
+  (`x-amz-meta-*`), plus a tag count when S3 reports the object has tags. Tags themselves aren't archived: they take a
+  request per object. The records are named as extended attributes in the user namespace (`SCHILY.xattr.user.s3.etag`,
+  `...user.s3.meta.<name>`), which every tar reads without a warning. GNU tar restores them as extended attributes with
+  `tar --xattrs -xf`, and bsdtar with `--xattrs`; Python's `tarfile` (`pax_headers`) and Go's `archive/tar` read them.
+- **Manifest:** the archive's last entry, `s3kor-manifest.jsonl`, has one JSON line per entry in archive order:
+  `name`, `key`, `size`, `etag`, `last_modified`, `storage_class` and the SHA-256 s3kor computed while writing it.
+  `--tar-manifest FILE` writes a copy beside the archive. While the archive is written, the manifest is spooled to a
+  file `.s3kor-manifest-*.jsonl` beside it (when the archive isn't a regular file, such as stdout or a tape, beside
+  `--tar-manifest`'s file, else in `TMPDIR`), about 250 bytes per object, so it takes room where the output goes rather
+  than in memory. On Linux and macOS it is unlinked at once, so it never shows; Windows can't unlink an open file, so
+  there it is removed at the end, and an interrupted run leaves it behind. The ETag of an object uploaded in parts isn't an MD5, so the
+  SHA-256 is what to check the archive against. It is of the bytes as received: an object of up to 5 MiB is fetched
+  whole with S3's checksum checked, where it has one, but S3 gives no checksum for the byte ranges a larger object is
+  streamed in, so for those TLS is the only check in transit. After extracting it:
+
+  ```
+  jq -r 'select(.sha256) | "\(.sha256)  \(.name)"' s3kor-manifest.jsonl | shasum -a 256 -c --quiet
+  ```
+
+  Where two keys share a name (see Names), extraction keeps the later one, so the earlier one's line reports FAILED
+  although the archive holds both.
+
+- **Memory:** an object of up to 5 MiB is downloaded whole into memory and written in one go; together they hold at
+  most 256 MiB, whatever `--concurrent` is. A larger object is streamed straight into the archive, one at a time, its
+  5 MiB parts fetched up to 20 at once (100 MiB) ahead of the archive; other downloads wait for the archive meanwhile.
+  A bucket of large objects therefore gets 20 parts in flight, where a download to a folder gets up to 200 across
+  objects: on a link faster than 20 connections fill, the folder download is quicker.
+- **Failures:** an object that fails before its entry starts is left out and reported (exit 1); the rest are archived.
+  That includes a large object that can be headed but not read (GLACIER without a restore, SSE-KMS without
+  `kms:Decrypt`): its first part is fetched before its entry starts.
+  A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
+  of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
+  itself can't be written (a full disk), s3kor stops downloading and listing, and reports that once. A pipe
+  closed by its reader ends s3kor at once, as it would any command. An interrupted run can't
+  resume: run it again.
+- **Size:** expect about 2 KB per object on top of the data: tar's 512-byte header and padding, a PAX header for the
+  metadata, and the object's manifest line (2.1 KB measured on buckets of 2,000 and 264 objects).
+- **Compression** isn't built in: pipe it. It pays only for text (logs, CSV, JSON, templates, source code), which
+  typically shrinks 70 to 97%. Data that's already compressed or dense (images, video, `.gz`/`.zip`/`.zst`,
+  Parquet, most binaries and packages) saves 0 to 1%, and gzip made archives of small result files slightly bigger.
+  gzip runs on one core and can take longer than the download (35 minutes of gzip for a 15-minute download of 72 GB
+  that it didn't shrink at all; https://github.com/sethkor/s3kor/issues/74). If unsure, try `zstd -T0` (multi-threaded)
+  on a sample first.
+
+`--tar` needs `-r` and an `s3://` source, and takes no destination argument. An empty `--tar ""` (an unset variable,
+say) is refused: only `-` means stdout. `--dest-profile` is refused (nothing is uploaded), and the
+upload flags (`--sse`, `--acl`, `--storage-class`, `--accelerate`) are ignored, as for any download.
 
 ### Transfer Acceleration
 `--accelerate` sends uploads to the destination bucket through its

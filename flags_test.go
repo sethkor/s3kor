@@ -230,7 +230,7 @@ func TestFlagsUnchanged(t *testing.T) {
 			"log-file  ", "output  "},
 		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30"},
 		"ls":   {"all-versions  false", "concurrent c 30"},
-		"cp":   append([]string{"recursive r False"}, upload...),
+		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  "}, upload...),
 		"sync": upload,
 	}
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {

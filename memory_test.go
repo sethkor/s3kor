@@ -53,8 +53,12 @@ func listingStub(n int) httpClientFunc {
 	}
 }
 
-// peakHeap runs f and returns the highest live heap sampled while it ran: HeapAlloc after a GC, every 50 ms.
+// peakHeap runs f and returns the most live heap it added, sampled while it ran: HeapAlloc after a GC, every 50 ms,
+// less HeapAlloc after a GC before it started, so what other tests in the package left behind doesn't count.
 func peakHeap(f func() error) (uint64, error) {
+	var before runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
 	stop, peak := make(chan struct{}), make(chan uint64)
 	go func() {
 		var ms runtime.MemStats
@@ -75,7 +79,11 @@ func peakHeap(f func() error) (uint64, error) {
 	}()
 	err := f()
 	close(stop)
-	return <-peak, err
+	top := <-peak
+	if top < before.HeapAlloc {
+		return 0, err
+	}
+	return top - before.HeapAlloc, err
 }
 
 // https://github.com/sethkor/s3kor/issues/85: cp -r of many small objects held a 5 MiB transfer manager buffer per download in flight (about
