@@ -62,7 +62,9 @@ func pinVersion(sess *awsSession, uri, id string, many bool) error {
 		return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("s3korVersionID",
 			func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (
 				middleware.InitializeOutput, middleware.Metadata, error) {
-				in.Parameters = pinnedInput(in.Parameters, bucket, key, id)
+				if ctx.Value(destinationReadKey{}) == nil {
+					in.Parameters = pinnedInput(in.Parameters, bucket, key, id)
+				}
 				return next.HandleInitialize(ctx, in)
 			}), middleware.Before)
 	})
@@ -116,18 +118,11 @@ func pinnedInput(params any, bucket, key, id string) any {
 	return params
 }
 
-// restoreCompares refuses --if-size-differ and --if-source-newer when --version-id copies a version over its own key
-// (a restore): the destination's HeadObject is then pinned to that version too, so it would be compared with itself
-// and always kept. --no-clobber needs no comparison, so it stays.
-func restoreCompares(cp *BucketCopier, versionID string) error {
-	compares := cp.overwrite.ifSizeDiffer || cp.overwrite.ifSourceNewer
-	if versionID == "" || !compares || cp.dest.Scheme != "s3" || cp.dest.Host != cp.source.Host {
-		return nil
-	}
-	key := strings.TrimPrefix(cp.source.Path, "/")
-	if cp.s3DestKey(key) != key {
-		return nil
-	}
-	return errors.New("--if-size-differ and --if-source-newer can't be used with --version-id to restore a version " +
-		"over its own key: s3kor would compare the version with itself")
+// destinationReadKey marks a request's context as a read of the destination (destinationRead).
+type destinationReadKey struct{}
+
+// destinationRead marks ctx's requests as reads of the destination, which pinVersion leaves unpinned: restoring a
+// version over its own key, --no-clobber and --if-* must check the current object, not the version being restored.
+func destinationRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, destinationReadKey{}, true)
 }

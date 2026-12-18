@@ -100,6 +100,13 @@ func TestPinVersion(t *testing.T) {
 	if versionOf() != "v 1" {
 		t.Errorf("GetObjectTagging of the source: versionId %q, want v 1", versionOf())
 	}
+	// A restore's destination is the same key: --no-clobber's and --if-*'s HeadObject asks for the current object.
+	if _, err := svc.HeadObject(destinationRead(ctx), &s3.HeadObjectInput{Bucket: aws.String("b"), Key: aws.String("dir/k.txt")}); err != nil {
+		t.Fatal(err)
+	}
+	if versionOf() != "" {
+		t.Errorf("HeadObject of the destination: versionId %q, want none", versionOf())
+	}
 
 	for _, other := range []*s3.GetObjectInput{
 		{Bucket: aws.String("b"), Key: aws.String("dir/k.txt.bak")},
@@ -191,40 +198,5 @@ func TestDeleteVersion(t *testing.T) {
 	}
 	if got := bd.deletedURI("k.txt", bd.versionID); got != "s3://b/k.txt (version v1)" {
 		t.Errorf("reported as %q", got)
-	}
-}
-
-// Restoring a version over its own key can't compare it: the destination's HeadObject is pinned to it too.
-func TestRestoreCompares(t *testing.T) {
-	copier := func(src, dst string, policy overwritePolicy) *BucketCopier {
-		s, err := parseLocation(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d, err := parseLocation(dst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &BucketCopier{source: *s, dest: *d, overwrite: policy}
-	}
-	for _, tc := range []struct {
-		src, dst string
-		policy   overwritePolicy
-		refused  bool
-	}{
-		{"s3://b/k", "s3://b/k", overwritePolicy{ifSizeDiffer: true}, true},
-		{"s3://b/k", "s3://b/", overwritePolicy{ifSourceNewer: true}, true},
-		{"s3://b/k", "s3://b/k", overwritePolicy{noClobber: true}, false},
-		{"s3://b/k", "s3://b/k2", overwritePolicy{ifSizeDiffer: true}, false},
-		{"s3://b/k", "s3://c/k", overwritePolicy{ifSizeDiffer: true}, false},
-		{"s3://b/k", t.TempDir(), overwritePolicy{ifSizeDiffer: true}, false},
-	} {
-		err := restoreCompares(copier(tc.src, tc.dst, tc.policy), "v1")
-		if (err != nil) != tc.refused {
-			t.Errorf("cp --version-id v1 %+v %s %s: %v, refused %v", tc.policy, tc.src, tc.dst, err, tc.refused)
-		}
-	}
-	if err := restoreCompares(copier("s3://b/k", "s3://b/k", overwritePolicy{ifSizeDiffer: true}), ""); err != nil {
-		t.Errorf("without --version-id: %v", err)
 	}
 }

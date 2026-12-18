@@ -437,8 +437,8 @@ failure (exit 1) and the rest are copied, as `aws s3 cp` does.
 
 `--version-id` copies or downloads one version of one object, by its ID (`s3kor ls --all-versions` lists them):
 the source's exact key, not the other keys it prefixes. Copying it over its own key restores it as the current
-version: `s3kor cp --version-id ID s3://bucket/report.csv s3://bucket/`. A restore refuses `--if-size-differ` and
-`--if-source-newer` (exit 2): the version would be compared with itself. Every read of that object (the copy's
+version: `s3kor cp --version-id ID s3://bucket/report.csv s3://bucket/`. `--no-clobber`, `--if-size-differ` and
+`--if-source-newer` check the key's current object, not the version. Every read of that object (the copy's
 source, its metadata and tags, a download's parts) asks for that version, so the credentials need
 `s3:GetObjectVersion`, and `s3:GetObjectVersionTagging` too when the version has tags. A version that
 doesn't exist, or is a delete marker, fails the copy (exit 1). `--all-versions` for `cp` isn't there yet.

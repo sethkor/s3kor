@@ -128,6 +128,25 @@ func TestIntegrationVersionID(t *testing.T) {
 		}
 	})
 
+	// --no-clobber and --if-* check the key's current object, not the version being restored.
+	t.Run("restore with --no-clobber and --if-size-differ", func(t *testing.T) {
+		v := putVersion(t, bucket, "u.txt", []byte("old\n"))
+		putObject(t, bucket, "u.txt", []byte("newer\n"))
+		s3kor(t, "cp", "--no-clobber", "--version-id", v, "s3://"+bucket+"/u.txt", "s3://"+bucket+"/")
+		if got := string(getObject(t, bucket, "u.txt")); got != "newer\n" {
+			t.Errorf("--no-clobber over a current object: u.txt is %q, want it kept", got)
+		}
+		s3kor(t, "cp", "--if-size-differ", "--version-id", v, "s3://"+bucket+"/u.txt", "s3://"+bucket+"/")
+		if got := string(getObject(t, bucket, "u.txt")); got != "old\n" {
+			t.Errorf("--if-size-differ: u.txt is %q, want the old version restored", got)
+		}
+		s3kor(t, "rm", "s3://"+bucket+"/u.txt") // a delete marker
+		s3kor(t, "cp", "--no-clobber", "--version-id", v, "s3://"+bucket+"/u.txt", "s3://"+bucket+"/")
+		if got := string(getObject(t, bucket, "u.txt")); got != "old\n" {
+			t.Errorf("--no-clobber undelete: u.txt is %q, want the old version restored", got)
+		}
+	})
+
 	t.Run("rm one version", func(t *testing.T) {
 		before := versionIDs(t, bucket, "x.txt")
 		s3kor(t, "rm", "--version-id", first, "s3://"+bucket+"/x.txt")

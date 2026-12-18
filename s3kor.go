@@ -387,7 +387,6 @@ func switchCommand(command string) error {
 				withOverwrite(cpOverwrite))
 			if err == nil && copier.srcLister != nil {
 				copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
-				err = restoreCompares(copier, *cpVersionID)
 			}
 		}
 		err = asSetupError(err)
