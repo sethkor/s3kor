@@ -165,51 +165,11 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 	if err != nil {
 		return nil, err
 	}
-	var out io.Writer = os.Stdout
-	var closer io.Closer
 	if tarPath == "-" && stdoutIsTerminal() {
 		return nil, errors.New("--tar -: refusing to write an archive to a terminal; redirect or pipe stdout")
 	}
-	if tarPath != "-" {
-		f, err := os.Create(tarPath)
-		if err != nil {
-			return nil, err
-		}
-		out, closer = f, f
-	}
-	var sidecar *os.File
-	if manifestPath != "" {
-		// Opened without truncating, and refused if it is the archive by another name (./a.tar, a link), which the
-		// sidecar's copy would overwrite.
-		if sidecar, err = os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE, 0o666); err == nil {
-			err = sameFileCheck(out, sidecar)
-			if err == nil {
-				err = sidecar.Truncate(0)
-			}
-			if err != nil {
-				_ = sidecar.Close()
-			}
-		}
-		if err != nil {
-			if closer != nil {
-				_ = closer.Close()
-			}
-			return nil, err
-		}
-	}
-	tarIsFile := false
-	if f, ok := out.(*os.File); ok && tarPath != "-" {
-		info, err := f.Stat()
-		tarIsFile = err == nil && info.Mode().IsRegular()
-	}
-	archive, err := newTarArchive(out, closer, sidecar, spoolDir(tarPath, tarIsFile, manifestPath))
+	archive, err := openTarOutputs(tarPath, manifestPath)
 	if err != nil {
-		if closer != nil {
-			_ = closer.Close()
-		}
-		if sidecar != nil {
-			_ = sidecar.Close()
-		}
 		return nil, err
 	}
 	cp.tar = &tarCopier{
@@ -221,10 +181,70 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 	return cp, nil
 }
 
+// openTarOutputs opens the archive (stdout for -), the --tar-manifest file if any, and the manifest's spool. Every
+// step that can fail comes before the archive's file is created, so a failed start never empties an archive already
+// at that path: the sidecar is opened without truncating and checked against the archive by os.SameFile (./a.tar or a
+// link to it would be overwritten by the sidecar's copy), and the spool is made first.
+func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err error) {
+	tarIsFile := tarPath != "-"
+	var existing os.FileInfo
+	if tarIsFile {
+		if info, err := os.Stat(tarPath); err == nil {
+			existing, tarIsFile = info, info.Mode().IsRegular()
+		}
+	}
+	var sidecar *os.File
+	if manifestPath != "" {
+		if sidecar, err = os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE, 0o666); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				_ = sidecar.Close()
+			}
+		}()
+		if info, err := sidecar.Stat(); err == nil && existing != nil && os.SameFile(info, existing) {
+			return nil, errors.New("--tar-manifest must be a different file from the archive")
+		}
+	}
+	if archive, err = newTarArchive(io.Discard, nil, sidecar, spoolDir(tarPath, tarIsFile, manifestPath)); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = archive.spool.Close()
+			_ = os.Remove(archive.spool.Name())
+		}
+	}()
+	if tarPath == "-" {
+		archive.out.Reset(os.Stdout)
+	} else {
+		f, err := os.Create(tarPath)
+		if err != nil {
+			return nil, err
+		}
+		// The sidecar's open made the path if neither existed: the same file once more.
+		if err := sameFileCheck(f, sidecar); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		archive.out.Reset(f)
+		archive.closer = f
+	}
+	if sidecar != nil {
+		if err := sidecar.Truncate(0); err != nil {
+			if archive.closer != nil {
+				_ = archive.closer.Close()
+			}
+			return nil, err
+		}
+	}
+	return archive, nil
+}
+
 // sameFileCheck refuses a --tar-manifest file that is the archive itself (out, a file or stdout).
-func sameFileCheck(out io.Writer, sidecar *os.File) error {
-	f, ok := out.(*os.File)
-	if !ok {
+func sameFileCheck(f, sidecar *os.File) error {
+	if sidecar == nil {
 		return nil
 	}
 	a, err1 := f.Stat()

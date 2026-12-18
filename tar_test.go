@@ -786,3 +786,23 @@ func TestIsConsoleNotFiles(t *testing.T) {
 		_ = f.Close()
 	}
 }
+
+// A start that fails (the manifest's folder is missing, or the manifest is the archive by another name) leaves an
+// archive already at FILE as it was.
+func TestNewTarCopierFailedStartKeepsArchive(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.tar")
+	sep := string(filepath.Separator)
+	for _, manifest := range []string{filepath.Join(dir, "missing", "m.jsonl"), dir + sep + "." + sep + "a.tar"} {
+		if err := os.WriteFile(archive, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewTarCopier(false, "s3://bucket/", archive, manifest, 2, nil,
+			offlineSessionWith(t, listingStub(1))); err == nil {
+			t.Errorf("--tar-manifest %s: no error", manifest)
+		}
+		if data, err := os.ReadFile(archive); err != nil || string(data) != "keep" {
+			t.Errorf("--tar-manifest %s: the archive is %q (%v), want it kept", manifest, data, err)
+		}
+	}
+}

@@ -376,7 +376,7 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   `.` segments, are dropped; the PAX record `user.s3.key` keeps the key when the name differs). A key with a `..`
   segment (`/` or `\`), or one ending in `/` or `\` that isn't an empty folder marker, isn't archived and is reported (exit 1),
   wherever the archive may be extracted, and so is a key named `s3kor-manifest.jsonl` at the top, which the manifest
-  would replace. A folder marker becomes a directory entry; a marker for the top folder itself (the key `/`) adds
+  would replace. Keys that differ only in what is dropped (`a//b` and `a/b`, `/x` and `x`) get the same name: both are archived and listed in the manifest, and extracting keeps whichever came later, as a download to a folder overwrites. A folder marker becomes a directory entry; a marker for the top folder itself (the key `/`) adds
   nothing and is skipped silently.
 - **Order:** entries are written as their downloads finish, not sorted: a sorted archive would have to hold back
   every object that finished early. The manifest gives the archive's order.
