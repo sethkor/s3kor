@@ -131,6 +131,16 @@ scoop install sethkor/s3kor
 `scoop update s3kor` upgrades it. The Windows binary isn't code-signed: installed by Scoop it runs without a
 SmartScreen prompt, while a zip downloaded in a browser may get one.
 
+Or, once Microsoft has accepted the package into [winget](https://learn.microsoft.com/windows/package-manager/)'s
+repository (releases' manifests go there as pull requests, and Microsoft's checks take hours to days), with
+nothing to add first:
+
+```
+winget install sethkor.s3kor
+```
+
+`winget upgrade sethkor.s3kor` upgrades it.
+
 For other platforms take a look at the releases in Github.  I build binaries for:
 
 |OS            | Architecture                             |
