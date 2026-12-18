@@ -5,26 +5,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
-	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// head: an object's metadata as JSON. Declared in init, as mb and rb are (bucket.go).
+// head: an object's metadata as JSON. The command is made in the command table (commands.go).
 var (
-	headCmd       *kingpin.CmdClause
 	headVersionID *string
 	headPath      *string
 )
 
 func init() {
-	headCmd = app.Command("head", "Print an object's metadata, size, ETag, checksums, storage class and tags as JSON")
 	headVersionID = headCmd.Flag("version-id", "The version of the object to show, rather than its current one").
 		PlaceHolder("ID").String()
 	headPath = headCmd.Arg("S3Uri", "s3://bucket/key").Required().String()
+	addCommand(headCmd, command{run: func(sess *awsSession, _ reporter) error {
+		return headObject(sess, *pDetectRegion, *headPath, *headVersionID, os.Stdout, os.Stderr)
+	}})
 }
 
 // headTag is one of an object's tags.
