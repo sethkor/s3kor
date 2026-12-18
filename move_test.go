@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,6 +115,21 @@ func TestNewMoverNeedsAKey(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "without -r") {
 			t.Errorf("mv %s: %v, want a refusal", src, err)
 		}
+	}
+}
+
+// mv refuses an S3 URI it would read as other objects than the ones named (PR 133's bucket name check too).
+func TestNewMoverLiteralURI(t *testing.T) {
+	for _, uri := range []string{"s3://b/k?x", "s3://b/k#x", "s3://b/a%20b", "s3://user@b/k", "s3://b:1/k"} {
+		for _, args := range [][2]string{{uri, t.TempDir()}, {t.TempDir(), uri}} {
+			_, err := newMover(false, args[0], args[1], 4, true, nil, offlineSession(t), uploadTemplate())
+			if err == nil {
+				t.Errorf("mv -r %s %s: no refusal", args[0], args[1])
+			}
+		}
+	}
+	if err := literalS3URI("s3://b/dir/k.txt", &url.URL{Scheme: "s3", Host: "b", Path: "/dir/k.txt"}); err != nil {
+		t.Errorf("a plain key: %v", err)
 	}
 }
 

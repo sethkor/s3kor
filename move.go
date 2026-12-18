@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -83,6 +84,14 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 	dst, err := parseLocation(dest)
 	if err != nil {
 		return nil, err
+	}
+	for _, loc := range []struct {
+		uri string
+		u   *url.URL
+	}{{source, src}, {dest, dst}} {
+		if err = literalS3URI(loc.uri, loc.u); err != nil {
+			return nil, err
+		}
 	}
 	if err = overlappingMove(src.Scheme, src.Host, src.Path, dst.Scheme, dst.Host, dst.Path, recursive); err != nil {
 		return nil, err
@@ -219,6 +228,23 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	}
 	if err := os.Remove(ev.src); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
+	}
+	return nil
+}
+
+// literalS3URI refuses an S3 URI whose bucket and key as typed (splitS3URI, which checks the bucket name) aren't
+// what u, its url.Parse reading that the copier lists and deletes by, says: a ?, # or % in the key, or a name that
+// isn't a bucket's, would otherwise move and delete objects other than the ones named. A local path passes.
+func literalS3URI(uri string, u *url.URL) error {
+	if u.Scheme != "s3" {
+		return nil
+	}
+	bucket, key, err := splitS3URI(uri)
+	if err != nil {
+		return err
+	}
+	if bucket != u.Host || key != strings.TrimPrefix(u.Path, "/") {
+		return fmt.Errorf("mv %s: a ?, # or %% in the key would be read as another key, so mv refuses it", uri)
 	}
 	return nil
 }

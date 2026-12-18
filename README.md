@@ -683,6 +683,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 - Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
   failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
   in case (one file on macOS's and Windows' default file systems; compared that way on Linux too).
+- An S3 URI whose key has `?`, `#` or `%`, or whose bucket isn't a bucket name, is refused (exit 2): s3kor would read
+  it as another key, and move and delete other objects.
 - An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1). The copy still runs
   first, so flags that change the object (`--metadata-directive REPLACE`, `--metadata`, `--tags`, `--storage-class`,
   `--sse`) have already rewritten it, as `cp` would.
