@@ -13,10 +13,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync/atomic"
-	"runtime/pprof"
 	"testing"
 	"time"
 )
