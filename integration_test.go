@@ -1514,10 +1514,10 @@ func TestIntegrationDryRun(t *testing.T) {
 	if got := keys(t, bucket, "one/"); len(got) != 0 {
 		t.Errorf("single-file cp --dry-run wrote %q", got)
 	}
-	one := filepath.Join(t.TempDir(), "one.txt")
-	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", "s3://"+bucket+"/keep/a.txt", one))
-	if _, err := os.Stat(one); !os.IsNotExist(err) {
-		t.Errorf("single-object cp --dry-run made %s: %v", one, err)
+	into := t.TempDir() // a download's folder must exist, dry run or not
+	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", "s3://"+bucket+"/keep/a.txt", into))
+	if entries, err := os.ReadDir(into); err != nil || len(entries) != 0 {
+		t.Errorf("single-object cp --dry-run wrote into %s: %v %v", into, entries, err)
 	}
 	other := newBucket(t, false)
 	checkNoTransfers(t, s3korEnv(t, itDestProfileEnv(t), "--dry-run", "cp", "-r", "--dest-profile", "dest",
