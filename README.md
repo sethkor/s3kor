@@ -337,6 +337,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
+      --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
 
 Args:
   <source>         file or s3 location
@@ -348,6 +349,13 @@ A folder marker (an empty object whose key ends in `/`, as the S3 console's "Cre
 empty if nothing else is under it. `sync` from S3 to a local folder does the same, and skips a marker whose folder
 already exists. A key whose `../` segments would put it outside the destination folder isn't copied: it's reported as a
 failure (exit 1) and the rest are copied, as `aws s3 cp` does.
+
+`--version-id` copies or downloads one version of one object, by its ID (`s3kor ls --all-versions` lists them):
+the source's exact key, not the other keys it prefixes. Copying it over its own key restores it as the current
+version: `s3kor cp --version-id ID s3://bucket/report.csv s3://bucket/`. Every read of that object (the copy's
+source, its metadata and tags, a download's parts) asks for that version, so the credentials need
+`s3:GetObjectVersion` (and `s3:GetObjectVersionTagging` for its tags, which are otherwise skipped). A version that
+doesn't exist, or is a delete marker, fails the copy (exit 1). `--all-versions` for `cp` isn't there yet.
 
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
@@ -489,12 +497,17 @@ Defaults to `STANDARD`
       --[no-]all-versions   Delete all versions and delete markers
       --[no-]multi-part     Abort all inprogress multipart uploads
   -c, --concurrent=30       Maximum number of objects to work on at once.
+      --version-id=ID       Delete this version of the object for good (or this delete marker, which restores the version before it), rather than adding a delete marker; without -r or --all-versions
 
 Args:
   <S3Uri>  S3 URL
 ```
 
 It is possible to remove all versions of an object recursivley in a single command which is not possible with the AWS cli.
+
+`--version-id` deletes one version of one object for good, as `aws s3api delete-object --version-id` does; the output
+names it as `delete: s3://bucket/key (version ID)`. Given a delete marker's ID, it removes the marker, which makes the
+version before it current again (an undelete).
 
 Remember when using `--all-versions` to delete all versions of an object at once, the eventual consistency model of S3 applies.
 

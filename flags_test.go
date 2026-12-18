@@ -228,9 +228,9 @@ func TestFlagsUnchanged(t *testing.T) {
 	want := map[string][]string{
 		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose v false",
 			"log-file  ", "output  "},
-		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30"},
+		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30", "version-id  "},
 		"ls":   {"all-versions  false", "concurrent c 30"},
-		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  "}, upload...),
+		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  ", "version-id  "}, upload...),
 		"sync": upload,
 	}
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {
