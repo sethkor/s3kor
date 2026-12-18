@@ -51,7 +51,7 @@ type objectEvent struct {
 	// versionID is the version deleted, where rm named one (--all-versions, --version-id); src is then the object's
 	// URI alone.
 	versionID string
-	// modTime is an uploaded file's modification time when it was read, so mv can tell an edit made during the upload
+	// modTime is an uploaded file's modification time when it was opened, so mv can tell an edit made during the upload
 	// that kept the size (removeSource); zero otherwise.
 	modTime time.Time
 }

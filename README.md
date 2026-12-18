@@ -753,7 +753,7 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 - Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
   failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
   in case (one file on macOS's and Windows' default file systems) or by a name's trailing dots and spaces (`a.` and
-  `a`, one file on Windows); both are compared that way on every OS. Keys differing only in Unicode normalisation
+  `a`, one file on Windows); both are compared that way on every OS, so on Linux a few safe moves are refused. Keys differing only in Unicode normalisation
   (`é` as one character or as `e` and an accent) are one file on macOS but aren't compared that way: moving both to
   a Mac loses the first. mv keeps every destination it has claimed until it ends, about 100 bytes plus the name per
   object, so a move of ten million objects needs a GB or more for them.
@@ -772,8 +772,9 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   (`s3://bucket/a/` into `s3://bucket/a/sub/`, or into the bucket's root; for a pattern, its folder) is refused
   (exit 2) before anything is copied.
 - A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure,
-  as does an uploaded file whose size or modification time has changed since it was read. A symbolic link given as
-  the source uploads its target, and the link is removed; the target stays.
+  as does an uploaded file whose size or modification time has changed since it was opened (an edit within the file
+  system's timestamp resolution, a second or two on HFS+ and FAT, that keeps the size isn't seen). A symbolic link
+  given as the source uploads its target, and the link is removed; the target stays.
 - The delete isn't conditional: an object overwritten between its copy and the delete loses the newer data, as with
   `aws s3 mv`. In a versioned bucket it stays as an older version.
 - No `--dest-profile`, `--accelerate`, `--tar`, `--version-id`, `--no-clobber`, `--if-size-differ` or
@@ -1155,9 +1156,10 @@ to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writ
   writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if
   the object appeared in between, so nothing is overwritten even by a copy running at the same time. An S3-compatible
   endpoint that answers 501 Not Implemented to the condition gets the write again without it, so only the check before
-  it protects the object there; an endpoint that ignores the header is the same. S3's 409 ConditionalRequestConflict
-  (another write of the key in flight at the same moment) fails the object, and the message says so. A local file is created with `O_EXCL`, so it is never truncated; one whose download
-  fails is removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
+  it protects the object there; an endpoint that ignores the header is the same. S3's 409
+  ConditionalRequestConflict (another write of the key in flight at the same moment) fails the object, and the
+  message says so. A local file is created with `O_EXCL`, so it is never truncated; one whose download fails is
+  removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
 - `--if-size-differ` overwrites only a destination whose size differs from the source's.
 - `--if-source-newer` overwrites only a destination modified before the source (a file's modification time, an
   object's Last-Modified).

@@ -116,7 +116,7 @@ func TestDestinationClaims(t *testing.T) {
 func TestLocalClaim(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"d/Foo.TXT", "d/foo.txt"},
-		{`d\a. `, "d/a"},
+		{filepath.Join("d", "a. "), "d/a"},
 		{"d./a..", "d/a"},
 		{"d/../a", "d/../a"}, // only dots: kept (paths are cleaned before they're claimed)
 		{"d/...", "d/..."},
@@ -135,6 +135,9 @@ func TestClaimCopy(t *testing.T) {
 	cp := &BucketCopier{claim: destinationClaims()}
 	if err := cp.claimCopy("s3://b/k", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "onto itself") {
 		t.Errorf("onto itself: %v, want refused", err)
+	}
+	if err := cp.claimCopy("s3://b/x", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "another source") {
+		t.Errorf("onto a key that a copy onto itself claimed: %v, want refused", err)
 	}
 	if err := cp.claimCopy("s3://b/a", "s3://c/k"); err != nil {
 		t.Errorf("first claim: %v", err)

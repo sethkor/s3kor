@@ -191,10 +191,10 @@ func TestPartProgressRetry(t *testing.T) {
 
 // --tar writes one new archive, so the overwrite flags are refused with it.
 func TestTarRefusesOverwriteFlags(t *testing.T) {
-	tarPath, source, recursive, raw := *cpTar, *cpSource, *cpRecursive, cpRawArgs
+	tarPath, source, dest, recursive, raw := *cpTar, *cpSource, *cpDestination, *cpRecursive, cpRawArgs
 	nc, sd, sn := *cpOverwrite.noClobber, *cpOverwrite.ifSizeDiffer, *cpOverwrite.ifSourceNewer
 	defer func() {
-		*cpTar, *cpSource, *cpRecursive, cpRawArgs = tarPath, source, recursive, raw
+		*cpTar, *cpSource, *cpDestination, *cpRecursive, cpRawArgs = tarPath, source, dest, recursive, raw
 		*cpOverwrite.noClobber, *cpOverwrite.ifSizeDiffer, *cpOverwrite.ifSourceNewer = nc, sd, sn
 	}()
 	for _, flag := range []string{"--no-clobber", "--if-size-differ", "--if-source-newer"} {

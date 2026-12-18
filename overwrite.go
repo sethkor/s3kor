@@ -153,7 +153,7 @@ func (cp *BucketCopier) writeOnce(key string, write func(ifNoneMatch *string) er
 		return false, write(nil)
 	case conditionalConflict(err):
 		return false, fmt.Errorf("not written: another write of this key was in flight at the same time, "+
-			"so S3 refused this one (409); run again to copy it if the destination should still be checked: %w", err)
+			"so S3 refused this one (409); run again, and the destination is checked again then: %w", err)
 	}
 	return false, err
 }

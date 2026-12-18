@@ -246,6 +246,12 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 		logger.Debugf("failed to open file %q, %v", file.path, err)
 		cp.errors <- copyError{error: err}
 	} else {
+		// The modification time as the file is opened, for mv's check that it hasn't changed since (removeSource):
+		// the walk's could predate an edit made before the open, which is uploaded.
+		modTime := file.info.ModTime()
+		if info, err := f.Stat(); err == nil {
+			modTime = info.ModTime()
+		}
 		// Upload the file to S3.
 		input := cp.template
 		input.Key = aws.String(key)
@@ -280,7 +286,7 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 			cp.errors <- copyError{error: closeErr}
 		default:
 			cp.rep.done(objectEvent{op: opUpload, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size(),
-				reported: parts.reported.Load(), modTime: file.info.ModTime()})
+				reported: parts.reported.Load(), modTime: modTime})
 		}
 	}
 }
