@@ -82,6 +82,7 @@ var (
 	cpPartSize    = sizeFlag(cp, "part-size", partSizeHelp)
 	cpThreshold   = sizeFlag(cp, "multipart-threshold", multipartThresholdHelp)
 	cpProps       = objectPropsFlagsFor(cp)
+	cpOverwrite   = overwriteFlagsFor(cp)
 
 	syncOp          = app.Command("sync", "sync")
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
@@ -382,9 +383,11 @@ func switchCommand(command string) error {
 		} else if err == nil {
 			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
 				withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
-				withObjectProps(cpProps))
+				withObjectProps(cpProps),
+				withOverwrite(cpOverwrite))
 			if err == nil && copier.srcLister != nil {
 				copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
+				err = restoreCompares(copier, *cpVersionID)
 			}
 		}
 		err = asSetupError(err)

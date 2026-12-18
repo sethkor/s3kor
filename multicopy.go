@@ -647,6 +647,7 @@ func (u *multicopyer) complete() *s3.CompleteMultipartUploadOutput {
 		Key:             u.in.Input.Key,
 		UploadId:        &u.uploadID,
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: u.parts},
+		IfNoneMatch:     u.in.Input.IfNoneMatch, // --no-clobber
 	}
 	resp, err := u.cfg.S3.CompleteMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
 	if err != nil {

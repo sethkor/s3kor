@@ -115,3 +115,19 @@ func pinnedInput(params any, bucket, key, id string) any {
 	}
 	return params
 }
+
+// restoreCompares refuses --if-size-differ and --if-source-newer when --version-id copies a version over its own key
+// (a restore): the destination's HeadObject is then pinned to that version too, so it would be compared with itself
+// and always kept. --no-clobber needs no comparison, so it stays.
+func restoreCompares(cp *BucketCopier, versionID string) error {
+	compares := cp.overwrite.ifSizeDiffer || cp.overwrite.ifSourceNewer
+	if versionID == "" || !compares || cp.dest.Scheme != "s3" || cp.dest.Host != cp.source.Host {
+		return nil
+	}
+	key := strings.TrimPrefix(cp.source.Path, "/")
+	if cp.s3DestKey(key) != key {
+		return nil
+	}
+	return errors.New("--if-size-differ and --if-source-newer can't be used with --version-id to restore a version " +
+		"over its own key: s3kor would compare the version with itself")
+}
