@@ -367,7 +367,7 @@ failure with its own error, and exits `1`.
 #### JSON output
 
 `--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
-`sync`, `rm` and `ls`: one per object listed, copied, moved, skipped, kept or deleted (or, with `--dry-run`, that would be), one per error, then a summary, always last. Nothing
+`sync`, `rm` and `ls`: one per object listed, copied, moved, skipped, kept or deleted (or, with `--dry-run` on `cp`, `sync` or `rm`, that would be), one per error, then a summary, always last. Nothing
 else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
 stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
 
@@ -398,7 +398,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `dry_run` | objects, `summary` | `true` under `--dry-run`: the object would be copied or deleted, and nothing was changed. Left out otherwise |
+| `dry_run` | `upload`, `download`, `copy`, `delete`, `summary` | `true` under `--dry-run`: the object would be copied or deleted, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary` | Objects done (listed, for `ls`) and their bytes; skipped, kept and deleted ones not included |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures |
@@ -984,12 +984,12 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
       --[no-]delete             Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.
-      --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
       --[no-]size-only          Copy only what differs in size from its destination, whatever the modification times
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
   <source>       file or s3 location
@@ -1034,7 +1034,7 @@ object; a file whose part count doesn't match is not compared that way. An objec
 (the first part's size is assumed for all but the last) compares as different and is copied again; it never compares
 as the same.
 
-A pair that can't be compared (the table's last row, values that show no difference only because the part sizes
+A pair that can't be compared (the table's last row, values that differ only because the part sizes
 differ, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
 `sync` prints one warning on stderr per run naming the first such object. The summary counts each pair as copied or
 up to date as usual.
@@ -1079,7 +1079,10 @@ The safety rules:
 - Symbolic links in a local source are neither uploaded (the walk takes regular files only) nor kept from a delete:
   a key at the destination that only a link in the source matches is deleted.
 - A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
-  Windows by default) it is the file the download just wrote.
+  Windows by default) it is the file the download just wrote. Names are compared as they are, not Unicode-normalised:
+  a file whose file system stores its name in another form than its key (HFS+ decomposes `é` into `e` and an accent)
+  doesn't match its key, so each sync downloads it again and `--delete` then deletes it. APFS, ext4 and NTFS keep
+  names as written.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 
