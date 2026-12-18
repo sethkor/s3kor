@@ -5,6 +5,7 @@ var (
 	lsAllVersions = ls.Flag("all-versions", "List all versions").Default("false").Bool()
 	lsConcurrent  = concurrentFlag(ls, DefaultConcurrent, "Maximum number of objects to work on at once.")
 	lsPath        = ls.Arg("S3Uri", "S3 URL").Required().String()
+	lsSelect      = selectFlagsFor(ls)
 )
 
 func init() {
@@ -15,7 +16,7 @@ func init() {
 func runLs(sess *awsSession, rep reporter) error {
 	var err error
 	var lister *BucketLister
-	lister, err = NewBucketLister(*pDetectRegion, *lsPath, *lsAllVersions, *lsConcurrent, sess)
+	lister, err = NewBucketLister(*pDetectRegion, *lsPath, *lsAllVersions, *lsConcurrent, sess, lsSelect)
 	err = asSetupError(err)
 	if err == nil {
 		if jsonRep, _ := rep.(*jsonReporter); jsonRep != nil {

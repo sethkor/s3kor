@@ -37,7 +37,10 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Size-optimised storage classes** (`S3KOR_OPT_IA`, `S3KOR_OPT_GLACIER`, `S3KOR_OPT_DEEPARCHIVE`): small objects
   stay in `STANDARD` where the cheaper class would cost more, with no lifecycle transitions to pay for.
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
-  (with `-r` or `--all-versions`) aborts every unfinished multipart upload in the bucket.
+  (with `-r` or `--all-versions`) aborts the unfinished multipart uploads under the prefix.
+- **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `ls` and `du`: `*`, `**` and `?` in an S3 source, `aws s3`'s
+  repeatable `--include`/`--exclude`, and `--raw` for keys with `*` or `?` in them. Keys with spaces, `#`, `%` and any
+  Unicode are taken exactly as typed ([Wildcards and filters](#wildcards-and-filters)).
 - **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
 - **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object,
@@ -498,6 +501,9 @@ Please raise an issue if theres a specific feature you. would like considered or
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
       --expected-size=SIZE      With - as the source: stdin's size, or more, e.g. 200GiB. Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, 64MiB for stdin by default: 625 GiB).
+      --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -673,7 +679,8 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
   source, stdout carries the report as for any upload.
 
 `-` names one object on the other side, `s3://bucket/key` (not a prefix ending in `/`), and is refused (exit `2`) with
-`-r`, `--tar`, `--dry-run` (a stream can't be shown without reading or writing it), and `-` on both sides;
+`-r`, `--tar`, `--dry-run` (a stream can't be shown without reading or writing it), wildcards, `--include` and
+`--exclude` (give `--raw` for a key with `*` or `?`), and `-` on both sides;
 `--version-id` is refused with stdin as the source, and `--expected-size` with anything else; with `-` as
 the destination, `--no-clobber`, `--if-size-differ`, `--if-source-newer`, `--dest-profile` and `--multipart-threshold`
 (the object is always read in ranges of `--part-size`) are refused too. An empty argument (an unset variable, say)
@@ -726,6 +733,9 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
       --acl=private             Object ACL
       --storage-class=STANDARD  Storage Class
+      --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <source>       file or s3 location
@@ -736,22 +746,25 @@ Args:
 
 Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 
-- Without `-r`, an S3 source moves that one key only. (`cp` copies every key the source prefixes:
-  `s3://bucket/x.txt` would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` is refused (exit 2).
+- Without `-r`, an S3 source moves that one key only, or with wildcards the keys they match
+  ([Wildcards and filters](#wildcards-and-filters)). (`cp` copies every key the source prefixes: `s3://bucket/x.txt`
+  would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` or a wildcard is refused (exit 2).
 - Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
   failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
   in case (one file on macOS's and Windows' default file systems; compared that way on Linux too).
-- An S3 URI whose key has `?`, `#` or `%`, or whose bucket isn't a bucket name, is refused (exit 2): s3kor would read
-  it as another key, and move and delete other objects.
-- Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`.
+- An S3 URI's key is taken as typed: `#` and `%` are part of it, and `?` and `*` are wildcards unless `--raw`, so
+  `mv 's3://bucket/report?.csv' .` moves every key that matches. A bucket that isn't a bucket name is refused (exit 2).
+- Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`; a wildcard pattern that matches
+  nothing moves nothing and exits `0`.
 - An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1). The copy still runs
   first, so flags that change the object (`--metadata-directive REPLACE`, `--metadata`, `--tags`, `--storage-class`,
   `--sse`) have already rewritten it, as `cp` would.
 - An S3 to S3 move copies headers and tags as `cp` does, and an object changed during its copy fails (412) and is kept.
   Without `s3:GetObjectTagging` on the source, tags are skipped silently, so the source is deleted and its tags are
   lost: give mv that permission, or `--tags`, when the tags matter.
-- A recursive move within one bucket whose source and destination prefixes overlap (`s3://bucket/a/` into
-  `s3://bucket/a/sub/`, or into the bucket's root) is refused (exit 2) before anything is copied.
+- A recursive move, or one with wildcards, within one bucket whose source and destination prefixes overlap
+  (`s3://bucket/a/` into `s3://bucket/a/sub/`, or into the bucket's root; for a pattern, its folder) is refused
+  (exit 2) before anything is copied.
 - A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure,
   as does an uploaded file whose size has changed since. (A symbolic link given as the source is checked by the link's
   own size, so it fails the check and is kept.)
@@ -769,9 +782,12 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   -q, --[no-]quiet          Print nothing but errors: --output=silent.
   -r, --[no-]recursive      Recurisvley delete
       --[no-]all-versions   Delete all versions and delete markers
-      --[no-]multi-part     Abort all inprogress multipart uploads
+      --[no-]multi-part     Also abort the in-progress multipart uploads of the keys rm selects
   -c, --concurrent=30       Maximum number of objects to work on at once.
       --version-id=ID       Delete this version of the object for good (or this delete marker, which restores the version before it), rather than adding a delete marker; without -r or --all-versions
+      --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <S3Uri>  S3 URL
@@ -779,11 +795,14 @@ Args:
 
 It is possible to remove all versions of an object recursively in a single command which is not possible with the AWS cli.
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
-everything under the prefix. A key with `?`, `#` or `%`, or a bucket that isn't a bucket name, is refused (exit
-2): s3kor would read it as another key and delete that one. `--dry-run` lists what it would delete ([--dry-run](#--dry-run)).
+everything under the prefix. Wildcards, `--include`, `--exclude` and `--raw` narrow either
+([Wildcards and filters](#wildcards-and-filters)): `rm 's3://bucket/logs/*.gz'` deletes the `.gz` keys in `logs/`
+and nothing below it. A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
+([--dry-run](#--dry-run)).
 
-`--multi-part`, with `-r` or `--all-versions`, also aborts every in-progress multipart upload in the bucket, whatever
-the prefix: their parts are billed until they're aborted.
+`--multi-part`, with `-r`, `--all-versions` or a wildcard, also aborts the in-progress multipart uploads of the keys
+`rm` selects (under its prefix with `-r`, the one key without, and matching its wildcards and filters): their parts are billed until they're aborted. `rm -r
+--multi-part s3://bucket/` aborts every one in the bucket.
 
 `--version-id` deletes one version of one object for good, as `aws s3api delete-object --version-id` does; the output
 names it as `delete: s3://bucket/key (version ID)`. Given a delete marker's ID, it removes the marker, which makes the
@@ -797,13 +816,17 @@ When deleting a large number of objects, the final outcome may not be reflected 
 `ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
 folders, and prints no sizes or dates. `--output=json` gives each object's size, date, ETag, storage class and, with
 `--all-versions`, version ID ([JSON output](#json-output)). Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
-`a/b` and `ab` alike.
+`a/b` and `ab` alike. `ls 's3://bucket/logs/*.gz'` lists only the keys that match
+([Wildcards and filters](#wildcards-and-filters)).
 
 You can list all versions if you like, the version id is outputted first:
 
 ```
       --[no-]all-versions   List all versions
   -c, --concurrent=30       Maximum number of objects to work on at once.
+      --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <S3Uri>  S3 URL
@@ -846,6 +869,9 @@ Total Objects: 3
       --[no-]group-by-storage-class
                             A line for each storage class, then the totals
       --[no-]all-versions   Count every version of each object, not only the current one (delete markers have no size and aren't counted)
+      --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <S3Uri>  s3://bucket or s3://bucket/prefix
@@ -861,7 +887,7 @@ version is a delete marker) still counts its old versions.
 [Streaming stdin and stdout](#streaming-stdin-and-stdout--)): in ranges of `--part-size` fetched `-c` at once (20 by
 default, no more than 100 MiB of them), written in order. Unlike `cp`, it prints nothing but errors unless
 `--output` asks; `--output=json` and `--dry-run` are refused (exit `2`), and so is a terminal as stdout without
-`--force`.
+`--force`. Its key is taken as typed, `*` and `?` included ([Wildcards and filters](#wildcards-and-filters)).
 
 ```
 s3kor cat s3://bucket/logs/app.log.gz | gunzip | grep ERROR
@@ -940,6 +966,9 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
       --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
       --[no-]size-only          Copy only what differs in size from its destination, whatever the modification times
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)
+      --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <source>       file or s3 location
@@ -1003,6 +1032,13 @@ source doesn't, within the part of the destination the source maps onto:
 
 As with the listing, a prefix is plain text: `s3://bucket/photos` covers `photos2/` as well as `photos/`; end it in
 `/` to mean the folder only.
+
+Wildcards, `--include` and `--exclude` apply to the destination too ([Wildcards and filters](#wildcards-and-filters)):
+a key or file at the destination is deleted only if the source's pattern and filters select the name it would be
+copied from. So `sync --delete --exclude '*.tmp' dir s3://bucket/m/` never deletes `m/x.tmp`, and
+`sync --delete 's3://a/logs/*.gz' s3://b/w/` deletes only `.gz` keys in `w/` (and, as `sync` works as with `-r`,
+anything in a folder named like `x.gz/`). A destination key whose source
+name can't be worked out exactly (`w//x.gz`, which no copy writes) is kept.
 
 The safety rules:
 
@@ -1125,12 +1161,79 @@ too, S3 answers 403 rather than 404 for an object that isn't there, and the copy
 must allow the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
 costs one HeadObject more.
 
+## Wildcards and filters
+
+`cp`, `mv`, `sync`, `rm`, `ls` and `du` select keys by pattern as well as by prefix
+(https://github.com/sethkor/s3kor/issues/114). Quote a pattern, so the shell leaves it alone.
+
+**Wildcards in an S3 source.** In the key of an `s3://` source:
+
+| Pattern | Matches |
+|---|---|
+| `*` | any run of characters, none of them `/` (empty too) |
+| `**` | any run of characters, `/` included |
+| `?` | exactly one character (a whole UTF-8 character, such as `é` or U+202F), not `/` |
+
+Everything else, `#`, `%`, `[`, `\`, spaces and other Unicode included, is a plain character of the key, compared
+byte for byte (case matters, nothing is decoded or normalised). The pattern must match the whole key after its folder
+(the part up to the last `/` before the first wildcard), and the listing asks S3 only for the literal start of the
+pattern, so `s3://bucket/logs/2024-*.gz` lists `logs/2024-` and nothing else.
+
+```
+s3kor ls 's3://bucket/logs/*.gz'          # logs/a.gz, not logs/old/b.gz or logs.gz
+s3kor ls 's3://bucket/logs/**.gz'         # every .gz key under logs/, at any depth
+s3kor cp 's3://bucket/report-202?.csv' .  # report-2024.csv, report-2025.csv
+s3kor rm -r 's3://bucket/tmp/2024-*'      # every key in each tmp/2024-... folder, and tmp/2024-x itself
+```
+
+Without `-r`, a pattern selects the keys it matches and no others; with `-r`, also everything in a folder it matches,
+as `rm -r dir/*` does in a shell (`sync` always works as with `-r`, so its `*.gz` also takes everything in a
+folder named `x.gz/`). A wildcard source needs no `-r` for several keys: the pattern names them, so
+`rm 's3://bucket/*.tmp'` deletes every `.tmp` key at the top of the bucket. An S3 to S3 copy names its destinations relative
+to the pattern's folder, as for a source ending in `/`: `cp -r 's3://a/logs/2024-*' s3://b/old/` writes
+`old/2024-01/...`; a download keeps each key's whole path below the local folder, as it does without a pattern. `mv` with a pattern refuses a destination in the same bucket that overlaps the pattern's folder,
+as `mv -r` does, since `**` could reach what it has just written.
+
+**`--raw`** takes `*` and `?` in an S3 key as part of the key: `rm --raw 's3://bucket/what?.txt'` deletes the key
+`what?.txt` only. A destination's key is never a pattern: a `*` or `?` in it is refused (exit 2) unless `--raw` says
+it's part of the key. `--version-id` names one object, so a wildcard there is refused too, and so are wildcards and filters with `cp`'s
+`-` (one stream of one object). `head`, `presign` and `cat` take the key as typed. A local source is taken as typed: the shell expands wildcards in a local path, and on Windows a
+`*` in it is a file name that doesn't exist.
+
+**`--include` and `--exclude`** (repeatable) filter what a command selects, with `aws s3`'s rules: every key or file is
+in until a filter matches it, and the last filter that matches decides. A pattern is matched against the key relative
+to the source's folder (the part after its last `/`; with `-r` and for `sync`, an S3 source with filters must end
+in `/` or have a wildcard, since `aws s3` reads `s3://bucket/logs` as the folder `logs/` while s3kor lists the prefix
+`logs`, and refuses it otherwise (exit 2); for a local source, the file's path below the folder, with `/`
+between folders on Windows too, or a single file's name). In a filter, `*` and `?` match `/` too, as `aws s3`'s do.
+`[` is refused: `aws s3` reads `[...]` as a set of characters, which s3kor doesn't support, so the same filter would
+select other keys.
+
+```
+s3kor cp -r --exclude '*' --include '*.jpg' s3://bucket/photos/ ./photos   # only the .jpg keys
+s3kor sync --exclude '*.tmp' --exclude '.git/*' ./site s3://bucket/site/
+s3kor rm -r --exclude '*' --include '2023-*' s3://bucket/logs/             # logs/2023-... only
+```
+
+They apply to every key the command would list, to `rm`'s one key without `-r` (an excluded key is left alone, with a
+note), to `--multi-part`'s uploads, and to `sync --delete`'s deletes ([Deleting with --delete](#deleting-with---delete)).
+
+**`?`, `#` and `%` in keys.** An `s3://` URI's key is everything after the bucket's `/`, as typed: `#` and `%` are
+plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket
+name with a character a bucket can't have is refused (exit 2).
+
+**Upgrading: `*` and `?` in a key.** Before wildcards, s3kor took a `*` in an S3 key as part of the key, and `?`
+too in `du` (the other commands refused it). Now both are wildcards: `rm s3://bucket/a*b`, which deleted the one key
+`a*b`, deletes every key the pattern matches, and `du s3://bucket/k*` or `du s3://bucket/k?` counts the keys that
+match, not those the prefix `k*` or `k?` starts. A script naming keys that
+contain `*` or `?` needs `--raw`. A pattern that matches nothing is not an error: the command does nothing and exits
+`0` (`mv` and `rm` included).
+
 ## Not supported yet
 
-- Wildcards, `--include` and `--exclude`: a command works on one key, or with `-r` on every key under a prefix.
-- Keys with `?`, `#` or `%` in `cp`, `sync`, `mv`, `rm` and `ls`, and bucket names with characters a bucket can't have:
-  they're refused (exit 2) rather than read as another key (wildcards and `--raw` come with
-  https://github.com/sethkor/s3kor/issues/114). `du`, `head` and `presign` take a key as typed.
+- Character classes (`[0-9]`) in wildcards and filters: `[` is a plain character in a source key, and refused in
+  `--include` and `--exclude` ([Wildcards and filters](#wildcards-and-filters)).
+- Wildcards in a local source (the shell expands those) or in a destination.
 - `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 
 Please raise an issue for anything you'd like added.

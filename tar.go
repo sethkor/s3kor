@@ -136,14 +136,14 @@ type tarCopier struct {
 // NewTarCopier makes the copier for cp -r s3://... --tar FILE: NewBucketCopier's download from S3, but into a tar
 // archive. FILE (and the manifest's file, if any) is created here, so a path that can't be written is a setup error.
 func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threads int, rep reporter,
-	sess *awsSession) (*BucketCopier, error) {
+	sess *awsSession, opts ...copierOption) (*BucketCopier, error) {
 	if err := validateCpArgs(source, "", tarPath, manifestPath, true, ""); err != nil {
 		return nil, err
 	}
 	// The destination "." isn't used: copy() sends the objects to the archive. A recursive download from S3 checks
 	// nothing about it.
 	cp, err := NewBucketCopier(detectRegion, source, ".", threads, rep, sess, transfermanager.UploadObjectInput{},
-		"", true, false)
+		"", true, false, opts...)
 	if err != nil {
 		return nil, err
 	}

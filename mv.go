@@ -36,6 +36,7 @@ var (
 		StorageClassOptimizeDeepArchive)
 	mvPartSize, mvThreshold = transferSizeFlagsFor(mvCmd)
 	mvProps                 = objectPropsFlagsFor(mvCmd)
+	mvSelect                = selectFlagsFor(mvCmd)
 )
 
 func init() {
@@ -49,7 +50,8 @@ func runMv(sess *awsSession, rep reporter) error {
 	mover, err = newMover(*pDetectRegion, *mvSource, *mvDestination, *mvConcurrent, *mvRecursive, rep, sess,
 		flagsUploadTemplate(*mvACL, *mvStorageClass, *mvSSE, *mvSSEKMSKeyID),
 		withTransferSizes(transferSizes{part: *mvPartSize, threshold: *mvThreshold}),
-		withObjectProps(mvProps))
+		withObjectProps(mvProps),
+		withSelection(mvSelect))
 	err = asSetupError(err)
 	if err == nil {
 		err = mover.copy()

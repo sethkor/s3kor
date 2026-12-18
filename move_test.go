@@ -118,15 +118,12 @@ func TestNewMoverNeedsAKey(t *testing.T) {
 	}
 }
 
-// mv refuses an S3 URI it would read as other objects than the ones named (PR 133's bucket name check too).
+// mv takes ?, # and % in a key as typed, and wildcards with its flags: without them (nil) a wildcard is refused, as
+// is a name that isn't a bucket's (PR 133).
 func TestNewMoverLiteralURI(t *testing.T) {
 	for uri, want := range map[string]string{
-		"s3://b/k?x":         "would be read as another key",
-		"s3://b/notes#old/":  "would be read as another key", // -r would list and delete under notes
-		"s3://b/report?.csv": "would be read as another key", // would move report
-		"s3://b/report?":     "would be read as another key", // url.Parse's ForceQuery
-		"s3://b/k#x":         "would be read as another key",
-		"s3://b/a%20b":       "would be read as another key",
+		"s3://b/k?x":         "are wildcards",
+		"s3://b/report?.csv": "are wildcards",
 		"s3://user@b/k":      "isn't a bucket name",
 		"s3://b:1/k":         "isn't a bucket name",
 	} {
@@ -137,14 +134,36 @@ func TestNewMoverLiteralURI(t *testing.T) {
 			}
 		}
 	}
-	for _, uri := range []string{"s3://b/dir/k.txt", "S3://b/a b+ü", "s3://b", "s3://b/"} {
-		u, err := parseLocation(uri)
+	for uri, key := range map[string]string{"s3://b/k#x": "k#x", "s3://b/a%20b": "a%20b", "S3://b/a b+ü": "a b+ü",
+		"s3://b/k?x": "k?x"} {
+		cp, err := newMover(false, uri, t.TempDir(), 4, false, nil, offlineSession(t), uploadTemplate(),
+			withSelection(&selectFlags{raw: true}))
 		if err != nil {
-			t.Fatal(err)
+			t.Errorf("mv %s: %v", uri, err)
+			continue
 		}
-		if err := literalS3URI(uri, u); err != nil {
-			t.Errorf("%s: %v, want it passed", uri, err)
+		if cp.srcLister.onlyKey != key {
+			t.Errorf("mv %s moves %q, want %q", uri, cp.srcLister.onlyKey, key)
 		}
+	}
+}
+
+// With wildcards, mv needs no -r (the pattern names the keys) and moves what matches, not one key; a pattern whose
+// folder overlaps the destination in one bucket is refused even without -r, as ** could reach what it writes.
+func TestNewMoverWildcard(t *testing.T) {
+	sf := &selectFlags{}
+	cp, err := newMover(false, "s3://b/logs/*.gz", t.TempDir(), 4, false, nil, offlineSession(t), uploadTemplate(),
+		withSelection(sf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.srcLister.onlyKey != "" || !cp.sel.hasPattern() {
+		t.Errorf("onlyKey %q, pattern %v: want the pattern, not one key", cp.srcLister.onlyKey, cp.sel.hasPattern())
+	}
+	_, err = newMover(false, "s3://b/logs/**.gz", "s3://b/logs/old/", 4, false, nil, offlineSession(t),
+		uploadTemplate(), withSelection(sf))
+	if err == nil || !strings.Contains(err.Error(), "overlap") {
+		t.Errorf("mv s3://b/logs/**.gz s3://b/logs/old/: %v, want the overlap refused", err)
 	}
 }
 
@@ -294,7 +313,7 @@ func TestMoveReporter(t *testing.T) {
 // mv without -r moves one key, not the keys it prefixes.
 func TestListOnlyKey(t *testing.T) {
 	fake := &moveFake{keys: []string{"x.txt", "x.txt.bak"}}
-	bl, err := NewBucketListerWithSvc("s3://b/x.txt", false, 4, offlineSessionWith(t, fake).s3Client())
+	bl, err := listerFor("s3://b/x.txt", false, 4, offlineSessionWith(t, fake).s3Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,21 +333,29 @@ func TestListOnlyKey(t *testing.T) {
 	}
 }
 
-// rm takes the same check: s3://b/k?x would otherwise delete s3://b/k.
+// rm takes ?, # and % in a key as typed, and refuses a wildcard without its flags.
 func TestNewBucketDeleterLiteralURI(t *testing.T) {
-	for _, uri := range []string{"s3://b/k?x", "s3://b/notes#old/", "s3://b/a%20b"} {
-		_, err := NewBucketDeleter(false, uri, nil, 4, false, true, false, offlineSession(t))
-		if err == nil || !strings.Contains(err.Error(), "would be read as another key") {
-			t.Errorf("rm -r %s: %v, want a refusal", uri, err)
+	_, err := NewBucketDeleter(false, "s3://b/k?x", nil, 4, false, true, false, offlineSession(t), nil)
+	if err == nil || !strings.Contains(err.Error(), "are wildcards") {
+		t.Errorf("rm -r s3://b/k?x: %v, want a refusal", err)
+	}
+	for uri, key := range map[string]string{"s3://b/notes#old": "notes#old", "s3://b/a%20b": "a%20b",
+		"s3://b/k?x": "k?x", "s3://b/ünï": "ünï"} {
+		bd, err := NewBucketDeleter(false, uri, nil, 4, false, false, false, offlineSession(t),
+			&selectFlags{raw: true})
+		if err != nil {
+			t.Errorf("rm %s: %v", uri, err)
+			continue
+		}
+		if got := bd.source.Path[1:]; got != key {
+			t.Errorf("rm %s deletes %q, want %q", uri, got, key)
 		}
 	}
-	for _, uri := range []string{"s3://b/", "s3://b", "S3://b/k", "s3://b/a b+é"} { // rb --force empties s3://b/
-		u, err := url.Parse(uri)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := literalS3URI(uri, u); err != nil {
-			t.Errorf("rm %s: %v, want it passed", uri, err)
+	// Without -r, a bucket or a key ending in / is refused on every OS (a key's separator is /, never \).
+	for _, uri := range []string{"s3://b", "s3://b/", "s3://b/dir/", "s3://b/ü/"} {
+		_, err := NewBucketDeleter(false, uri, nil, 4, false, false, false, offlineSession(t), &selectFlags{})
+		if err == nil || !strings.Contains(err.Error(), "must pass an object") {
+			t.Errorf("rm %s without -r: %v, want a refusal", uri, err)
 		}
 	}
 }

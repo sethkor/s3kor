@@ -64,13 +64,14 @@ func TestVersionedObject(t *testing.T) {
 		{"s3://b/a+b", false, "a+b"},
 		{"s3://b/ünï", false, "ünï"},
 		{"s3://b/k;x", false, "k;x"},
-		{"s3://b/k?x", false, ""},    // url.Parse would read the key as k
-		{"s3://b/k#x", false, ""},    //
-		{"s3://b/k%20x", false, ""},  // ... as "k x"
-		{"s3://user@b/k", false, ""}, // not a bucket name
-		{"s3://b:1/k", false, ""},    //
+		{"s3://b/k?x", false, ""},        // a wildcard: one object only (--raw takes it literally)
+		{"s3://b/k*", false, ""},         //
+		{"s3://b/k#x", false, "k#x"},     // # and % are part of the key
+		{"s3://b/k%20x", false, "k%20x"}, // not decoded
+		{"s3://user@b/k", false, ""},     // not a bucket name
+		{"s3://b:1/k", false, ""},        //
 	} {
-		_, key, err := versionedObject(tc.uri, tc.many)
+		_, key, err := versionedObject(tc.uri, tc.many, nil)
 		if key != tc.key || (err == nil) != (tc.key != "") {
 			t.Errorf("versionedObject(%q, %v) = %q, %v; want %q", tc.uri, tc.many, key, err, tc.key)
 		}
@@ -81,7 +82,7 @@ func TestVersionedObject(t *testing.T) {
 func TestPinVersion(t *testing.T) {
 	fake := &versionFake{}
 	sess := offlineSessionWith(t, fake)
-	if err := pinVersion(sess, "s3://b/dir/k.txt", "v 1", false); err != nil {
+	if err := pinVersion(sess, "s3://b/dir/k.txt", "v 1", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	svc := sess.s3Client()
@@ -154,11 +155,11 @@ func TestPinVersion(t *testing.T) {
 		t.Errorf("UploadPartCopy's source %q, want the version", got)
 	}
 
-	if err := pinVersion(sess, "s3://b/k", "v", true); err == nil {
+	if err := pinVersion(sess, "s3://b/k", "v", true, nil); err == nil {
 		t.Error("pinVersion with -r: want an error")
 	}
 	before := len(sess.cfg.APIOptions)
-	if err := pinVersion(sess, "s3://b/k", "", false); err != nil || len(sess.cfg.APIOptions) != before {
+	if err := pinVersion(sess, "s3://b/k", "", false, nil); err != nil || len(sess.cfg.APIOptions) != before {
 		t.Errorf("no --version-id: %v, %d API options, want none added", err, len(sess.cfg.APIOptions)-before)
 	}
 }
@@ -166,7 +167,7 @@ func TestPinVersion(t *testing.T) {
 // cp --version-id lists the one version with a HeadObject, not the keys the source's key prefixes.
 func TestListVersion(t *testing.T) {
 	fake := &versionFake{}
-	bl, err := NewBucketListerWithSvc("s3://b/dir/k.txt", false, 4, offlineSessionWith(t, fake).s3Client())
+	bl, err := listerFor("s3://b/dir/k.txt", false, 4, offlineSessionWith(t, fake).s3Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +196,7 @@ func TestListVersion(t *testing.T) {
 // rm --version-id deletes that version with DeleteObject and reports it.
 func TestDeleteVersion(t *testing.T) {
 	fake := &versionFake{}
-	bd, err := NewBucketDeleter(false, "s3://b/k.txt", nil, 4, false, false, false, offlineSessionWith(t, fake))
+	bd, err := NewBucketDeleter(false, "s3://b/k.txt", nil, 4, false, false, false, offlineSessionWith(t, fake), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

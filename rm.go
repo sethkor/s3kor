@@ -5,12 +5,13 @@ var (
 	rmQuiet       = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	rmRecursive   = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
 	rmAllVersions = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
-	rmMultiParts  = rm.Flag("multi-part", "Abort all inprogress multipart uploads").Default("false").Bool()
+	rmMultiParts  = rm.Flag("multi-part", "Also abort the in-progress multipart uploads of the keys rm selects").Default("false").Bool()
 	rmConcurrent  = concurrentFlag(rm, DefaultConcurrent, "Maximum number of objects to work on at once.")
 	rmPath        = rm.Arg("S3Uri", "S3 URL").Required().String()
 	rmVersionID   = rm.Flag("version-id", "Delete this version of the object for good (or this delete marker, which "+
 		"restores the version before it), rather than adding a delete marker; without -r or --all-versions").
 		PlaceHolder("ID").String()
+	rmSelect = selectFlagsFor(rm)
 )
 
 func init() {
@@ -22,10 +23,10 @@ func runRm(sess *awsSession, rep reporter) error {
 	var err error
 	var deleter *BucketDeleter
 	if *rmVersionID != "" {
-		_, _, err = versionedObject(*rmPath, *rmRecursive || *rmAllVersions)
+		_, _, err = versionedObject(*rmPath, *rmRecursive || *rmAllVersions, rmSelect)
 	}
 	if err == nil {
-		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
+		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess, rmSelect)
 	}
 	err = asSetupError(err)
 	if err == nil {

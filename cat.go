@@ -33,12 +33,14 @@ func runCat(sess *awsSession, rep reporter) error {
 	if err := refuseTerminal(*catForce, "give --force"); err != nil {
 		return err
 	}
-	err := pinVersion(sess, *catPath, *catVersionID, false)
+	// cat names one object, so its key is taken as typed, * and ? included, as head's and presign's are.
+	literal := &selectFlags{raw: true}
+	err := pinVersion(sess, *catPath, *catVersionID, false, literal)
 	var copier *BucketCopier
 	if err == nil {
 		copier, err = NewBucketCopier(*pDetectRegion, *catPath, stdio, *catConcurrent, rep, sess,
 			transfermanager.UploadObjectInput{}, "", false, false, withTransferSizes(transferSizes{part: *catPartSize}),
-			withStreams())
+			withStreams(), withSelection(literal))
 	}
 	if err != nil {
 		return asSetupError(err)

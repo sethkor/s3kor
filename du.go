@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"slices"
 
@@ -18,6 +19,7 @@ var (
 	duByClass     *bool
 	duAllVersions *bool
 	duPath        *string
+	duSelect      *selectFlags
 )
 
 func init() {
@@ -26,9 +28,10 @@ func init() {
 		Default("false").Bool()
 	duAllVersions = duCmd.Flag("all-versions", "Count every version of each object, not only the current one "+
 		"(delete markers have no size and aren't counted)").Default("false").Bool()
+	duSelect = selectFlagsFor(duCmd)
 	duPath = duCmd.Arg("S3Uri", "s3://bucket or s3://bucket/prefix").Required().String()
 	addCommand(duCmd, command{run: func(sess *awsSession, _ reporter) error {
-		return diskUsage(sess, *pDetectRegion, *duPath, *duHumanize, *duByClass, *duAllVersions, os.Stdout)
+		return diskUsage(sess, *pDetectRegion, *duPath, *duHumanize, *duByClass, *duAllVersions, os.Stdout, duSelect)
 	}, noJSON: true})
 }
 
@@ -84,8 +87,10 @@ func (t *duTotals) write(out io.Writer, humanize, byClass bool) {
 	_, _ = fmt.Fprintf(out, "Total Objects: %d\n   Total Size: %s\n", t.total.objects, duSize(t.total.bytes, humanize))
 }
 
-// countObjects adds up the objects under prefix: the current ones, or with allVersions every version.
-func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, allVersions bool) (*duTotals, error) {
+// countObjects adds up the objects under prefix that sel selects (nil: all): the current ones, or with allVersions
+// every version.
+func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, sel *selection, allVersions bool) (
+	*duTotals, error) {
 	t := &duTotals{}
 	var p *string
 	if prefix != "" {
@@ -99,6 +104,9 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, al
 				return nil, fmt.Errorf("listing versions in s3://%s: %w", bucket, err)
 			}
 			for _, v := range page.Versions {
+				if !sel.matchKey(aws.ToString(v.Key)) {
+					continue
+				}
 				t.add(aws.ToInt64(v.Size), string(v.StorageClass))
 			}
 		}
@@ -111,6 +119,9 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, al
 			return nil, fmt.Errorf("listing s3://%s: %w", bucket, err)
 		}
 		for _, o := range page.Contents {
+			if !sel.matchKey(aws.ToString(o.Key)) {
+				continue
+			}
 			t.add(aws.ToInt64(o.Size), string(o.StorageClass))
 		}
 	}
@@ -118,17 +129,25 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, al
 }
 
 // diskUsage is du. The prefix is matched as ls matches it: s3://bucket/photos counts photos/ and photos.txt alike.
-// A listing that fails part way prints nothing.
-func diskUsage(sess *awsSession, detectRegion bool, uri string, humanize, byClass, allVersions bool, out io.Writer) error {
-	bucket, prefix, err := splitS3URI(uri)
+// A listing that fails part way prints nothing. sf is du's --include, --exclude and --raw (nil for none); a wildcard
+// matches whole keys, as ls's.
+func diskUsage(sess *awsSession, detectRegion bool, uri string, humanize, byClass, allVersions bool, out io.Writer,
+	sf *selectFlags) error {
+	bucket, key, err := splitS3URI(uri)
 	if err != nil {
 		return asSetupError(err)
 	}
+	u := &url.URL{Scheme: "s3", Host: bucket, Path: "/" + key}
+	sel, err := resolveSelection(u, sf, false)
+	if err != nil {
+		return asSetupError(err)
+	}
+	prefix := sel.listPrefix(*u)
 	svc, err := checkBucket(sess, detectRegion, bucket)
 	if err != nil {
 		return asSetupError(err)
 	}
-	t, err := countObjects(context.Background(), svc, bucket, prefix, allVersions)
+	t, err := countObjects(context.Background(), svc, bucket, prefix, sel, allVersions)
 	if err != nil {
 		return err
 	}

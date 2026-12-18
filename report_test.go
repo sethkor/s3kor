@@ -923,7 +923,7 @@ func TestDeleteListingFailureCounted(t *testing.T) {
 		threads:   make(semaphore, 1),
 	}
 	var err error
-	bd.lister, err = NewBucketListerWithSvc("s3://bucket/p", false, 1, svc)
+	bd.lister, err = listerFor("s3://bucket/p", false, 1, svc)
 	if err != nil {
 		t.Fatal(err)
 	}
