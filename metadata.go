@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -111,12 +110,11 @@ func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, t
 	if err != nil {
 		return nil, err
 	}
-	pairs := make([]string, 0, len(out.TagSet))
+	tags := make(map[string]string, len(out.TagSet))
 	for _, t := range out.TagSet {
-		pairs = append(pairs, tagEscape(aws.ToString(t.Key))+"="+tagEscape(aws.ToString(t.Value)))
+		tags[aws.ToString(t.Key)] = aws.ToString(t.Value)
 	}
-	slices.Sort(pairs)
-	return aws.String(strings.Join(pairs, "&")), nil
+	return encodeTags(tags), nil
 }
 
 // tagEscape query-escapes a tag key or value with a space as %20. url.QueryEscape writes a literal + as %2B, so every
