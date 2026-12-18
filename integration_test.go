@@ -746,6 +746,29 @@ func TestIntegrationDestProfile(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/117: a --dest-profile copy, whole (a.txt) or in parts (big.bin), takes
+	// the flags' headers and tags with REPLACE.
+	t.Run("replace", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "--metadata-directive", "REPLACE",
+			"--cache-control", "no-cache", "--metadata", "owner=flag", "--tags", "team=flag",
+			"s3://"+src+"/orig/", "s3://"+dest+"/replaced")
+		for _, key := range []string{"replaced/a.txt", "replaced/big.bin"} {
+			var h struct {
+				Metadata     map[string]string
+				CacheControl string
+			}
+			awsJSON(t, &h, "s3api", "head-object", "--bucket", dest, "--key", key)
+			if h.CacheControl != "no-cache" || h.Metadata["owner"] != "flag" {
+				t.Errorf("%s: %+v; want the flags' headers", key, h)
+			}
+			var tags struct{ TagSet []struct{ Key, Value string } }
+			awsJSON(t, &tags, "s3api", "get-object-tagging", "--bucket", dest, "--key", key)
+			if len(tags.TagSet) != 1 || tags.TagSet[0].Key != "team" || tags.TagSet[0].Value != "flag" {
+				t.Errorf("%s: tags %v, want team=flag", key, tags.TagSet)
+			}
+		}
+	})
+
 	t.Run("source without one keeps its prefix", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
 		checkBig(t, "whole/orig/")
@@ -913,6 +936,88 @@ func TestIntegrationOverwriteControl(t *testing.T) {
 		putObject(t, bucket, "dst/f.txt", []byte("there"))
 		kept(t, s3kor(t, "cp", "-r", "--no-clobber", "s3://"+bucket+"/up/", "s3://"+bucket+"/dst"), 1)
 		check(t, "dst/f.txt", "there")
+	})
+}
+
+// https://github.com/sethkor/s3kor/issues/117: uploads set the flags' headers, metadata and tags, in one PutObject or
+// a multipart upload alike; an S3 to S3 copy sets them with --metadata-directive REPLACE, and --tags replace the
+// source's even without it.
+func TestIntegrationObjectProps(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	dir := t.TempDir()
+	big := bigBody()
+	for name, body := range map[string][]byte{"small.html": []byte("<p>hi</p>"), "big.html": big} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type head struct {
+		Metadata                                                       map[string]string
+		ContentType, CacheControl, ContentDisposition, ContentEncoding string
+		Expires, ExpiresString                                         string
+	}
+	headOf := func(key string) head {
+		var h head
+		awsJSON(t, &h, "s3api", "head-object", "--bucket", bucket, "--key", key)
+		return h
+	}
+	tagsOf := func(key string) map[string]string {
+		var tags struct{ TagSet []struct{ Key, Value string } }
+		awsJSON(t, &tags, "s3api", "get-object-tagging", "--bucket", bucket, "--key", key)
+		got := map[string]string{}
+		for _, tag := range tags.TagSet {
+			got[tag.Key] = tag.Value
+		}
+		return got
+	}
+	const expires = "2030-01-02T03:04:05Z"
+
+	s3kor(t, "cp", "-r", "--content-type", "text/x-flag", "--cache-control", "max-age=60", "--content-encoding", "gzip",
+		"--content-disposition", "attachment", "--expires", expires, "--metadata", "owner=s3kor,stage=up",
+		"--tags", "team=s3kor", "--tags", "note=two words", dir, "s3://"+bucket+"/up")
+	for _, key := range []string{"up/small.html", "up/big.html"} {
+		h := headOf(key)
+		if h.ContentType != "text/x-flag" || h.CacheControl != "max-age=60" || h.ContentDisposition != "attachment" ||
+			h.Metadata["owner"] != "s3kor" || h.Metadata["stage"] != "up" || h.ContentEncoding != "gzip" {
+			t.Errorf("%s: %+v", key, h)
+		}
+		if got, ok := cliTime(h.ExpiresString, h.Expires); !ok || !got.Equal(mustParseTime(t, "Wed, 02 Jan 2030 03:04:05 GMT")) {
+			t.Errorf("%s: Expires %q%q, want %s", key, h.ExpiresString, h.Expires, expires)
+		}
+		if got, want := tagsOf(key), map[string]string{"team": "s3kor", "note": "two words"}; !maps.Equal(got, want) {
+			t.Errorf("%s: tags %v, want %v", key, got, want)
+		}
+	}
+
+	// --no-guess-mime-type isn't checked here: SeaweedFS guesses a Content-Type itself for an upload without one.
+	// TestNoGuessMimeType checks that s3kor sends none.
+
+	t.Run("S3 to S3", func(t *testing.T) {
+		res := runS3kor(t, nil, "cp", "-r", "--cache-control", "no-cache", "s3://"+bucket+"/up/", "s3://"+bucket+"/refused")
+		if res.code != exitUsage || !strings.Contains(res.stderr, "REPLACE") {
+			t.Errorf("without REPLACE: exit %d, stderr %q; want exit %d asking for REPLACE", res.code, res.stderr, exitUsage)
+		}
+		s3kor(t, "cp", "-r", "--metadata-directive", "REPLACE", "--cache-control", "no-cache",
+			"--metadata", "owner=copy", "--tags", "team=copy", "s3://"+bucket+"/up/", "s3://"+bucket+"/replaced")
+		s3kor(t, "cp", "-r", "--tags", "team=kept", "s3://"+bucket+"/up/", "s3://"+bucket+"/kept")
+		for _, name := range []string{"small.html", "big.html"} {
+			h := headOf("replaced/" + name)
+			if h.CacheControl != "no-cache" || h.Metadata["owner"] != "copy" || h.Metadata["stage"] != "" ||
+				!strings.HasPrefix(h.ContentType, "text/html") || h.ContentDisposition != "" {
+				t.Errorf("REPLACE %s: %+v; want only the flags' headers and a guessed type", name, h)
+			}
+			if got := tagsOf("replaced/" + name); !maps.Equal(got, map[string]string{"team": "copy"}) {
+				t.Errorf("REPLACE %s: tags %v", name, got)
+			}
+			h = headOf("kept/" + name)
+			if h.ContentType != "text/x-flag" || h.Metadata["owner"] != "s3kor" {
+				t.Errorf("COPY %s: %+v; want the source's headers", name, h)
+			}
+			if got := tagsOf("kept/" + name); !maps.Equal(got, map[string]string{"team": "kept"}) {
+				t.Errorf("COPY %s: tags %v, want --tags'", name, got)
+			}
+		}
 	})
 }
 
