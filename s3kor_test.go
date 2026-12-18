@@ -66,7 +66,7 @@ func uploadTemplate() transfermanager.UploadObjectInput {
 
 func TestNewSyncRejectsLocalToLocal(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := NewSync(false, dir, dir, 2, true, offlineSession(t), uploadTemplate(), "", false); err == nil {
+	if _, err := NewSync(false, dir, dir, 2, nil, offlineSession(t), uploadTemplate(), "", false); err == nil {
 		t.Fatal("NewSync with two local paths: want an error, got nil")
 	}
 }
@@ -74,7 +74,7 @@ func TestNewSyncRejectsLocalToLocal(t *testing.T) {
 // Issue #21: syncing a bucket to a local directory that doesn't exist panicked with a nil pointer dereference.
 func TestNewSyncCreatesMissingLocalDestination(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "not", "there", "yet")
-	sy, err := NewSync(false, "s3://bucket/prefix", dest, 2, true, offlineSession(t), uploadTemplate(), "", false)
+	sy, err := NewSync(false, "s3://bucket/prefix", dest, 2, nil, offlineSession(t), uploadTemplate(), "", false)
 	if err != nil {
 		t.Fatalf("NewSync: %v", err)
 	}
@@ -90,10 +90,10 @@ func TestNewSyncCreatesMissingLocalDestination(t *testing.T) {
 // without -r a missing destination is still an error.
 func TestNewBucketCopierMissingLocalDestination(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "not", "there")
-	if _, err := NewBucketCopier(false, "s3://bucket/prefix", dest, 2, true, offlineSession(t), uploadTemplate(), "", true, false); err != nil {
+	if _, err := NewBucketCopier(false, "s3://bucket/prefix", dest, 2, nil, offlineSession(t), uploadTemplate(), "", true, false); err != nil {
 		t.Errorf("recursive: %v", err)
 	}
-	_, err := NewBucketCopier(false, "s3://bucket/key", dest, 2, true, offlineSession(t), uploadTemplate(), "", false, false)
+	_, err := NewBucketCopier(false, "s3://bucket/key", dest, 2, nil, offlineSession(t), uploadTemplate(), "", false, false)
 	if err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("not recursive: %v, want a does not exist error", err)
 	}
@@ -117,7 +117,7 @@ func TestNewBucketCopierCapsConcurrent(t *testing.T) {
 	saved := openFileLimit
 	t.Cleanup(func() { openFileLimit = saved })
 	openFileLimit = func() uint64 { return 50 }
-	cp, err := NewBucketCopier(false, "s3://bucket/prefix", t.TempDir(), 100, true, offlineSession(t), uploadTemplate(), "", true, false)
+	cp, err := NewBucketCopier(false, "s3://bucket/prefix", t.TempDir(), 100, nil, offlineSession(t), uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestS3ClientQuietChecksumLog(t *testing.T) {
 // sethkor/s3kor#73: a folder marker downloads as a folder, not a failed file.
 func TestDownloadFolderMarker(t *testing.T) {
 	dest := t.TempDir()
-	cp := &BucketCopier{dest: url.URL{Path: dest}, quiet: true, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
+	cp := &BucketCopier{dest: url.URL{Path: dest}, rep: silentReporter{}, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
 	cp.threads.acquire(1)
 	cp.downloadObjects()(types.Object{Key: aws.String("apps/conf/"), Size: aws.Int64(0)})
 	close(cp.errors)
@@ -190,7 +190,7 @@ func TestDownloadRefusesKeyOutsideDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"../escaped.txt", "a/../../escaped/"} {
-		cp := &BucketCopier{dest: url.URL{Path: dest}, quiet: true, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
+		cp := &BucketCopier{dest: url.URL{Path: dest}, rep: silentReporter{}, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
 		cp.threads.acquire(1)
 		cp.downloadObjects()(types.Object{Key: aws.String(key), Size: aws.Int64(0)})
 		close(cp.errors)
@@ -210,7 +210,7 @@ func TestDownloadRefusesKeyOutsideDestination(t *testing.T) {
 // A key ending in / with content is a failure, not a file named after its folder (localPath drops the /).
 func TestDownloadRefusesSlashKeyWithContent(t *testing.T) {
 	dest := t.TempDir()
-	cp := &BucketCopier{dest: url.URL{Path: dest}, quiet: true, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
+	cp := &BucketCopier{dest: url.URL{Path: dest}, rep: silentReporter{}, threads: make(semaphore, 1), errors: make(chan copyError, 1)}
 	cp.threads.acquire(1)
 	cp.downloadObjects()(types.Object{Key: aws.String("apps/"), Size: aws.Int64(5)})
 	close(cp.errors)
@@ -240,7 +240,7 @@ func TestNamesFile(t *testing.T) {
 
 func TestNewBucketCopierRejectsMissingLocalSource(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	if _, err := NewBucketCopier(false, missing, "s3://bucket/key", 2, true, offlineSession(t), uploadTemplate(), "", false, false); err == nil {
+	if _, err := NewBucketCopier(false, missing, "s3://bucket/key", 2, nil, offlineSession(t), uploadTemplate(), "", false, false); err == nil {
 		t.Fatal("NewBucketCopier with a missing local source: want an error, got nil")
 	}
 }
@@ -291,7 +291,7 @@ func TestHelpShortFlag(t *testing.T) {
 // sethkor/s3kor#64: cp of a directory without -r copied nothing and exited 0; like aws s3 cp, it's a usage error.
 func TestCpDirectoryNeedsRecursive(t *testing.T) {
 	dir := t.TempDir()
-	_, err := NewBucketCopier(false, dir, "s3://bucket/key", 2, true, offlineSession(t), uploadTemplate(), "", false, false)
+	_, err := NewBucketCopier(false, dir, "s3://bucket/key", 2, nil, offlineSession(t), uploadTemplate(), "", false, false)
 	if err == nil || !strings.Contains(err.Error(), "--recursive") {
 		t.Fatalf("NewBucketCopier of a directory without -r: %v, want an error naming --recursive", err)
 	}

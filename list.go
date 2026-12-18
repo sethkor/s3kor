@@ -196,8 +196,13 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 }
 
 // listObjects lists srcObjects in a bucket
+//
+// withSize sends each page's object count and size to sizeChan too, and closes it when done.
 func (bl *BucketLister) listObjects(withSize bool) error {
 	defer close(bl.objects)
+	if withSize {
+		defer close(bl.sizeChan) // after the pages' goroutines have sent their sizes (bl.wg.Wait below)
+	}
 
 	listInput := s3.ListObjectsV2Input{
 		Bucket: aws.String(bl.source.Host),

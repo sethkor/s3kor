@@ -145,8 +145,9 @@ Flags:
       --profile=PROFILE     AWS credentials/config file profile to use
       --region=REGION       AWS region
       --[no-]detect-region  Auto detect region for the buckets
-      --[no-]verbose        Verbose logging to a log file (a new one in the temp folder unless --log-file is given)
+  -v, --[no-]verbose        Verbose logging to a log file (a new one in the temp folder unless --log-file is given); for cp, sync and rm, also a line per object (chatty), unless --output or -q is given
       --log-file=PATH       Write a log to this file (appended to; debug level with --verbose, info level without)
+      --output=MODE         What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.
       --[no-]version        Show application version.
 
 Commands:
@@ -186,12 +187,54 @@ A bucket listing that fails part way still copies what was listed before the fai
 bucket transfers nothing if the destination bucket can't be listed, since there is nothing to compare against. `sync`
 from a bucket also counts errors walking the local destination folder as failures.
 
+### Output
+
+`--output` chooses what `cp`, `sync` and `rm` print on stdout (`ls` always prints its listing):
+
+| Mode | Prints | Default |
+|---|---|---|
+| `pretty` | Progress bars (files, and bytes for `cp`), then a summary | when stdout is a terminal |
+| `summary` | The summary line only | when stdout isn't a terminal: a pipe, a file, a cron or CI log |
+| `chatty` | A line per object, as the aws CLI does, then a summary | with `-v` |
+| `silent` | Nothing: errors only, on stderr | with `-q` |
+
+Off a terminal the default is `summary`, not a line per object: a copy of millions of objects would otherwise write
+millions of lines into a cron or CI log. Ask for the lines with `-v` or `--output=chatty`.
+
+`-q` (`--quiet`) is `--output=silent` and `-v` (`--verbose`) `--output=chatty`, as well as a debug log (see
+[Logging](#logging)). `--output` wins over both, and `-q` over `-v`.
+
+chatty's lines:
+
+```
+upload: photos/a.jpg to s3://bucket/photos/a.jpg
+download: s3://bucket/photos/a.jpg to photos/a.jpg
+copy: s3://bucket/photos/a.jpg to s3://other/photos/a.jpg
+delete: s3://bucket/photos/a.jpg
+delete: s3://bucket/photos/a.jpg (version 3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY)
+```
+
+`sync` prints no line for an object already up to date. The summary, in summary, pretty and chatty alike, gives the objects
+done, their size, the time taken and the average speed, then how many were up to date and how many failed, where
+there were any:
+
+```
+Done: 1204 objects, 3.1 GiB in 42.17s (75.3 MiB/s), 18 up to date, 2 failed
+```
+
+The errors themselves go to stderr, then the exit code says how it went ([Errors and exit codes](#errors-and-exit-codes)).
+pretty colours the summary's `Done` and failures on a terminal, unless `NO_COLOR` is set (to anything but empty) or
+`TERM` is `dumb`. Notes such as a flag having no effect go to stderr, except in silent mode.
+
+`rm` deletes in batches of up to 1,000 keys; a key S3 refuses within a batch (`AccessDenied`, say) is reported as a
+failure with its own error, and exits `1`.
+
 ### Logging
 
 Logged errors always go to stderr. A log file is written only when you ask for one:
 
 - `--log-file=PATH` appends an info-level log to `PATH` (created, owner-only on Unix, if it doesn't exist).
-- `--verbose` writes a debug-level log: to `--log-file` if given, otherwise to a new `s3kor-*.log` file in the temp folder.
+- `--verbose` (`-v`) writes a debug-level log: to `--log-file` if given, otherwise to a new `s3kor-*.log` file in the temp folder.
 
 When a log file is written, s3kor says where on stderr (`s3kor: logging to …`). It isn't removed afterwards, and it
 can hold bucket names and object keys, so delete it when you're done.
@@ -265,7 +308,7 @@ This is WIP, some further features to come.  Features available:
 Please raise an issue if theres a specific feature you. would like considered or prioritised.
 
 ```
-  -q, --[no-]quiet              Does not display the operations performed from the specified command.
+  -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -r, --[no-]recursive          Recursively copy
   -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
@@ -321,7 +364,7 @@ for `cp` and `sync` alike, so the destination bucket must have Transfer Accelera
 DNS-compatible bucket name without dots). Downloads from a source
 bucket never use it. An S3 to S3 copy with the same credentials for both buckets runs inside AWS, so the flag has no
 effect there; with `--dest-profile` the objects are downloaded and uploaded again, and the upload is accelerated. Where
-the flag has no effect, s3kor says so on stderr (unless `-q`).
+the flag has no effect, s3kor says so on stderr (unless the output is silent).
 
 ### Supports different AWS account credentials for source and destination buckets
 
@@ -331,7 +374,7 @@ If you ever need to copy objects to an account which you don't own and need a se
 Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`); see [Concurrency](#concurrency).
 
 ### Progress Bar Behaviour
-The progress bar is not aware of multipart operations for now.  It will only update once a large object operation is complete.
+`cp`'s size bar follows the parts of an S3 to S3 copy with `--dest-profile`; uploads, downloads and server-side copies move it only once each object is done. A part already copied stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
 
 ### S3 to S3 Large objects over 5GB
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
@@ -348,7 +391,7 @@ Defaults to `STANDARD`
 
 ## Remove - rm
 ```
-  -q, --[no-]quiet          Does not display the operations performed from the specified command.
+  -q, --[no-]quiet          Print nothing but errors: --output=silent.
   -r, --[no-]recursive      Recurisvley delete
       --[no-]all-versions   Delete all versions and delete markers
       --[no-]multi-part     Abort all inprogress multipart uploads
@@ -388,7 +431,7 @@ Features available:
 Sync only compares mod timestamps and sizes as the only true way to get a MD5 or some other checksum of an S3 object is to download it comletley first.  An objects ETag is not the MD5 of the object.
 
 ```
-  -q, --[no-]quiet              Does not display the operations performed from the specified command.
+  -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
