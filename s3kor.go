@@ -227,15 +227,15 @@ func getAwsSession(rep reporter) (*awsSession, error) {
 // PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Transfer sizes"), or the part size
 // and threshold of --part-size and --multipart-threshold (sizes). Downloads use
 // ranged GETs of a part's size, as s3manager did, whatever parts the object was uploaded in. It sends checksums as
-// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default.
-func newTransferManager(svc *s3.Client, sizes transferSizes) *transfermanager.Client {
-	return transfermanager.New(svc, func(o *transfermanager.Options) {
+// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default. optFns apply after.
+func newTransferManager(svc *s3.Client, sizes transferSizes, optFns ...func(*transfermanager.Options)) *transfermanager.Client {
+	return transfermanager.New(svc, append([]func(*transfermanager.Options){func(o *transfermanager.Options) {
 		o.PartSizeBytes = sizes.partSize()
 		o.MultipartUploadThreshold = sizes.multipartThreshold() + 1 // the transfer manager's is the size that goes in parts
 		o.Concurrency = transferConcurrency
 		o.GetObjectType = tmtypes.GetObjectRanges
 		o.RequestChecksumCalculation = svc.Options().RequestChecksumCalculation
-	})
+	}}, optFns...)...)
 }
 
 // transferConcurrentHelp is cp's and sync's --concurrent help.

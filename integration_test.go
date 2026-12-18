@@ -1070,7 +1070,7 @@ func TestIntegrationObjectProps(t *testing.T) {
 	}
 
 	// --no-guess-mime-type isn't checked here: SeaweedFS guesses a Content-Type itself for an upload without one.
-	// TestNoGuessMimeType checks that s3kor sends none, and TestIntegrationComboNoGuessMimeType the result on moto.
+	// TestUploadNoGuessSendsNoType checks that s3kor sends none, and TestIntegrationComboNoGuessMimeType the result on moto.
 
 	t.Run("S3 to S3", func(t *testing.T) {
 		res := runS3kor(t, nil, "cp", "-r", "--cache-control", "no-cache", "s3://"+bucket+"/up/", "s3://"+bucket+"/refused")
