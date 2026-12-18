@@ -581,7 +581,7 @@ Args:
 - Wildcards, `--include` and `--exclude`: a command works on one key, or with `-r` on every key under a prefix.
 - `sync --delete`, and `sync` by checksum.
 - Setting the part size.
-- `--accelerate` with a custom endpoint, or for downloads.
+- `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 
 Please raise an issue for anything you'd like added.
 
