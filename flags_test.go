@@ -235,6 +235,11 @@ func TestFlagsUnchanged(t *testing.T) {
 		"mv": {"quiet q false", "recursive r false", "concurrent c 256", "sse  AES256", "sse-kms-key-id  ", "acl  private",
 			"storage-class  STANDARD", "part-size  ", "multipart-threshold  "},
 	}
+	// The object property flags (objectprops.go), on cp, sync and mv alike.
+	for _, cmd := range []string{"cp", "sync", "mv"} {
+		want[cmd] = append(want[cmd], "content-type  ", "no-guess-mime-type  ", "cache-control  ", "content-encoding  ",
+			"content-disposition  ", "expires  ", "metadata  ", "metadata-directive  ", "tags  ")
+	}
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {
 		got := map[string]bool{}
 		for _, f := range fs {

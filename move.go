@@ -30,6 +30,7 @@ var (
 	mvStorageClass *string
 	mvPartSize     *int64
 	mvThreshold    *int64
+	mvProps        objectPropsFlags
 )
 
 func init() {
@@ -63,6 +64,7 @@ func init() {
 		StorageClassOptimizeDeepArchive)
 	mvPartSize = sizeFlag(mvCmd, "part-size", partSizeHelp)
 	mvThreshold = sizeFlag(mvCmd, "multipart-threshold", multipartThresholdHelp)
+	mvProps = objectPropsFlagsFor(mvCmd)
 }
 
 // newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate and --tar (opts are cp's, such as

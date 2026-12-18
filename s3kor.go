@@ -81,6 +81,7 @@ var (
 	cpAccelerate  = cp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
 	cpPartSize    = sizeFlag(cp, "part-size", partSizeHelp)
 	cpThreshold   = sizeFlag(cp, "multipart-threshold", multipartThresholdHelp)
+	cpProps       = objectPropsFlagsFor(cp)
 
 	syncOp          = app.Command("sync", "sync")
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
@@ -107,6 +108,7 @@ var (
 	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
 	syncPartSize    = sizeFlag(syncOp, "part-size", partSizeHelp)
 	syncThreshold   = sizeFlag(syncOp, "multipart-threshold", multipartThresholdHelp)
+	syncProps       = objectPropsFlagsFor(syncOp)
 )
 
 // version variable which can be overidden at compile time
@@ -374,7 +376,8 @@ func switchCommand(command string) error {
 			copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
 		} else {
 			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
-				withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}))
+				withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
+				withObjectProps(cpProps))
 		}
 		err = asSetupError(err)
 		if err == nil {
@@ -387,7 +390,8 @@ func switchCommand(command string) error {
 		var syncer *BucketSyncer
 
 		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
-			withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}))
+			withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}),
+			withObjectProps(syncProps))
 		err = asSetupError(err)
 		if err == nil {
 			err = syncer.sync()
@@ -397,7 +401,8 @@ func switchCommand(command string) error {
 		var mover *BucketCopier
 		mover, err = newMover(*pDetectRegion, *mvSource, *mvDestination, *mvConcurrent, *mvRecursive, rep, sess,
 			flagsUploadTemplate(*mvACL, *mvStorageClass, *mvSSE, *mvSSEKMSKeyID),
-			withTransferSizes(transferSizes{part: *mvPartSize, threshold: *mvThreshold}))
+			withTransferSizes(transferSizes{part: *mvPartSize, threshold: *mvThreshold}),
+			withObjectProps(mvProps))
 		err = asSetupError(err)
 		if err == nil {
 			err = mover.copy()

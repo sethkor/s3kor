@@ -32,14 +32,15 @@ type multipartStub struct {
 	putsNow   atomic.Int32
 	mostPuts  atomic.Int32
 	mu        sync.Mutex
-	parts     map[string]int64  // bytes received per key, so far
-	done      map[string]int64  // size per key, once uploaded
-	types     map[string]string // Content-Type per key, from its PutObject or CreateMultipartUpload
+	parts     map[string]int64       // bytes received per key, so far
+	done      map[string]int64       // size per key, once uploaded
+	types     map[string]string      // Content-Type per key, from its PutObject or CreateMultipartUpload
+	headers   map[string]http.Header // all of that request's headers
 }
 
 func newMultipartStub(partDelay time.Duration) *multipartStub {
 	return &multipartStub{partDelay: partDelay, parts: map[string]int64{}, done: map[string]int64{},
-		types: map[string]string{}}
+		types: map[string]string{}, headers: map[string]http.Header{}}
 }
 
 // bodySize reads r's body to the end and returns its data's size, decoding aws-chunked (the SDK's trailing checksum).
@@ -132,6 +133,14 @@ func (s *multipartStub) setType(key string, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.types[key] = r.Header.Get("Content-Type")
+	s.headers[key] = r.Header.Clone()
+}
+
+// headersOf returns the headers of key's PutObject or CreateMultipartUpload, or nil.
+func (s *multipartStub) headersOf(key string) http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.headers[key]
 }
 
 // contentTypes returns a copy of the Content-Type each key was uploaded with.

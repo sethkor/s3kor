@@ -485,14 +485,19 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 
 	params := createMultipartUploadInput(u.in.Input)
 	// CopyObject would copy the source's metadata and tags itself; a multipart upload is a new object, so they're set
-	// here.
-	headersFromHead(u.head).toMultipart(params)
-	tagging, err := sourceTagging(u.ctx, u.cfg.S3, aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount,
-		u.cfg.RequestOptions...)
-	if err != nil {
-		return nil, err
+	// here: the source's, unless the input replaces them (--metadata-directive REPLACE, --tags), when
+	// createMultipartUploadInput has already taken the input's.
+	if u.in.Input.MetadataDirective != types.MetadataDirectiveReplace {
+		headersFromHead(u.head).toMultipart(params)
 	}
-	params.Tagging = tagging
+	if u.in.Input.TaggingDirective != types.TaggingDirectiveReplace {
+		tagging, err := sourceTagging(u.ctx, u.cfg.S3, aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount,
+			u.cfg.RequestOptions...)
+		if err != nil {
+			return nil, err
+		}
+		params.Tagging = tagging
+	}
 
 	// Create the multipart
 	resp, err := u.cfg.S3.CreateMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
