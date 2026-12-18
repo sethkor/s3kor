@@ -1,0 +1,327 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/vbauerster/mpb/v5"
+	"github.com/vbauerster/mpb/v5/decor"
+)
+
+// The output modes (--output). See newReporter and README "Output".
+const (
+	outputSilent  = "silent"  // nothing on stdout; errors on stderr
+	outputSummary = "summary" // the summary line only; the default when stdout isn't a terminal
+	outputPretty  = "pretty"  // progress bars and a summary; the default on a terminal
+	outputChatty  = "chatty"  // a line per object and a summary
+)
+
+// op is what happened to one object, named as the chatty output and the aws CLI name it.
+type op string
+
+const (
+	opUpload   op = "upload"
+	opDownload op = "download"
+	opCopy     op = "copy"
+	opDelete   op = "delete"
+	opSkip     op = "skip" // sync: the destination is already up to date
+)
+
+// objectEvent is one object done: copied, deleted or skipped.
+type objectEvent struct {
+	op    op
+	src   string // a local path or s3://bucket/key: what was copied, deleted or skipped
+	dst   string // where it went; empty for a delete or a skip
+	bytes int64  // the object's size
+	// reported is how much of bytes was already reported through progress, part by part, so it isn't counted twice.
+	reported int64
+}
+
+// layout is what the progress bars show: an object count, and a byte count where the totals are known.
+type layout int
+
+const (
+	layoutCount layout = iota
+	layoutCountAndBytes
+)
+
+// reporter is how cp, sync and rm say what they do: one interface, with an implementation per --output mode. Every
+// method but start and finish may be called from many goroutines at once. A command calls start once before any other
+// event and finish once after the last one.
+type reporter interface {
+	start(l layout)
+	// found adds objects and bytes still to do, as the listing or walk finds them, to the totals.
+	found(objects, bytes int64)
+	// progress reports bytes of an object still in flight: a part of a multipart transfer.
+	progress(bytes int64)
+	// done reports one object finished.
+	done(ev objectEvent)
+	// failed reports a failure: an object, a listing or a walk. main prints the errors themselves (reportError).
+	failed(err error)
+	// note is a remark for the user, such as a flag that has no effect; silent drops it.
+	note(msg string)
+	// finish completes the bars, if any, and prints the summary.
+	finish()
+}
+
+// outputMode picks the --output mode: output when given, else -q (silent), else -v (chatty), else pretty on a
+// terminal and summary otherwise (a pipe, a file, a cron or CI log): a line per object there could be millions of
+// lines.
+func outputMode(output string, quiet, verbose, terminal bool) string {
+	switch {
+	case output != "":
+		return output
+	case quiet:
+		return outputSilent
+	case verbose:
+		return outputChatty
+	case terminal:
+		return outputPretty
+	default:
+		return outputSummary
+	}
+}
+
+// newReporter makes the reporter for mode, writing to stdout and stderr. color adds colour to the pretty summary.
+func newReporter(mode string, stdout, stderr io.Writer, color bool) reporter {
+	switch mode {
+	case outputSilent:
+		return silentReporter{}
+	case outputPretty:
+		return &prettyReporter{out: stdout, errOut: stderr, color: color}
+	case outputSummary:
+		return &chattyReporter{out: stdout, errOut: stderr, summaryOnly: true}
+	default:
+		return &chattyReporter{out: stdout, errOut: stderr}
+	}
+}
+
+// isTerminal reports whether f is a terminal (a character device), not a pipe or a file.
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// useColor reports whether output may be coloured: a terminal, and no NO_COLOR (https://no-color.org: set to
+// anything but empty) or TERM=dumb.
+func useColor(terminal bool, getenv func(string) string) bool {
+	return terminal && getenv("NO_COLOR") == "" && getenv("TERM") != "dumb"
+}
+
+// silentReporter reports nothing.
+type silentReporter struct{}
+
+func (silentReporter) start(layout)       {}
+func (silentReporter) found(int64, int64) {}
+func (silentReporter) progress(int64)     {}
+func (silentReporter) done(objectEvent)   {}
+func (silentReporter) failed(error)       {}
+func (silentReporter) note(string)        {}
+func (silentReporter) finish()            {}
+
+// tally counts what the summary reports. Its counters are atomic: events come from many goroutines.
+type tally struct {
+	started  time.Time
+	objects  atomic.Int64
+	bytes    atomic.Int64
+	skipped  atomic.Int64
+	failures atomic.Int64
+}
+
+func (t *tally) begin() { t.started = time.Now() }
+
+func (t *tally) add(ev objectEvent) {
+	if ev.op == opSkip {
+		t.skipped.Add(1)
+		return
+	}
+	t.objects.Add(1)
+	t.bytes.Add(ev.bytes)
+}
+
+// summary is the closing line: objects and bytes done, the time taken and the average speed, then what was up to
+// date and what failed, where there were any. failed is coloured red and Done green when color is set.
+func (t *tally) summary(elapsed time.Duration, color bool) string {
+	done := "Done"
+	if color {
+		done = "\x1b[32mDone\x1b[0m"
+	}
+	objects, bytes := t.objects.Load(), t.bytes.Load()
+	s := done + ": " + plural(objects, "object")
+	if bytes > 0 {
+		s += ", " + humanBytes(bytes)
+	}
+	s += " in " + elapsed.Round(10*time.Millisecond).String()
+	if secs := elapsed.Seconds(); bytes > 0 && secs > 0 {
+		s += fmt.Sprintf(" (%s/s)", humanBytes(int64(float64(bytes)/secs)))
+	}
+	if n := t.skipped.Load(); n > 0 {
+		s += fmt.Sprintf(", %d up to date", n)
+	}
+	if n := t.failures.Load(); n > 0 {
+		f := fmt.Sprintf("%d failed", n)
+		if color {
+			f = "\x1b[31m" + f + "\x1b[0m"
+		}
+		s += ", " + f
+	}
+	return s
+}
+
+func plural(n int64, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// humanBytes gives n in binary units: 512 B, 1.5 KiB, 3.2 GiB.
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit && exp < 5; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// chattyReporter prints a line per object, as the aws CLI does ("upload: ./a to s3://b/a", "delete: s3://b/a"),
+// then the summary. Skipped objects print nothing. With summaryOnly (the summary mode) it prints the summary alone.
+type chattyReporter struct {
+	out, errOut io.Writer
+	summaryOnly bool
+	mu          sync.Mutex // one line at a time
+	t           tally
+}
+
+func (c *chattyReporter) start(layout)       { c.t.begin() }
+func (c *chattyReporter) found(int64, int64) {}
+func (c *chattyReporter) progress(int64)     {}
+func (c *chattyReporter) failed(error)       { c.t.failures.Add(1) }
+
+func (c *chattyReporter) done(ev objectEvent) {
+	c.t.add(ev)
+	if ev.op == opSkip || c.summaryOnly {
+		return
+	}
+	line := string(ev.op) + ": " + ev.src
+	if ev.dst != "" {
+		line += " to " + ev.dst
+	}
+	c.println(c.out, line)
+}
+
+func (c *chattyReporter) note(msg string) { c.println(c.errOut, "s3kor: "+msg) }
+
+func (c *chattyReporter) finish() { c.println(c.out, c.t.summary(time.Since(c.t.started), false)) }
+
+func (c *chattyReporter) println(w io.Writer, line string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, _ = fmt.Fprintln(w, line)
+}
+
+// prettyReporter draws progress bars, an object count and, where the layout has it, a byte count with the average
+// speed, then prints the summary.
+type prettyReporter struct {
+	out, errOut io.Writer
+	color       bool
+	t           tally
+
+	progressBars *mpb.Progress
+	count, size  *mpb.Bar
+	mu           sync.Mutex // the totals, so SetTotal never sees them out of order
+	totalObjects int64
+	totalBytes   int64
+}
+
+// counterWidth is the counters' fixed width, so the two bars line up. It isn't mpb's DSyncWidth: v5 starts a goroutine
+// per synced column on every render, and one that misses its bar's width waits forever, so a long copy gathered
+// thousands of them (https://github.com/sethkor/s3kor/issues/85).
+var counterWidth = decor.WC{W: 24}
+
+func (p *prettyReporter) start(l layout) {
+	p.t.begin()
+	p.progressBars = mpb.New(mpb.WithOutput(p.out))
+	p.count = p.progressBars.AddBar(0,
+		mpb.PrependDecorators(
+			decor.Name("Files", decor.WC{W: 6}),
+			decor.CountersNoUnit(" %d / %d", counterWidth),
+		),
+		mpb.AppendDecorators(decor.OnComplete(decor.Name(""), "Done!")),
+	)
+	if l == layoutCountAndBytes {
+		p.size = p.progressBars.AddBar(0,
+			mpb.PrependDecorators(
+				decor.Name("Size ", decor.WC{W: 6}),
+				decor.Counters(decor.UnitKB, "% .1f / % .1f", counterWidth),
+			),
+			mpb.AppendDecorators(
+				decor.Percentage(),
+				decor.Name(" "),
+				decor.AverageSpeed(decor.UnitKB, "% .1f"),
+				decor.OnComplete(decor.Name(""), " Done!"),
+			),
+		)
+	}
+	// mpb v5's IncrInt64 completes a bar once current >= total unless SetTotal(n, false) has turned that off, and an
+	// object can be done before the listing's first total: the bar then completed at 0 and dropped every later
+	// increment (https://github.com/sethkor/s3kor/issues/89). finish completes the bars with SetTotal(n, true).
+	p.count.SetTotal(0, false)
+	if p.size != nil {
+		p.size.SetTotal(0, false)
+	}
+}
+
+func (p *prettyReporter) found(objects, bytes int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.totalObjects += objects
+	p.totalBytes += bytes
+	p.count.SetTotal(p.totalObjects, false)
+	if p.size != nil {
+		p.size.SetTotal(p.totalBytes, false)
+	}
+}
+
+func (p *prettyReporter) progress(bytes int64) {
+	if p.size != nil {
+		p.size.IncrInt64(bytes)
+	}
+}
+
+func (p *prettyReporter) done(ev objectEvent) {
+	p.t.add(ev)
+	p.count.IncrInt64(1)
+	// A skipped object moved no bytes. (sync's skips are the only ones, and sync has no size bar, but say so here.)
+	if p.size != nil && ev.op != opSkip && ev.bytes > ev.reported {
+		p.size.IncrInt64(ev.bytes - ev.reported)
+	}
+}
+
+func (p *prettyReporter) failed(error) { p.t.failures.Add(1) }
+
+func (p *prettyReporter) note(msg string) { _, _ = fmt.Fprintln(p.errOut, "s3kor: "+msg) }
+
+func (p *prettyReporter) finish() {
+	p.count.SetTotal(p.count.Current(), true)
+	if p.size != nil {
+		p.size.SetTotal(p.size.Current(), true)
+	}
+	p.progressBars.Wait()
+	_, _ = fmt.Fprintln(p.out, p.t.summary(time.Since(p.t.started), p.color))
+}
+
+// s3URI is the s3://bucket/key form of an object, as the chatty output names it.
+func s3URI(bucket, key string) string {
+	return "s3://" + bucket + "/" + strings.TrimPrefix(key, "/")
+}

@@ -171,7 +171,7 @@ func TestRecursiveUploadKeepsSubfolders(t *testing.T) {
 	for _, quiet := range []bool{true, false} {
 		src := nestedTree(t)
 		httpClient, puts := stubS3(t)
-		cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 4, quiet, offlineSessionWith(t, httpClient), uploadTemplate(), "", true, false)
+		cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 4, testReporter(quiet), offlineSessionWith(t, httpClient), uploadTemplate(), "", true, false)
 		if err != nil {
 			t.Fatalf("quiet=%v: NewBucketCopier: %v", quiet, err)
 		}
@@ -193,7 +193,7 @@ func TestSingleFileUpload(t *testing.T) {
 		writeFiles(t, dir, map[string]string{"one/file.txt": "single"})
 		src := filepath.Join(dir, "one", "file.txt")
 		httpClient, puts := stubS3(t)
-		cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 4, tt.quiet, offlineSessionWith(t, httpClient), uploadTemplate(), "", tt.recursive, false)
+		cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 4, testReporter(tt.quiet), offlineSessionWith(t, httpClient), uploadTemplate(), "", tt.recursive, false)
 		if err != nil {
 			t.Fatalf("%+v: NewBucketCopier: %v", tt, err)
 		}
@@ -209,7 +209,7 @@ func TestSyncUploadKeepsSubfolders(t *testing.T) {
 	for _, quiet := range []bool{true, false} {
 		src := nestedTree(t)
 		httpClient, puts := stubS3(t)
-		sy, err := NewSync(false, src, "s3://bucket/prefix", 4, quiet, offlineSessionWith(t, httpClient), uploadTemplate(), "", false)
+		sy, err := NewSync(false, src, "s3://bucket/prefix", 4, testReporter(quiet), offlineSessionWith(t, httpClient), uploadTemplate(), "", false)
 		if err != nil {
 			t.Fatalf("quiet=%v: NewSync: %v", quiet, err)
 		}

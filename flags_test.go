@@ -226,8 +226,8 @@ func TestFlagsUnchanged(t *testing.T) {
 	upload := []string{"quiet q false", "concurrent c 100", "sse  AES256", "sse-kms-key-id  ", "acl  private",
 		"storage-class  STANDARD", "dest-profile  ", "accelerate  false"}
 	want := map[string][]string{
-		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose  false",
-			"log-file  "},
+		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose v false",
+			"log-file  ", "output  "},
 		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30"},
 		"ls":   {"all-versions  false", "concurrent c 30"},
 		"cp":   append([]string{"recursive r False"}, upload...),

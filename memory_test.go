@@ -87,7 +87,7 @@ func TestCopyS3ToFileMemoryBounded(t *testing.T) {
 
 	before := runtime.NumGoroutine()
 	dest := t.TempDir()
-	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, discardPretty(),
 		offlineSessionWith(t, listingStub(objects)), uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestDownloadObjectsPathBySize(t *testing.T) {
 			return resp, nil
 		})
 		dest := t.TempDir()
-		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, true, offlineSessionWith(t, client), uploadTemplate(), "", true, false)
+		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, nil, offlineSessionWith(t, client), uploadTemplate(), "", true, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -309,7 +309,7 @@ func TestCopyS3ToFileLargeObjectsMemoryBounded(t *testing.T) {
 	const maxHeap = 112 << 20
 
 	dest := t.TempDir()
-	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, false,
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, discardPretty(),
 		offlineSessionWith(t, largeListingStub(objects, size)), uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -421,7 +421,7 @@ func TestDownloadObjectsBoundsParts(t *testing.T) {
 		return resp, nil
 	})
 	dest := t.TempDir()
-	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, true, offlineSessionWith(t, client),
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, concurrent, nil, offlineSessionWith(t, client),
 		uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -450,7 +450,7 @@ func TestDownloadLargeWaitsBeforeCreatingFile(t *testing.T) {
 	const size = transferPartSize + 1
 	const old = "the existing file"
 	dest := t.TempDir()
-	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, true, offlineSessionWith(t, largeListingStub(1, size)),
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, nil, offlineSessionWith(t, largeListingStub(1, size)),
 		uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -545,7 +545,7 @@ func TestDownloadSmallNotBehindLarge(t *testing.T) {
 		sizes[fmt.Sprintf("small-%d", i)] = int64(100 + i)
 	}
 	dest := t.TempDir()
-	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, true, offlineSessionWith(t, sizedObjectsStub(sizes)),
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, nil, offlineSessionWith(t, sizedObjectsStub(sizes)),
 		uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -585,7 +585,7 @@ func TestDownloadMixedOneThread(t *testing.T) {
 	}
 	t.Run("cp", func(t *testing.T) {
 		dest := t.TempDir()
-		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, true,
+		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 1, nil,
 			offlineSessionWith(t, sizedObjectsStub(sizes)), uploadTemplate(), "", true, false)
 		if err != nil {
 			t.Fatal(err)
@@ -598,7 +598,7 @@ func TestDownloadMixedOneThread(t *testing.T) {
 	})
 	t.Run("sync", func(t *testing.T) {
 		dest := t.TempDir()
-		sy, err := NewSync(false, "s3://bucket/", dest, 1, true, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		sy, err := NewSync(false, "s3://bucket/", dest, 1, nil, offlineSessionWith(t, sizedObjectsStub(sizes)),
 			uploadTemplate(), "", false)
 		if err != nil {
 			t.Fatal(err)
