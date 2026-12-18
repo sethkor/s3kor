@@ -297,7 +297,8 @@ func (p *prettyReporter) progress(bytes int64) {
 func (p *prettyReporter) done(ev objectEvent) {
 	p.t.add(ev)
 	p.count.IncrInt64(1)
-	if p.size != nil && ev.bytes > ev.reported {
+	// A skipped object moved no bytes. (sync's skips are the only ones, and sync has no size bar, but say so here.)
+	if p.size != nil && ev.op != opSkip && ev.bytes > ev.reported {
 		p.size.IncrInt64(ev.bytes - ev.reported)
 	}
 }
