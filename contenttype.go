@@ -89,13 +89,13 @@ func (cp *BucketCopier) uploadContentType(path string) *string {
 	return nil
 }
 
-// putOptions is the upload manager's option for --no-guess-mime-type without --content-type: its PutObject then
-// sends no Content-Type, so S3 gives the object its own default (binary/octet-stream), as it does for an object
-// uploaded in parts. Without it the SDK's serializer sends application/octet-stream with a PutObject that has a body
+// putOptions is the upload manager's option for uploads without --content-type: its PutObject sends no Content-Type
+// for an object that has none (--no-guess-mime-type, or an extension nothing knows), so S3 gives the object its own
+// default (binary/octet-stream), as it does for an object uploaded in parts and as aws s3 cp's objects get. Without it the SDK's serializer sends application/octet-stream with a PutObject that has a body
 // and no Content-Type (https://github.com/sethkor/s3kor/issues/160); CreateMultipartUpload has no body, so it sends
 // none there already. UploadPart still sends the SDK's, but a part's Content-Type doesn't become the object's.
 func (cp *BucketCopier) putOptions(o *transfermanager.Options) {
-	if cp.noGuessMimeType && cp.template.ContentType == nil {
+	if cp.template.ContentType == nil {
 		o.S3 = noDefaultContentTypeClient{o.S3}
 	}
 }
