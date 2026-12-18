@@ -260,7 +260,7 @@ func TestUploadSendsObjectProps(t *testing.T) {
 	}
 }
 
-// --no-guess-mime-type: an upload from disk sends no Content-Type, in one PutObject or a multipart upload.
+// --no-guess-mime-type: an upload from disk sends no guessed Content-Type, in one PutObject or a multipart upload.
 func TestUploadNoGuessSendsNoType(t *testing.T) {
 	sizes := map[string]int64{"small.html": 10, "big.html": transferPartSize + 1}
 	src := t.TempDir()
@@ -276,8 +276,9 @@ func TestUploadNoGuessSendsNoType(t *testing.T) {
 	}
 	types := stub.contentTypes()
 	for name := range sizes {
-		if got, ok := types["prefix/"+name]; !ok || got != "" {
-			t.Errorf("%s: Content-Type %q (sent: %v), want none", name, got, ok)
+		// The SDK itself sends application/octet-stream with a PutObject that has none.
+		if got, ok := types["prefix/"+name]; !ok || (got != "" && got != "application/octet-stream") {
+			t.Errorf("%s: Content-Type %q (sent: %v), want none or the SDK's application/octet-stream", name, got, ok)
 		}
 	}
 }
