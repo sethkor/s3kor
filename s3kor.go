@@ -31,13 +31,13 @@ var (
 	pProfile           = app.Flag("profile", "AWS credentials/config file profile to use").String()
 	pRegion            = app.Flag("region", "AWS region").String()
 	pDetectRegion      = app.Flag("detect-region", "Auto detect region for the buckets").Default("false").Bool()
-	pVerbose           = app.Flag("verbose", "For cp, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given").Short('v').Default("false").Bool()
+	pVerbose           = app.Flag("verbose", "For cp, mv, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given").Short('v').Default("false").Bool()
 	pDebug             = app.Flag("debug", "Write a debug-level log: to --log-file if given, otherwise to stderr").Default("false").Bool()
 	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --debug, info level without)").PlaceHolder("PATH").String()
 	pRequestPayer      = app.Flag("request-payer", "Agree to pay for requests to a Requester Pays bucket: requester.").PlaceHolder("requester").Enum("requester")
 	pNoSignRequest     = app.Flag("no-sign-request", "Send requests unsigned, without credentials, as for a public bucket.").Bool()
 	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
-	pOutput            = app.Flag("output", "What cp, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty)
+	pOutput            = app.Flag("output", "What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty)
 	pDryRun            = app.Flag("dry-run", "For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
 
 	rm            = app.Command("rm", "remove")
@@ -348,14 +348,16 @@ func switchCommand(command string) error {
 	logger.Debug("func switchCommand(command string) error")
 	stdout := reportStdout(command) // stderr with --tar -, whose stdout is the archive
 	terminal := isTerminal(stdout)
-	quiet := map[string]bool{rm.FullCommand(): *rmQuiet, cp.FullCommand(): *cpQuiet, syncOp.FullCommand(): *syncQuiet}
+	quiet := map[string]bool{rm.FullCommand(): *rmQuiet, cp.FullCommand(): *cpQuiet, syncOp.FullCommand(): *syncQuiet,
+		mvCmd.FullCommand(): *mvQuiet}
 	mode := outputMode(*pOutput, quiet[command], *pVerbose, terminal)
 	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
 	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(stdout)
 	rep := newReporter(mode, stdout, os.Stderr, color)
 	if *pDryRun {
-		// mb and rb change things but have no dry run: refused rather than run for real.
-		if command == mbCmd.FullCommand() || command == rbCmd.FullCommand() {
+		// mb, rb and mv change things but have no dry run: refused rather than run for real. (mv's reporter deletes
+		// each source when its copy is reported done, so a dry run's events would still delete.)
+		if command == mbCmd.FullCommand() || command == rbCmd.FullCommand() || command == mvCmd.FullCommand() {
 			return asSetupError(fmt.Errorf("--dry-run can't be used with %s: it works with cp, sync and rm", command))
 		}
 		if command == cp.FullCommand() && *cpTar != "" {
@@ -439,13 +441,27 @@ func switchCommand(command string) error {
 			err = syncer.sync()
 		}
 
+	case mvCmd.FullCommand():
+		var mover *BucketCopier
+		mover, err = newMover(*pDetectRegion, *mvSource, *mvDestination, *mvConcurrent, *mvRecursive, rep, sess,
+			flagsUploadTemplate(*mvACL, *mvStorageClass, *mvSSE, *mvSSEKMSKeyID),
+			withTransferSizes(transferSizes{part: *mvPartSize, threshold: *mvThreshold}),
+			withObjectProps(mvProps))
+		err = asSetupError(err)
+		if err == nil {
+			err = mover.copy()
+		}
+		if err == nil {
+			err = missingKey(mover)
+		}
+
 	default:
 		err = runObjectCommand(command, sess, rep)
 	}
 	return err
 }
 
-// flagsUploadTemplate is the upload input that cp and sync build from their flags. A KMS key ID means SSE-KMS with that
+// flagsUploadTemplate is the upload input that cp, mv and sync build from their flags. A KMS key ID means SSE-KMS with that
 // key: S3 wants ServerSideEncryption aws:kms and the key in SSEKMSKeyId, whatever --sse says.
 func flagsUploadTemplate(acl, storageClass, sse, kmsKeyID string) transfermanager.UploadObjectInput {
 	in := transfermanager.UploadObjectInput{

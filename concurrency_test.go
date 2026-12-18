@@ -52,6 +52,7 @@ func TestConcurrentFlagDefaultAndValidation(t *testing.T) {
 func TestEveryCommandHasConcurrentFlag(t *testing.T) {
 	for cmd, want := range map[*kingpin.CmdClause]int{
 		rm: DefaultConcurrent, ls: DefaultConcurrent, cp: DefaultTransferConcurrent, syncOp: DefaultTransferConcurrent,
+		mvCmd: DefaultTransferConcurrent,
 	} {
 		f := cmd.GetFlag("concurrent")
 		if f == nil {
