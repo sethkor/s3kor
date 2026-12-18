@@ -80,13 +80,9 @@ func (kf keyFailed) Error() string {
 	return fmt.Sprintf("%s: %s: %s", what, kf.code, kf.message)
 }
 
-// deletedURI is how the output names a deleted object: its S3 URI, and its version where one was given.
-func (bd *BucketDeleter) deletedURI(key, versionID string) string {
-	uri := s3URI(bd.source.Host, key)
-	if versionID != "" {
-		uri += " (version " + versionID + ")"
-	}
-	return uri
+// deleted is the event for a deleted object: its S3 URI, and its version where one was given.
+func (bd *BucketDeleter) deleted(key, versionID string) objectEvent {
+	return objectEvent{op: opDelete, src: s3URI(bd.source.Host, key), versionID: versionID}
 }
 
 func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
@@ -123,7 +119,7 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 			if failed[objectID(id.Key, id.VersionId)] || failed[objectID(id.Key, nil)] {
 				continue
 			}
-			bd.rep.done(objectEvent{op: opDelete, src: bd.deletedURI(aws.ToString(id.Key), aws.ToString(id.VersionId))})
+			bd.rep.done(bd.deleted(aws.ToString(id.Key), aws.ToString(id.VersionId)))
 		}
 	}
 }
@@ -219,10 +215,10 @@ func (bd *BucketDeleter) deleteAll() error {
 		}
 		_, err := bd.svc.DeleteObject(context.Background(), in)
 		if err != nil {
-			bd.rep.failed(err)
+			bd.rep.failed(objectError{err: err, src: s3URI(bd.source.Host, key), versionID: bd.versionID})
 			return err
 		}
-		bd.rep.done(objectEvent{op: opDelete, src: bd.deletedURI(key, bd.versionID)})
+		bd.rep.done(bd.deleted(key, bd.versionID))
 		return nil
 	}
 
