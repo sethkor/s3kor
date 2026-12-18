@@ -240,7 +240,7 @@ failure with its own error, and exits `1`.
 Logged errors always go to stderr. A log file is written only when you ask for one:
 
 - `--log-file=PATH` appends an info-level log to `PATH` (created, owner-only on Unix, if it doesn't exist).
-- `--debug` makes the log debug level: to `--log-file` if given, otherwise to stderr.
+- `--debug` makes the log debug level: to `--log-file` if given, otherwise to stderr, whatever `--output` is.
 
 `-v` (`--verbose`) writes no log: it only asks for a line per object ([Output](#output)). Nothing is written to the
 temp folder. When a log file is written, s3kor says where on stderr (`s3kor: logging to …`); it can hold bucket names

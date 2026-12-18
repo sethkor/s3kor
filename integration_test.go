@@ -1152,7 +1152,10 @@ func TestIntegrationOutput(t *testing.T) {
 
 	t.Run("-v is chatty", func(t *testing.T) {
 		out := t.TempDir()
-		res := s3kor(t, "-v", "--log-file", filepath.Join(t.TempDir(), "log"), "cp", "-r", "s3://"+bucket+"/out/", out)
+		res := s3kor(t, "-v", "cp", "-r", "s3://"+bucket+"/out/", out)
+		if res.stderr != "" { // -v writes no log: no "s3kor: logging to …", no debug lines
+			t.Errorf("stderr = %q, want nothing", res.stderr)
+		}
 		var want []string
 		for _, key := range fixtureKeys("out/") {
 			want = append(want, "download: s3://"+bucket+"/"+key+" to "+filepath.Join(out, filepath.FromSlash(key)))
@@ -1162,6 +1165,13 @@ func TestIntegrationOutput(t *testing.T) {
 		}
 		if strings.Contains(res.stdout, "\x1b[") {
 			t.Errorf("stdout has escape codes: %q", res.stdout)
+		}
+	})
+
+	t.Run("--debug logs to stderr, once per error", func(t *testing.T) {
+		res := s3kor(t, "--debug", "cp", "-r", "-q", "s3://"+bucket+"/out/", t.TempDir())
+		if res.stdout != "" || !strings.Contains(res.stderr, "DEBUG") || strings.Contains(res.stderr, "logging to") {
+			t.Errorf("stdout %q, stderr %q: want nothing on stdout and the debug log on stderr", res.stdout, res.stderr)
 		}
 	})
 

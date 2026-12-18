@@ -46,8 +46,8 @@ func TestNewLoggerWritesNoFileByDefault(t *testing.T) {
 	}
 }
 
-// --debug without --log-file writes its debug log to stderr; neither it nor -v leaves a file in the temp folder (it
-// used to: -v alone wrote a debug log to a new s3kor-*.log there, never removed).
+// --debug without --log-file writes its debug log to stderr and leaves no file in the temp folder. (-v used to write a
+// debug log to a new s3kor-*.log there, never removed; TestIntegrationOutput's "-v is chatty" checks it no longer logs.)
 func TestNewLoggerDebugToStderr(t *testing.T) {
 	dir := useTempDir(t)
 	var stderr bytes.Buffer
@@ -98,8 +98,8 @@ func TestNewLoggerDebugLogFile(t *testing.T) {
 	if !strings.Contains(string(data), "a debug line") {
 		t.Errorf("log file = %q, want the debug line", data)
 	}
-	if !strings.HasPrefix(stderr.String(), "ERROR: boom\n") {
-		t.Errorf("stderr = %q, want only the error", stderr.String())
+	if got := stderr.String(); got != "ERROR: boom\n" {
+		t.Errorf("stderr = %q, want only the error", got)
 	}
 }
 

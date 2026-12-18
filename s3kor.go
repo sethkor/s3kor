@@ -153,7 +153,8 @@ func newLogger(debug bool, logFile string, stderr io.Writer) (*zap.Logger, strin
 	return zap.New(zapcore.NewTee(fileCore, stderrCore), opts...), logFile, closer, nil
 }
 
-func setUpLogger() (*zap.Logger, func()) {
+// setUpLogger also returns the log file's path, or "" when there is none.
+func setUpLogger() (*zap.Logger, string, func()) {
 	logger, path, closer, err := newLogger(*pDebug, *pLogFile, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "s3kor:", err)
@@ -165,7 +166,7 @@ func setUpLogger() (*zap.Logger, func()) {
 	zap.ReplaceGlobals(logger)
 	zap.RedirectStdLog(logger)
 	logger.Debug("Logging enabled")
-	return logger, closer
+	return logger, path, closer
 }
 
 // retryMaxAttempts is every client's attempts per request: 30 retries, as with aws-sdk-go v1's MaxRetries 30.
@@ -395,11 +396,12 @@ func main() {
 		app.Errorf("%s, try --help", err)
 		os.Exit(exitUsage)
 	}
-	logger, closeLog := setUpLogger()
+	logger, logPath, closeLog := setUpLogger()
 
 	err = switchCommand(command)
-	if err != nil {
-		// reportError prints it on stderr; this keeps it in the log file, if there is one.
+	if err != nil && logPath != "" {
+		// reportError prints it on stderr; this keeps it in the log file. Without one (--debug alone logs to stderr) it
+		// would print the error twice.
 		logger.Warn("command failed", zap.Error(err))
 	}
 	_ = logger.Sync()
