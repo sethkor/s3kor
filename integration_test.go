@@ -1122,7 +1122,7 @@ func TestIntegrationErrors(t *testing.T) {
 	})
 }
 
-// https://github.com/sethkor/s3kor/issues/33: the output modes. stdout here is a pipe, so chatty is the default.
+// https://github.com/sethkor/s3kor/issues/33: the output modes. stdout here is a pipe, so summary is the default.
 func TestIntegrationOutput(t *testing.T) {
 	needServer(t)
 	bucket := newBucket(t, false)
@@ -1141,9 +1141,18 @@ func TestIntegrationOutput(t *testing.T) {
 		return list
 	}
 
-	t.Run("chatty by default when stdout isn't a terminal", func(t *testing.T) {
+	t.Run("only a summary by default when stdout isn't a terminal", func(t *testing.T) {
+		for _, args := range [][]string{{"cp", "-r"}, {"--output", "summary", "cp", "-r"}} {
+			res := s3kor(t, append(args, "s3://"+bucket+"/out/", t.TempDir())...)
+			if got := objectLines(t, res, "Done: 3 objects, 42 B in "); len(got) != 0 {
+				t.Errorf("%q: stdout lines %q before the summary, want none", args, got)
+			}
+		}
+	})
+
+	t.Run("-v is chatty", func(t *testing.T) {
 		out := t.TempDir()
-		res := s3kor(t, "cp", "-r", "s3://"+bucket+"/out/", out)
+		res := s3kor(t, "-v", "--log-file", filepath.Join(t.TempDir(), "log"), "cp", "-r", "s3://"+bucket+"/out/", out)
 		var want []string
 		for _, key := range fixtureKeys("out/") {
 			want = append(want, "download: s3://"+bucket+"/"+key+" to "+filepath.Join(out, filepath.FromSlash(key)))
@@ -1198,7 +1207,7 @@ func TestIntegrationOutput(t *testing.T) {
 	})
 
 	t.Run("rm", func(t *testing.T) {
-		res := s3kor(t, "rm", "-r", "s3://"+bucket+"/up/")
+		res := s3kor(t, "--output", "chatty", "rm", "-r", "s3://"+bucket+"/up/")
 		var want []string
 		for _, name := range fixtureKeys("up/") {
 			want = append(want, "delete: s3://"+bucket+"/"+name)

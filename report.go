@@ -15,9 +15,10 @@ import (
 
 // The output modes (--output). See newReporter and README "Output".
 const (
-	outputSilent = "silent" // nothing on stdout; errors on stderr
-	outputPretty = "pretty" // progress bars and a summary; the default on a terminal
-	outputChatty = "chatty" // a line per object and a summary; the default otherwise
+	outputSilent  = "silent"  // nothing on stdout; errors on stderr
+	outputSummary = "summary" // the summary line only; the default when stdout isn't a terminal
+	outputPretty  = "pretty"  // progress bars and a summary; the default on a terminal
+	outputChatty  = "chatty"  // a line per object and a summary
 )
 
 // op is what happened to one object, named as the chatty output and the aws CLI name it.
@@ -69,7 +70,8 @@ type reporter interface {
 }
 
 // outputMode picks the --output mode: output when given, else -q (silent), else -v (chatty), else pretty on a
-// terminal and chatty otherwise (a pipe, a file, a CI log).
+// terminal and summary otherwise (a pipe, a file, a cron or CI log): a line per object there could be millions of
+// lines.
 func outputMode(output string, quiet, verbose, terminal bool) string {
 	switch {
 	case output != "":
@@ -81,7 +83,7 @@ func outputMode(output string, quiet, verbose, terminal bool) string {
 	case terminal:
 		return outputPretty
 	default:
-		return outputChatty
+		return outputSummary
 	}
 }
 
@@ -92,6 +94,8 @@ func newReporter(mode string, stdout, stderr io.Writer, color bool) reporter {
 		return silentReporter{}
 	case outputPretty:
 		return &prettyReporter{out: stdout, errOut: stderr, color: color}
+	case outputSummary:
+		return &chattyReporter{out: stdout, errOut: stderr, summaryOnly: true}
 	default:
 		return &chattyReporter{out: stdout, errOut: stderr}
 	}
@@ -191,9 +195,10 @@ func humanBytes(n int64) string {
 }
 
 // chattyReporter prints a line per object, as the aws CLI does ("upload: ./a to s3://b/a", "delete: s3://b/a"),
-// then the summary. Skipped objects print nothing.
+// then the summary. Skipped objects print nothing. With summaryOnly (the summary mode) it prints the summary alone.
 type chattyReporter struct {
 	out, errOut io.Writer
+	summaryOnly bool
 	mu          sync.Mutex // one line at a time
 	t           tally
 }
@@ -205,7 +210,7 @@ func (c *chattyReporter) failed(error)       { c.t.failures.Add(1) }
 
 func (c *chattyReporter) done(ev objectEvent) {
 	c.t.add(ev)
-	if ev.op == opSkip {
+	if ev.op == opSkip || c.summaryOnly {
 		return
 	}
 	line := string(ev.op) + ": " + ev.src
