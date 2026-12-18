@@ -335,11 +335,18 @@ func init() {
 	app.HelpFlag.Short('h')
 }
 
-// noJSON are the commands that refuse --output=json: they print their own result (head's is JSON already), which
+// noJSON reports the commands that refuse --output=json: they print their own result (head's is JSON already), which
 // would break json's rule of nothing but its records on stdout. rb --force reports the objects it deletes, but rb
 // prints its own line too.
-var noJSON = map[string]bool{mbCmd.FullCommand(): true, rbCmd.FullCommand(): true, duCmd.FullCommand(): true,
-	headCmd.FullCommand(): true, presignCmd.FullCommand(): true}
+// It's a function, not a map variable, because some of those commands are set up in init functions, which run after
+// package variables are initialised.
+func noJSON(command string) bool {
+	switch command {
+	case mbCmd.FullCommand(), rbCmd.FullCommand(), duCmd.FullCommand(), headCmd.FullCommand(), presignCmd.FullCommand():
+		return true
+	}
+	return false
+}
 
 // switchCommand runs the command. An error found before any object is touched is a setupError (exit 2); any other
 // error means some or all objects failed (exit 1).
@@ -355,7 +362,7 @@ func switchCommand(command string) (err error) {
 	if mode == outputJSON && stdout != os.Stdout {
 		return asSetupError(errors.New("--output=json writes to stdout, which --tar - takes for the archive"))
 	}
-	if mode == outputJSON && noJSON[command] {
+	if mode == outputJSON && noJSON(command) {
 		return asSetupError(fmt.Errorf("%s has no --output=json: it prints its own result", command))
 	}
 	rep := newReporter(mode, stdout, os.Stderr, color)
