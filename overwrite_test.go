@@ -68,6 +68,9 @@ func (s *condStub) Do(r *http.Request) (*http.Response, error) {
 		s.ifNoneMatch = append(s.ifNoneMatch, r.Header.Get("If-None-Match"))
 		s.mu.Unlock()
 		status = s.put
+		if r.Header.Get("If-None-Match") == "" {
+			status = http.StatusOK // the condition is what the stub refuses
+		}
 		switch status {
 		case http.StatusPreconditionFailed:
 			body = "<Error><Code>PreconditionFailed</Code></Error>"
