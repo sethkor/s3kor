@@ -384,7 +384,7 @@ s3kor cp -r s3://bucket/prefix/ --tar prefix.tar
 s3kor cp -r s3://bucket --tar - | zstd -T0 > bucket.tar.zst
 ```
 
-With `--tar -`, stdout carries the archive and nothing else: what `--output` prints (bars, lines, the summary) and every message go to stderr, and the default mode follows whether stderr is a terminal. With `--output=chatty`, each object is listed as `download: s3://bucket/key to FILE:name` (`stdout:name` with `--tar -`). As
+With `--tar -` (or another name for stdout, such as `/dev/stdout`), stdout carries the archive and nothing else: what `--output` prints (bars, lines, the summary) and every message go to stderr, and the default mode follows whether stderr is a terminal. With `--output=chatty`, each object is listed as `download: s3://bucket/key to FILE:name` (`stdout:name` with `--tar -`). As
 with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it (to a tape, give its path to `--tar`).
 
 - **Names:** each entry is named by its key, as a download to a folder would place it (a leading `/`, and empty and
@@ -392,7 +392,7 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   segment (`/` or `\`), or one ending in `/` or `\` that isn't an empty folder marker, isn't archived and is reported (exit 1),
   wherever the archive may be extracted, and so is a key named `s3kor-manifest.jsonl` at the top, which the manifest
   would replace. Keys that differ only in what is dropped (`a//b` and `a/b`, `/x` and `x`) get the same name: both are archived and listed in the manifest, and extracting keeps whichever came later, as a download to a folder overwrites. A folder marker becomes a directory entry; a marker for the top folder itself (the key `/`) adds
-  nothing and is skipped silently.
+  no entry, though it is counted and listed (`--output=chatty`) as done.
 - **Order:** entries are written as their downloads finish, not sorted: a sorted archive would have to hold back
   every object that finished early. The manifest gives the archive's order.
 - **Metadata:** each entry's time is the object's Last-Modified, and PAX records carry its ETag, storage class,

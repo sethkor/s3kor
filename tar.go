@@ -165,8 +165,8 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 	if err != nil {
 		return nil, err
 	}
-	if tarPath == "-" && stdoutIsTerminal() {
-		return nil, errors.New("--tar -: refusing to write an archive to a terminal; redirect or pipe stdout")
+	if namesStdout(tarPath) && stdoutIsTerminal() {
+		return nil, errors.New("--tar " + tarPath + ": refusing to write an archive to a terminal; redirect or pipe stdout")
 	}
 	archive, err := openTarOutputs(tarPath, manifestPath)
 	if err != nil {
@@ -278,10 +278,27 @@ func sameFileCheck(f, sidecar *os.File) error {
 // stdoutIsTerminal reports whether stdout is a terminal, as tar itself refuses to write to (isConsole, per OS).
 func stdoutIsTerminal() bool { return isConsole(os.Stdout) }
 
-// reportStdout is where command's reporter writes what it would write to stdout: stderr for cp --tar -, whose stdout
-// carries the archive and nothing else.
+// namesStdout reports whether --tar's path is stdout: "-", or another name for the file stdout is (/dev/stdout,
+// /dev/fd/1, or the file stdout is redirected to).
+func namesStdout(tarPath string) bool {
+	if tarPath == "-" {
+		return true
+	}
+	if tarPath == "" {
+		return false
+	}
+	named, err := os.Stat(tarPath)
+	if err != nil {
+		return false
+	}
+	out, err := os.Stdout.Stat()
+	return err == nil && os.SameFile(named, out)
+}
+
+// reportStdout is where command's reporter writes what it would write to stdout: stderr for cp --tar to stdout, whose
+// stdout carries the archive and nothing else.
 func reportStdout(command string) *os.File {
-	if command == cp.FullCommand() && *cpTar == "-" {
+	if command == cp.FullCommand() && namesStdout(*cpTar) {
 		return os.Stderr
 	}
 	return os.Stdout

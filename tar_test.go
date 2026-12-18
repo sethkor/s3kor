@@ -593,9 +593,28 @@ func TestReportStdout(t *testing.T) {
 	if reportStdout(cp.FullCommand()) != os.Stderr || reportStdout(syncOp.FullCommand()) != os.Stdout {
 		t.Error("--tar -: want cp's reports on stderr, sync's on stdout")
 	}
-	*cpTar = "a.tar"
+	*cpTar = filepath.Join(t.TempDir(), "a.tar")
 	if reportStdout(cp.FullCommand()) != os.Stdout {
 		t.Error("--tar FILE: want reports on stdout")
+	}
+}
+
+// Another name for stdout's file (/dev/stdout, or the file it is redirected to) is stdout too.
+func TestNamesStdout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	saved := os.Stdout
+	defer func() { os.Stdout = saved }()
+	os.Stdout = f
+	if !namesStdout(path) || !namesStdout("-") {
+		t.Errorf("stdout's own file: not stdout")
+	}
+	if namesStdout(filepath.Join(t.TempDir(), "other")) || namesStdout("") {
+		t.Errorf("another file: stdout")
 	}
 }
 
