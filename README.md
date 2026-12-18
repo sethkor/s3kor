@@ -369,7 +369,7 @@ s3kor cp -r s3://bucket/prefix/ --tar prefix.tar
 s3kor cp -r s3://bucket --tar - | zstd -T0 > bucket.tar.zst
 ```
 
-With `--tar -`, stdout carries the archive and nothing else: what `--output` prints (bars, lines, the summary) and every message go to stderr, and the default mode follows whether stderr is a terminal. With `--output=chatty`, each object is listed as `download: s3://bucket/key to FILE:name`. As
+With `--tar -`, stdout carries the archive and nothing else: what `--output` prints (bars, lines, the summary) and every message go to stderr, and the default mode follows whether stderr is a terminal. With `--output=chatty`, each object is listed as `download: s3://bucket/key to FILE:name` (`stdout:name` with `--tar -`). As
 with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it (to a tape, give its path to `--tar`).
 
 - **Names:** each entry is named by its key, as a download to a folder would place it (a leading `/`, and empty and
@@ -389,8 +389,10 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
 - **Manifest:** the archive's last entry, `s3kor-manifest.jsonl`, has one JSON line per entry in archive order:
   `name`, `key`, `size`, `etag`, `last_modified`, `storage_class` and the SHA-256 s3kor computed while writing it.
   `--tar-manifest FILE` writes a copy beside the archive. While the archive is written, the manifest is spooled to a
-  hidden file beside it (with `--tar -`, beside `--tar-manifest`'s file, else in `TMPDIR`), about 250 bytes per
-  object, so it takes room where the output goes rather than in memory. The ETag of an object uploaded in parts isn't an MD5, so the
+  file `.s3kor-manifest-*.jsonl` beside it (when the archive isn't a regular file, such as stdout or a tape, beside
+  `--tar-manifest`'s file, else in `TMPDIR`), about 250 bytes per object, so it takes room where the output goes rather
+  than in memory. On Linux and macOS it is unlinked at once, so it never shows; Windows can't unlink an open file, so
+  there it is removed at the end, and an interrupted run leaves it behind. The ETag of an object uploaded in parts isn't an MD5, so the
   SHA-256 is what to check the archive against. After extracting it:
 
   ```

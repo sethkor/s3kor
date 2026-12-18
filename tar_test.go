@@ -477,14 +477,20 @@ func TestTarFlagEmptyRefused(t *testing.T) {
 // The manifest is spooled where the output goes, not in a temporary folder that may be memory.
 func TestSpoolDir(t *testing.T) {
 	sep := string(filepath.Separator)
-	for _, tt := range []struct{ tarPath, manifest, want string }{
-		{"out" + sep + "a.tar", "", "out"},
-		{"a.tar", "m" + sep + "a.jsonl", "."},
-		{"-", "m" + sep + "a.jsonl", "m"},
-		{"-", "", ""},
+	for _, tt := range []struct {
+		tarPath   string
+		tarIsFile bool
+		manifest  string
+		want      string
+	}{
+		{"out" + sep + "a.tar", true, "", "out"},
+		{"a.tar", true, "m" + sep + "a.jsonl", "."},
+		{"-", false, "m" + sep + "a.jsonl", "m"},
+		{"-", false, "", ""},
+		{sep + "dev" + sep + "nst0", false, "", ""}, // a tape: not beside it
 	} {
-		if got := spoolDir(tt.tarPath, tt.manifest); got != tt.want {
-			t.Errorf("spoolDir(%q, %q) = %q, want %q", tt.tarPath, tt.manifest, got, tt.want)
+		if got := spoolDir(tt.tarPath, tt.tarIsFile, tt.manifest); got != tt.want {
+			t.Errorf("spoolDir(%q, %v, %q) = %q, want %q", tt.tarPath, tt.tarIsFile, tt.manifest, got, tt.want)
 		}
 	}
 }

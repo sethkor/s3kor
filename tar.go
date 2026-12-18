@@ -197,7 +197,12 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 			return nil, err
 		}
 	}
-	archive, err := newTarArchive(out, closer, sidecar, spoolDir(tarPath, manifestPath))
+	tarIsFile := false
+	if f, ok := out.(*os.File); ok && tarPath != "-" {
+		info, err := f.Stat()
+		tarIsFile = err == nil && info.Mode().IsRegular()
+	}
+	archive, err := newTarArchive(out, closer, sidecar, spoolDir(tarPath, tarIsFile, manifestPath))
 	if err != nil {
 		if closer != nil {
 			_ = closer.Close()
@@ -685,12 +690,12 @@ type tarArchive struct {
 	failed   atomic.Bool // err is set; read without mu by broken
 }
 
-// spoolDir is where the manifest is spooled while the archive is written: beside the archive, or with --tar - beside
-// --tar-manifest's file, so it takes room where the output goes rather than in a temporary folder that may be memory
-// (tmpfs); with neither, the temporary folder (TMPDIR).
-func spoolDir(tarPath, manifestPath string) string {
+// spoolDir is where the manifest is spooled while the archive is written: beside the archive when it is a regular
+// file, else (stdout, a tape, /dev/fd/N) beside --tar-manifest's file, so it takes room where the output goes rather
+// than in a temporary folder that may be memory (tmpfs); with neither, the temporary folder (TMPDIR).
+func spoolDir(tarPath string, tarIsFile bool, manifestPath string) string {
 	switch {
-	case tarPath != "-":
+	case tarIsFile:
 		return filepath.Dir(tarPath)
 	case manifestPath != "":
 		return filepath.Dir(manifestPath)
