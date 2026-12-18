@@ -32,6 +32,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
 - **`--detect-region`** finds each bucket's region for you.
 - **Archive a bucket to one tar stream** (`cp -r --tar FILE|-`), with a SHA-256 manifest of every object.
+- **Pipelines:** `cp - s3://bucket/key` uploads stdin in parts as it arrives, and `cat` (or `cp s3://bucket/key -`)
+  writes an object to stdout from parallel ranged GETs, in order, in bounded memory.
 - **Size-optimised storage classes** (`S3KOR_OPT_IA`, `S3KOR_OPT_GLACIER`, `S3KOR_OPT_DEEPARCHIVE`): small objects
   stay in `STANDARD` where the cheaper class would cost more, with no lifecycle transitions to pay for.
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
@@ -192,8 +194,8 @@ Flags:
       --[no-]no-sign-request
                             Send requests unsigned, without credentials, as for a public bucket.
       --[no-]no-verify-ssl  Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).
-      --output=MODE         What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.
-      --[no-]dry-run        For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing
+      --output=MODE         What cp, mv, sync, rm, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.
+      --[no-]dry-run        For cp (not with - or --tar), sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing
       --[no-]version        Show application version.
 
 Commands:
@@ -386,7 +388,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
 on stdout. One found while reading the arguments (an unknown flag) or opening `--log-file` gives only its message on
-stderr. `--output=json` with `--tar -` is refused (exit `2`): stdout carries the archive there. So is it with `mb`,
+stderr. `--output=json` with `--tar -`, with `-` as `cp`'s destination, and with `cat` is refused (exit `2`): stdout carries the archive or the object there. So is it with `mb`,
 `rb` (`--force` too), `du`, `head` and `presign`, which print their own result (`head`'s is JSON already).
 
 ### Logging
@@ -495,10 +497,11 @@ Please raise an issue if theres a specific feature you. would like considered or
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
+      --[no-]force              Write to stdout even when it's a terminal (cat, or - as the destination).
 
 Args:
-  <source>         file or s3 location
-  [<destination>]  file or s3 location (none with --tar)
+  <source>         file or s3 location, or - for stdin
+  [<destination>]  file or s3 location, or - for stdout (none with --tar)
 ```
 
 `cp` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold), [object property](#object-properties---content-type---metadata---tags-and-more) and [overwrite](#not-overwriting---no-clobber---if-size-differ---if-source-newer)
@@ -608,6 +611,56 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
 `--tar` needs `-r` and an `s3://` source, and takes no destination argument. An empty `--tar ""` (an unset variable,
 say) is refused: only `-` means stdout. `--dest-profile` is refused (nothing is uploaded), and the
 upload flags (`--sse`, `--acl`, `--storage-class`, `--accelerate`) are ignored, as for any download.
+
+### Streaming stdin and stdout (-)
+
+`-` as `cp`'s source uploads stdin to one object, and as its destination writes one object to stdout (as `cat`
+does), so s3kor fits in a pipeline:
+
+```
+pg_dump mydb | zstd -T0 | s3kor cp - s3://bucket/backups/mydb.sql.zst
+s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
+```
+
+- **Upload from stdin:** a stream that ends within `--multipart-threshold` (5 MiB by default) goes in one PutObject;
+  a longer one goes as a multipart upload as it arrives, in parts of `--part-size`, with up to `-c` parts in flight
+  but no more than 100 MiB of them (20 at the default 5 MiB, at least 2), so memory stays bounded whatever its length:
+  about one more part than are in flight, plus the first read of up to `--multipart-threshold` (about 110 MiB at the
+  defaults; 3 parts at a `--part-size` over 50 MiB).
+  Its size isn't known up front, and S3 takes at most 10,000 parts, so **the largest stream is 10,000 times
+  `--part-size`**: about 48.8 GiB at the default 5 MiB, 156 GiB at 16 MiB, 625 GiB at 64 MiB, and 5 TiB (S3's largest
+  object) at 525 MiB or more. A longer stream fails when it reaches that, and the upload is aborted.
+- **Aborted, not left behind:** an upload that fails, or is interrupted (Ctrl-C, SIGTERM, SIGHUP), aborts its
+  multipart upload, so no parts are left to pay for; a second Ctrl-C ends s3kor at once. s3kor can't tell a stream
+  that ended early from one that finished: if the command feeding it fails (`pg_dump` exits 1), stdin just ends, and
+  what it wrote is uploaded. That can happen on Ctrl-C too, if the command feeding it exits and s3kor reads the end of
+  stdin before its own interrupt arrives. Check its exit status (`set -o pipefail` in bash and zsh) and remove the object if it failed.
+- **Object properties:** `--content-type`, `--metadata`, `--tags`, `--cache-control` and the rest apply as to a
+  file's upload, as do `--sse`, `--acl`, `--storage-class`, `--accelerate` and `--dest-profile`. With no file name to
+  guess from, the Content-Type is `application/octet-stream` unless `--content-type` gives one. The `S3KOR_OPT_*`
+  storage classes are refused: they choose a class by the object's size, which a stream doesn't have up front.
+- **Overwriting:** `--no-clobber` works: a destination that exists is kept without reading stdin, and one created while
+  the stream uploads is kept by the conditional write (`If-None-Match`), the upload aborted. An endpoint without
+  conditional writes fails the copy then (exit 1): stdin can't be read again to write it without the condition.
+  `--if-size-differ` and `--if-source-newer` are refused (exit `2`): stdin has no size or time to compare.
+- **Download to stdout:** the object is fetched in ranges of `--part-size`, up to `-c` at once but no more than 100 MiB
+  of them (as above), each pinned to the ETag a HeadObject gave so they are all of one version, and written in order.
+  `--version-id` reads that version. S3 gives no checksum for a byte range, so TLS is the only check in transit. A
+  range that fails part way, after its retries, can't take back what stdout already has: the copy fails (exit 1)
+  and what was written is truncated. A pipe closed by its reader (`| head`) ends s3kor at once: on Linux and macOS by SIGPIPE (exit 141, which `set -o
+  pipefail` reports), on Windows with a write error (exit 1).
+- **Output:** with `-` as the destination, stdout carries the object and nothing else: what `--output` prints and every
+  message go to stderr, and the default mode follows whether stderr is a terminal. s3kor refuses to write an object to a
+  terminal (exit `2`), as binary data can leave it unusable; redirect or pipe it, or give `--force`. With stdin as the
+  source, stdout carries the report as for any upload.
+
+`-` names one object on the other side, `s3://bucket/key` (not a prefix ending in `/`), and is refused (exit `2`) with
+`-r`, `--tar`, `--dry-run` (a stream can't be shown without reading or writing it), and `-` on both sides;
+`--version-id` is refused with stdin as the source; with `-` as
+the destination, `--no-clobber`, `--if-size-differ`, `--if-source-newer`, `--dest-profile` and `--multipart-threshold`
+(the object is always read in ranges of `--part-size`) are refused too. An empty argument (an unset variable, say)
+stays an error: only `-` means stdin or stdout. `mv` and `sync` don't stream; for them a `-` after `--` is a local file
+named `-`.
 
 ### Transfer Acceleration
 `--accelerate` sends uploads to the destination bucket through its
@@ -782,6 +835,29 @@ Args:
 `--group-by-storage-class` prints a line per storage class, sorted by name, before the totals:
 `GLACIER: Objects: 1, Size: 2048`. With `--all-versions`, an object deleted in a versioned bucket (whose current
 version is a delete marker) still counts its old versions.
+
+## Write an object to stdout - cat
+
+`s3kor cat s3://bucket/key` writes the object to stdout, as `cp s3://bucket/key -` does (see
+[Streaming stdin and stdout](#streaming-stdin-and-stdout--)): in ranges of `--part-size` fetched `-c` at once (20 by
+default, no more than 100 MiB of them), written in order. Unlike `cp`, it prints nothing but errors unless
+`--output` asks; `--output=json` and `--dry-run` are refused (exit `2`), and so is a terminal as stdout without
+`--force`.
+
+```
+s3kor cat s3://bucket/logs/app.log.gz | gunzip | grep ERROR
+s3kor cat --version-id ID s3://bucket/config.json | jq .
+```
+
+```
+  -c, --concurrent=20       Ranges of the object fetched at once: at most 100 MiB of them (20 at the default --part-size), at least 2.
+      --part-size=SIZE      Size of the ranges the object is fetched in: 5MiB (the default) to 5GiB, e.g. 64MiB.
+      --version-id=ID       Write this version of the object rather than its current one
+      --[no-]force          Write to stdout even when it's a terminal (cat, or - as the destination).
+
+Args:
+  <S3Uri>  s3://bucket/key
+```
 
 ## Object metadata - head
 
@@ -988,7 +1064,6 @@ costs one HeadObject more.
 
 ## Not supported yet
 
-- Reading from stdin or writing to stdout (`-`), except a tar archive with `cp -r --tar -`.
 - Wildcards, `--include` and `--exclude`: a command works on one key, or with `-r` on every key under a prefix.
 - Keys with `?`, `#` or `%` in `cp`, `sync`, `mv`, `rm` and `ls`, and bucket names with characters a bucket can't have:
   they're refused (exit 2) rather than read as another key (wildcards and `--raw` come with

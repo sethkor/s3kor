@@ -36,8 +36,8 @@ var (
 	pRequestPayer      = app.Flag("request-payer", "Agree to pay for requests to a Requester Pays bucket: requester.").PlaceHolder("requester").Enum("requester")
 	pNoSignRequest     = app.Flag("no-sign-request", "Send requests unsigned, without credentials, as for a public bucket.").Bool()
 	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
-	pOutput            = app.Flag("output", "What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
-	pDryRun            = app.Flag("dry-run", "For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
+	pOutput            = app.Flag("output", "What cp, mv, sync, rm, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
+	pDryRun            = app.Flag("dry-run", "For cp (not with - or --tar), sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
 )
 
 // version variable which can be overidden at compile time
@@ -274,14 +274,14 @@ func noJSON(command string) bool {
 func switchCommand(command string) (err error) {
 	logger := zap.S()
 	logger.Debug("func switchCommand(command string) error")
-	stdout := reportStdout(command) // stderr with --tar -, whose stdout is the archive
+	stdout := reportStdout(command) // stderr with --tar -, cp to - and cat, whose stdout is the archive or object
 	terminal := isTerminal(stdout)
 	quiet := commands[command].quiet
-	mode := outputMode(*pOutput, quiet != nil && *quiet, *pVerbose, terminal)
+	mode := outputMode(*pOutput, (quiet != nil && *quiet) || commands[command].silent, *pVerbose, terminal)
 	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
 	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(stdout)
 	if mode == outputJSON && stdout != os.Stdout {
-		return asSetupError(errors.New("--output=json writes to stdout, which --tar - takes for the archive"))
+		return asSetupError(errors.New("--output=json writes to stdout, which " + stdoutTakenBy(command)))
 	}
 	if mode == outputJSON && noJSON(command) {
 		return asSetupError(fmt.Errorf("%s has no --output=json: it prints its own result", command))
@@ -299,6 +299,10 @@ func switchCommand(command string) (err error) {
 		}
 		if command == cp.FullCommand() && *cpTar != "" {
 			return asSetupError(errors.New("--dry-run can't be used with --tar"))
+		}
+		// A stream can't be shown without reading or writing it: refused rather than run, or read and dropped.
+		if streams(command) {
+			return asSetupError(errors.New("--dry-run can't be used with cat, or with - as cp's source or destination"))
 		}
 		if quiet != nil { // cp, sync and rm: the commands with a -q have a dry run (mv, which has one too, is refused above)
 			rep.note("--dry-run: nothing will be changed")

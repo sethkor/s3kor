@@ -10,8 +10,8 @@ import (
 
 // cp's flags and arguments, in the order --help lists them; cp itself is made in the command table (commands.go).
 var (
-	cpSource      = cp.Arg("source", "file or s3 location").Required().String()
-	cpDestination = cp.Arg("destination", "file or s3 location (none with --tar)").Default("").String()
+	cpSource      = cp.Arg("source", "file or s3 location, or - for stdin").Required().String()
+	cpDestination = cp.Arg("destination", "file or s3 location, or - for stdout (none with --tar)").Default("").String()
 	cpQuiet       = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
@@ -46,11 +46,22 @@ var (
 			PlaceHolder("FILE"))
 	cpVersionID = cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
 		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID").String()
+	cpForce = cp.Flag("force", forceHelp).Bool()
 )
 
 func init() {
 	addCommand(cp, command{run: runCp, quiet: cpQuiet})
 	cp.Validate(func(*kingpin.CmdClause) error {
+		*cpSource, *cpDestination = stdioArgs(cpRawArgs(), *cpSource, *cpDestination)
+		if err := validateStdio(*cpSource, *cpDestination, cpStreamFlags{
+			recursive: *cpRecursive, force: *cpForce, tar: *cpTar, destProfile: *cpDestProfile, threshold: *cpThreshold,
+			versionID:    *cpVersionID,
+			storageClass: *cpStorageClass,
+			overwrite: overwritePolicy{noClobber: *cpOverwrite.noClobber, ifSizeDiffer: *cpOverwrite.ifSizeDiffer,
+				ifSourceNewer: *cpOverwrite.ifSourceNewer},
+		}); err != nil {
+			return err
+		}
 		for _, flag := range []string{"tar", "tar-manifest"} {
 			if v, given := rawFlagValue(cpRawArgs(), flag); given && v == "" {
 				return fmt.Errorf("--%s needs a file name (- for stdout with --tar): it was given empty", flag)
@@ -69,6 +80,11 @@ func init() {
 // runCp copies the objects or files (copy.go), or with --tar archives them (tar.go).
 func runCp(sess *awsSession, rep reporter) error {
 	var err error
+	if *cpDestination == stdio {
+		if err = refuseTerminal(*cpForce); err != nil {
+			return err
+		}
+	}
 	inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 	var copier *BucketCopier
 	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != ""); err == nil && *cpTar != "" {
@@ -77,7 +93,8 @@ func runCp(sess *awsSession, rep reporter) error {
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
 			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 			withObjectProps(cpProps),
-			withOverwrite(cpOverwrite))
+			withOverwrite(cpOverwrite),
+			withStreams())
 		if err == nil && copier.srcLister != nil {
 			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
 		}
