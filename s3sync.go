@@ -24,6 +24,10 @@ type BucketSyncer struct {
 	deleteExtra bool
 	maxDelete   int
 	seen        map[string]struct{}
+
+	// How it decides what to copy (synccompare.go): mode, and with --checksum the checker that compares content.
+	mode    compareMode
+	checker *contentChecker
 }
 
 // objDateSize stores mod time and sizes to use when checking if a file or object should by synced
@@ -92,28 +96,28 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	}
 	for item := range sy.srcObjects {
 		for _, object := range item {
-			copyObj := true
+			key := aws.ToString(object.Key)
 			// The destination's key, prefix and all, as the copy writes it (sethkor/s3kor#39).
-			destKey := sy.s3DestKey(aws.ToString(object.Key))
+			destKey := sy.s3DestKey(key)
 			sy.sawSource(destKey)
-			if details, ok := sy.destMap[destKey]; ok {
-				if details.lastModified.After(aws.ToTime(object.LastModified)) && *details.size == aws.ToInt64(object.Size) {
-					copyObj = false
-				}
-			}
-			if copyObj {
-				sy.threads.acquire(1)
-				if sy.destSvc == sy.svc {
-					go copyObjectsFunc(object)
-				} else {
-					go rp.remoteCopyObject(object)
-				}
-
-			} else {
-				sy.rep.done(objectEvent{op: opSkip, src: s3URI(sy.source.Host, aws.ToString(object.Key)), bytes: aws.ToInt64(object.Size)})
-			}
+			details, ok := sy.destMap[destKey]
+			src := s3URI(sy.source.Host, key)
+			sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
+				func() (sameContent, string) {
+					return compareObjects(sy.svc, sy.source.Host, key, sy.destSvc, sy.dest.Host, destKey)
+				},
+				func() {
+					sy.threads.acquire(1)
+					if sy.destSvc == sy.svc {
+						go copyObjectsFunc(object)
+					} else {
+						go rp.remoteCopyObject(object)
+					}
+				},
+				func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) })
 		}
 	}
+	sy.checker.wait()
 	sy.threads.acquire(allThreads)
 	close(sy.errors)
 }
@@ -157,21 +161,17 @@ func (sy *BucketSyncer) syncFileToS3() {
 	}
 	u := sy.newUploader()
 	for file := range sy.files {
-		copyFile := true
-		_, key := sy.uploadPaths(file) // the key the upload writes, prefix and all (sethkor/s3kor#39)
+		local, key := sy.uploadPaths(file) // the key the upload writes, prefix and all (sethkor/s3kor#39)
 		sy.sawSource(key)
-		if details, ok := sy.destMap[key]; ok {
-			if details.lastModified.After(file.info.ModTime()) && *details.size == file.info.Size() {
-				copyFile = false
-			}
-		}
-		if copyFile {
-			u.start(file)
-		} else {
-			local, _ := sy.uploadPaths(file)
-			sy.rep.done(objectEvent{op: opSkip, src: local, bytes: file.info.Size()})
-		}
+		details, ok := sy.destMap[key]
+		sy.decide(ok, details, file.info.ModTime(), file.info.Size(), local,
+			func() (sameContent, string) {
+				return compareFileAndObject(sy.destSvc, local, file.info.Size(), sy.dest.Host, key)
+			},
+			func() { u.start(file) },
+			func() { sy.rep.done(objectEvent{op: opSkip, src: local, bytes: file.info.Size()}) })
 	}
+	sy.checker.wait() // before u.wait: a comparison may still start an upload
 	u.wait()
 	close(sy.errors)
 }
@@ -181,29 +181,41 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 		defer wg.Done()
 
 		for _, object := range item {
-			if !sy.fileUpToDate(object) {
-				d.start(object)
-			} else {
-				sy.rep.done(objectEvent{op: opSkip, src: s3URI(sy.source.Host, aws.ToString(object.Key)), bytes: aws.ToInt64(object.Size)})
+			key := aws.ToString(object.Key)
+			src := s3URI(sy.source.Host, key)
+			skip := func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) }
+			if isFolderMarker(object) {
+				if sy.markerUpToDate(object) {
+					skip()
+				} else {
+					d.start(object)
+				}
+				continue
 			}
+			details, ok := sy.destMap[key]
+			sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
+				func() (sameContent, string) {
+					path, err := localPath(sy.dest.Path, key)
+					if err != nil {
+						return contentDiffers, "" // downloadObjects refuses it and reports it (sethkor/s3kor#77)
+					}
+					return compareFileAndObject(sy.svc, path, *details.size, sy.source.Host, key)
+				},
+				func() { d.start(object) }, skip)
 		}
 	}
 }
 
-// fileUpToDate reports whether object needs no download: the local file is newer and the same size, or, for a folder
-// marker, its folder already exists. The local walk lists only files, so a marker is never in destMap, and without the
-// folder check every sync would make its folder again and count it as copied (sethkor/s3kor#76).
-func (sy *BucketSyncer) fileUpToDate(object types.Object) bool {
-	if isFolderMarker(object) {
-		path, err := localPath(sy.dest.Path, aws.ToString(object.Key)) // as downloadObjects makes it
-		if err != nil {
-			return false // downloadObjects refuses it and reports it (sethkor/s3kor#77)
-		}
-		info, err := os.Stat(path)
-		return err == nil && info.IsDir()
+// markerUpToDate reports whether a folder marker needs no download: its folder already exists, whatever the compare
+// mode. The local walk lists only files, so a marker is never in destMap, and without the folder check every sync
+// would make its folder again and count it as copied (sethkor/s3kor#76).
+func (sy *BucketSyncer) markerUpToDate(object types.Object) bool {
+	path, err := localPath(sy.dest.Path, aws.ToString(object.Key)) // as downloadObjects makes it
+	if err != nil {
+		return false // downloadObjects refuses it and reports it (sethkor/s3kor#77)
 	}
-	details, ok := sy.destMap[aws.ToString(object.Key)]
-	return ok && details.lastModified.After(aws.ToTime(object.LastModified)) && *details.size == aws.ToInt64(object.Size)
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func (sy *BucketSyncer) syncS3ToFile() {
@@ -244,6 +256,7 @@ func (sy *BucketSyncer) syncS3ToFile() {
 		go syncObjToFileFunc(item)
 	}
 	wg.Wait()
+	sy.checker.wait() // before d.wait: a comparison may still start a download
 	d.wait()
 	close(sy.errors)
 

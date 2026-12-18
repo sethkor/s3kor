@@ -448,15 +448,12 @@ Flags:
                                  within the part of the destination the source
                                  maps onto (README: Deleting with --delete).
                                  Nothing is deleted if anything failed.
-      --include=PATTERN ...      Work on the keys or files that match PATTERN
-                                 after all, even if an earlier --exclude left
-                                 them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
-      --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
-                                 repeatable, the last --include or --exclude
-                                 that matches decides.
-      --[no-]raw                 Take * and ? in an S3 key as part of the key,
-                                 not as wildcards.
+      --[no-]size-only           Copy only what differs in size from its
+                                 destination, whatever the modification times
+      --[no-]checksum            Compare same-sized pairs by content (an S3
+                                 checksum or ETag, reading local files),
+                                 not modification times (README: Comparing with
+                                 --checksum)
       --max-delete=N             With --delete, delete nothing (and exit 1) if
                                  there are more than N to delete
 

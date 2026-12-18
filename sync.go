@@ -32,6 +32,8 @@ var (
 	syncProps                   = objectPropsFlagsFor(syncOp)
 	syncDelete                  = syncOp.Flag("delete", "Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.").Default("false").Bool()
 	syncMaxDelete               = syncOp.Flag("max-delete", "With --delete, delete nothing (and exit 1) if there are more than N to delete").PlaceHolder("N").IsSetByUser(&syncMaxDeleteSet).Int()
+	syncSizeOnly                = syncOp.Flag("size-only", "Copy only what differs in size from its destination, whatever the modification times").Default("false").Bool()
+	syncChecksum                = syncOp.Flag("checksum", "Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)").Default("false").Bool()
 	syncSelect                  = selectFlagsFor(syncOp)
 )
 
@@ -51,6 +53,10 @@ func runSync(sess *awsSession, rep reporter) error {
 	if limitErr != nil {
 		return asSetupError(limitErr)
 	}
+	mode, modeErr := syncCompareMode(*syncSizeOnly, *syncChecksum)
+	if modeErr != nil {
+		return asSetupError(modeErr)
+	}
 
 	syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
 		withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}),
@@ -59,6 +65,7 @@ func runSync(sess *awsSession, rep reporter) error {
 	err = asSetupError(err)
 	if err == nil {
 		syncer.dryRun = *pDryRun
+		syncer.withCompare(mode)
 		if *syncDelete {
 			syncer.withDelete(maxDelete)
 		}
