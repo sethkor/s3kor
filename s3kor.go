@@ -33,6 +33,9 @@ var (
 	pVerbose           = app.Flag("verbose", "For cp, sync and rm, a line per object (chatty), unless --output or -q is given").Short('v').Default("false").Bool()
 	pDebug             = app.Flag("debug", "Write a debug-level log: to --log-file if given, otherwise to stderr").Default("false").Bool()
 	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --debug, info level without)").PlaceHolder("PATH").String()
+	pRequestPayer      = app.Flag("request-payer", "Agree to pay for requests to a Requester Pays bucket: requester.").PlaceHolder("requester").Enum("requester")
+	pNoSignRequest     = app.Flag("no-sign-request", "Send requests unsigned, without credentials, as for a public bucket.").Bool()
+	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
 	pOutput            = app.Flag("output", "What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty)
 
 	rm            = app.Command("rm", "remove")
@@ -76,6 +79,8 @@ var (
 	)
 	cpDestProfile = cp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	cpAccelerate  = cp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
+	cpPartSize    = sizeFlag(cp, "part-size", partSizeHelp)
+	cpThreshold   = sizeFlag(cp, "multipart-threshold", multipartThresholdHelp)
 
 	syncOp          = app.Command("sync", "sync")
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
@@ -100,6 +105,8 @@ var (
 		string(types.StorageClassIntelligentTiering))
 	syncDestProfile = syncOp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
+	syncPartSize    = sizeFlag(syncOp, "part-size", partSizeHelp)
+	syncThreshold   = sizeFlag(syncOp, "multipart-threshold", multipartThresholdHelp)
 )
 
 // version variable which can be overidden at compile time
@@ -187,11 +194,14 @@ func withRetries() config.LoadOptionsFunc {
 
 // awsSession is what an aws-sdk-go v1 session was to s3kor: the loaded AWS config, plus the S3 client options that
 // every client made from it gets. endpoint is --custom-endpoint-url, for the --profile session only; accelerate is
-// --accelerate, where it applies (destinationSession).
+// --accelerate, where it applies (destinationSession); requestPayer is --request-payer and insecure --no-verify-ssl,
+// for every session.
 type awsSession struct {
-	cfg        aws.Config
-	endpoint   *string
-	accelerate bool
+	cfg          aws.Config
+	endpoint     *string
+	accelerate   bool
+	requestPayer bool
+	insecure     bool
 }
 
 // s3Client makes an S3 client from the session; optFns are applied last. A client with a custom endpoint, from
@@ -210,6 +220,9 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		// dest.go's chunks), and logs a line to stderr for every response it skips
 		// (https://github.com/sethkor/s3kor/issues/73).
 		o.DisableLogOutputChecksumValidationSkipped = true
+		if s.requestPayer {
+			withRequestPayer(o)
+		}
 	}}, optFns...)
 	return s3.NewFromConfig(s.cfg, fns...)
 }
@@ -264,7 +277,8 @@ func withEndpointRegion(sess *awsSession) {
 }
 
 func getAwsSession(rep reporter) (*awsSession, error) {
-	opts := getAwsConfig(rep)
+	opts := append(getAwsConfig(rep), accessLoadOptions(*pNoVerifySSL, *pNoSignRequest)...)
+	warnNoVerifySSL(*pNoVerifySSL)
 	if *pProfile != "" {
 		opts = append(opts, config.WithSharedConfigProfile(*pProfile))
 	}
@@ -272,20 +286,21 @@ func getAwsSession(rep reporter) (*awsSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	sess := &awsSession{cfg: cfg}
+	sess := &awsSession{cfg: cfg, requestPayer: *pRequestPayer != "", insecure: *pNoVerifySSL}
 	withCustomEndpoint(sess)
 	withEndpointRegion(sess)
 	return sess, nil
 }
 
 // newTransferManager makes the upload and download manager for svc: parts of 5 MiB, 5 at once per object, and one
-// PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Multiparts"). Downloads use
+// PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Multiparts"), or the part size
+// and threshold of --part-size and --multipart-threshold (sizes). Downloads use
 // ranged GETs of a part's size, as s3manager did, whatever parts the object was uploaded in. It sends checksums as
 // svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default.
-func newTransferManager(svc *s3.Client) *transfermanager.Client {
+func newTransferManager(svc *s3.Client, sizes transferSizes) *transfermanager.Client {
 	return transfermanager.New(svc, func(o *transfermanager.Options) {
-		o.PartSizeBytes = transferPartSize
-		o.MultipartUploadThreshold = transferPartSize + 1
+		o.PartSizeBytes = sizes.partSize()
+		o.MultipartUploadThreshold = sizes.multipartThreshold() + 1 // the transfer manager's is the size that goes in parts
 		o.Concurrency = transferConcurrency
 		o.GetObjectType = tmtypes.GetObjectRanges
 		o.RequestChecksumCalculation = svc.Options().RequestChecksumCalculation
@@ -294,10 +309,17 @@ func newTransferManager(svc *s3.Client) *transfermanager.Client {
 
 // transferConcurrentHelp is cp's and sync's --concurrent help.
 const transferConcurrentHelp = "Maximum number of objects or files to copy at once: the main tuning knob for many small objects. " +
-	"Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; " +
+	"Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; " +
 	"uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB."
 
-// The part size and the parts at once per object of uploads and downloads.
+// partSizeHelp and multipartThresholdHelp are cp's and sync's --part-size and --multipart-threshold help.
+const (
+	partSizeHelp = "Size of the parts that uploads and downloads go in: 5MiB (the default) to 5GiB, e.g. 64MiB. " +
+		"Larger parts run fewer large uploads at once, to keep their memory the same."
+	multipartThresholdHelp = "Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB."
+)
+
+// The default part size and the parts at once per object of uploads and downloads.
 const (
 	transferPartSize    = 5 * 1024 * 1024
 	transferConcurrency = 5
@@ -356,7 +378,8 @@ func switchCommand(command string) error {
 		if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != ""); err == nil && *cpTar != "" {
 			copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
 		} else if err == nil {
-			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
+				withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}))
 			if err == nil && copier.srcLister != nil {
 				copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
 			}
@@ -371,7 +394,8 @@ func switchCommand(command string) error {
 		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 		var syncer *BucketSyncer
 
-		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
+		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
+			withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}))
 		err = asSetupError(err)
 		if err == nil {
 			err = syncer.sync()
