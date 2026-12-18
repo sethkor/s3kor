@@ -155,10 +155,13 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 			UploadId:        uploadID,
 			IfNoneMatch:     rp.ifNoneMatch(), // --no-clobber: no fallback here for an endpoint without it
 		})
-		if ok && rp.overwrite.noClobber && isPreconditionFailed(err) {
+		if err != nil {
+			// A failed Complete leaves the upload and its parts: abort it, or they're stored (and billed) for good.
+			_, _ = rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
+				Bucket: bucket, Key: key, UploadId: uploadID})
+		}
+		if rp.overwrite.noClobber && isPreconditionFailed(err) {
 			if exists, headErr := rp.keepObject(aws.ToString(key), 0, time.Time{}); headErr == nil && exists {
-				_, _ = rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
-					Bucket: bucket, Key: key, UploadId: uploadID})
 				size := aws.ToInt64(object.Size)
 				rp.rep.done(objectEvent{op: opKept, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
 					dst: s3URI(rp.dest.Host, aws.ToString(key)), bytes: size, reported: size})

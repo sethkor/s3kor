@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -147,7 +148,9 @@ func TestWriteOnce(t *testing.T) {
 	t.Run("501: written again without the condition", func(t *testing.T) {
 		stub := &condStub{put: http.StatusNotImplemented}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		_, _ = cp.writeOnce("k", put(cp))
+		if kept, err := cp.writeOnce("k", put(cp)); kept || err != nil {
+			t.Errorf("kept %v, err %v; want written", kept, err)
+		}
 		if len(stub.ifNoneMatch) != 2 || stub.ifNoneMatch[0] != "*" || stub.ifNoneMatch[1] != "" {
 			t.Errorf("If-None-Match per PUT %q, want * then none", stub.ifNoneMatch)
 		}
@@ -191,5 +194,129 @@ func TestKeptInSummary(t *testing.T) {
 	tl.add(objectEvent{op: opUpload, bytes: 1})
 	if got := tl.summary(time.Second, false); !strings.Contains(got, "1 object") || !strings.Contains(got, ", 2 not overwritten") {
 		t.Errorf("summary %q", got)
+	}
+}
+
+// writeStub is an S3 endpoint for --no-clobber's real write paths: nothing exists (HEAD 404), and it records the
+// If-None-Match header and body size of each PutObject and CompleteMultipartUpload. The first PutObject answers
+// firstPut (200 if 0).
+type writeStub struct {
+	firstPut int
+
+	mu       sync.Mutex
+	puts     []string // If-None-Match of each PutObject
+	putSizes []int64
+	complete []string // If-None-Match of each CompleteMultipartUpload
+}
+
+func (s *writeStub) Do(r *http.Request) (*http.Response, error) {
+	q := r.URL.Query()
+	key := strings.TrimPrefix(r.URL.Path, "/")
+	switch {
+	case r.Method == http.MethodHead && key != "": // the objects; the bucket (HeadBucket) is there
+		resp := okResponse("")
+		resp.StatusCode = http.StatusNotFound
+		return resp, nil
+	case r.Method == http.MethodPost && q.Has("uploads"):
+		return okResponse("<InitiateMultipartUploadResult><UploadId>up</UploadId></InitiateMultipartUploadResult>"), nil
+	case r.Method == http.MethodPut && q.Has("partNumber"):
+		if _, err := bodySize(r); err != nil {
+			return nil, err
+		}
+		resp := okResponse("")
+		resp.Header.Set("ETag", `"e"`)
+		return resp, nil
+	case r.Method == http.MethodPost && q.Has("uploadId"):
+		s.mu.Lock()
+		s.complete = append(s.complete, r.Header.Get("If-None-Match"))
+		s.mu.Unlock()
+		return okResponse("<CompleteMultipartUploadResult><Key>" + key + "</Key><ETag>\"e\"</ETag></CompleteMultipartUploadResult>"), nil
+	case r.Method == http.MethodPut:
+		n, err := bodySize(r)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		first := len(s.puts) == 0
+		s.puts = append(s.puts, r.Header.Get("If-None-Match"))
+		s.putSizes = append(s.putSizes, n)
+		s.mu.Unlock()
+		resp := okResponse("")
+		resp.Header.Set("ETag", `"e"`)
+		if first && s.firstPut != 0 {
+			resp = okResponse("<Error><Code>NotImplemented</Code></Error>")
+			resp.StatusCode = s.firstPut
+		}
+		return resp, nil
+	}
+	return okResponse(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></ListBucketResult>`), nil
+}
+
+func noClobberFlags() overwriteFlags {
+	yes, no := true, false
+	return overwriteFlags{noClobber: &yes, ifSizeDiffer: &no, ifSourceNewer: &no}
+}
+
+// cp --no-clobber uploads with If-None-Match: * on the PutObject of a small file and the CompleteMultipartUpload of
+// a large one.
+func TestNoClobberUploadSendsCondition(t *testing.T) {
+	src := t.TempDir()
+	sparseFiles(t, src, map[string]int64{"small": 10, "big": transferPartSize + 1})
+	stub := &writeStub{}
+	cp, err := NewBucketCopier(false, src, "s3://bucket/p", 4, nil, offlineSessionWith(t, stub), uploadTemplate(), "",
+		true, false, withOverwrite(noClobberFlags()))
+	if err == nil {
+		waitOrFail(t, func() { err = cp.copy() })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.puts) != 1 || stub.puts[0] != "*" || len(stub.complete) != 1 || stub.complete[0] != "*" {
+		t.Errorf("PutObject If-None-Match %q, CompleteMultipartUpload %q; want * on each", stub.puts, stub.complete)
+	}
+}
+
+// An endpoint that answers 501 to If-None-Match gets the upload again without it, from the start of the file.
+func TestNoClobberUploadRetries501(t *testing.T) {
+	src := t.TempDir()
+	sparseFiles(t, src, map[string]int64{"small": 1000})
+	stub := &writeStub{firstPut: http.StatusNotImplemented}
+	cp, err := NewBucketCopier(false, src, "s3://bucket/p", 1, nil, offlineSessionWith(t, stub), uploadTemplate(), "",
+		true, false, withOverwrite(noClobberFlags()))
+	if err == nil {
+		waitOrFail(t, func() { err = cp.copy() })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.puts) != 2 || stub.puts[0] != "*" || stub.puts[1] != "" || stub.putSizes[1] != 1000 {
+		t.Errorf("PutObjects If-None-Match %q, sizes %v; want * then none, the whole 1000 bytes again", stub.puts, stub.putSizes)
+	}
+}
+
+// completeRecorder is stubCopyClient that keeps the CompleteMultipartUpload input.
+type completeRecorder struct {
+	*stubCopyClient
+	in *s3.CompleteMultipartUploadInput
+}
+
+func (c *completeRecorder) CompleteMultipartUpload(ctx context.Context, in *s3.CompleteMultipartUploadInput, opts ...func(*s3.Options)) (*s3.CompleteMultipartUploadOutput, error) {
+	c.in = in
+	return c.stubCopyClient.CompleteMultipartUpload(ctx, in, opts...)
+}
+
+// A multipart server-side copy carries --no-clobber's If-None-Match to its CompleteMultipartUpload.
+func TestMultipartCopyIfNoneMatch(t *testing.T) {
+	const part = MinCopyPartSize + 1
+	stub := &completeRecorder{stubCopyClient: &stubCopyClient{size: 2 * part}}
+	in := copyObjectTemplate(kmsTemplate(), "dest")
+	in.Key = aws.String("copy/big.bin")
+	in.IfNoneMatch = aws.String("*")
+	c := NewCopyerWithClient(stub, func(c *Copyer) { c.PartSize = part })
+	if _, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/big.bin")}); err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	if got := aws.ToString(stub.in.IfNoneMatch); got != "*" {
+		t.Errorf("CompleteMultipartUpload If-None-Match %q, want *", got)
 	}
 }

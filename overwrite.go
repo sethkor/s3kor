@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"time"
@@ -115,6 +116,9 @@ func (cp *BucketCopier) keepFile(path string, srcSize int64, srcTime time.Time) 
 	}
 	if err != nil {
 		return false, err
+	}
+	if info.IsDir() {
+		return false, fmt.Errorf("%s is a folder, not a file", path)
 	}
 	return cp.overwrite.keep(srcSize, srcTime, info.Size(), info.ModTime()), nil
 }

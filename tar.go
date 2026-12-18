@@ -66,6 +66,9 @@ func init() {
 				return fmt.Errorf("--%s needs a file name (- for stdout with --tar): it was given empty", flag)
 			}
 		}
+		if o := cpOverwrite; *cpTar != "" && (*o.noClobber || *o.ifSizeDiffer || *o.ifSourceNewer) {
+			return errors.New("--tar writes one new archive, so --no-clobber, --if-size-differ and --if-source-newer have no use with it")
+		}
 		return validateCpArgs(*cpSource, *cpDestination, *cpTar, *cpTarManifest, *cpRecursive, *cpDestProfile)
 	})
 }

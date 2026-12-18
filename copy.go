@@ -374,6 +374,10 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 		if err != nil {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
+			if cp.overwrite.noClobber {
+				// The file was made for this download (O_EXCL): left partial, a re-run with --no-clobber would keep it.
+				_ = os.Remove(theFilePath)
+			}
 			cp.errors <- copyError{
 				error:    err,
 				download: &downloadInput,
