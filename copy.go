@@ -94,6 +94,10 @@ type BucketCopier struct {
 	// largeUploads and smallUploads bound the memory of uploads in flight (uploader.go).
 	largeUploads semaphore
 	smallUploads *partSemaphore
+
+	// claim, when set (mv), is asked for each download's file and server-side copy's key before it is written, and
+	// refuses (false) one that another object of this run has claimed: see destinationClaims.
+	claim func(dst string) bool
 }
 
 // collectErrors processes any any errors passed via the error channel
@@ -323,6 +327,10 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			}
 		}
 
+		if cp.claim != nil && !cp.claim(theFilePath) {
+			cp.errors <- copyError{error: errClaimed(s3URI(cp.source.Host, key), theFilePath)}
+			return
+		}
 		theFile, err := os.Create(theFilePath)
 		if err != nil {
 			cp.errors <- copyError{error: err}
@@ -602,6 +610,10 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		copyInput.CopySource = aws.String(url.QueryEscape(cp.source.Host + "/" + key))
 		copyInput.CopySourceIfMatch = object.ETag // the listed version, whose size chose CopyObject or multipart
 		copyInput.Key = aws.String(cp.s3DestKey(key))
+		if cp.claim != nil && !cp.claim(s3URI(cp.dest.Host, aws.ToString(copyInput.Key))) {
+			cp.errors <- copyError{error: errClaimed(s3URI(cp.source.Host, key), s3URI(cp.dest.Host, aws.ToString(copyInput.Key)))}
+			return
+		}
 
 		if cp.optimize != nil {
 			copyInput.StorageClass = types.StorageClass(cp.optimizeStorageClass(size))

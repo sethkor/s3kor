@@ -93,6 +93,32 @@ func TestIntegrationMv(t *testing.T) {
 		}
 	})
 
+	t.Run("versioned source: the old version stays", func(t *testing.T) {
+		bucket := newBucket(t, true)
+		putObject(t, bucket, "v.txt", []byte("v\n"))
+		s3kor(t, "mv", "s3://"+bucket+"/v.txt", "s3://"+bucket+"/moved/")
+		v := versions(t, bucket)
+		var kept bool
+		for _, o := range v.Versions {
+			kept = kept || o.Key == "v.txt"
+		}
+		if !kept || len(v.DeleteMarkers) != 1 {
+			t.Errorf("versions %+v; want v.txt's version kept behind a delete marker", v)
+		}
+	})
+
+	t.Run("without -r, a bucket or prefix is refused, exit 2", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		putFixture(t, bucket, "")
+		for _, src := range []string{"s3://" + bucket, "s3://" + bucket + "/sub/"} {
+			res := runS3kor(t, nil, "mv", src, t.TempDir())
+			if res.code != exitUsage {
+				t.Errorf("mv %s: exit %d, want %d\nstderr: %s", src, res.code, exitUsage, res.stderr)
+			}
+		}
+		checkObjects(t, bucket, "")
+	})
+
 	t.Run("into its own prefix: refused, exit 2", func(t *testing.T) {
 		bucket := newBucket(t, false)
 		putFixture(t, bucket, "a/")

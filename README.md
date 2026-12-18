@@ -532,11 +532,18 @@ Args:
 Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 
 - Without `-r`, an S3 source moves that one key only. (`cp` copies every key the source prefixes:
-  `s3://bucket/x.txt` would also copy `x.txt.bak`.)
+  `s3://bucket/x.txt` would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` is refused (exit 2).
+- Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
+  failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
+  in case (one file on macOS's and Windows' default file systems; compared that way on Linux too).
 - An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1).
 - A recursive move within one bucket whose source and destination prefixes overlap (`s3://bucket/a/` into
   `s3://bucket/a/sub/`, or into the bucket's root) is refused (exit 2) before anything is copied.
-- A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure.
+- A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure,
+  as does an uploaded file whose size has changed since. (A symbolic link given as the source is checked by the link's
+  own size, so it fails the check and is kept.)
+- The delete isn't conditional: an object overwritten between its copy and the delete loses the newer data, as with
+  `aws s3 mv`. In a versioned bucket it stays as an older version.
 - No `--dest-profile`, `--accelerate` or `--tar`.
 
 `-v` (or `--output=chatty`) prints `move: <source> to <destination>` for each object moved.

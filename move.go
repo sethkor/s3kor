@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -78,6 +79,9 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 	if err = overlappingMove(src.Scheme, src.Host, src.Path, dst.Scheme, dst.Host, dst.Path, recursive); err != nil {
 		return nil, err
 	}
+	if !recursive && src.Scheme == "s3" && (len(src.Path) < 2 || strings.HasSuffix(src.Path, "/")) {
+		return nil, fmt.Errorf("mv %s: without -r, give one object's key (not ending in /); -r moves everything under a prefix", source)
+	}
 	if rep == nil {
 		rep = silentReporter{}
 	}
@@ -89,7 +93,30 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 		cp.srcLister.onlyKey = strings.TrimPrefix(src.Path, "/")
 	}
 	cp.rep = &moveReporter{reporter: rep, cp: cp}
+	cp.claim = destinationClaims()
 	return cp, nil
+}
+
+// destinationClaims is mv's BucketCopier.claim: the first object to claim a destination gets it, and any other is
+// refused, so it isn't copied and its source is kept. Two sources can name one destination: keys a local path cleans
+// to one file (a//b and a/b, x/../a), keys joinKey makes one, and keys differing only in case on a case-insensitive
+// file system (macOS's and Windows' defaults). cp would just overwrite; mv would then delete both sources and lose
+// the first. Local paths are compared case-folded everywhere, which on a case-sensitive file system refuses a few
+// moves that were safe.
+func destinationClaims() func(dst string) bool {
+	var claimed sync.Map
+	return func(dst string) bool {
+		if !strings.HasPrefix(dst, "s3://") {
+			dst = strings.ToLower(dst)
+		}
+		_, taken := claimed.LoadOrStore(dst, true)
+		return !taken
+	}
+}
+
+// errClaimed is the failure of an object whose destination another source of the move has taken.
+func errClaimed(src, dst string) error {
+	return fmt.Errorf("%s: not moved: another source of this move is going to %s, so it is kept", src, dst)
 }
 
 // overlappingMove refuses a recursive move from S3 to S3 within one bucket where one of the source and destination
@@ -162,6 +189,13 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 		}
 		if !info.IsDir() && info.Size() != ev.bytes {
 			return fmt.Errorf("%s: copied to %s, but the copy is %d bytes, not %d, so the source is kept", ev.src, ev.dst, info.Size(), ev.bytes)
+		}
+	}
+
+	if _, _, ok := splitURI(ev.src); !ok {
+		// A file that changed size since it was uploaded keeps its change: it isn't removed.
+		if info, err := os.Stat(ev.src); err == nil && info.Size() != ev.bytes {
+			return fmt.Errorf("%s: copied to %s, but it has changed since (%d bytes, not %d), so it is kept", ev.src, ev.dst, info.Size(), ev.bytes)
 		}
 	}
 

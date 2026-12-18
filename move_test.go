@@ -14,7 +14,8 @@ import (
 )
 
 // moveFake answers S3 requests for the mv tests: a HeadObject with size bytes, a listing of keys, and an empty 204
-// for anything else. It records each request as "METHOD /path".
+// for anything else. It records each request as "METHOD /path": path-style, /bucket/key, which the SDK uses for a
+// bucket name as short as these tests'.
 type moveFake struct {
 	size string
 	keys []string
@@ -88,6 +89,34 @@ func TestOverlappingMove(t *testing.T) {
 	}
 }
 
+func TestDestinationClaims(t *testing.T) {
+	claim := destinationClaims()
+	for _, tc := range []struct {
+		dst string
+		ok  bool
+	}{
+		{"s3://b/k", true},
+		{"s3://b/K", true}, // S3 keys are case-sensitive
+		{"s3://b/k", false},
+		{filepath.Join("d", "Foo.txt"), true},
+		{filepath.Join("d", "foo.txt"), false}, // one file on a case-insensitive file system
+	} {
+		if got := claim(tc.dst); got != tc.ok {
+			t.Errorf("claim(%q) = %v, want %v", tc.dst, got, tc.ok)
+		}
+	}
+}
+
+// Without -r, mv needs one object's key: a bucket or a prefix would move everything under it.
+func TestNewMoverNeedsAKey(t *testing.T) {
+	for _, src := range []string{"s3://b", "s3://b/", "s3://b/dir/"} {
+		_, err := newMover(false, src, t.TempDir(), 4, false, nil, offlineSession(t), uploadTemplate())
+		if err == nil || !strings.Contains(err.Error(), "without -r") {
+			t.Errorf("mv %s: %v, want a refusal", src, err)
+		}
+	}
+}
+
 func TestSplitURI(t *testing.T) {
 	if b, k, ok := splitURI("s3://b/dir/k?x"); !ok || b != "b" || k != "dir/k?x" {
 		t.Errorf("got %q %q %v", b, k, ok)
@@ -113,7 +142,7 @@ func TestMoveReporter(t *testing.T) {
 		fake := &moveFake{size: "7"}
 		cp, m, rec := newTestMover(t, fake)
 		m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7})
-		if got := fake.requests(); len(got) != 2 || got[0] != "HEAD /k" || got[1] != "DELETE /k" {
+		if got := fake.requests(); len(got) != 2 || got[0] != "HEAD /c/k" || got[1] != "DELETE /b/k" {
 			t.Errorf("requests %q, want a HEAD of the copy, then a DELETE of the source", got)
 		}
 		if len(rec.events) != 1 || rec.events[0].op != opMove {
@@ -150,6 +179,18 @@ func TestMoveReporter(t *testing.T) {
 		}
 	})
 
+	t.Run("upload: a file changed since is kept", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "a.txt")
+		if err := os.WriteFile(file, []byte("12345678"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cp, m, _ := newTestMover(t, &moveFake{size: "7"})
+		m.done(objectEvent{op: opUpload, src: file, dst: "s3://c/a.txt", bytes: 7})
+		if _, err := os.Stat(file); err != nil || len(cp.errors) != 1 {
+			t.Errorf("stat %v, %d failures; want the file kept and one failure", err, len(cp.errors))
+		}
+	})
+
 	t.Run("upload: the local file removed", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "a.txt")
 		if err := os.WriteFile(file, []byte("1234567"), 0o600); err != nil {
@@ -174,7 +215,7 @@ func TestMoveReporter(t *testing.T) {
 		fake := &moveFake{}
 		_, m, rec := newTestMover(t, fake)
 		m.done(objectEvent{op: opDownload, src: "s3://b/a.txt", dst: file, bytes: 7})
-		if got := fake.requests(); len(got) != 1 || got[0] != "DELETE /a.txt" {
+		if got := fake.requests(); len(got) != 1 || got[0] != "DELETE /b/a.txt" {
 			t.Errorf("requests %q, want the object deleted", got)
 		}
 		if len(rec.events) != 1 {
