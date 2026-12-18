@@ -493,8 +493,8 @@ func onResponse(t *testing.T, hook func(*http.Response)) {
 // --no-clobber when the destination appears between s3kor's HeadObject of it (404) and its write: the write's
 // If-None-Match: * gets 412 Precondition Failed, s3kor heads the key again (from stdin, the 412 alone does), finds it
 // and keeps it. The proxy writes the racing object once it has seen that 404, before passing it on. A server that
-// answers 501 to If-None-Match is skipped by name: s3kor then writes without it (overwrite.go, writeOnce), so the race
-// isn't caught there.
+// answers 501 to If-None-Match is skipped by name: s3kor then writes without it (overwrite.go, writeOnce), or from
+// stdin, which it can't read again, fails, so the race isn't caught there.
 func TestIntegrationComboNoClobberRace(t *testing.T) {
 	needServer(t)
 	src := newBucket(t, false)
@@ -535,7 +535,8 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 		{"dest-profile in parts", true, "orig/big.bin", http.MethodPost, "", func(p string) []string {
 			return []string{"--dest-profile", "dest", "--part-size", "6MiB", "s3://" + src + "/orig/big.bin", p}
 		}},
-		// From stdin (a source of -, whose body is small or big as the key says), with the object flags too.
+		// From stdin (a source of -, whose body is small or big as the key says). The object flags only show that they
+		// don't change the path: the object kept is the racer's.
 		{"stdin, one PutObject", false, "in/small.txt", http.MethodPut, "", func(p string) []string {
 			return []string{"--metadata", "owner=stdin", "-", p + "in/small.txt"}
 		}},
