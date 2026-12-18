@@ -447,6 +447,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
+      --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
 
 Args:
   <source>         file or s3 location
@@ -458,6 +459,15 @@ A folder marker (an empty object whose key ends in `/`, as the S3 console's "Cre
 empty if nothing else is under it. `sync` from S3 to a local folder does the same, and skips a marker whose folder
 already exists. A key whose `../` segments would put it outside the destination folder isn't copied: it's reported as a
 failure (exit 1) and the rest are copied, as `aws s3 cp` does.
+
+`--version-id` copies or downloads one version of one object, by its ID (`s3kor ls --all-versions` lists them):
+the source's exact key, not the other keys it prefixes. Copying it over its own key restores it as the current
+version: `s3kor cp --version-id ID s3://bucket/report.csv s3://bucket/`. `--no-clobber`, `--if-size-differ` and
+`--if-source-newer` check the key's current object, not the version (so `--if-source-newer` keeps a current object
+newer than the version, which on a restore it always is). Every other read of that object (the copy's source, its
+metadata and tags, a download's parts) asks for that version, so the credentials need
+`s3:GetObjectVersion`, and `s3:GetObjectVersionTagging` too when the version has tags. A version that
+doesn't exist, or is a delete marker, fails the copy (exit 1). `--all-versions` for `cp` isn't there yet.
 
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
@@ -484,7 +494,7 @@ or an HTTP date. `--tags` needs `s3:PutObjectTagging` on the destination. Downlo
 
 An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
 Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
-Tags need `s3:GetObjectTagging` on the source: without it S3 doesn't say an object has tags, so they're skipped
+Tags need `s3:GetObjectTagging` on the source (`s3:GetObjectVersionTagging` with `--version-id`): without it S3 doesn't say an object has tags, so they're skipped
 silently. Setting them needs `s3:PutObjectTagging` on the destination. Each object is copied from the version that was
 listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
 versions or copying a newer one; copy it again.
@@ -711,6 +721,7 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --[no-]all-versions   Delete all versions and delete markers
       --[no-]multi-part     Abort all inprogress multipart uploads
   -c, --concurrent=30       Maximum number of objects to work on at once.
+      --version-id=ID       Delete this version of the object for good (or this delete marker, which restores the version before it), rather than adding a delete marker; without -r or --all-versions
 
 Args:
   <S3Uri>  S3 URL
@@ -722,6 +733,10 @@ everything under the prefix.
 
 `--multi-part`, with `-r` or `--all-versions`, also aborts every in-progress multipart upload in the bucket, whatever
 the prefix: their parts are billed until they're aborted.
+
+`--version-id` deletes one version of one object for good, as `aws s3api delete-object --version-id` does; the output
+names it as `delete: s3://bucket/key (version ID)`. Given a delete marker's ID, it removes the marker, which makes the
+version before it current again (an undelete).
 
 Remember when using `--all-versions` to delete all versions of an object at once, the eventual consistency model of S3 applies.
 

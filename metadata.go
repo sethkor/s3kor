@@ -99,6 +99,8 @@ type taggingAPI interface {
 // s3:GetObjectVersionTagging instead, and copies from a versioned bucket would fail for a caller without it. So the
 // tags are the current version's, which differ from the copied body's only if the object is overwritten between
 // the two reads (the body itself is pinned by IfMatch). Setting them needs s3:PutObjectTagging on the destination.
+// cp --version-id is the exception: pinVersion adds that version's ID to this read too, so it reads the copied
+// version's tags and, for a version with tags, needs s3:GetObjectVersionTagging.
 func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, tagCount *int32, opts ...func(*s3.Options)) (*string, error) {
 	if aws.ToInt32(tagCount) == 0 {
 		return nil, nil

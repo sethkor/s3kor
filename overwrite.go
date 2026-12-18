@@ -91,7 +91,7 @@ func (cp *BucketCopier) keepObject(key string, srcSize int64, srcTime time.Time)
 	if !cp.overwrite.checks() {
 		return false, nil
 	}
-	head, err := cp.destSvc.HeadObject(context.Background(), &s3.HeadObjectInput{
+	head, err := cp.destSvc.HeadObject(destinationRead(context.Background()), &s3.HeadObjectInput{
 		Bucket: aws.String(cp.dest.Host),
 		Key:    aws.String(key),
 	})
