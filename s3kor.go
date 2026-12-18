@@ -83,6 +83,7 @@ var (
 	cpAccelerate  = cp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
 	cpPartSize    = sizeFlag(cp, "part-size", partSizeHelp)
 	cpThreshold   = sizeFlag(cp, "multipart-threshold", multipartThresholdHelp)
+	cpProps       = objectPropsFlagsFor(cp)
 
 	syncOp          = app.Command("sync", "sync")
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
@@ -109,6 +110,7 @@ var (
 	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
 	syncPartSize    = sizeFlag(syncOp, "part-size", partSizeHelp)
 	syncThreshold   = sizeFlag(syncOp, "multipart-threshold", multipartThresholdHelp)
+	syncProps       = objectPropsFlagsFor(syncOp)
 	syncDelete      = syncOp.Flag("delete", "Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.").Default("false").Bool()
 	syncMaxDelete   = syncOp.Flag("max-delete", "With --delete, delete nothing (and exit 1) if there are more than N to delete").PlaceHolder("N").IsSetByUser(&syncMaxDeleteSet).Int()
 )
@@ -389,7 +391,8 @@ func switchCommand(command string) error {
 			copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
 		} else {
 			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
-				withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}))
+				withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
+				withObjectProps(cpProps))
 		}
 		err = asSetupError(err)
 		if err == nil {
@@ -407,7 +410,8 @@ func switchCommand(command string) error {
 		}
 
 		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
-			withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}))
+			withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}),
+			withObjectProps(syncProps))
 		err = asSetupError(err)
 		if err == nil {
 			syncer.dryRun = *pDryRun

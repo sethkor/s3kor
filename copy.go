@@ -95,6 +95,10 @@ type BucketCopier struct {
 	// dryRun (--dry-run) reports each object as it would be copied, and copies nothing (wouldDo).
 	dryRun bool
 
+	// noGuessMimeType is --no-guess-mime-type, and replaceMetadata --metadata-directive REPLACE (objectprops.go).
+	noGuessMimeType bool
+	replaceMetadata bool
+
 	// largeUploads and smallUploads bound the memory of uploads in flight (uploader.go).
 	largeUploads semaphore
 	smallUploads *partSemaphore
@@ -571,15 +575,32 @@ func (d *downloader) wait() {
 }
 
 // copyObjectTemplate is the server-side copy input for the upload template's flags: ACL, storage class and
-// encryption, the KMS key included. An s3kor optimize class is set per object instead (copyObjects).
+// encryption, the KMS key included, and --tags (TaggingDirective REPLACE). An s3kor optimize class is set per object instead (copyObjects).
 func copyObjectTemplate(template transfermanager.UploadObjectInput, destBucket string) s3.CopyObjectInput {
-	return s3.CopyObjectInput{
+	in := s3.CopyObjectInput{
 		ACL:                  types.ObjectCannedACL(template.ACL),
 		Bucket:               aws.String(destBucket),
 		ServerSideEncryption: types.ServerSideEncryption(template.ServerSideEncryption),
 		SSEKMSKeyId:          template.SSEKMSKeyID,
 		StorageClass:         types.StorageClass(template.StorageClass),
 	}
+	if template.Tagging != nil { // --tags: the copy has these instead of the source's
+		in.TaggingDirective = types.TaggingDirectiveReplace
+		in.Tagging = template.Tagging
+	}
+	return in
+}
+
+// replaceHeaders sets h on a CopyObject with MetadataDirective REPLACE, so the copy has these instead of the source's.
+func replaceHeaders(in *s3.CopyObjectInput, h objectHeaders) {
+	in.MetadataDirective = types.MetadataDirectiveReplace
+	in.Metadata = h.Metadata
+	in.CacheControl = h.CacheControl
+	in.ContentDisposition = h.ContentDisposition
+	in.ContentEncoding = h.ContentEncoding
+	in.ContentLanguage = h.ContentLanguage
+	in.ContentType = h.ContentType
+	in.Expires = h.Expires
 }
 
 func (cp *BucketCopier) copyObjects() func(object types.Object) {
@@ -596,6 +617,9 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		copyInput.CopySource = aws.String(url.QueryEscape(cp.source.Host + "/" + key))
 		copyInput.CopySourceIfMatch = object.ETag // the listed version, whose size chose CopyObject or multipart
 		copyInput.Key = aws.String(cp.s3DestKey(key))
+		if cp.replaceMetadata { // --metadata-directive REPLACE; a multipart copy creates its upload with these too
+			replaceHeaders(&copyInput, cp.copyHeaders(objectHeaders{}, key))
+		}
 
 		if cp.optimize != nil {
 			copyInput.StorageClass = types.StorageClass(cp.optimizeStorageClass(size))
