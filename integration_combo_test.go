@@ -461,8 +461,6 @@ func TestIntegrationComboRequestPayer(t *testing.T) {
 func TestIntegrationComboNoGuessMimeType(t *testing.T) {
 	needServer(t)
 	skipOn(t, backendSeaweed, "it guesses a Content-Type itself for an upload without one")
-	t.Skip("https://github.com/sethkor/s3kor/issues/160: the SDK sends application/octet-stream, so S3's default " +
-		"isn't stored")
 	bucket := newBucket(t, false)
 	putObject(t, bucket, "control.html", []byte("<p>control</p>")) // the aws CLI's put-object sends no Content-Type
 	want := itHead(t, bucket, "control.html").ContentType
