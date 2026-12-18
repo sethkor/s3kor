@@ -8,9 +8,10 @@ test:
 	go test -race -count=1 ./...
 
 # End-to-end tests against an S3 server: S3KOR_TEST_ENDPOINT, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be
-# set, and the aws CLI installed (CONTRIBUTING.md, "Integration tests").
+# set, and the aws CLI installed (CONTRIBUTING.md, "Integration tests"). The timeout is above CI's 18 minutes: a
+# local server can be slower.
 integration:
-	go test -tags integration -count=1 -v -run '^TestIntegration' .
+	go test -tags integration -count=1 -timeout 30m -v -run '^TestIntegration' .
 
 lint:
 	golangci-lint run ./...

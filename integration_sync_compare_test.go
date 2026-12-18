@@ -132,6 +132,8 @@ func TestIntegrationSyncCompareMultipart(t *testing.T) {
 
 	setTimes(t, src, time.Now().Add(time.Hour)) // a touch
 	t.Run("--checksum doesn't upload a touched file", func(t *testing.T) {
+		skipOn(t, backendMoto, "it gives an object uploaded in parts its composite CRC32 without the -N part count, "+
+			"so the value reads as a full-object checksum that doesn't match the file")
 		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
 		skipIfNoPartSize(t, res)
 		checkNoTransfers(t, res)
