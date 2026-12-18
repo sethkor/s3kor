@@ -320,8 +320,10 @@ func switchCommand(command string) error {
 	stdout := reportStdout(command) // stderr with --tar -, whose stdout is the archive
 	terminal := isTerminal(stdout)
 	quiet := map[string]bool{rm.FullCommand(): *rmQuiet, cp.FullCommand(): *cpQuiet, syncOp.FullCommand(): *syncQuiet}
-	rep := newReporter(outputMode(*pOutput, quiet[command], *pVerbose, terminal), stdout, os.Stderr,
-		useColor(terminal, os.Getenv))
+	mode := outputMode(*pOutput, quiet[command], *pVerbose, terminal)
+	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
+	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(stdout)
+	rep := newReporter(mode, stdout, os.Stderr, color)
 	sess, err := getAwsSession(rep)
 	if err != nil {
 		return asSetupError(err)

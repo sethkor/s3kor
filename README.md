@@ -228,7 +228,8 @@ Done: 1204 objects, 3.1 GiB in 42.17s (75.3 MiB/s), 18 up to date, 2 failed
 
 The errors themselves go to stderr, then the exit code says how it went ([Errors and exit codes](#errors-and-exit-codes)).
 pretty colours the summary's `Done` and failures on a terminal, unless `NO_COLOR` is set (to anything but empty) or
-`TERM` is `dumb`. Notes such as a flag having no effect go to stderr, except in silent mode.
+`TERM` is `dumb`. On Windows it turns on the console's virtual terminal processing for that, and leaves colour off
+where the console refuses it. Notes such as a flag having no effect go to stderr, except in silent mode.
 
 `rm` deletes in batches of up to 1,000 keys; a key S3 refuses within a batch (`AccessDenied`, say) is reported as a
 failure with its own error, and exits `1`.

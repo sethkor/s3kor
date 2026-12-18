@@ -201,22 +201,20 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 		}
 		parts := &partProgress{rep: cp.rep}
 		_, err = cp.uploadManager.UploadObject(context.Background(), &input, parts.listen)
+		closeErr := f.Close()
 
-		if err != nil {
+		// One failure per object: a failed upload's Close error adds nothing, and a failed Close isn't done.
+		switch {
+		case err != nil:
 			cp.errors <- copyError{
 				error:  err,
 				upload: &input,
 			}
-		} else {
+		case closeErr != nil:
+			cp.errors <- copyError{error: closeErr}
+		default:
 			cp.rep.done(objectEvent{op: opUpload, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size(),
 				reported: parts.reported.Load()})
-		}
-		err = f.Close()
-		if err != nil {
-			cp.errors <- copyError{
-				error: err,
-			}
-			return
 		}
 	}
 }
