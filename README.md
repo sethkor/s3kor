@@ -10,7 +10,34 @@
 
 **Up to 13 times faster than the aws CLI** on buckets of many small objects (11 times at the default settings; see [Performance](#performance)).
 
-Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a seperate set of credentials which is not a feature of the aws cli.  It's intended as a drop in replacement for the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) set of commands so all flags, values and args should be the same with the exception of a few new ones.
+Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a separate set of credentials which is not a feature of the aws cli.  It follows the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) commands (`cp`, `sync`, `rm`, `ls`) and their common flags, with a few new ones; see [Not supported yet](#not-supported-yet) for what it doesn't do.
+
+## Highlights
+
+- **Many small objects, fast:** each object is mostly a round trip, and s3kor runs 256 at once by default (`-c`).
+- **Memory stays bounded**, whatever the bucket size or `-c`: objects stream, and part buffers are capped (about 1 GB
+  for downloads, 1.5 GB for uploads). See [Concurrency](#concurrency).
+- **Cross-account copy and sync** with `--dest-profile`: the destination bucket gets its own credentials, region and
+  endpoint.
+- **Server-side copy of objects over 5 GiB** between buckets, in 5 GiB parts, 5 at once; nothing passes through your
+  machine.
+- **Consistent copies:** every object is copied from the version that was listed. One overwritten mid-copy fails
+  rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags.
+- **Built to keep going:** 30 retries per request, backing off up to 5 minutes, with no shared retry quota, so a burst
+  of errors across thousands of parallel transfers doesn't leave later requests without retries.
+- **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
+  `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
+  refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
+- **`--detect-region`** finds each bucket's region for you.
+- **Archive a bucket to one tar stream** (`cp -r --tar FILE|-`), with a SHA-256 manifest of every object.
+- **Size-optimised storage classes** (`S3KOR_OPT_IA`, `S3KOR_OPT_GLACIER`, `S3KOR_OPT_DEEPARCHIVE`): small objects
+  stay in `STANDARD` where the cheaper class would cost more, with no lifecycle transitions to pay for.
+- **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
+  aborts unfinished multipart uploads.
+- **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
+  checksum where it has one.
+- **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object, and
+  `--log-file`. A key that would write outside the destination folder (`../`) is refused.
 
 ## Performance
 
@@ -64,8 +91,9 @@ ones: up to 100 objects of 6 to 10 MiB), and their memory stops growing there; b
 
 ## Requirements
 
-- AWS credentials s3kor can find the usual way: the `aws` CLI's `credentials` and `config` files (`--profile`),
-  environment variables, or an instance or task role.
+- AWS credentials s3kor can find the usual way (the AWS SDK for Go v2's default chain): the `aws` CLI's `credentials`
+  and `config` files (`--profile`, SSO, assume-role and `credential_process` profiles included), environment
+  variables, web identity, or a container (ECS task, EKS Pod Identity) or instance role.
 - To build it yourself, Go 1.26 or later.
 
 A read-only first check, once installed: `s3kor ls s3://<a bucket you can read>/` lists it without changing anything.
@@ -366,10 +394,10 @@ silently. Setting them needs `s3:PutObjectTagging` on the destination. Each obje
 listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
 versions or copying a newer one; copy it again.
 
-As well as the usualy S3 storage classes, you can specify some additional classes:
-* `S3KOR_OPT_IA`: optimize to `STANDARD_IA` for files greater than 128K
-* `S3KOR_OPT_GLACIER`: optimize to `GLACIER` for files greater than 12K
-* `S3KOR_OPT_DEEPARCHIVE`: optimise to `GLACIER_DEEPARCHIVE` for files greater than 4K
+As well as the usual S3 storage classes, `cp` (not `sync`) takes some additional classes:
+* `S3KOR_OPT_IA`: `STANDARD_IA` for objects of 128 KiB or more, `STANDARD` below
+* `S3KOR_OPT_GLACIER`: `GLACIER` for objects of 12 KiB or more, `STANDARD` below
+* `S3KOR_OPT_DEEPARCHIVE`: `DEEP_ARCHIVE` for objects of 4 KiB or more, `STANDARD` below
 
 These additional storage classes instruct s3kor to optimise the storage class based on the source object/file size.  Doing
 this when copying the object/file removes the need for a lifecycle transition event to do the transition for you which can become
@@ -460,7 +488,7 @@ the flag has no effect, s3kor says so on stderr (unless the output is silent).
 If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
 
 ### Multiparts
-Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
+The part size for uploads and downloads is fixed at 5 MiB (not configurable).  Any object greater than 5 MiB is sent in parts. `s3kor` will send up to 5 parts concurrently per object. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
 
 ### Progress Bar Behaviour
 `cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
@@ -469,12 +497,12 @@ Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
 
 ### ACL
-Sets the ACL for the object when the command is performed. If you use this parameter you must have the "s3:PutObjectAcl" permission included in the list of actions for your IAM policy.  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read`, `bucket-owner-full-control` and `log-delivery-write`
+Sets the ACL for the object when the command is performed. If you use this parameter you must have the "s3:PutObjectAcl" permission included in the list of actions for your IAM policy.  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
 
 Defaults to `private`
 
 ### Storage Class
-The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`.
+The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`, and for `cp` the `S3KOR_OPT_*` classes [above](#copy---cp).
 
 Defaults to `STANDARD`
 
@@ -490,14 +518,21 @@ Args:
   <S3Uri>  S3 URL
 ```
 
-It is possible to remove all versions of an object recursivley in a single command which is not possible with the AWS cli.
+It is possible to remove all versions of an object recursively in a single command which is not possible with the AWS cli.
+Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
+everything under the prefix.
+
+`--multi-part`, with `-r` or `--all-versions`, also aborts every in-progress multipart upload in the bucket, whatever
+the prefix: their parts are billed until they're aborted.
 
 Remember when using `--all-versions` to delete all versions of an object at once, the eventual consistency model of S3 applies.
 
 When deleting a large number of objects, the final outcome may not be reflected by `ls` immediately due to eventual consistency.
 
 ## List - ls
-Nothing special here.  Just remember S3 has prefixes, not directory paths.
+`ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
+folders, and prints no sizes or dates. Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
+`a/b` and `ab` alike.
 
 You can list all versions if you like, the version id is outputted first:
 
@@ -517,7 +552,10 @@ Features available:
 - [X] Sync S3 to S3
 - [X] Copy S3 to S3 in another account with seperate credentials
 
-Sync only compares mod timestamps and sizes as the only true way to get a MD5 or some other checksum of an S3 object is to download it comletley first.  An objects ETag is not the MD5 of the object.
+`sync` copies every source object or file except one whose destination has the same size and a newer modification
+time (Last-Modified on S3). It compares no checksums, as the only true way to get an MD5 or some other checksum of an S3
+object is to download it completely first, and an object's ETag is not the MD5 of the object. It never deletes from the
+destination (there is no `--delete`).
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
@@ -535,6 +573,16 @@ Args:
   <source>       file or s3 location
   <destination>  file or s3 location
 ```
+
+## Not supported yet
+
+- Reading from stdin or writing to stdout (`-`), except a tar archive with `cp -r --tar -`.
+- Wildcards, `--include` and `--exclude`: a command works on one key, or with `-r` on every key under a prefix.
+- `sync --delete`, and `sync` by checksum.
+- Setting the part size.
+- `--accelerate` with a custom endpoint, or for downloads.
+
+Please raise an issue for anything you'd like added.
 
 ## Tested with
 
