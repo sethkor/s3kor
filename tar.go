@@ -526,9 +526,16 @@ func (r *partReader) prime() error {
 		r.err = io.EOF
 		return nil
 	}
-	res := <-ch
-	r.cur, r.err = res.buf, res.err
+	r.take(<-ch)
 	return r.err
+}
+
+// take makes res the part being read. A failed part ends the object, so the fetches still running are stopped.
+func (r *partReader) take(res partResult) {
+	r.cur, r.err = res.buf, res.err
+	if r.err != nil {
+		r.cancel()
+	}
 }
 
 func (r *partReader) Read(p []byte) (int, error) {
@@ -541,8 +548,7 @@ func (r *partReader) Read(p []byte) (int, error) {
 			r.err = io.EOF
 			continue
 		}
-		res := <-ch
-		r.cur, r.err = res.buf, res.err
+		r.take(<-ch)
 	}
 	n := copy(p, r.cur)
 	r.cur = r.cur[n:]
