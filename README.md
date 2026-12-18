@@ -8,26 +8,27 @@
 [![Release](https://img.shields.io/github/v/release/sethkor/s3kor)](https://github.com/sethkor/s3kor/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
-**Up to 12 times faster than the aws CLI** on buckets of many small objects (7 times at the default settings; see [Performance](#performance)).
+**Up to 13 times faster than the aws CLI** on buckets of many small objects (11 times at the default settings; see [Performance](#performance)).
 
 Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a seperate set of credentials which is not a feature of the aws cli.  It's intended as a drop in replacement for the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) set of commands so all flags, values and args should be the same with the exception of a few new ones.
 
 ## Performance
 
-**Many small objects:** s3kor is fastest once `-c` is raised: 4.1 s, 13 times as fast as the aws CLI, where
-s5cmd's best was 5.5 s. At their default settings s5cmd is faster, 6.3 s against 7.5 s, because it starts 256 workers
-to s3kor's 100.
+**Many small objects:** s3kor is fastest: 4.1 s at `-c 400`, 13 times as fast as the aws CLI, where
+[s5cmd](https://github.com/peak/s5cmd)'s best was 5.5 s. At their default settings, now 256 workers each, s3kor is
+faster too: 4.8 s against 6.3 s.
 
-**Larger objects:** s3kor and s5cmd are level, both about twice as fast as the aws CLI.
+**Larger objects:** s3kor and s5cmd are level, all about twice as fast as the aws CLI: the link is full, so the
+setting makes little difference.
 
 1,973 small objects, 37 MB:
 
 | Tool | Setting | Time | vs aws CLI |
 |---|---|---|---|
 | s3kor | `-c 400` | **4.1 s, fastest** | 13x |
+| s3kor | default, `-c 256` | 4.8 s | 11x |
 | s5cmd | `--numworkers 400` | 5.5 s | 10x |
 | s5cmd | default, 256 workers | 6.3 s | 8x |
-| s3kor | default, `-c 100` | 7.5 s | 7x |
 | aws CLI | default | 53.2 s | 1x |
 
 264 larger objects, 110 MB:
@@ -36,13 +37,16 @@ to s3kor's 100.
 |---|---|---|---|
 | s3kor | `-c 200` | **5.0 s, fastest** | 2x |
 | s5cmd | `--numworkers 200` | 5.2 s | 2x |
-| s3kor | default, `-c 100` | 5.5 s | 1.9x |
+| s3kor | default, `-c 256` | 5.5 s | 1.9x |
 | s5cmd | default, 256 workers | 5.8 s | 1.8x |
 | aws CLI | default | 10.3 s | 1x |
 
-The top two here are within the spread between runs. How it was measured: whole-bucket downloads from S3 (us-east-1)
+Everything above the aws CLI here is within the spread between runs. How it was measured: whole-bucket downloads from S3 (us-east-1)
 to a Mac over a home connection in Australia, s3kor v0.4.1, s5cmd v2.3.0, median of 3 runs each, the tools taking turns
-run by run (2026-12-18).
+run by run (2026-12-18). The `-c 256` rows are from later runs that day, of the build that made 256 the default: on the
+small objects, median of 3 taking turns with `-c 100` (8.0 s in that run, 7.5 s above); on the larger ones, median of
+10 in a sweep taking turns with `-c 100`, 150, 200 and 400 (5.6 s, 6.1 s, 5.0 s and 5.6 s; see
+[Concurrency](#concurrency)).
 
 The more objects and the smaller they are, the bigger the gain: each one is mostly a round trip, and s3kor runs many at
 once. `-c` (`--concurrent`) is the knob to turn; see [Concurrency](#concurrency). Larger objects soon fill the link, so
@@ -243,26 +247,37 @@ can hold bucket names and object keys, so delete it when you're done.
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
 ### Concurrency
-Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 100 for `cp` and `sync` and
+Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp` and `sync` and
 30 for `rm` and `ls`. For `cp` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
 requests (each of up to 1,000 objects) at once. `ls` reads the listing one page at a time, so for it the value only sets
 how many pages are buffered.
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
-faster well past the default. Measured from S3 in us-east-1 to a Mac over a home connection (sethkor/s3kor#73,
-2026-12-17), each figure the median of 3 runs: downloading 1,973 small objects (37 MB) took 19 s at `-c 30` (v0.2.2,
-whose default it was), and on v0.3.0 7.6 s at `-c 100` and 4.4 s at `-c 400`; 264 larger objects (110 MB) took 6.1 s at
-`-c 100` and 5.2 s at `-c 200` (v0.3.0), where the link was nearly full.
+faster well past 100. Measured from S3 in us-east-1 to a Mac over a home connection (2026-12-18), each figure the
+median of 3 runs: downloading 1,973 small objects (37 MB) took 8.0 s at `-c 100`, 4.8 s at the default 256 and 4.1 s at
+`-c 400` (that last figure from [Performance](#performance)). Larger objects soon fill the link instead, and then `-c`
+makes little difference: 264 of them (110 MB, about 420 KB each) took 5.6 s at `-c 100`, 6.1 s at 150, 5.0 s at 200,
+5.5 s at 256 and 5.6 s at 400 (medians of 10, taking turns; each setting's runs spread over a second or more). 256 is
+[s5cmd](https://github.com/peak/s5cmd)'s default number of workers.
 
 What `-c` means differs by object size when downloading from S3. An object of up to 5 MiB is one request, so `-c` is
 how many download at once. An object over 5 MiB downloads in 5 MiB parts, up to 5 at once, and those downloads share
 a cap of 5 parts per `-c`, never more than 200 parts across the whole copy (about 1 GB of part buffers at most, about
-300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 100, the cap is 200 parts: 40
+300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 256, the cap is 200 parts: 40
 objects over 20 MiB at once, more of smaller ones (up to 100 of 6 to 10 MiB). Past that a higher `-c` adds no
 parallelism or memory for large objects, while still helping small ones. A large object waiting for its parts takes
 none of the `-c` places until its parts are free, so small objects later in the listing keep downloading meanwhile
 (until 1,000 large objects are waiting), and objects can finish in a different order from the listing. `sync` from S3
 downloads the same way, up to `-c` objects at once.
+
+Uploads from disk work alike. A file of up to 5 MiB is one request, which s3kor reads into memory whole first, so these
+share a budget of 512 MiB by size: every file of up to 2 MiB uploads at the default 256 at once, but only about 100
+files close to 5 MiB do. A file over 5 MiB uploads in 5 MiB parts, up to 5 at once, and holds 7 part buffers (about 35
+MiB) for as long as it uploads, whatever its size; at most 28 such files upload at once (fewer if `-c` is lower), 196
+part buffers, under 1 GB. So uploads hold about 1.5 GB at most, whatever `-c` is. A file waiting for room takes none of
+the `-c` places, and a large one waiting doesn't hold up smaller ones. A file that has grown past what it was given room
+for since the folder was walked waits for room for its new size. `sync` to S3 uploads the same way. An S3 to S3 copy
+with `--dest-profile` moves at most 5 parts through s3kor at once, whatever `-c` is.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
@@ -310,7 +325,7 @@ Please raise an issue if theres a specific feature you. would like considered or
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -r, --[no-]recursive          Recursively copy
-  -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all.
+  -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
@@ -439,7 +454,7 @@ the flag has no effect, s3kor says so on stderr (unless the output is silent).
 If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
 
 ### Multiparts
-Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`); see [Concurrency](#concurrency).
+Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
 
 ### Progress Bar Behaviour
 `cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
@@ -500,7 +515,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
-  -c, --concurrent=100          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all.
+  -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.

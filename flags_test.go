@@ -223,7 +223,7 @@ func TestMultipartCopyRefusesTooManyParts(t *testing.T) {
 // flag's name, short flag and default as they were. Hidden flags (kingpin's own help-long, help-man and completion
 // ones) and --version (added in main) aren't listed.
 func TestFlagsUnchanged(t *testing.T) {
-	upload := []string{"quiet q false", "concurrent c 100", "sse  AES256", "sse-kms-key-id  ", "acl  private",
+	upload := []string{"quiet q false", "concurrent c 256", "sse  AES256", "sse-kms-key-id  ", "acl  private",
 		"storage-class  STANDARD", "dest-profile  ", "accelerate  false"}
 	want := map[string][]string{
 		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose v false",

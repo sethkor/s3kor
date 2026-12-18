@@ -11,10 +11,12 @@ import (
 // how many objects or files s3kor works on at once. Each one holds at least one open file descriptor (a network
 // connection, plus the local file for cp and sync to or from disk), so it is bounded by the process's open file limit
 // (ulimit -n; capConcurrent); see the README. A copy of many small objects is mostly round trips, so it keeps getting
-// faster well past 30 at once (sethkor/s3kor#73 measured 2.5 times faster at 100 than at 30).
+// faster well past 30 at once (sethkor/s3kor#73 measured 2.5 times faster at 100 than at 30). 256 is s5cmd's default
+// worker count, which made it faster than s3kor's old 100 on many small objects (README, Performance); the part caps
+// (maxDownloadParts, maxLargeUploads) keep memory bounded for large ones however high it goes.
 const (
 	DefaultConcurrent         = 30
-	DefaultTransferConcurrent = 100
+	DefaultTransferConcurrent = 256
 )
 
 // concurrentValue is a kingpin flag value that accepts only a positive integer: zero would leave the worker
