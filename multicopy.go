@@ -177,6 +177,10 @@ type Copyer struct {
 	// List of request options that will be passed down to individual API
 	// operation requests made by the copyer.
 	RequestOptions []func(*s3.Options)
+
+	// PartCopied, if set, is called with each part's size as the part is copied, from the part's goroutine, so a
+	// progress bar can follow a multipart copy.
+	PartCopied func(bytes int64)
 }
 
 // CopyAPIClient is the S3 API the Copyer uses (aws-sdk-go v1's s3iface.S3API, which v2 doesn't have).
@@ -579,6 +583,9 @@ func (u *multicopyer) send(c copyChunk) error {
 	}
 
 	completed := types.CompletedPart{ETag: resp.CopyPartResult.ETag, PartNumber: aws.Int32(c.num)}
+	if u.cfg.PartCopied != nil {
+		u.cfg.PartCopied(c.finish - c.start + 1) // the range is inclusive
+	}
 
 	u.m.Lock()
 	u.parts = append(u.parts, completed)
