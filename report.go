@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/vbauerster/mpb/v5"
-	"github.com/vbauerster/mpb/v5/decor"
+	"github.com/vbauerster/mpb/v8"
+	"github.com/vbauerster/mpb/v8/decor"
 )
 
 // The output modes (--output). See newReporter and README "Output".
@@ -239,9 +239,8 @@ type prettyReporter struct {
 	totalBytes   int64
 }
 
-// counterWidth is the counters' fixed width, so the two bars line up. It isn't mpb's DSyncWidth: v5 starts a goroutine
-// per synced column on every render, and one that misses its bar's width waits forever, so a long copy gathered
-// thousands of them (https://github.com/sethkor/s3kor/issues/85).
+// counterWidth is the counters' fixed width, so the two bars line up without mpb's DSyncWidth (in mpb v5, a synced
+// column started a goroutine on every render that could wait forever: https://github.com/sethkor/s3kor/issues/85).
 var counterWidth = decor.WC{W: 24}
 
 func (p *prettyReporter) start(l layout) {
@@ -258,23 +257,19 @@ func (p *prettyReporter) start(l layout) {
 		p.size = p.progressBars.AddBar(0,
 			mpb.PrependDecorators(
 				decor.Name("Size ", decor.WC{W: 6}),
-				decor.Counters(decor.UnitKB, "% .1f / % .1f", counterWidth),
+				decor.Counters(decor.SizeB1024(0), "% .1f / % .1f", counterWidth),
 			),
 			mpb.AppendDecorators(
 				decor.Percentage(),
 				decor.Name(" "),
-				decor.AverageSpeed(decor.UnitKB, "% .1f"),
+				decor.AverageSpeed(decor.SizeB1024(0), "% .1f"),
 				decor.OnComplete(decor.Name(""), " Done!"),
 			),
 		)
 	}
-	// mpb v5's IncrInt64 completes a bar once current >= total unless SetTotal(n, false) has turned that off, and an
-	// object can be done before the listing's first total: the bar then completed at 0 and dropped every later
-	// increment (https://github.com/sethkor/s3kor/issues/89). finish completes the bars with SetTotal(n, true).
-	p.count.SetTotal(0, false)
-	if p.size != nil {
-		p.size.SetTotal(0, false)
-	}
+	// A bar made with a total of 0, whose totals are then only set with SetTotal(n, false), never completes on its
+	// own: an object can be done before the listing's first total, and a bar that completed then dropped every later
+	// increment (https://github.com/sethkor/s3kor/issues/89). finish completes the bars.
 }
 
 func (p *prettyReporter) found(objects, bytes int64) {
@@ -308,9 +303,9 @@ func (p *prettyReporter) failed(error) { p.t.failures.Add(1) }
 func (p *prettyReporter) note(msg string) { _, _ = fmt.Fprintln(p.errOut, "s3kor: "+msg) }
 
 func (p *prettyReporter) finish() {
-	p.count.SetTotal(p.count.Current(), true)
+	p.count.SetTotal(-1, true) // -1: the current count
 	if p.size != nil {
-		p.size.SetTotal(p.size.Current(), true)
+		p.size.SetTotal(-1, true)
 	}
 	p.progressBars.Wait()
 	_, _ = fmt.Fprintln(p.out, p.t.summary(time.Since(p.t.started), p.color))
