@@ -206,7 +206,7 @@ func TestIntegrationComboVersionID(t *testing.T) {
 
 // mv with the transfer and object-property flags, in each direction: an upload goes in the flags' parts with the
 // flags' headers and tags, a download in the flags' parts, an S3 to S3 move with REPLACE takes the flags' headers
-// and tags, and one refused for want of REPLACE deletes nothing.
+// and tags, and one refused for want of REPLACE (a header flag without it) deletes nothing.
 func TestIntegrationComboMv(t *testing.T) {
 	needServer(t)
 	big := bigBody() // 12 MiB
@@ -235,7 +235,7 @@ func TestIntegrationComboMv(t *testing.T) {
 		typ   string
 	}{
 		{"upload, part size", append([]string{"--part-size", "6MiB", "--content-type", "text/x-mv"}, props...), 2, "text/x-mv"},
-		{"upload, threshold", append([]string{"--multipart-threshold", "16MiB"}, props...), 0, ""}, // its type is the host's guess for .bin
+		{"upload, threshold", append([]string{"--multipart-threshold", "16MiB"}, props...), 0, ""}, // its type, a guess for .bin, isn't checked: it depends on the host's MIME table
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bucket := newBucket(t, false)
@@ -297,7 +297,9 @@ func TestIntegrationComboMv(t *testing.T) {
 	t.Run("S3 to S3 without REPLACE: refused, nothing moved", func(t *testing.T) {
 		bucket := newBucket(t, false)
 		putFixture(t, bucket, "from/")
-		res := runS3kor(t, nil, append(append([]string{"mv", "-r"}, props...), "s3://"+bucket+"/from/", "s3://"+bucket+"/to/")...)
+		// Header flags only: --metadata on its own asks for REPLACE, as in aws s3 cp (withObjectProps).
+		res := runS3kor(t, nil, "mv", "-r", "--cache-control", "max-age=60", "--tags", "team=mv",
+			"s3://"+bucket+"/from/", "s3://"+bucket+"/to/")
 		if res.code != exitUsage || !strings.Contains(res.stderr, "REPLACE") {
 			t.Errorf("exit %d, stderr %q; want exit %d asking for REPLACE", res.code, res.stderr, exitUsage)
 		}
@@ -309,7 +311,8 @@ func TestIntegrationComboMv(t *testing.T) {
 }
 
 // --request-payer with each command that reaches S3: every request it makes, through either profile, carries
-// x-amz-request-payer. presign reaches nothing.
+// x-amz-request-payer. presign reaches nothing. The cases run in order and some use what an earlier one made (mv's
+// three directions, cp then sync --delete then rm -r of copy/, mb then rb), so run the whole test, not one case.
 func TestIntegrationComboRequestPayer(t *testing.T) {
 	needServer(t)
 	bucket := newBucket(t, false)
@@ -395,7 +398,8 @@ func TestIntegrationComboRequestPayer(t *testing.T) {
 	}
 }
 
-// --no-guess-mime-type: an upload sends no Content-Type, so S3 stores its default. Not on SeaweedFS, which guesses
+// --no-guess-mime-type: an upload sends no Content-Type, so the object's isn't the one s3kor would guess (S3 stores its
+// default; this checks only that it isn't text/html). Not on SeaweedFS, which guesses
 // one itself (TestNoGuessMimeType checks that s3kor sends none).
 func TestIntegrationComboNoGuessMimeType(t *testing.T) {
 	needServer(t)

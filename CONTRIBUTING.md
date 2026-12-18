@@ -43,7 +43,8 @@ servers in service containers, [SeaweedFS](https://github.com/seaweedfs/seaweedf
 [moto](https://github.com/getmoto/moto), which follows S3's own behaviour more closely (Content-Type, conditional
 writes, versioning): the `integration (seaweedfs)` and `integration (moto)` jobs, which the `integration` check
 requires both of. `S3KOR_TEST_BACKEND` (`seaweedfs` or `moto`) names the server, so a test one can't run is skipped
-by name with the reason (`skipOn`); unset, every test runs. The build tag `integration` keeps them out of `go test ./...`.
+by name with the reason (`skipOn`); unset, every test runs, and those skipped on your server may fail.
+The build tag `integration` keeps them out of `go test ./...`.
 
 To run them locally, start a throwaway S3 server (never point them at a real AWS account: they create buckets and
 delete objects), install the aws CLI, then:
