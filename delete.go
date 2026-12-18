@@ -280,7 +280,7 @@ func (bd *BucketDeleter) deleteAll() error {
 // NewBucketDeleter creates a new BucketDeleter struct initialized with all variables needed to list a bucket
 func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads int, versions bool, recursive bool, multiPart bool, sess *awsSession) (*BucketDeleter, error) {
 
-	sourceURL, err := url.Parse(source)
+	sourceURL, err := parseLocation(source) // refuses a key url.Parse would misread (literalS3URI)
 	if err != nil {
 		return nil, err
 	}
@@ -288,9 +288,6 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 	if sourceURL.Scheme != "s3" {
 		return nil, errors.New("usage: aws s3 rm <S3Uri> ")
 
-	}
-	if err = literalS3URI(source, sourceURL); err != nil {
-		return nil, err
 	}
 
 	if !recursive {

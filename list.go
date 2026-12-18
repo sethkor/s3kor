@@ -367,7 +367,7 @@ func (bl *BucketLister) List(versions bool) error {
 }
 
 func initBucketLister(source string, versions bool, threads int) (*BucketLister, error) {
-	sourceURL, err := url.Parse(source)
+	sourceURL, err := parseLocation(source) // refuses a key url.Parse would misread (literalS3URI)
 	if err != nil {
 		return nil, err
 	}

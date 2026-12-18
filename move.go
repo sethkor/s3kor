@@ -177,7 +177,7 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	return nil
 }
 
-// literalS3URI (mv's source and destination, rm's URI) refuses an S3 URI whose bucket and key as typed
+// literalS3URI (every S3 URI parseLocation reads, and ls's and rm's) refuses an S3 URI whose bucket and key as typed
 // (splitS3URI, which checks the bucket name) aren't what u, its url.Parse reading that the copier lists and deletes
 // by, says: a ?, # or % in the key, or a name that isn't a bucket's, would otherwise move and delete objects other
 // than the ones named. A local path passes.

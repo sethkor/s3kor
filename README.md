@@ -990,6 +990,9 @@ costs one HeadObject more.
 
 - Reading from stdin or writing to stdout (`-`), except a tar archive with `cp -r --tar -`.
 - Wildcards, `--include` and `--exclude`: a command works on one key, or with `-r` on every key under a prefix.
+- Keys with `?`, `#` or `%` in `cp`, `sync`, `mv`, `rm` and `ls`, and bucket names with characters a bucket can't have:
+  they're refused (exit 2) rather than read as another key (wildcards and `--raw` come with
+  https://github.com/sethkor/s3kor/issues/114). `du`, `head` and `presign` take a key as typed.
 - `sync` by checksum.
 - `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 
