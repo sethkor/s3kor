@@ -374,7 +374,7 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
 
 - **Names:** each entry is named by its key, as a download to a folder would place it (a leading `/`, and empty and
   `.` segments, are dropped; the PAX record `user.s3.key` keeps the key when the name differs). A key with a `..`
-  segment (`/` or `\`), or one ending in `/` that isn't an empty folder marker, isn't archived and is reported (exit 1),
+  segment (`/` or `\`), or one ending in `/` or `\` that isn't an empty folder marker, isn't archived and is reported (exit 1),
   wherever the archive may be extracted, and so is a key named `s3kor-manifest.jsonl` at the top, which the manifest
   would replace. A folder marker becomes a directory entry; a marker for the top folder itself (the key `/`) adds
   nothing and is skipped silently.
@@ -420,7 +420,7 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   on a sample first.
 
 `--tar` needs `-r` and an `s3://` source, and takes no destination argument. An empty `--tar ""` (an unset variable,
-say) is refused: only `-` means stdout. `--dest-profile` doesn't apply, and the
+say) is refused: only `-` means stdout. `--dest-profile` is refused (nothing is uploaded), and the
 upload flags (`--sse`, `--acl`, `--storage-class`, `--accelerate`) are ignored, as for any download.
 
 ### Transfer Acceleration

@@ -15,6 +15,7 @@ require (
 	github.com/iafan/cwalk v0.0.0-20191125092548-dd7f505d2f66
 	github.com/vbauerster/mpb/v5 v5.4.0
 	go.uber.org/zap v1.28.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -37,5 +38,4 @@ require (
 	github.com/mattn/go-runewidth v0.0.9 // indirect
 	github.com/xhit/go-str2duration/v2 v2.1.0 // indirect
 	go.uber.org/multierr v1.10.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 )

@@ -230,17 +230,8 @@ func sameFileCheck(out io.Writer, sidecar *os.File) error {
 	return nil
 }
 
-// stdoutIsTerminal reports whether stdout is a character device other than the null device: a terminal, as tar
-// itself refuses to write to. Checked without a terminal library, so a tape on stdout is refused too: give its path
-// to --tar instead.
-func stdoutIsTerminal() bool {
-	info, err := os.Stdout.Stat()
-	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
-		return false
-	}
-	null, err := os.Stat(os.DevNull)
-	return err != nil || !os.SameFile(info, null)
-}
+// stdoutIsTerminal reports whether stdout is a terminal, as tar itself refuses to write to (isConsole, per OS).
+func stdoutIsTerminal() bool { return isConsole(os.Stdout) }
 
 // reportStdout is where command's reporter writes what it would write to stdout: stderr for cp --tar -, whose stdout
 // carries the archive and nothing else.
@@ -516,10 +507,12 @@ func fetchPart(ctx context.Context, svc *s3.Client, bucket, key string, etag *st
 		}
 		// A server that ignores Range would answer every part with the object's start: refuse it rather than
 		// archive that, and the manifest's SHA-256 of it.
-		if n := aws.ToInt64(out.ContentLength); out.ContentLength != nil && n != int64(len(buf)) {
+		// The Content-Range must be the range asked for: a 200 with the whole object (and perhaps no Content-Length,
+		// if chunked) has none.
+		if want := fmt.Sprintf("bytes %d-%d/", first, last); !strings.HasPrefix(aws.ToString(out.ContentRange), want) {
 			_ = out.Body.Close()
-			return nil, fmt.Errorf("asked for bytes %d-%d, got a response of %d bytes: the server ignored the range",
-				first, last, n)
+			return nil, fmt.Errorf("asked for bytes %d-%d, got Content-Range %q: the server ignored the range",
+				first, last, aws.ToString(out.ContentRange))
 		}
 		_, err = io.ReadFull(out.Body, buf)
 		_ = out.Body.Close()

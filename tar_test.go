@@ -529,7 +529,7 @@ func TestCopyS3ToTarMemoryBounded(t *testing.T) {
 }
 
 // Large objects stream one at a time, so their memory doesn't grow with --concurrent: partReader's parts fetched
-// ahead (tarStreamParts), not 40 objects' worth. The transfer manager's reader, used before, took over a minute here.
+// ahead (tarStreamParts), not 40 objects' worth.
 func TestCopyS3ToTarLargeObjectsMemoryBounded(t *testing.T) {
 	const objects, concurrent = 40, 40
 	const size = 2*transferPartSize + 1<<20
@@ -764,5 +764,19 @@ func TestTarArchiveBadHeader(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"ok.txt", tarManifestName}) {
 		t.Errorf("entries %v, want ok.txt and the manifest", names)
+	}
+}
+
+// Neither a file nor the null device is a console, on any OS: redirecting --tar - to either is allowed.
+func TestIsConsoleNotFiles(t *testing.T) {
+	for _, path := range []string{os.DevNull, filepath.Join(t.TempDir(), "f")} {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if isConsole(f) {
+			t.Errorf("%s: a console, want not", path)
+		}
+		_ = f.Close()
 	}
 }
