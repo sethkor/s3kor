@@ -150,6 +150,7 @@ func (t *tally) add(ev objectEvent) {
 		return
 	case opDelete:
 		t.deleted.Add(1)
+		return
 	case opKept:
 		t.kept.Add(1)
 		return
