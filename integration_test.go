@@ -296,6 +296,20 @@ func newBucket(t *testing.T, versioned bool) string {
 	}
 	name := fmt.Sprintf("s3kor-it-%d-%s", itBuckets.Add(1), hex.EncodeToString(suffix))
 	awsCLI(t, "s3api", "create-bucket", "--bucket", name)
+	// Removed, with every version and upload in it, once the test ends: SeaweedFS gives each bucket volumes of its own
+	// and began answering InternalError (or hanging) at about the 85th bucket of a run. s3kor's own rb --force does it,
+	// straight to the server, not through the recording proxy; a failure is only logged.
+	env := isolatedEnv(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, itBinary, "--custom-endpoint-url", itEndpoint, "--region", itRegion,
+			"rb", "--force", "s3://"+name)
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Logf("removing bucket %s: %v\n%s", name, err, out)
+		}
+	})
 	if versioned {
 		awsCLI(t, "s3api", "put-bucket-versioning", "--bucket", name, "--versioning-configuration", "Status=Enabled")
 	}
