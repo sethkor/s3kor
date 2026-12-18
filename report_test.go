@@ -756,7 +756,7 @@ func TestS3URI(t *testing.T) {
 // A --dest-profile multipart copy moves the bar part by part, and its done event says so, so the bytes are counted
 // once.
 func TestDestProfileMultipartReportsParts(t *testing.T) {
-	const size = 2*chunkSize + 7 // three parts
+	const size = 2*transferPartSize + 7 // three parts
 	gets := sizedObjectsStub(map[string]int64{"big": size})
 	var mu sync.Mutex
 	var errs []string
