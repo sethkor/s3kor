@@ -1,0 +1,605 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// discardPretty is a pretty reporter that draws to nowhere.
+func discardPretty() reporter {
+	return &prettyReporter{out: io.Discard, errOut: io.Discard}
+}
+
+// testReporter is what -q picks in a test: silent, or else pretty drawing to nowhere.
+func testReporter(quiet bool) reporter {
+	if quiet {
+		return silentReporter{}
+	}
+	return discardPretty()
+}
+
+// recordingReporter records every event, for tests of what the commands report.
+type recordingReporter struct {
+	mu                sync.Mutex
+	layout            layout
+	started, finished int
+	objects, bytes    int64 // the totals found
+	progressed        int64
+	events            []objectEvent
+	failures          []error
+	notes             []string
+	eventsAfterFinish int
+	foundAfterFinish  int
+	eventsBeforeStart int
+}
+
+func (r *recordingReporter) start(l layout) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.layout = l
+	r.started++
+}
+
+func (r *recordingReporter) found(objects, bytes int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.finished > 0 {
+		r.foundAfterFinish++
+	}
+	r.objects += objects
+	r.bytes += bytes
+}
+
+func (r *recordingReporter) progress(bytes int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.progressed += bytes
+}
+
+func (r *recordingReporter) done(ev objectEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.started == 0 {
+		r.eventsBeforeStart++
+	}
+	if r.finished > 0 {
+		r.eventsAfterFinish++
+	}
+	r.events = append(r.events, ev)
+}
+
+func (r *recordingReporter) failed(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failures = append(r.failures, err)
+}
+
+func (r *recordingReporter) note(msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notes = append(r.notes, msg)
+}
+
+func (r *recordingReporter) finish() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.finished++
+}
+
+// check fails the test unless start and finish came once each, with every event between them.
+func (r *recordingReporter) check(t *testing.T) {
+	t.Helper()
+	if r.started != 1 || r.finished != 1 || r.eventsBeforeStart > 0 || r.eventsAfterFinish > 0 || r.foundAfterFinish > 0 {
+		t.Errorf("start %d, finish %d, events before start %d, after finish %d, totals after finish %d; want start "+
+			"and finish once, every event between them", r.started, r.finished, r.eventsBeforeStart,
+			r.eventsAfterFinish, r.foundAfterFinish)
+	}
+}
+
+func TestOutputMode(t *testing.T) {
+	tests := []struct {
+		output                   string
+		quiet, verbose, terminal bool
+		want                     string
+	}{
+		{"", false, false, true, outputPretty},
+		{"", false, false, false, outputSummary}, // a pipe, a file, a cron or CI log
+		{"", true, false, true, outputSilent},
+		{"", true, true, false, outputSilent}, // -q beats -v
+		{"", false, true, true, outputChatty},
+		{outputPretty, true, false, false, outputPretty}, // --output beats both shortcuts
+		{outputSilent, false, true, true, outputSilent},
+		{outputChatty, false, false, true, outputChatty},
+	}
+	for _, tt := range tests {
+		if got := outputMode(tt.output, tt.quiet, tt.verbose, tt.terminal); got != tt.want {
+			t.Errorf("outputMode(%q, quiet %v, verbose %v, terminal %v) = %q, want %q", tt.output, tt.quiet,
+				tt.verbose, tt.terminal, got, tt.want)
+		}
+	}
+}
+
+func TestNewReporter(t *testing.T) {
+	if _, ok := newReporter(outputSilent, io.Discard, io.Discard, false).(silentReporter); !ok {
+		t.Error("silent: not a silentReporter")
+	}
+	if _, ok := newReporter(outputPretty, io.Discard, io.Discard, false).(*prettyReporter); !ok {
+		t.Error("pretty: not a prettyReporter")
+	}
+	if r, ok := newReporter(outputChatty, io.Discard, io.Discard, false).(*chattyReporter); !ok || r.summaryOnly {
+		t.Error("chatty: not a chattyReporter with lines per object")
+	}
+	if r, ok := newReporter(outputSummary, io.Discard, io.Discard, false).(*chattyReporter); !ok || !r.summaryOnly {
+		t.Error("summary: not a summary-only chattyReporter")
+	}
+}
+
+func TestUseColor(t *testing.T) {
+	env := func(vars map[string]string) func(string) string {
+		return func(k string) string { return vars[k] }
+	}
+	tests := []struct {
+		terminal bool
+		vars     map[string]string
+		want     bool
+	}{
+		{true, nil, true},
+		{false, nil, false},
+		{true, map[string]string{"NO_COLOR": "1"}, false},
+		{true, map[string]string{"NO_COLOR": ""}, true}, // https://no-color.org: set and not empty
+		{true, map[string]string{"TERM": "dumb"}, false},
+	}
+	for _, tt := range tests {
+		if got := useColor(tt.terminal, env(tt.vars)); got != tt.want {
+			t.Errorf("useColor(%v, %v) = %v, want %v", tt.terminal, tt.vars, got, tt.want)
+		}
+	}
+}
+
+func TestHumanBytes(t *testing.T) {
+	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KiB", 1536: "1.5 KiB",
+		5 * 1024 * 1024: "5.0 MiB", 3 << 30: "3.0 GiB", 2 << 40: "2.0 TiB"} {
+		if got := humanBytes(n); got != want {
+			t.Errorf("humanBytes(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestSummary(t *testing.T) {
+	var tl tally
+	tl.add(objectEvent{op: opUpload, bytes: 1024})
+	tl.add(objectEvent{op: opUpload, bytes: 1024})
+	tl.add(objectEvent{op: opSkip, bytes: 99})
+	if got, want := tl.summary(2*time.Second, false), "Done: 2 objects, 2.0 KiB in 2s (1.0 KiB/s), 1 up to date"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+	tl.failures.Add(3)
+	got := tl.summary(2*time.Second, true)
+	if !strings.Contains(got, "\x1b[32mDone\x1b[0m") || !strings.HasSuffix(got, ", \x1b[31m3 failed\x1b[0m") {
+		t.Errorf("coloured summary = %q, want Done in green and 3 failed in red", got)
+	}
+
+	var deletes tally // rm: no bytes, so no size or speed
+	deletes.add(objectEvent{op: opDelete, src: "s3://b/k"})
+	if got, want := deletes.summary(1500*time.Millisecond, false), "Done: 1 object in 1.5s"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+}
+
+// fakeTransfer plays one of each kind of event, as a copy, a sync and an rm would send them.
+func fakeTransfer(r reporter) {
+	r.start(layoutCountAndBytes)
+	r.found(4, 30)
+	r.done(objectEvent{op: opUpload, src: filepath.Join("src", "a.txt"), dst: "s3://b/a.txt", bytes: 10})
+	r.progress(6) // two parts of c.bin
+	r.progress(4)
+	r.done(objectEvent{op: opCopy, src: "s3://b/c.bin", dst: "s3://d/c.bin", bytes: 10, reported: 10})
+	r.done(objectEvent{op: opDownload, src: "s3://b/d.txt", dst: filepath.Join("dst", "d.txt"), bytes: 10})
+	r.done(objectEvent{op: opSkip, src: "s3://b/e.txt", bytes: 5})
+	r.done(objectEvent{op: opDelete, src: "s3://b/f.txt"})
+	r.failed(errors.New("g.txt: AccessDenied"))
+	r.note("a note")
+	r.finish()
+}
+
+func TestChattyReporter(t *testing.T) {
+	var out, errOut bytes.Buffer
+	fakeTransfer(newReporter(outputChatty, &out, &errOut, true))
+
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	want := []string{
+		"upload: " + filepath.Join("src", "a.txt") + " to s3://b/a.txt",
+		"copy: s3://b/c.bin to s3://d/c.bin",
+		"download: s3://b/d.txt to " + filepath.Join("dst", "d.txt"),
+		"delete: s3://b/f.txt",
+	}
+	if len(lines) != len(want)+1 || !slices.Equal(lines[:len(want)], want) {
+		t.Fatalf("stdout lines %q, want %q then the summary", lines, want)
+	}
+	summary := lines[len(want)]
+	if !strings.HasPrefix(summary, "Done: 4 objects, 30 B in ") || !strings.HasSuffix(summary, ", 1 up to date, 1 failed") {
+		t.Errorf("summary %q", summary)
+	}
+	if strings.Contains(out.String(), "\x1b[") {
+		t.Errorf("chatty stdout has colour codes: %q", out.String())
+	}
+	if got := errOut.String(); got != "s3kor: a note\n" {
+		t.Errorf("stderr %q, want only the note", got)
+	}
+}
+
+// summary prints the summary line alone on stdout, and notes on stderr.
+func TestSummaryReporter(t *testing.T) {
+	var out, errOut bytes.Buffer
+	fakeTransfer(newReporter(outputSummary, &out, &errOut, true))
+	got := out.String()
+	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "Done: 4 objects, 30 B in ") ||
+		!strings.HasSuffix(got, ", 1 up to date, 1 failed\n") {
+		t.Errorf("stdout %q, want only the summary line", got)
+	}
+	if strings.Contains(got, "\x1b[") {
+		t.Errorf("summary has colour codes: %q", got)
+	}
+	if errOut.String() != "s3kor: a note\n" {
+		t.Errorf("stderr %q, want only the note", errOut.String())
+	}
+}
+
+func TestSilentReporter(t *testing.T) {
+	var out, errOut bytes.Buffer
+	fakeTransfer(newReporter(outputSilent, &out, &errOut, true))
+	if out.Len() > 0 || errOut.Len() > 0 {
+		t.Errorf("stdout %q, stderr %q; want nothing", out.String(), errOut.String())
+	}
+}
+
+func TestPrettyReporter(t *testing.T) {
+	var out, errOut bytes.Buffer
+	p := newReporter(outputPretty, &out, &errOut, false).(*prettyReporter)
+	fakeTransfer(p)
+
+	// The parts of c.bin moved the size bar; its done event mustn't count them again.
+	if got := p.count.Current(); got != 5 {
+		t.Errorf("Files bar %d, want 5 (the skipped object counts: the sync totals include it)", got)
+	}
+	if got := p.size.Current(); got != 30 {
+		t.Errorf("Size bar %d, want 30", got)
+	}
+	if !p.count.Completed() || !p.size.Completed() {
+		t.Error("bars not completed by finish")
+	}
+	if !strings.Contains(out.String(), "Done: 4 objects, 30 B in ") || !strings.Contains(out.String(), ", 1 failed\n") {
+		t.Errorf("stdout has no summary: %q", out.String())
+	}
+	if got := errOut.String(); got != "s3kor: a note\n" {
+		t.Errorf("stderr %q, want only the note", got)
+	}
+}
+
+// A count-only layout (sync, rm) has no size bar.
+func TestPrettyReporterCountOnly(t *testing.T) {
+	p := discardPretty().(*prettyReporter)
+	p.start(layoutCount)
+	p.found(1, 100)
+	p.progress(50)
+	p.done(objectEvent{op: opDownload, bytes: 100})
+	p.finish()
+	if p.size != nil {
+		t.Error("count-only layout has a size bar")
+	}
+	if got := p.count.Current(); got != 1 {
+		t.Errorf("Files bar %d, want 1", got)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/89: an object done before the listing's first total, then the listing, then
+// more objects. The bars must count them all and not complete before finish.
+func TestPrettyBarsCountDoneBeforeListing(t *testing.T) {
+	for _, l := range []layout{layoutCount, layoutCountAndBytes} {
+		p := discardPretty().(*prettyReporter)
+		p.start(l)
+		p.done(objectEvent{op: opDownload, bytes: 10}) // a download beats the listing
+		p.found(3, 30)
+		p.done(objectEvent{op: opDownload, bytes: 10})
+		p.done(objectEvent{op: opDownload, bytes: 10})
+		if p.count.Completed() {
+			t.Errorf("layout %d: Files bar completed before finish", l)
+		}
+		if got := p.count.Current(); got != 3 {
+			t.Errorf("layout %d: Files bar %d, want 3", l, got)
+		}
+		if p.size != nil && p.size.Current() != 30 {
+			t.Errorf("layout %d: Size bar %d, want 30", l, p.size.Current())
+		}
+		p.finish()
+	}
+}
+
+// Many goroutines report at once, as the copy's threads do: every event counts (run with -race).
+func TestReportersConcurrent(t *testing.T) {
+	for _, mode := range []string{outputSilent, outputSummary, outputPretty, outputChatty} {
+		var out bytes.Buffer
+		var mu sync.Mutex
+		r := newReporter(mode, lockedWriter{&mu, &out}, io.Discard, false)
+		r.start(layoutCountAndBytes)
+		var wg sync.WaitGroup
+		for i := range 50 {
+			wg.Go(func() {
+				r.found(1, 2)
+				r.progress(1)
+				r.done(objectEvent{op: opUpload, src: strconv.Itoa(i), dst: "s3://b/" + strconv.Itoa(i), bytes: 2, reported: 1})
+			})
+		}
+		wg.Wait()
+		r.finish()
+		if mode == outputSilent {
+			continue
+		}
+		mu.Lock()
+		got := out.String()
+		mu.Unlock()
+		if !strings.Contains(got, "Done: 50 objects, 100 B in ") {
+			t.Errorf("%s: no summary of 50 objects in %q", mode, got)
+		}
+		if mode == outputChatty && strings.Count(got, "upload: ") != 50 {
+			t.Errorf("chatty: %d upload lines, want 50", strings.Count(got, "upload: "))
+		}
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// A download reports each object done with its size and where it went, the listing's totals before the end, and
+// start and finish once.
+func TestCopyReportsDownloads(t *testing.T) {
+	sizes := map[string]int64{"a": 100, "b": 200, "big": transferPartSize + 1}
+	dest := t.TempDir()
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.copy(); err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	if rec.layout != layoutCountAndBytes {
+		t.Errorf("layout %d, want count and bytes", rec.layout)
+	}
+	if rec.objects != 3 || rec.bytes != 300+transferPartSize+1 {
+		t.Errorf("totals %d objects, %d bytes; want 3 and %d", rec.objects, rec.bytes, 300+transferPartSize+1)
+	}
+	got := map[string]objectEvent{}
+	for _, ev := range rec.events {
+		got[ev.src] = ev
+	}
+	for key, size := range sizes {
+		ev, ok := got["s3://bucket/"+key]
+		if !ok || ev.op != opDownload || ev.dst != filepath.Join(dest, key) || ev.bytes != size {
+			t.Errorf("%s: event %+v (found %v), want a download of %d bytes to %s", key, ev, ok, size,
+				filepath.Join(dest, key))
+		}
+	}
+	if len(rec.events) != len(sizes) || len(rec.failures) > 0 {
+		t.Errorf("%d events, failures %v; want %d events, no failures", len(rec.events), rec.failures, len(sizes))
+	}
+}
+
+// A failed object is reported failed, not done, and counts in the copy's error.
+func TestCopyReportsFailures(t *testing.T) {
+	stub := sizedObjectsStub(map[string]int64{"a": 100, "gone": 50})
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/gone") { // listed, then deleted before its download: not retried
+			resp := okResponse("<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>")
+			resp.StatusCode = http.StatusNotFound
+			return resp, nil
+		}
+		return stub(r)
+	})
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", t.TempDir(), 2, rec, offlineSessionWith(t, client),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = cp.copy()
+	rec.check(t)
+	if failureCount(err) != 1 || len(rec.failures) != 1 {
+		t.Fatalf("copy error %v, reported failures %v; want one each", err, rec.failures)
+	}
+	if len(rec.events) != 1 || rec.events[0].src != "s3://bucket/a" {
+		t.Errorf("events %+v, want only a done", rec.events)
+	}
+}
+
+// An rm reports every key it deletes, as the batches finish at once (run with -race), and none it couldn't: S3
+// lists those in DeleteObjects' result.
+func TestDeleteReportsEachKey(t *testing.T) {
+	const limit, batches = 4, 50
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "<Key>7</Key>") {
+			return okResponse("<DeleteResult><Error><Key>7</Key><Code>AccessDenied</Code><Message>Access Denied" +
+				"</Message></Error></DeleteResult>"), nil
+		}
+		return okResponse("<DeleteResult></DeleteResult>"), nil
+	})).s3Client()
+
+	rec := &recordingReporter{}
+	bd := &BucketDeleter{
+		source:  url.URL{Scheme: "s3", Host: "bucket"},
+		rep:     rec,
+		objects: make(chan []types.Object),
+		svc:     svc,
+		errors:  make(chan deleteError, limit),
+		threads: make(semaphore, limit),
+	}
+	go func() {
+		for i := 0; i < batches; i++ {
+			bd.objects <- []types.Object{{Key: aws.String(strconv.Itoa(i))}}
+		}
+		close(bd.objects)
+	}()
+	bd.ewg.Add(1)
+	go bd.collectErrors()
+	bd.deleteAllObjects(false)
+	bd.ewg.Wait()
+
+	if len(bd.errorList.errorList) != 1 || !strings.Contains(bd.errorList.Error(), "s3://bucket/7: AccessDenied: Access Denied") {
+		t.Errorf("errors %v, want key 7's AccessDenied", bd.errorList)
+	}
+	if len(rec.failures) != 1 {
+		t.Errorf("reported failures %v, want 1", rec.failures)
+	}
+	if rec.objects != batches {
+		t.Errorf("found %d, want %d", rec.objects, batches)
+	}
+	var keys []string
+	for _, ev := range rec.events {
+		if ev.op != opDelete {
+			t.Errorf("event %+v, want a delete", ev)
+		}
+		keys = append(keys, ev.src)
+	}
+	slices.Sort(keys)
+	var want []string
+	for i := 0; i < batches; i++ {
+		if i != 7 {
+			want = append(want, fmt.Sprintf("s3://bucket/%d", i))
+		}
+	}
+	slices.Sort(want)
+	if !slices.Equal(keys, want) {
+		t.Errorf("deleted %q, want every key but 7", keys)
+	}
+}
+
+// A deleted version is named with its version ID.
+func TestDeletedURI(t *testing.T) {
+	bd := &BucketDeleter{source: url.URL{Scheme: "s3", Host: "b"}}
+	if got := bd.deletedURI("k", ""); got != "s3://b/k" {
+		t.Errorf("got %q", got)
+	}
+	if got := bd.deletedURI("k", "v1"); got != "s3://b/k (version v1)" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// An error without a version ID fails every version of its key in the batch: none of them is reported deleted.
+func TestDeleteErrorWithoutVersion(t *testing.T) {
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		return okResponse("<DeleteResult><Error><Key>k</Key><Code>AccessDenied</Code><Message>no</Message></Error>" +
+			"</DeleteResult>"), nil
+	})).s3Client()
+	rec := &recordingReporter{}
+	bd := &BucketDeleter{
+		source:   url.URL{Scheme: "s3", Host: "bucket"},
+		rep:      rec,
+		versions: make(chan []types.ObjectIdentifier, 1),
+		svc:      svc,
+		errors:   make(chan deleteError, 2),
+		threads:  make(semaphore, 1),
+	}
+	bd.versions <- []types.ObjectIdentifier{{Key: aws.String("k"), VersionId: aws.String("v1")},
+		{Key: aws.String("other"), VersionId: aws.String("v1")}}
+	close(bd.versions)
+	bd.ewg.Add(1)
+	go bd.collectErrors()
+	bd.deleteAllObjects(true)
+	bd.ewg.Wait()
+	if len(rec.events) != 1 || rec.events[0].src != "s3://bucket/other (version v1)" {
+		t.Errorf("events %+v, want only other's version deleted", rec.events)
+	}
+	if len(bd.errorList.errorList) != 1 {
+		t.Errorf("errors %v, want k's", bd.errorList)
+	}
+}
+
+// rm's listing failure is one of its failures: the summary and main's count agree.
+func TestDeleteListingFailureCounted(t *testing.T) {
+	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		resp := okResponse("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
+		resp.StatusCode = http.StatusForbidden
+		return resp, nil
+	})).s3Client()
+	rec := &recordingReporter{}
+	bd := &BucketDeleter{
+		source:    url.URL{Scheme: "s3", Host: "bucket", Path: "/p"},
+		rep:       rec,
+		recursive: true,
+		objects:   make(chan []types.Object, 1),
+		svc:       svc,
+		errors:    make(chan deleteError, 1),
+		threads:   make(semaphore, 1),
+	}
+	var err error
+	bd.lister, err = NewBucketListerWithSvc("s3://bucket/p", false, 1, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bd.lister.objects = bd.objects
+	err = bd.delete()
+	rec.check(t)
+	if failureCount(err) != 1 || len(rec.failures) != 1 || exitCode(err) != exitFailed {
+		t.Errorf("error %v (%d failed), reported %d failures; want 1 each, exit 1", err, failureCount(err),
+			len(rec.failures))
+	}
+}
+
+// sync reports up-to-date objects as skipped and the rest as downloads, between one start and one finish.
+func TestSyncReportsSkips(t *testing.T) {
+	sizes := map[string]int64{"old": 10, "new": 20}
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "old"), make([]byte, 10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour) // newer than the listing's (zero) LastModified
+	if err := os.Chtimes(filepath.Join(dest, "old"), future, future); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sy.sync(); err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	if rec.layout != layoutCount || rec.objects != 2 {
+		t.Errorf("layout %d, %d found; want count only, 2", rec.layout, rec.objects)
+	}
+	got := map[string]op{}
+	for _, ev := range rec.events {
+		got[ev.src] = ev.op
+	}
+	if got["s3://bucket/old"] != opSkip || got["s3://bucket/new"] != opDownload || len(rec.events) != 2 {
+		t.Errorf("events %+v, want old skipped and new downloaded", rec.events)
+	}
+}

@@ -151,7 +151,7 @@ func TestCopyFileToS3LargeFilesMemoryBounded(t *testing.T) {
 	}
 	sparseFiles(t, src, sizes)
 	stub := newMultipartStub(30 * time.Millisecond)
-	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", concurrent, true, offlineSessionWith(t, stub),
+	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", concurrent, nil, offlineSessionWith(t, stub),
 		uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func TestUploadSmallNotBehindLarge(t *testing.T) {
 	}
 	sparseFiles(t, src, sizes)
 	stub := newMultipartStub(0)
-	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 1, true, offlineSessionWith(t, stub),
+	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 1, nil, offlineSessionWith(t, stub),
 		uploadTemplate(), "", true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestUploadMixedOneThread(t *testing.T) {
 	sparseFiles(t, src, sizes)
 	t.Run("cp", func(t *testing.T) {
 		stub := newMultipartStub(0)
-		cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 1, true, offlineSessionWith(t, stub),
+		cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 1, nil, offlineSessionWith(t, stub),
 			uploadTemplate(), "", true, false)
 		if err != nil {
 			t.Fatal(err)
@@ -252,7 +252,7 @@ func TestUploadMixedOneThread(t *testing.T) {
 	})
 	t.Run("sync", func(t *testing.T) {
 		stub := newMultipartStub(0)
-		sy, err := NewSync(false, src, "s3://bucket/prefix", 1, true, offlineSessionWith(t, stub), uploadTemplate(),
+		sy, err := NewSync(false, src, "s3://bucket/prefix", 1, nil, offlineSessionWith(t, stub), uploadTemplate(),
 			"", false)
 		if err != nil {
 			t.Fatal(err)

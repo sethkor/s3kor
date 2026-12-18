@@ -7,8 +7,6 @@ import (
 	"io"
 	"sync"
 
-	"github.com/vbauerster/mpb/v5"
-
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
@@ -37,7 +35,6 @@ type chunk struct {
 type remoteCopy struct {
 	*BucketCopier
 	chunkThreads semaphore
-	progress     *mpb.Progress
 }
 
 func (rp *remoteCopy) downloadChunks(object types.Object, part int64, chunks chan chunk) {
@@ -91,9 +88,6 @@ func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *ty
 	buffer, err := io.ReadAll(chunk.buffer)
 	if err != nil {
 		rp.errors <- copyError{error: err}
-		if !rp.quiet && rp.bars.fileSize != nil {
-			rp.bars.fileSize.IncrInt64((chunk.finish - chunk.start) + 1)
-		}
 		return
 	}
 
@@ -104,15 +98,11 @@ func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *ty
 
 	// The uploader's client: the destination's.
 	resp, err := rp.destSvc.UploadPart(context.Background(), &input)
-
-	if !rp.quiet && rp.bars.fileSize != nil {
-		rp.bars.fileSize.IncrInt64((chunk.finish - chunk.start) + 1)
-	}
-
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
 	}
+	rp.rep.progress((chunk.finish - chunk.start) + 1)
 
 	cmu.Parts[chunk.num-1] = types.CompletedPart{
 		ETag:          resp.ETag,
@@ -122,7 +112,10 @@ func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *ty
 
 }
 
-func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string, chunks chan chunk, parts int64) {
+// uploadChunks uploads the parts as downloadChunks reads them, then completes the upload, or aborts it if a part is
+// missing. Each part uploaded is reported as progress; the object is reported done, with object's size, once the upload
+// is complete.
+func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *string, uploadID *string, chunks chan chunk, parts int64) {
 
 	var wg sync.WaitGroup
 
@@ -141,10 +134,6 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 	}
 
 	wg.Wait()
-
-	if !rp.quiet {
-		rp.bars.count.Increment()
-	}
 
 	// check to see if all parts are here.   If they are not there must have been an error so abort the multipart upload
 	ok := true
@@ -175,8 +164,13 @@ func (rp *remoteCopy) uploadChunks(bucket *string, key *string, uploadID *string
 
 	if err != nil {
 		rp.errors <- copyError{error: err}
+		return
 	}
-
+	if ok {
+		size := aws.ToInt64(object.Size)
+		rp.rep.done(objectEvent{op: opCopy, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
+			dst: s3URI(rp.dest.Host, aws.ToString(key)), bytes: size, reported: size})
+	}
 }
 
 // copySingleOperationWithDestinationProfile copies an object of up to one part to the destination profile's bucket:
@@ -210,19 +204,12 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 	input.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
 	input.Body = bytes.NewReader(buf.Bytes())
 	_, err = rp.uploadManager.UploadObject(context.Background(), &input)
-
-	if !rp.quiet {
-		rp.bars.count.Increment()
-		if rp.bars.fileSize != nil {
-			rp.bars.fileSize.IncrInt64(aws.ToInt64(object.Size))
-		}
-	}
-
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
 	}
-
+	rp.rep.done(objectEvent{op: opCopy, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
+		dst: s3URI(rp.dest.Host, aws.ToString(input.Key)), bytes: aws.ToInt64(object.Size)})
 }
 
 // multipartUploadTemplate is the CreateMultipartUpload input for the upload template's flags.
@@ -292,7 +279,7 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 
 	go rp.downloadChunks(object, part, chunks)
 
-	rp.uploadChunks(params.Bucket, params.Key, resp.UploadId, chunks, parts)
+	rp.uploadChunks(object, params.Bucket, params.Key, resp.UploadId, chunks, parts)
 
 }
 
@@ -315,11 +302,9 @@ func (rp *remoteCopy) remoteCopy() {
 
 }
 
-func newRemoteCopier(cp *BucketCopier, progress *mpb.Progress) *remoteCopy {
+func newRemoteCopier(cp *BucketCopier) *remoteCopy {
 	return &remoteCopy{
 		BucketCopier: cp,
 		chunkThreads: make(semaphore, 5),
-		progress:     progress,
 	}
-
 }

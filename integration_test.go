@@ -1121,3 +1121,105 @@ func TestIntegrationErrors(t *testing.T) {
 		}
 	})
 }
+
+// https://github.com/sethkor/s3kor/issues/33: the output modes. stdout here is a pipe, so summary is the default.
+func TestIntegrationOutput(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	putFixture(t, bucket, "out/")
+
+	// objectLines are stdout's lines but the last, which must be the summary, sorted: the objects finish in any order.
+	objectLines := func(t *testing.T, res result, summary string) []string {
+		t.Helper()
+		all := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n")
+		last := all[len(all)-1]
+		if !strings.HasPrefix(last, summary) {
+			t.Errorf("last line %q, want a summary starting %q", last, summary)
+		}
+		list := slices.Clone(all[:len(all)-1])
+		slices.Sort(list)
+		return list
+	}
+
+	t.Run("only a summary by default when stdout isn't a terminal", func(t *testing.T) {
+		for _, args := range [][]string{{"cp", "-r"}, {"--output", "summary", "cp", "-r"}} {
+			res := s3kor(t, append(args, "s3://"+bucket+"/out/", t.TempDir())...)
+			if got := objectLines(t, res, "Done: 3 objects, 42 B in "); len(got) != 0 {
+				t.Errorf("%q: stdout lines %q before the summary, want none", args, got)
+			}
+		}
+	})
+
+	t.Run("-v is chatty", func(t *testing.T) {
+		out := t.TempDir()
+		res := s3kor(t, "-v", "--log-file", filepath.Join(t.TempDir(), "log"), "cp", "-r", "s3://"+bucket+"/out/", out)
+		var want []string
+		for _, key := range fixtureKeys("out/") {
+			want = append(want, "download: s3://"+bucket+"/"+key+" to "+filepath.Join(out, filepath.FromSlash(key)))
+		}
+		if got := objectLines(t, res, "Done: 3 objects, 42 B in "); !slices.Equal(got, want) {
+			t.Errorf("stdout lines %q, want %q", got, want)
+		}
+		if strings.Contains(res.stdout, "\x1b[") {
+			t.Errorf("stdout has escape codes: %q", res.stdout)
+		}
+	})
+
+	t.Run("upload, then sync up to date", func(t *testing.T) {
+		src := localTree(t)
+		res := s3kor(t, "cp", "-r", "--output", "chatty", src, "s3://"+bucket+"/up/")
+		var want []string
+		for _, name := range fixtureKeys("") {
+			want = append(want, "upload: "+filepath.Join(src, filepath.FromSlash(name))+" to s3://"+bucket+"/up/"+name)
+		}
+		slices.Sort(want)
+		if got := objectLines(t, res, "Done: 3 objects"); !slices.Equal(got, want) {
+			t.Errorf("stdout lines %q, want %q", got, want)
+		}
+		res = s3kor(t, "sync", src, "s3://"+bucket+"/up/")
+		if got := strings.TrimSpace(res.stdout); !strings.HasPrefix(got, "Done: 0 objects in ") ||
+			!strings.HasSuffix(got, ", 3 up to date") {
+			t.Errorf("sync stdout %q, want only a summary of 3 up to date", res.stdout)
+		}
+	})
+
+	t.Run("silent", func(t *testing.T) {
+		for _, flag := range []string{"-q", "--output=silent"} {
+			res := s3kor(t, "cp", "-r", flag, "s3://"+bucket+"/out/", t.TempDir())
+			if res.stdout != "" || res.stderr != "" {
+				t.Errorf("%s: stdout %q, stderr %q; want nothing", flag, res.stdout, res.stderr)
+			}
+		}
+	})
+
+	t.Run("pretty", func(t *testing.T) {
+		res := s3kor(t, "--output", "pretty", "cp", "-r", "s3://"+bucket+"/out/", t.TempDir())
+		if !strings.Contains(res.stdout, "Done: 3 objects, 42 B in ") || strings.Contains(res.stdout, "download: ") {
+			t.Errorf("stdout %q, want the bars and a summary, no lines per object", res.stdout)
+		}
+	})
+
+	t.Run("--output beats -q", func(t *testing.T) {
+		res := s3kor(t, "--output", "chatty", "cp", "-r", "-q", "s3://"+bucket+"/out/", t.TempDir())
+		if strings.Count(res.stdout, "download: ") != 3 {
+			t.Errorf("stdout %q, want 3 download lines", res.stdout)
+		}
+	})
+
+	t.Run("rm", func(t *testing.T) {
+		res := s3kor(t, "--output", "chatty", "rm", "-r", "s3://"+bucket+"/up/")
+		var want []string
+		for _, name := range fixtureKeys("up/") {
+			want = append(want, "delete: s3://"+bucket+"/"+name)
+		}
+		if got := objectLines(t, res, "Done: 3 objects in "); !slices.Equal(got, want) {
+			t.Errorf("stdout lines %q, want %q", got, want)
+		}
+	})
+
+	t.Run("an unknown mode is a usage error", func(t *testing.T) {
+		if res := runS3kor(t, nil, "--output", "loud", "cp", "-r", "s3://"+bucket+"/out/", t.TempDir()); res.code != exitUsage {
+			t.Errorf("exit %d, want %d", res.code, exitUsage)
+		}
+	})
+}

@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,7 +118,7 @@ func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 
 	bd := &BucketDeleter{
 		source:  url.URL{Scheme: "s3", Host: "bucket"},
-		quiet:   true,
+		rep:     &recordingReporter{},
 		objects: make(chan []types.Object),
 		svc:     svc,
 		errors:  make(chan deleteError, limit),
@@ -139,56 +138,11 @@ func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 	if len(bd.errorList.errorList) > 0 {
 		t.Fatalf("deleteAllObjects: %v", bd.errorList)
 	}
-	if bd.total != batches {
-		t.Errorf("deleted %d objects, want %d", bd.total, batches)
+	if n := len(bd.rep.(*recordingReporter).events); n != batches {
+		t.Errorf("deleted %d objects, want %d", n, batches)
 	}
 	if peak > limit {
 		t.Errorf("%d DeleteObjects calls ran at once, want at most %d", peak, limit)
-	}
-}
-
-// sethkor/s3kor#64: without -q, each batch printed bd.total without atomics while other batches added to it, a data
-// race (CI's go test -race catches it), and a late print could show an older count last.
-func TestDeleteProgressCount(t *testing.T) {
-	const limit, batches = 4, 50
-	svc := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
-		return okResponse("<DeleteResult></DeleteResult>"), nil
-	})).s3Client()
-
-	var out strings.Builder
-	bd := &BucketDeleter{
-		source:  url.URL{Scheme: "s3", Host: "bucket"},
-		objects: make(chan []types.Object),
-		svc:     svc,
-		errors:  make(chan deleteError, limit),
-		threads: make(semaphore, limit),
-		out:     &out,
-	}
-	go func() {
-		for i := 0; i < batches; i++ {
-			bd.objects <- []types.Object{{Key: aws.String(strconv.Itoa(i))}}
-		}
-		close(bd.objects)
-	}()
-	bd.ewg.Add(1)
-	go bd.collectErrors()
-	bd.deleteAllObjects(false)
-	bd.ewg.Wait()
-
-	counts := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\r")
-	if len(counts) != batches+1 || counts[0] != "0 Deleted" {
-		t.Fatalf("printed %q, want \"0 Deleted\" then %d counts", out.String(), batches)
-	}
-	prev := 0
-	for _, c := range counts[1:] {
-		n, err := strconv.Atoi(strings.TrimSuffix(c, " Deleted"))
-		if err != nil || n < prev {
-			t.Fatalf("count %q after %d: want a number that never goes down", c, prev)
-		}
-		prev = n
-	}
-	if prev != batches {
-		t.Errorf("last count %d, want %d", prev, batches)
 	}
 }
 
