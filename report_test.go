@@ -118,7 +118,7 @@ func TestOutputMode(t *testing.T) {
 		want                     string
 	}{
 		{"", false, false, true, outputPretty},
-		{"", false, false, false, outputChatty},
+		{"", false, false, false, outputSummary}, // a pipe, a file, a cron or CI log
 		{"", true, false, true, outputSilent},
 		{"", true, true, false, outputSilent}, // -q beats -v
 		{"", false, true, true, outputChatty},
@@ -141,8 +141,11 @@ func TestNewReporter(t *testing.T) {
 	if _, ok := newReporter(outputPretty, io.Discard, io.Discard, false).(*prettyReporter); !ok {
 		t.Error("pretty: not a prettyReporter")
 	}
-	if _, ok := newReporter(outputChatty, io.Discard, io.Discard, false).(*chattyReporter); !ok {
-		t.Error("chatty: not a chattyReporter")
+	if r, ok := newReporter(outputChatty, io.Discard, io.Discard, false).(*chattyReporter); !ok || r.summaryOnly {
+		t.Error("chatty: not a chattyReporter with lines per object")
+	}
+	if r, ok := newReporter(outputSummary, io.Discard, io.Discard, false).(*chattyReporter); !ok || !r.summaryOnly {
+		t.Error("summary: not a summary-only chattyReporter")
 	}
 }
 
@@ -240,6 +243,23 @@ func TestChattyReporter(t *testing.T) {
 	}
 }
 
+// summary prints the summary line alone on stdout, and notes on stderr.
+func TestSummaryReporter(t *testing.T) {
+	var out, errOut bytes.Buffer
+	fakeTransfer(newReporter(outputSummary, &out, &errOut, true))
+	got := out.String()
+	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "Done: 4 objects, 30 B in ") ||
+		!strings.HasSuffix(got, ", 1 up to date, 1 failed\n") {
+		t.Errorf("stdout %q, want only the summary line", got)
+	}
+	if strings.Contains(got, "\x1b[") {
+		t.Errorf("summary has colour codes: %q", got)
+	}
+	if errOut.String() != "s3kor: a note\n" {
+		t.Errorf("stderr %q, want only the note", errOut.String())
+	}
+}
+
 func TestSilentReporter(t *testing.T) {
 	var out, errOut bytes.Buffer
 	fakeTransfer(newReporter(outputSilent, &out, &errOut, true))
@@ -312,7 +332,7 @@ func TestPrettyBarsCountDoneBeforeListing(t *testing.T) {
 
 // Many goroutines report at once, as the copy's threads do: every event counts (run with -race).
 func TestReportersConcurrent(t *testing.T) {
-	for _, mode := range []string{outputSilent, outputPretty, outputChatty} {
+	for _, mode := range []string{outputSilent, outputSummary, outputPretty, outputChatty} {
 		var out bytes.Buffer
 		var mu sync.Mutex
 		r := newReporter(mode, lockedWriter{&mu, &out}, io.Discard, false)

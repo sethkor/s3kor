@@ -32,7 +32,7 @@ var (
 	pDetectRegion      = app.Flag("detect-region", "Auto detect region for the buckets").Default("false").Bool()
 	pVerbose           = app.Flag("verbose", "Verbose logging to a log file (a new one in the temp folder unless --log-file is given); for cp, sync and rm, also a line per object (chatty), unless --output or -q is given").Short('v').Default("false").Bool()
 	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --verbose, info level without)").PlaceHolder("PATH").String()
-	pOutput            = app.Flag("output", "What cp, sync and rm print: silent (nothing but errors), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary; the default otherwise). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputPretty, outputChatty)
+	pOutput            = app.Flag("output", "What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty)
 
 	rm            = app.Command("rm", "remove")
 	rmQuiet       = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
