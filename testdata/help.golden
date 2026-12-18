@@ -33,6 +33,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
 
 Commands:
 help [<command>...]
@@ -106,6 +109,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
 
 Args:
   [<command>]  Show help on command.
@@ -145,6 +151,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recurisvley delete
       --[no-]all-versions        Delete all versions and delete markers
@@ -193,6 +202,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
       --[no-]all-versions        List all versions
   -c, --concurrent=30            Maximum number of objects to work on at once.
 
@@ -234,6 +246,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively copy
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -343,6 +358,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -c, --concurrent=256           Maximum number of objects or files to copy
                                  at once: the main tuning knob for many small
@@ -397,6 +415,13 @@ Flags:
       --tags=KEY=VALUE ...       Tags of the objects written, KEY=VALUE
                                  (repeatable, or comma-separated); on an S3 to
                                  S3 copy they replace the source's.
+      --[no-]delete              Once every copy has succeeded, delete what
+                                 the destination has and the source doesn't,
+                                 within the part of the destination the source
+                                 maps onto (README: Deleting with --delete).
+                                 Nothing is deleted if anything failed.
+      --max-delete=N             With --delete, delete nothing (and exit 1) if
+                                 there are more than N to delete
 
 Args:
   <source>       file or s3 location
@@ -437,6 +462,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
 
 Args:
   <S3Uri>  s3://bucket
@@ -476,6 +504,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
       --[no-]force               Empty the bucket first: delete every object,
                                  object version and delete marker, and abort
                                  its multipart uploads, as rm -r --all-versions
@@ -521,6 +552,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
       --[no-]humanize            Sizes in binary units (KiB, MiB, GiB), rather
                                  than bytes
       --[no-]group-by-storage-class  
@@ -568,6 +602,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
       --version-id=ID            The version of the object to show, rather than
                                  its current one
 
@@ -609,6 +646,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively move
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -698,6 +738,9 @@ Flags:
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm and ls
                                  only). -q is silent, -v chatty.
+      --[no-]dry-run             For cp, sync and rm, print what would be done
+                                 (chatty marks each line (dryrun)) and change
+                                 nothing
       --expires-in=3600          Seconds until the URL expires: 3600 (an hour)
                                  by default, 604800 (7 days) at most. A URL
                                  signed with temporary credentials stops working
