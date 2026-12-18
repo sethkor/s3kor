@@ -210,10 +210,11 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 	if archive, err = newTarArchive(io.Discard, nil, sidecar, spoolDir(tarPath, tarIsFile, manifestPath)); err != nil {
 		return nil, err
 	}
+	spool := archive.spool // not archive in the closure: an error return sets archive to nil
 	defer func() {
 		if err != nil {
-			_ = archive.spool.Close()
-			_ = os.Remove(archive.spool.Name())
+			_ = spool.Close()
+			_ = os.Remove(spool.Name())
 		}
 	}()
 	if tarPath == "-" {
