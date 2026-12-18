@@ -826,9 +826,9 @@ Features available:
 
 `sync` copies every source object or file except one whose destination has the same size and a newer modification
 time (Last-Modified on S3), or, from S3 to a local folder, a folder marker (an empty object whose key ends in `/`)
-whose folder already exists. It compares no checksums, as the only true way to get an MD5 or some other checksum of an S3
-object is to download it completely first, and an object's ETag is not the MD5 of the object. It deletes nothing from
-the destination unless given `--delete`.
+whose folder already exists. `--size-only` or `--checksum` changes that rule ([Choosing what sync
+copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing from the destination unless given
+`--delete`.
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
@@ -843,6 +843,8 @@ the destination unless given `--delete`.
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
       --[no-]delete             Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.
       --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
+      --[no-]size-only          Copy only what differs in size from its destination, whatever the modification times
+      --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)
 
 Args:
   <source>       file or s3 location
@@ -850,6 +852,47 @@ Args:
 ```
 
 `sync` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold) and [object property](#object-properties---content-type---metadata---tags-and-more) flags.
+
+### Choosing what sync copies (--size-only, --checksum)
+
+A source with no destination is always copied, and one whose size differs from its destination's is always copied.
+For a pair of the same size:
+
+| Mode | Copies a same-sized pair when | Misses | Costs |
+|---|---|---|---|
+| default | the destination is not newer than the source | an edit that keeps the size, if the destination is still newer | nothing beyond the listings |
+| `--size-only` | never | every edit that keeps the size | nothing beyond the listings |
+| `--checksum` | their content differs | only what it can't compare, which falls back to the default rule (below) | a HeadObject per object, and reading the local file |
+
+`--size-only` (as in `aws s3 sync`) suits a destination whose modification times mean nothing, such as files
+restored from a backup. `--checksum` catches an edit that keeps the size, and doesn't copy a file again only because it
+was touched. They can't be given together (exit `2`). A folder marker is skipped when its folder exists, whatever the
+mode. `--exact-timestamps` isn't supported: a download doesn't set the local file's modification time to the
+object's, so the times never match.
+
+### Comparing with --checksum
+
+`--checksum` reads both sides of each same-sized pair only: a HeadObject (with checksums) for each object, and the
+local file, at most 16 pairs at once (fewer if `--concurrent` is lower), with `--dry-run` too. What it compares, in order, using the first that both sides have:
+
+| What the object has | Compared with | How |
+|---|---|---|
+| An additional checksum (CRC64NVME, CRC32C, CRC32, SHA1 or SHA256) of the whole object | a local file; an object with the same checksum | the file's checksum, computed; the two values |
+| A composite checksum of N parts (`…-N`: CRC32, CRC32C, SHA1 or SHA256 uploaded in parts) | a local file; an object with the same kind | the file's checksum of each part's checksums, in the object's part size; the two values, which can show a difference only when both have the same part size |
+| An ETag of 32 hex digits: one PutObject or CopyObject, unencrypted or SSE-S3 | a local file; an object with such an ETag | the file's MD5; the two ETags |
+| A multipart ETag (`…-N`), unencrypted or SSE-S3 | a local file; an object with one | the MD5 of the file's part MD5s, in the object's part size; the two ETags, which can show a difference only when both have the same part size |
+| SSE-KMS (or DSSE-KMS) or SSE-C, with no additional checksum: its ETag isn't an MD5 | nothing | falls back to the default rule |
+
+Current AWS SDKs and CLIs (s3kor included), and AWS S3 itself since December 2024, give new objects an additional
+checksum by default, so most recent objects on AWS S3 compare by one. The part size is read with a HeadObject for part 1 (`PartNumber=1`), one more request per such
+object; a file whose part count doesn't match is not compared that way. An object uploaded in parts of different sizes
+(the first part's size is assumed for all but the last) compares as different and is copied again; it never compares
+as the same.
+
+A pair that can't be compared (the table's last row, values that show no difference only because the part sizes
+differ, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
+`sync` prints one warning on stderr per run naming the first such object. The summary counts each pair as copied or
+up to date as usual.
 
 ### Deleting with --delete
 
@@ -993,7 +1036,6 @@ costs one HeadObject more.
 - Keys with `?`, `#` or `%` in `cp`, `sync`, `mv`, `rm` and `ls`, and bucket names with characters a bucket can't have:
   they're refused (exit 2) rather than read as another key (wildcards and `--raw` come with
   https://github.com/sethkor/s3kor/issues/114). `du`, `head` and `presign` take a key as typed.
-- `sync` by checksum.
 - `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 
 Please raise an issue for anything you'd like added.
