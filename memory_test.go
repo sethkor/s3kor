@@ -373,7 +373,7 @@ func TestDownloadPartSlots(t *testing.T) {
 		{3*transferPartSize + 1, 4},
 		{100 * transferPartSize, transferConcurrency},
 	} {
-		if got := downloadPartSlots(tt.size); got != tt.want {
+		if got := (transferSizes{}).downloadPartSlots(tt.size); got != tt.want {
 			t.Errorf("downloadPartSlots(%d) = %d, want %d", tt.size, got, tt.want)
 		}
 	}
@@ -389,7 +389,7 @@ func TestDownloadPartsFor(t *testing.T) {
 		{DefaultTransferConcurrent, maxDownloadParts},
 		{1000, maxDownloadParts},
 	} {
-		if got := downloadPartsFor(tt.threads); got != tt.want {
+		if got := (transferSizes{}).downloadPartsFor(tt.threads); got != tt.want {
 			t.Errorf("downloadPartsFor(%d) = %d, want %d", tt.threads, got, tt.want)
 		}
 	}

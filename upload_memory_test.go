@@ -385,7 +385,7 @@ func TestLargeUploadsFor(t *testing.T) {
 		{DefaultTransferConcurrent, maxLargeUploads},
 		{1000, maxLargeUploads},
 	} {
-		if got := largeUploadsFor(tt.threads); got != tt.want {
+		if got := (transferSizes{}).largeUploadsFor(tt.threads); got != tt.want {
 			t.Errorf("largeUploadsFor(%d) = %d, want %d", tt.threads, got, tt.want)
 		}
 	}
@@ -396,7 +396,7 @@ func TestIsLargeUpload(t *testing.T) {
 		size int64
 		want bool
 	}{{0, false}, {10, false}, {transferPartSize, false}, {transferPartSize + 1, true}} {
-		if got := isLargeUpload(tt.size); got != tt.want {
+		if got := (transferSizes{}).isLargeUpload(tt.size); got != tt.want {
 			t.Errorf("isLargeUpload(%d) = %v, want %v", tt.size, got, tt.want)
 		}
 	}
@@ -421,7 +421,7 @@ func TestUploadSmallFilesBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp.smallUploads = newPartSemaphore(2 * smallUploadSlots(size))
+	cp.smallUploads = newPartSemaphore(2 * (transferSizes{}).smallUploadSlots(size))
 	waitOrFail(t, func() { err = cp.copy() })
 	if err != nil {
 		t.Fatal(err)
@@ -482,11 +482,11 @@ func TestSmallUploadSlots(t *testing.T) {
 		size int64
 		want int
 	}{{0, 1}, {1, 1}, {smallUploadSlot, 1}, {smallUploadSlot + 1, 2}, {transferPartSize, 80}} {
-		if got := smallUploadSlots(tt.size); got != tt.want {
+		if got := (transferSizes{}).smallUploadSlots(tt.size); got != tt.want {
 			t.Errorf("smallUploadSlots(%d) = %d, want %d", tt.size, got, tt.want)
 		}
 	}
-	if smallUploadSlots(transferPartSize) > smallUploadSlotsTotal {
+	if (transferSizes{}).smallUploadSlots(transferPartSize) > smallUploadSlotsTotal {
 		t.Error("a 5 MiB file needs more slots than the budget has: it would never start")
 	}
 }
@@ -503,7 +503,7 @@ func TestCovers(t *testing.T) {
 		{transferPartSize + 1, 10, true},  // a large place covers anything
 		{transferPartSize + 1, 1 << 40, true},
 	} {
-		if got := covers(tt.reserved, tt.now); got != tt.want {
+		if got := (transferSizes{}).covers(tt.reserved, tt.now); got != tt.want {
 			t.Errorf("covers(%d, %d) = %v, want %v", tt.reserved, tt.now, got, tt.want)
 		}
 	}
