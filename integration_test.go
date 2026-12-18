@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	mathrand "math/rand/v2"
@@ -296,9 +297,10 @@ func newBucket(t *testing.T, versioned bool) string {
 	}
 	name := fmt.Sprintf("s3kor-it-%d-%s", itBuckets.Add(1), hex.EncodeToString(suffix))
 	awsCLI(t, "s3api", "create-bucket", "--bucket", name)
-	// Removed, with every version and upload in it, once the test ends: SeaweedFS gives each bucket volumes of its own
-	// and began answering InternalError (or hanging) at about the 85th bucket of a run. s3kor's own rb --force does it,
-	// straight to the server, not through the recording proxy; a failure is only logged.
+	// Removed, with every version and upload in it, once the test ends: SeaweedFS gives each bucket a collection of
+	// volumes, and at about the 85th bucket of a run it logged "failed to find writable volumes" and answered
+	// InternalError. s3kor's own rb --force does it, straight to the server, not through the recording proxy. A failure
+	// is only logged, since a bucket left behind costs only room, but a data race (exit 66) fails the test.
 	env := isolatedEnv(t)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
@@ -306,7 +308,12 @@ func newBucket(t *testing.T, versioned bool) string {
 		cmd := exec.CommandContext(ctx, itBinary, "--custom-endpoint-url", itEndpoint, "--region", itRegion,
 			"rb", "--force", "s3://"+name)
 		cmd.Env = env
-		if out, err := cmd.CombinedOutput(); err != nil {
+		out, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		switch {
+		case errors.As(err, &exitErr) && exitErr.ExitCode() == 66:
+			t.Errorf("removing bucket %s: a data race\n%s", name, out)
+		case err != nil && !bytes.Contains(out, []byte("NoSuchBucket")): // the test removed it itself
 			t.Logf("removing bucket %s: %v\n%s", name, err, out)
 		}
 	})
