@@ -280,6 +280,13 @@ func resolveSelection(u *url.URL, sf *selectFlags, recursive bool) (*selection, 
 		if len(rules) == 0 {
 			return nil, nil
 		}
+		// With -r (and sync), aws s3 takes s3://b/logs as the folder logs/ and matches filters below it, where s3kor
+		// lists the prefix logs (logs.txt too) and would match them from the bucket's root: an --exclude 'keep/*'
+		// written for aws s3 would then protect nothing. Refused rather than read either way.
+		if recursive && key != "" && !strings.HasSuffix(key, "/") {
+			return nil, fmt.Errorf("%s: with -r (and for sync), --include and --exclude need a source ending in / "+
+				"(s3://%s/%s/), so it's clear which folder their patterns start from", s3URI(u.Host, key), u.Host, key)
+		}
 		return &selection{base: key[:strings.LastIndex(key, "/")+1], prefix: key, rules: rules}, nil
 	}
 	if sf == nil {

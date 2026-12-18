@@ -164,6 +164,18 @@ func TestResolveSelection(t *testing.T) {
 			t.Errorf("%s: matchKey(%q) = %v, want %v", tc.uri, tc.key, got, tc.want)
 		}
 	}
+	// With -r, filters on an S3 source not ending in / are refused: aws s3 would match them below logs/.
+	for _, p := range []string{"/logs", "/a/logs"} {
+		if _, err := resolveSelection(&url.URL{Scheme: "s3", Host: "b", Path: p}, ex("*"), true); err == nil ||
+			!strings.Contains(err.Error(), "ending in /") {
+			t.Errorf("-r %s with a filter: %v, want a refusal", p, err)
+		}
+	}
+	for _, p := range []string{"", "/", "/logs/", "/logs*"} {
+		if _, err := resolveSelection(&url.URL{Scheme: "s3", Host: "b", Path: p}, ex("*"), true); err != nil {
+			t.Errorf("-r %q with a filter: %v", p, err)
+		}
+	}
 	if _, err := resolveSelection(&url.URL{Scheme: "s3", Host: "b", Path: "/a*"}, nil, false); err == nil {
 		t.Error("a wildcard without selectFlags accepted")
 	}
@@ -233,8 +245,8 @@ func TestSelectedAtDest(t *testing.T) {
 		{"s3://a/p/*.gz", "s3://b/m/", &selectFlags{}, "m/x.gz", true},
 		{"s3://a/p/*.gz", "s3://b/m/", &selectFlags{}, "m/x.txt", false},
 		{"s3://a/p/*.gz", "s3://b/m/", &selectFlags{}, "m/d/x.gz", false}, // * stops at /, and d isn't *.gz
-		{"s3://a/p", "s3://b/m", ex, "m/p/x.tmp", false},                  // no trailing /: the prefix is kept
-		{"s3://a/p", "s3://b/m", ex, "m/p/x.txt", true},
+		{"s3://a/p*", "s3://b/m", &selectFlags{}, "m/p/x.tmp", true},      // a wildcard: base "", so the prefix is kept
+		{"s3://a/p*", "s3://b/m", &selectFlags{}, "m/q/x.txt", false},
 		{"s3://a/p/", "s3://b/m/", ex, "other/x.txt", false}, // outside the destination path
 		{"s3://a/p/", "s3://b/m/", ex, "m//x.txt", false},    // its source key can't be worked out exactly
 		{"local", "s3://b/m", ex, "m/d/x.tmp", false},
@@ -326,4 +338,19 @@ func FuzzSelection(f *testing.F) {
 			g.match(key)
 		}
 	})
+}
+
+// rm without -r leaves its one key alone when a filter excludes it: nothing is sent (svc is nil, so a request would
+// panic).
+func TestRmSingleKeyExcluded(t *testing.T) {
+	u := url.URL{Scheme: "s3", Host: "b", Path: "/keep.txt"}
+	sel, err := resolveSelection(&u, &selectFlags{rules: []filterRule{{pattern: "*.txt",
+		glob: mustGlob(t, "*.txt", true)}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bd := &BucketDeleter{source: u, sel: sel, rep: silentReporter{}}
+	if err := bd.deleteAll(); err != nil {
+		t.Fatal(err)
+	}
 }

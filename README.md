@@ -715,8 +715,8 @@ everything under the prefix. Wildcards, `--include`, `--exclude` and `--raw` nar
 and nothing below it. A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
 ([--dry-run](#--dry-run)).
 
-`--multi-part`, with `-r` or `--all-versions`, also aborts the in-progress multipart uploads of the keys `rm` selects
-(under its prefix, and matching its wildcards and filters): their parts are billed until they're aborted. `rm -r
+`--multi-part`, with `-r`, `--all-versions` or a wildcard, also aborts the in-progress multipart uploads of the keys
+`rm` selects (under its prefix with `-r`, the one key without, and matching its wildcards and filters): their parts are billed until they're aborted. `rm -r
 --multi-part s3://bucket/` aborts every one in the bucket.
 
 `--version-id` deletes one version of one object for good, as `aws s3api delete-object --version-id` does; the output
@@ -876,7 +876,8 @@ As with the listing, a prefix is plain text: `s3://bucket/photos` covers `photos
 Wildcards, `--include` and `--exclude` apply to the destination too ([Wildcards and filters](#wildcards-and-filters)):
 a key or file at the destination is deleted only if the source's pattern and filters select the name it would be
 copied from. So `sync --delete --exclude '*.tmp' dir s3://bucket/m/` never deletes `m/x.tmp`, and
-`sync --delete 's3://a/logs/*.gz' s3://b/w/` deletes only `.gz` keys directly in `w/`. A destination key whose source
+`sync --delete 's3://a/logs/*.gz' s3://b/w/` deletes only `.gz` keys in `w/` (and, as `sync` works as with `-r`,
+anything in a folder named like `x.gz/`). A destination key whose source
 name can't be worked out exactly (`w//x.gz`, which no copy writes) is kept.
 
 The safety rules:
@@ -1025,10 +1026,11 @@ s3kor rm -r 's3://bucket/tmp/2024-*'      # every key in each tmp/2024-... folde
 ```
 
 Without `-r`, a pattern selects the keys it matches and no others; with `-r`, also everything in a folder it matches,
-as `rm -r dir/*` does in a shell. A wildcard source needs no `-r` for several keys: the pattern names them, so
-`rm 's3://bucket/*.tmp'` deletes every `.tmp` key at the top of the bucket. A copy names its destinations relative to
-the pattern's folder, as for a source ending in `/`: `cp -r 's3://a/logs/2024-*' s3://b/old/` writes
-`old/2024-01/...`. `mv` with a pattern refuses a destination in the same bucket that overlaps the pattern's folder,
+as `rm -r dir/*` does in a shell (`sync` always works as with `-r`, so its `*.gz` also takes everything in a
+folder named `x.gz/`). A wildcard source needs no `-r` for several keys: the pattern names them, so
+`rm 's3://bucket/*.tmp'` deletes every `.tmp` key at the top of the bucket. An S3 to S3 copy names its destinations relative
+to the pattern's folder, as for a source ending in `/`: `cp -r 's3://a/logs/2024-*' s3://b/old/` writes
+`old/2024-01/...`; a download keeps each key's whole path below the local folder, as it does without a pattern. `mv` with a pattern refuses a destination in the same bucket that overlaps the pattern's folder,
 as `mv -r` does, since `**` could reach what it has just written.
 
 **`--raw`** takes `*` and `?` in an S3 key as part of the key: `rm --raw 's3://bucket/what?.txt'` deletes the key
@@ -1039,7 +1041,9 @@ the key as typed. A local source is taken as typed: the shell expands wildcards 
 
 **`--include` and `--exclude`** (repeatable) filter what a command selects, with `aws s3`'s rules: every key or file is
 in until a filter matches it, and the last filter that matches decides. A pattern is matched against the key relative
-to the source's folder (the part after its last `/`; for a local source, the file's path below the folder, with `/`
+to the source's folder (the part after its last `/`; with `-r` and for `sync`, an S3 source with filters must end
+in `/` or have a wildcard, since `aws s3` reads `s3://bucket/logs` as the folder `logs/` while s3kor lists the prefix
+`logs`, and refuses it otherwise (exit 2); for a local source, the file's path below the folder, with `/`
 between folders on Windows too, or a single file's name). In a filter, `*` and `?` match `/` too, as `aws s3`'s do.
 `[` is refused: `aws s3` reads `[...]` as a set of characters, which s3kor doesn't support, so the same filter would
 select other keys.

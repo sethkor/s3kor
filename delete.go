@@ -192,6 +192,10 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 			if !bd.sel.matchKey(aws.ToString(upload.Key)) {
 				continue
 			}
+			// Without -r or a pattern, rm names one key (--all-versions deletes that exact key's versions).
+			if !bd.recursive && !bd.sel.hasPattern() && aws.ToString(upload.Key) != strings.TrimPrefix(bd.source.Path, "/") {
+				continue
+			}
 			if bd.dryRun {
 				bd.rep.note(fmt.Sprintf("--dry-run: would abort the multipart upload of %s (upload ID %s)",
 					s3URI(bd.source.Host, aws.ToString(upload.Key)), aws.ToString(upload.UploadId)))

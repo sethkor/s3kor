@@ -87,8 +87,9 @@ func (sy *BucketSyncer) deleteScope() string {
 
 // selectedAtDest reports whether the source's selection (its wildcards and filters) selects k, a key of destMap: the
 // source key (or local file) that would be copied to k is worked out and matched as the source listing or walk
-// matches it. Where that can't be worked out exactly (the copy's name for it isn't k), k counts as not selected, and
-// is kept.
+// matches it. At an S3 destination, a key whose source name can't be worked out exactly (the copy's name for it
+// isn't k) counts as not selected, and is kept. At a local destination the file's path is taken as the key: a source
+// key that a download cleans (a//b, a/./b) isn't told apart from the clean one, an accepted limit.
 func (sy *BucketSyncer) selectedAtDest(k string) bool {
 	if sy.sel == nil {
 		return true
