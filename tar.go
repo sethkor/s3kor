@@ -146,10 +146,9 @@ var errArchiveFailed = errors.New("the archive could not be written")
 
 // tarCopier is a BucketCopier's state for --tar.
 type tarCopier struct {
-	path     string // --tar's FILE, or - for stdout
-	archive  *tarArchive
-	buffer   *partSemaphore // tarBufferBytes in units of tarBufferUnit
-	toStdout bool
+	path    string // --tar's FILE, or - for stdout
+	archive *tarArchive
+	buffer  *partSemaphore // tarBufferBytes in units of tarBufferUnit
 }
 
 // NewTarCopier makes the copier for cp -r s3://... --tar FILE: NewBucketCopier's download from S3, but into a tar
@@ -174,10 +173,9 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 		return nil, err
 	}
 	cp.tar = &tarCopier{
-		path:     tarPath,
-		archive:  archive,
-		buffer:   newPartSemaphore(tarBufferBytes / tarBufferUnit),
-		toStdout: tarPath == "-",
+		path:    tarPath,
+		archive: archive,
+		buffer:  newPartSemaphore(tarBufferBytes / tarBufferUnit),
 	}
 	return cp, nil
 }
@@ -223,6 +221,7 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 			_ = os.Remove(spool.Name())
 		}
 	}()
+	archiveMade := false
 	if tarPath == "-" {
 		// stdout redirected to the sidecar's file (--tar-manifest out.tar > out.tar) would be overwritten by it.
 		if err := sameFileCheck(os.Stdout, sidecar); err != nil {
@@ -230,6 +229,7 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 		}
 		archive.out.Reset(os.Stdout)
 	} else {
+		archiveMade = existing == nil
 		f, err := os.Create(tarPath)
 		if err != nil {
 			return nil, err
@@ -237,17 +237,26 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 		// The sidecar's open made the path if neither existed: the same file once more.
 		if err := sameFileCheck(f, sidecar); err != nil {
 			_ = f.Close()
+			if archiveMade {
+				_ = os.Remove(tarPath)
+			}
 			return nil, err
 		}
 		archive.out.Reset(f)
 		archive.closer = f
 	}
+	// Only a regular file can (and need) be truncated: a pipe, /dev/stderr or /dev/null can't.
 	if sidecar != nil {
-		if err := sidecar.Truncate(0); err != nil {
-			if archive.closer != nil {
-				_ = archive.closer.Close()
+		if info, err := sidecar.Stat(); err == nil && info.Mode().IsRegular() {
+			if err := sidecar.Truncate(0); err != nil {
+				if archive.closer != nil {
+					_ = archive.closer.Close()
+				}
+				if archiveMade {
+					_ = os.Remove(tarPath)
+				}
+				return nil, err
 			}
-			return nil, err
 		}
 	}
 	return archive, nil
@@ -348,7 +357,7 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 		return
 	}
 	if isFolderMarker(object) && name == "" {
-		t.done(cp, key, "", 0) // the archive's top folder: nothing to add, as a download makes the folder it has
+		t.done(cp, key, "", 0, 0) // the archive's top folder: nothing to add, as a download makes the folder it has
 		return
 	}
 	if isFolderMarker(object) {
@@ -357,7 +366,7 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 			cp.reportObject(key, err)
 			return
 		}
-		t.done(cp, key, name, 0)
+		t.done(cp, key, name, 0, 0)
 		return
 	}
 
@@ -382,11 +391,12 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 		cp.reportObject(key, err)
 		return
 	}
-	t.done(cp, key, name, n)
+	t.done(cp, key, name, n, 0)
 }
 
 // done reports key archived as name (none for the top folder).
-func (t *tarCopier) done(cp *BucketCopier, key, name string, size int64) {
+// reported is how much of size progress has already counted (a streamed object's parts).
+func (t *tarCopier) done(cp *BucketCopier, key, name string, size, reported int64) {
 	dst := t.path
 	if dst == "-" {
 		dst = "stdout"
@@ -394,7 +404,7 @@ func (t *tarCopier) done(cp *BucketCopier, key, name string, size int64) {
 	if name != "" {
 		dst += ":" + name
 	}
-	cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: dst, bytes: size})
+	cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: dst, bytes: size, reported: reported})
 }
 
 // bufferUnits is how many units of the memory cap an object of size bytes takes: at least one, so an empty object
@@ -440,11 +450,29 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 		return
 	}
 	meta := metaFromHead(head).withListing(object)
-	if err := t.archive.add(tarHeader(name, tar.TypeReg, size, key, meta), body, key, meta); err != nil {
+	// The size bar follows the stream part by part, as a folder download's does.
+	counted := &progressReader{r: body, rep: cp.rep}
+	if err := t.archive.add(tarHeader(name, tar.TypeReg, size, key, meta), counted, key, meta); err != nil {
 		cp.reportObject(key, err)
 		return
 	}
-	t.done(cp, key, name, size)
+	t.done(cp, key, name, size, counted.n)
+}
+
+// progressReader reports what is read through it to rep as progress, and counts it.
+type progressReader struct {
+	r   io.Reader
+	rep reporter
+	n   int64
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.n += int64(n)
+		p.rep.progress(int64(n))
+	}
+	return n, err
 }
 
 // partResult is one part fetched by partReader.

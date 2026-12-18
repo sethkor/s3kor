@@ -603,8 +603,8 @@ func TestReportStdout(t *testing.T) {
 func TestTarDoneEvents(t *testing.T) {
 	var out bytes.Buffer
 	cp := &BucketCopier{source: url.URL{Host: "bucket"}, rep: &chattyReporter{out: &out, errOut: io.Discard}}
-	(&tarCopier{path: "-"}).done(cp, "k/a", "k/a", 3)
-	(&tarCopier{path: "x.tar"}).done(cp, "/", "", 0)
+	(&tarCopier{path: "-"}).done(cp, "k/a", "k/a", 3, 0)
+	(&tarCopier{path: "x.tar"}).done(cp, "/", "", 0, 0)
 	if got, want := out.String(), "download: s3://bucket/k/a to stdout:k/a\ndownload: s3://bucket/ to x.tar\n"; got != want {
 		t.Errorf("chatty output %q, want %q", got, want)
 	}
@@ -835,5 +835,41 @@ func TestNewTarCopierManifestIsStdout(t *testing.T) {
 	os.Stdout = saved
 	if err == nil || !strings.Contains(err.Error(), "different file") {
 		t.Errorf("error %v, want the manifest refused as stdout's file", err)
+	}
+}
+
+// --tar-manifest may be a pipe or a device such as /dev/null, which can't be truncated.
+func TestNewTarCopierManifestToDevice(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "a.tar")
+	cp, err := NewTarCopier(false, "s3://bucket/", archive, os.DevNull, 2, nil, offlineSessionWith(t, listingStub(3)))
+	if err != nil {
+		t.Fatalf("--tar-manifest %s: %v", os.DevNull, err)
+	}
+	waitOrFail(t, func() { err = cp.copy() })
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A streamed object's bytes reach the reporter part by part, and done doesn't count them again.
+func TestCopyS3ToTarStreamProgress(t *testing.T) {
+	big := pattern(2*transferPartSize + 1000)
+	rec := &recordingReporter{}
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "a.tar"), "", 2, rec,
+		offlineSessionWith(t, tarStub(map[string]tarObject{"big.bin": {body: big}}, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitOrFail(t, func() { err = cp.copy() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.progressed != int64(len(big)) {
+		t.Errorf("progress reported %d bytes, want %d", rec.progressed, len(big))
+	}
+	if len(rec.events) != 1 || rec.events[0].reported != int64(len(big)) {
+		t.Errorf("done events %+v: want one with reported %d, so the size isn't counted twice", rec.events, len(big))
 	}
 }
