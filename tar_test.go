@@ -402,12 +402,16 @@ func (w *failingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Once the archive can't be written, the copy stops downloading, ends, and reports that once.
+// Once the archive can't be written, the copy stops downloading and listing, ends, and reports that once.
 func TestCopyS3ToTarWriteFails(t *testing.T) {
-	var requests atomic.Int64
+	var requests, listings atomic.Int64
 	stub := listingStub(20000)
 	counting := httpClientFunc(func(r *http.Request) (*http.Response, error) {
 		requests.Add(1)
+		if r.URL.Query().Get("list-type") == "2" {
+			listings.Add(1)
+			time.Sleep(50 * time.Millisecond) // a page takes a while, so the listing is still going when the archive fails
+		}
 		return stub(r)
 	})
 	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", 20, nil,
@@ -426,6 +430,62 @@ func TestCopyS3ToTarWriteFails(t *testing.T) {
 	}
 	if n := requests.Load(); n > 15000 {
 		t.Errorf("%d requests: the downloads went on after the archive failed", n)
+	}
+	if n := listings.Load(); n >= 15 {
+		t.Errorf("listed %d of the 20 pages: the listing went on after the archive failed", n)
+	}
+}
+
+func TestRawFlagValue(t *testing.T) {
+	tests := []struct {
+		args  []string
+		value string
+		given bool
+	}{
+		{args: []string{"cp", "-r", "s3://b"}},
+		{args: []string{"cp", "-r", "s3://b", "--tar", "-"}, value: "-", given: true},
+		{args: []string{"cp", "--tar", "", "-r", "s3://b"}, value: "", given: true},
+		{args: []string{"cp", "--tar=", "s3://b"}, value: "", given: true},
+		{args: []string{"cp", "--tar=a.tar", "--tar", "b.tar"}, value: "b.tar", given: true},
+		{args: []string{"cp", "--tar-manifest", "m", "s3://b"}}, // another flag, not --tar
+		{args: []string{"cp", "--", "--tar", ""}},               // after --, arguments
+		{args: []string{"cp", "s3://b", "--tar"}},               // no value: kingpin refuses it
+	}
+	for _, tt := range tests {
+		v, given := rawFlagValue(tt.args, "tar")
+		if v != tt.value || given != tt.given {
+			t.Errorf("rawFlagValue(%q) = %q, %v; want %q, %v", tt.args, v, given, tt.value, tt.given)
+		}
+	}
+}
+
+// --tar "" (an unset variable, say) is refused, not taken as stdout.
+func TestTarFlagEmptyRefused(t *testing.T) {
+	tarPath, manifest, source, recursive, raw := *cpTar, *cpTarManifest, *cpSource, *cpRecursive, cpRawArgs
+	defer func() {
+		*cpTar, *cpTarManifest, *cpSource, *cpRecursive, cpRawArgs = tarPath, manifest, source, recursive, raw
+	}()
+	for _, args := range [][]string{{"cp", "-r", "s3://b", "--tar", ""}, {"cp", "-r", "s3://b", "--tar", "a.tar", "--tar-manifest="}} {
+		*cpTar, *cpTarManifest = "", ""
+		cpRawArgs = func() []string { return args }
+		if _, err := app.Parse(args); err == nil || !strings.Contains(err.Error(), "given empty") {
+			t.Errorf("%q: error %v, want an empty value refused", args, err)
+		}
+	}
+}
+
+// The manifest is spooled where the output goes, not in a temporary folder that may be memory.
+func TestSpoolDir(t *testing.T) {
+	sep := string(filepath.Separator)
+	for _, tt := range []struct{ tarPath, manifest, want string }{
+		{"out" + sep + "a.tar", "", "out"},
+		{"a.tar", "m" + sep + "a.jsonl", "."},
+		{"-", "m" + sep + "a.jsonl", "m"},
+		{"-", "", ""},
+	} {
+		if got := spoolDir(tt.tarPath, tt.manifest); got != tt.want {
+			t.Errorf("spoolDir(%q, %q) = %q, want %q", tt.tarPath, tt.manifest, got, tt.want)
+		}
 	}
 }
 
@@ -558,7 +618,7 @@ func replaceArchive(t *testing.T, cp *BucketCopier, w io.Writer) {
 	_ = cp.tar.archive.closeFiles()
 	_ = os.Remove(cp.tar.archive.spool.Name())
 	var err error
-	if cp.tar.archive, err = newTarArchive(w, nil, nil); err != nil {
+	if cp.tar.archive, err = newTarArchive(w, nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -680,7 +740,7 @@ func TestCopyS3ToTarLargeUnreadable(t *testing.T) {
 // A header tar can't encode fails that object only: the archive goes on.
 func TestTarArchiveBadHeader(t *testing.T) {
 	var buf bytes.Buffer
-	a, err := newTarArchive(&buf, nil, nil)
+	a, err := newTarArchive(&buf, nil, nil, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -375,7 +375,9 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
 - **Names:** each entry is named by its key, as a download to a folder would place it (a leading `/`, and empty and
   `.` segments, are dropped; the PAX record `user.s3.key` keeps the key when the name differs). A key with a `..`
   segment (`/` or `\`), or one ending in `/` that isn't an empty folder marker, isn't archived and is reported (exit 1),
-  wherever the archive may be extracted. A folder marker becomes a directory entry.
+  wherever the archive may be extracted, and so is a key named `s3kor-manifest.jsonl` at the top, which the manifest
+  would replace. A folder marker becomes a directory entry; a marker for the top folder itself (the key `/`) adds
+  nothing and is skipped silently.
 - **Order:** entries are written as their downloads finish, not sorted: a sorted archive would have to hold back
   every object that finished early. The manifest gives the archive's order.
 - **Metadata:** each entry's time is the object's Last-Modified, and PAX records carry its ETag, storage class,
@@ -386,7 +388,9 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   `tar --xattrs -xf`, and bsdtar with `--xattrs`; Python's `tarfile` (`pax_headers`) and Go's `archive/tar` read them.
 - **Manifest:** the archive's last entry, `s3kor-manifest.jsonl`, has one JSON line per entry in archive order:
   `name`, `key`, `size`, `etag`, `last_modified`, `storage_class` and the SHA-256 s3kor computed while writing it.
-  `--tar-manifest FILE` writes a copy beside the archive. The ETag of an object uploaded in parts isn't an MD5, so the
+  `--tar-manifest FILE` writes a copy beside the archive. While the archive is written, the manifest is spooled to a
+  hidden file beside it (with `--tar -`, beside `--tar-manifest`'s file, else in `TMPDIR`), about 250 bytes per
+  object, so it takes room where the output goes rather than in memory. The ETag of an object uploaded in parts isn't an MD5, so the
   SHA-256 is what to check the archive against. After extracting it:
 
   ```
@@ -395,13 +399,15 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
 
 - **Memory:** an object of up to 5 MiB is downloaded whole into memory and written in one go; together they hold at
   most 256 MiB, whatever `--concurrent` is. A larger object is streamed straight into the archive, one at a time, its
-  parts read up to 25 MiB ahead; other downloads wait for the archive meanwhile.
+  5 MiB parts fetched up to 20 at once (100 MiB) ahead of the archive; other downloads wait for the archive meanwhile.
+  A bucket of large objects therefore gets 20 parts in flight, where a download to a folder gets up to 200 across
+  objects: on a link faster than 20 connections fill, the folder download is quicker.
 - **Failures:** an object that fails before its entry starts is left out and reported (exit 1); the rest are archived.
   That includes a large object that can be headed but not read (GLACIER without a restore, SSE-KMS without
   `kms:Decrypt`): its first part is fetched before its entry starts.
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
-  itself can't be written (a full disk), s3kor stops downloading, finishes the listing and reports that once. A pipe
+  itself can't be written (a full disk), s3kor stops downloading and listing, and reports that once. A pipe
   closed by its reader ends s3kor at once, as it would any command. An interrupted run can't
   resume: run it again.
 - **Size:** expect about 2 KB per object on top of the data: tar's 512-byte header and padding, a PAX header for the
@@ -413,7 +419,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   that it didn't shrink at all; https://github.com/sethkor/s3kor/issues/74). If unsure, try `zstd -T0` (multi-threaded)
   on a sample first.
 
-`--tar` needs `-r` and an `s3://` source, and takes no destination argument; `--dest-profile` doesn't apply, and the
+`--tar` needs `-r` and an `s3://` source, and takes no destination argument. An empty `--tar ""` (an unset variable,
+say) is refused: only `-` means stdout. `--dest-profile` doesn't apply, and the
 upload flags (`--sse`, `--acl`, `--storage-class`, `--accelerate`) are ignored, as for any download.
 
 ### Transfer Acceleration

@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -37,8 +38,8 @@ var (
 )
 
 // tarPathValue is --tar's and --tar-manifest's value. kingpin hands a bare - to a flag as "" (its tokenizer drops the
-// dash), so "" given means -, which is stdout for --tar and refused for --tar-manifest. An empty --tar "" (an unset
-// variable) is stdout too, which stdoutIsTerminal keeps off a terminal.
+// dash), so "" given means -, which is stdout for --tar and refused for --tar-manifest. An empty value really given
+// (--tar "") is refused by cp's validator, which reads the command line itself (rawFlagValue).
 type tarPathValue string
 
 func (v *tarPathValue) Set(s string) error {
@@ -59,8 +60,36 @@ func tarFlag(f *kingpin.FlagClause) *string {
 
 func init() {
 	cp.Validate(func(*kingpin.CmdClause) error {
+		for _, flag := range []string{"tar", "tar-manifest"} {
+			if v, given := rawFlagValue(cpRawArgs(), flag); given && v == "" {
+				return fmt.Errorf("--%s needs a file name (- for stdout with --tar): it was given empty", flag)
+			}
+		}
 		return validateCpArgs(*cpSource, *cpDestination, *cpTar, *cpTarManifest, *cpRecursive, *cpDestProfile)
 	})
+}
+
+// cpRawArgs is the command line as given, for rawFlagValue; a variable so that tests can set it.
+var cpRawArgs = func() []string { return os.Args[1:] }
+
+// rawFlagValue is the value given for --name in args (--name VALUE or --name=VALUE), and whether it was given. kingpin
+// hands a bare - to a flag as "", so only the command line itself tells --tar - (stdout) from --tar "" (an unset
+// variable, say), which must not send the archive to stdout. The last one given wins, as in kingpin; args after --
+// are arguments, not flags.
+func rawFlagValue(args []string, name string) (value string, given bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return value, given
+		case a == "--"+name && i+1 < len(args):
+			value, given = args[i+1], true
+			i++
+		case strings.HasPrefix(a, "--"+name+"="):
+			value, given = strings.TrimPrefix(a, "--"+name+"="), true
+		}
+	}
+	return value, given
 }
 
 // validateCpArgs checks cp's arguments: the destination is required, except with --tar, which takes its place.
@@ -99,8 +128,11 @@ const (
 	tarBufferBytes = 256 << 20
 	tarBufferUnit  = 64 << 10
 	// tarStreamParts is how many parts (transferPartSize) of the one large object being streamed into the archive are
-	// fetched ahead of the archive, at once: about 25 MiB of buffers, with the part being written.
-	tarStreamParts = transferConcurrency
+	// fetched ahead of the archive, at once: about 100 MiB of buffers, with the part being written. Large objects
+	// stream one at a time, so this is all the parallelism a bucket of large objects gets: a folder download runs up
+	// to 200 parts at once (maxDownloadParts) across many objects, and 5 here would make the archive several times
+	// slower than that on a fast link.
+	tarStreamParts = 20
 	// tarXattr prefixes the PAX records that carry each object's S3 metadata. They are extended attributes in the
 	// user namespace (SCHILY.xattr.user.s3.*), which every tar reads: GNU tar ignores them silently, and restores them
 	// as xattrs with --xattrs, as bsdtar does. A namespace of s3kor's own would make GNU tar warn for every record.
@@ -165,7 +197,7 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 			return nil, err
 		}
 	}
-	archive, err := newTarArchive(out, closer, sidecar)
+	archive, err := newTarArchive(out, closer, sidecar, spoolDir(tarPath, manifestPath))
 	if err != nil {
 		if closer != nil {
 			_ = closer.Close()
@@ -245,6 +277,10 @@ func (cp *BucketCopier) archiveAllObjects() {
 		}
 	}()
 	for item := range cp.srcObjects {
+		if t.archive.broken() {
+			cp.srcLister.stop() // nothing more can be archived: end the listing, and drain what it already sent
+			continue
+		}
 		for _, object := range item {
 			if !isFolderMarker(object) && isLargeDownload(object) {
 				large <- object
@@ -656,8 +692,21 @@ type tarArchive struct {
 	failed   atomic.Bool // err is set; read without mu by broken
 }
 
-func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File) (*tarArchive, error) {
-	spool, err := os.CreateTemp("", "s3kor-manifest-*.jsonl")
+// spoolDir is where the manifest is spooled while the archive is written: beside the archive, or with --tar - beside
+// --tar-manifest's file, so it takes room where the output goes rather than in a temporary folder that may be memory
+// (tmpfs); with neither, the temporary folder (TMPDIR).
+func spoolDir(tarPath, manifestPath string) string {
+	switch {
+	case tarPath != "-":
+		return filepath.Dir(tarPath)
+	case manifestPath != "":
+		return filepath.Dir(manifestPath)
+	}
+	return ""
+}
+
+func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dir string) (*tarArchive, error) {
+	spool, err := os.CreateTemp(dir, ".s3kor-manifest-*.jsonl")
 	if err != nil {
 		return nil, fmt.Errorf("the manifest's temporary file: %w", err)
 	}
