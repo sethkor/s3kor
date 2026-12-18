@@ -498,6 +498,9 @@ Please raise an issue if theres a specific feature you. would like considered or
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
+      --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <source>         file or s3 location
@@ -700,9 +703,12 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   -q, --[no-]quiet          Print nothing but errors: --output=silent.
   -r, --[no-]recursive      Recurisvley delete
       --[no-]all-versions   Delete all versions and delete markers
-      --[no-]multi-part     Abort all inprogress multipart uploads
+      --[no-]multi-part     Also abort the in-progress multipart uploads of the keys rm selects
   -c, --concurrent=30       Maximum number of objects to work on at once.
       --version-id=ID       Delete this version of the object for good (or this delete marker, which restores the version before it), rather than adding a delete marker; without -r or --all-versions
+      --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <S3Uri>  S3 URL
@@ -739,6 +745,9 @@ You can list all versions if you like, the version id is outputted first:
 ```
       --[no-]all-versions   List all versions
   -c, --concurrent=30       Maximum number of objects to work on at once.
+      --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <S3Uri>  S3 URL
@@ -781,6 +790,9 @@ Total Objects: 3
       --[no-]group-by-storage-class
                             A line for each storage class, then the totals
       --[no-]all-versions   Count every version of each object, not only the current one (delete markers have no size and aren't counted)
+      --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
 
 Args:
   <S3Uri>  s3://bucket or s3://bucket/prefix

@@ -129,7 +129,9 @@ func TestIntegrationMv(t *testing.T) {
 		checkObjects(t, bucket, "")
 	})
 
-	t.Run("a ? or # in the source: refused, exit 2", func(t *testing.T) {
+	// A ? is a wildcard and a # part of the key (https://github.com/sethkor/s3kor/issues/114), never read as a.txt or
+	// sub as url.Parse once did: these name keys that don't exist, so nothing is moved or deleted.
+	t.Run("a ? or # in the source: never another key", func(t *testing.T) {
 		bucket := newBucket(t, false)
 		putFixture(t, bucket, "")
 		for _, args := range [][]string{
@@ -137,8 +139,8 @@ func TestIntegrationMv(t *testing.T) {
 			{"mv", "-r", "s3://" + bucket + "/sub#x/", t.TempDir()},
 			{"rm", "s3://" + bucket + "/a.txt?x"},
 		} {
-			if res := runS3kor(t, nil, args...); res.code != exitUsage {
-				t.Errorf("%q: exit %d, want %d\nstderr: %s", args, res.code, exitUsage, res.stderr)
+			if res := runS3kor(t, nil, args...); res.code != 0 {
+				t.Errorf("%q: exit %d, want 0\nstderr: %s", args, res.code, res.stderr)
 			}
 		}
 		checkObjects(t, bucket, "")
