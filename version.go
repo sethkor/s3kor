@@ -48,8 +48,9 @@ func versionedObject(uri string, many bool) (bucket, key string, err error) {
 // GetObjectTagging of that bucket and key gets VersionId, and a CopyObject or UploadPartCopy whose CopySource is that
 // object (as copyObjects writes it) gets ?versionId=. So each of cp's paths (download, server-side copy, multipart
 // copy, --dest-profile copy, and the metadata and tags they copy) reads that version without being told. It changes
-// nothing for an empty id. A request for another object, or a write (PutObject, CopyObject's destination), is left
-// as it is, so copying a version over its own key (to restore it) works.
+// nothing for an empty id. A request for another object, a write (PutObject, CopyObject's destination), or a request
+// whose context is destinationRead (keepObject's check of the destination) is left as it is, so copying a version
+// over its own key (to restore it) works, and --no-clobber and --if-* check the current object.
 func pinVersion(sess *awsSession, uri, id string, many bool) error {
 	if id == "" {
 		return nil
