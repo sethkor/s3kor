@@ -346,7 +346,7 @@ func TestCopyS3ToStdoutVersion(t *testing.T) {
 		return stub(r)
 	})
 	sess := offlineSessionWith(t, pinning)
-	if err := pinVersion(sess, "s3://bucket/big.bin", "v1", false); err != nil {
+	if err := pinVersion(sess, "s3://bucket/big.bin", "v1", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	c, err := NewBucketCopier(false, "s3://bucket/big.bin", "-", 4, nil, sess, uploadTemplate(), "", false, false,

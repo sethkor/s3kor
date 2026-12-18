@@ -85,6 +85,34 @@ func (sy *BucketSyncer) deleteScope() string {
 	}
 }
 
+// selectedAtDest reports whether the source's selection (its wildcards and filters) selects k, a key of destMap: the
+// source key (or local file) that would be copied to k is worked out and matched as the source listing or walk
+// matches it. At an S3 destination, a key whose source name can't be worked out exactly (the copy's name for it
+// isn't k) counts as not selected, and is kept. At a local destination the file's path is taken as the key: a source
+// key that a download cleans (a//b, a/./b) isn't told apart from the clean one, an accepted limit.
+func (sy *BucketSyncer) selectedAtDest(k string) bool {
+	if sy.sel == nil {
+		return true
+	}
+	switch {
+	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
+		rest, ok := strings.CutPrefix(k, joinKey(sy.dest.Path, ""))
+		if !ok {
+			return false
+		}
+		key := rest
+		if strings.HasSuffix(sy.source.Path, "/") {
+			key = sy.sourcePrefix() + rest
+		}
+		return sy.s3DestKey(key) == k && sy.sel.matchKey(key)
+	case sy.dest.Scheme == "s3": // from a local folder: the file's path below it, as the walk gives it
+		rel, ok := strings.CutPrefix(k, joinKey(sy.dest.Path, ""))
+		return ok && rel != "" && joinKey(sy.dest.Path, rel) == k && sy.sel.matchRel(rel)
+	default: // to a local folder: a download keeps the key's whole path below it
+		return sy.sel.matchKey(k)
+	}
+}
+
 // checkDelete refuses a --delete that could delete what it shouldn't, before anything is copied: an S3 to S3 sync
 // whose source and destination overlap in one bucket (the destination's deletes would include the source), or a
 // local source that isn't a folder (everything else at the destination would go). A symbolic link to a folder is
@@ -119,9 +147,8 @@ func (sy *BucketSyncer) checkDelete() error {
 //   - local to S3, a key ending in /: a walk lists files only, so it can't say whether its folder is still there.
 //   - S3 to local, a file whose path matches one the source has but for case: on a case-insensitive file system
 //     (macOS, Windows) it is the file just downloaded.
-//
-// The include/exclude filters (https://github.com/sethkor/s3kor/issues/114) belong here too, when they come: a key
-// they leave out must be left out of seen and of the candidates alike.
+//   - what the source's wildcards and --include/--exclude don't select (selectedAtDest): the listing and the walk
+//     leave it out of seen, so it must be left out here too.
 func (sy *BucketSyncer) deleteCandidates() []string {
 	scope := sy.deleteScope()
 	var folded map[string]bool
@@ -143,6 +170,9 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 			continue
 		}
 		if folded != nil && folded[strings.ToLower(k)] {
+			continue
+		}
+		if !sy.selectedAtDest(k) {
 			continue
 		}
 		out = append(out, k)

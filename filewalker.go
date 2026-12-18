@@ -16,9 +16,22 @@ type fileJob struct {
 	info os.FileInfo
 }
 
+// fileSelected reports whether sel (--include and --exclude) keeps a walked file: path is its path relative to the
+// source folder (cwalk's), or "" when the source is the file itself, which is then matched by its name.
+func fileSelected(sel *selection, sourceDir, path string) bool {
+	if sel == nil {
+		return true
+	}
+	if path == "" {
+		path = filepath.Base(sourceDir)
+	}
+	return sel.matchRel(filepath.ToSlash(path))
+}
+
 // upLoadFile uses a channel in order to facilitate walking the file system and copying files in parallel which we can do
-// when doing a full copy as opposed to a sync where we need to compare source and destination time stamps
-func upLoadFile(files chan<- fileJob, fileSize chan<- int64) filepath.WalkFunc {
+// when doing a full copy as opposed to a sync where we need to compare source and destination time stamps. Only the
+// files sel keeps are sent.
+func upLoadFile(sourceDir string, sel *selection, files chan<- fileJob, fileSize chan<- int64) filepath.WalkFunc {
 	return func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			zap.S().Debug(err)
@@ -26,7 +39,7 @@ func upLoadFile(files chan<- fileJob, fileSize chan<- int64) filepath.WalkFunc {
 		}
 
 		// We are only interested in regular files
-		if info.Mode().IsRegular() {
+		if info.Mode().IsRegular() && fileSelected(sel, sourceDir, path) {
 			fileSize <- info.Size()
 			files <- fileJob{
 				path: path,
@@ -75,13 +88,13 @@ func reportWalkErrors(err error, errs chan<- copyError) {
 	errs <- copyError{error: err}
 }
 
-// walkFiles walks sourceDir, sending each regular file to files and its size to filecount, and each walk error to
-// errs. It closes files and filecount when done, after the last error is sent.
-func walkFiles(sourceDir string, files chan<- fileJob, filecount chan<- int64, errs chan<- copyError) {
+// walkFiles walks sourceDir, sending each regular file sel keeps (nil: all) to files and its size to filecount, and each
+// walk error to errs. It closes files and filecount when done, after the last error is sent.
+func walkFiles(sourceDir string, sel *selection, files chan<- fileJob, filecount chan<- int64, errs chan<- copyError) {
 	var logger = zap.S()
 	logger.Debugf("Walking the source directory path")
 
-	reportWalkErrors(cwalk.Walk(sourceDir, upLoadFile(files, filecount)), errs)
+	reportWalkErrors(cwalk.Walk(sourceDir, upLoadFile(sourceDir, sel, files, filecount)), errs)
 	close(filecount)
 	close(files)
 

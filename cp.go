@@ -49,6 +49,7 @@ var (
 	cpExpectedSize = sizeFlag(cp, "expected-size", "With - as the source: stdin's size, or more, e.g. 200GiB. "+
 		"Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, "+
 		"64MiB for stdin by default: 625 GiB).")
+	cpSelect = selectFlagsFor(cp)
 )
 
 func init() {
@@ -89,15 +90,16 @@ func runCp(sess *awsSession, rep reporter) error {
 	}
 	inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 	var copier *BucketCopier
-	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != ""); err == nil && *cpTar != "" {
-		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
+	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && *cpTar != "" {
+		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect))
 	} else if err == nil {
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
 			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 			withObjectProps(cpProps),
 			withOverwrite(cpOverwrite),
 			withStreams(),
-			withExpectedSize(*cpExpectedSize))
+			withExpectedSize(*cpExpectedSize),
+			withSelection(cpSelect))
 		if err == nil && copier.srcLister != nil {
 			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
 		}

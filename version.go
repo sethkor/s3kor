@@ -16,8 +16,9 @@ import (
 // flags are cp.go's and rm.go's, last in each.
 
 // versionedObject checks a --version-id's S3 URI and returns its bucket and key. One version of one object only:
-// many is set when the command was also asked for many objects (-r, --all-versions, --tar), which is refused.
-func versionedObject(uri string, many bool) (bucket, key string, err error) {
+// many is set when the command was also asked for many objects (-r, --all-versions, --tar), which is refused, and so
+// is a wildcard unless sf's --raw says * and ? are part of the key.
+func versionedObject(uri string, many bool, sf *selectFlags) (bucket, key string, err error) {
 	if many {
 		return "", "", errors.New("--version-id names a version of one object: it can't be used with -r, " +
 			"--all-versions or --tar")
@@ -29,6 +30,10 @@ func versionedObject(uri string, many bool) (bucket, key string, err error) {
 	if u.Scheme != "s3" || u.Host == "" || len(u.Path) < 2 || strings.HasSuffix(u.Path, "/") {
 		return "", "", fmt.Errorf("--version-id needs an S3 object, s3://bucket/key (not ending in /): %s isn't one", uri)
 	}
+	if strings.ContainsAny(u.Path, wildcards) && (sf == nil || !sf.raw) {
+		return "", "", fmt.Errorf("--version-id names a version of one object, so its key can't have wildcards: %s "+
+			"(give --raw if * or ? are part of the key)", uri)
+	}
 	return u.Host, u.Path[1:], nil
 }
 
@@ -39,11 +44,11 @@ func versionedObject(uri string, many bool) (bucket, key string, err error) {
 // nothing for an empty id. A request for another object, a write (PutObject, CopyObject's destination), or a request
 // whose context is destinationRead (keepObject's check of the destination) is left as it is, so copying a version
 // over its own key (to restore it) works, and --no-clobber and --if-* check the current object.
-func pinVersion(sess *awsSession, uri, id string, many bool) error {
+func pinVersion(sess *awsSession, uri, id string, many bool, sf *selectFlags) error {
 	if id == "" {
 		return nil
 	}
-	bucket, key, err := versionedObject(uri, many)
+	bucket, key, err := versionedObject(uri, many, sf)
 	if err != nil {
 		return err
 	}

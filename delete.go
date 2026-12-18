@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 
@@ -37,9 +36,10 @@ type BucketDeleter struct {
 	lister    *BucketLister
 	errors    chan deleteError
 	errorList deleteErrorList
-	threads   semaphore // bounds the DeleteObjects calls in flight to --concurrent
-	versionID string    // rm --version-id: the version to delete, of the one object (versionedObject checks)
-	dryRun    bool      // --dry-run: report what would be deleted or aborted, and change nothing
+	threads   semaphore  // bounds the DeleteObjects calls in flight to --concurrent
+	versionID string     // rm --version-id: the version to delete, of the one object (versionedObject checks)
+	dryRun    bool       // --dry-run: report what would be deleted or aborted, and change nothing
+	sel       *selection // the wildcards and filters (match.go), nil for every key under the source
 }
 
 func (de deleteError) Error() string {
@@ -173,9 +173,12 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 func (bd *BucketDeleter) abortMultiPartUploads() {
 	defer bd.wg.Done()
 	ctx := context.Background()
-	pages := s3.NewListMultipartUploadsPaginator(bd.svc, &s3.ListMultipartUploadsInput{
-		Bucket: aws.String(bd.source.Host),
-	})
+	// Only the uploads of the keys rm selects: under its prefix, matching its wildcards and filters.
+	in := &s3.ListMultipartUploadsInput{Bucket: aws.String(bd.source.Host)}
+	if prefix := bd.sel.listPrefix(bd.source); prefix != "" {
+		in.Prefix = aws.String(prefix)
+	}
+	pages := s3.NewListMultipartUploadsPaginator(bd.svc, in)
 	for pages.HasMorePages() {
 		result, err := pages.NextPage(ctx)
 		if err != nil {
@@ -186,6 +189,13 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 		}
 
 		for _, upload := range result.Uploads {
+			if !bd.sel.matchKey(aws.ToString(upload.Key)) {
+				continue
+			}
+			// Without -r or a pattern, rm names one key (--all-versions deletes that exact key's versions).
+			if !bd.recursive && !bd.sel.hasPattern() && aws.ToString(upload.Key) != strings.TrimPrefix(bd.source.Path, "/") {
+				continue
+			}
 			if bd.dryRun {
 				bd.rep.note(fmt.Sprintf("--dry-run: would abort the multipart upload of %s (upload ID %s)",
 					s3URI(bd.source.Host, aws.ToString(upload.Key)), aws.ToString(upload.UploadId)))
@@ -217,8 +227,12 @@ func (bd *BucketDeleter) delete() error {
 func (bd *BucketDeleter) deleteAll() error {
 	versions := bd.versions != nil
 
-	if !versions && !bd.recursive {
+	if !versions && !bd.recursive && !bd.sel.hasPattern() {
 		key := bd.source.Path[1:]
+		if !bd.sel.matchKey(key) {
+			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by --include/--exclude, so nothing is deleted")
+			return nil
+		}
 		bd.rep.found(1, 0)
 		if bd.dryRun {
 			ev := bd.deleted(key, bd.versionID)
@@ -277,10 +291,12 @@ func (bd *BucketDeleter) deleteAll() error {
 	return nil
 }
 
-// NewBucketDeleter creates a new BucketDeleter struct initialized with all variables needed to list a bucket
-func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads int, versions bool, recursive bool, multiPart bool, sess *awsSession) (*BucketDeleter, error) {
+// NewBucketDeleter creates a new BucketDeleter struct initialized with all variables needed to list a bucket. sf is
+// rm's --include, --exclude and --raw (nil for none: then a wildcard is refused).
+func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads int, versions bool, recursive bool,
+	multiPart bool, sess *awsSession, sf *selectFlags) (*BucketDeleter, error) {
 
-	sourceURL, err := parseLocation(source) // refuses a key url.Parse would misread (literalS3URI)
+	sourceURL, err := parseLocation(source)
 	if err != nil {
 		return nil, err
 	}
@@ -290,19 +306,14 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 
 	}
 
-	if !recursive {
-		invalidPath := false
-		if sourceURL.Path == "" {
-			invalidPath = true
-		} else {
-			lastchar := []rune(sourceURL.Path)[len(sourceURL.Path)-1]
-			if lastchar == os.PathSeparator {
-				invalidPath = true
-			}
-		}
-		if invalidPath {
-			return nil, errors.New("must pass an object in the bucket to remove, not just the bucket name or use --recursive instead")
-		}
+	sel, err := resolveSelection(sourceURL, sf, recursive)
+	if err != nil {
+		return nil, err
+	}
+	// Without -r, one object's key: not the bucket, nor a key ending in / (a folder), unless wildcards say which keys.
+	// A key's last character is a /, whatever the OS's path separator.
+	if !recursive && !sel.hasPattern() && (len(sourceURL.Path) < 2 || strings.HasSuffix(sourceURL.Path, "/")) {
+		return nil, errors.New("must pass an object in the bucket to remove, not just the bucket name or use --recursive instead")
 	}
 
 	if rep == nil {
@@ -310,6 +321,7 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 	}
 	bd := &BucketDeleter{
 		source:    *sourceURL,
+		sel:       sel,
 		rep:       rep,
 		wg:        sync.WaitGroup{},
 		recursive: recursive,
@@ -318,11 +330,11 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 		threads:   make(semaphore, threads),
 	}
 
-	bd.lister, err = NewBucketLister(detectRegion, source, versions, threads, sess)
-
+	bd.svc, err = checkBucket(sess, detectRegion, sourceURL.Host)
 	if err != nil {
 		return nil, err
 	}
+	bd.lister = NewBucketListerWithSvc(*sourceURL, sel, versions, threads, bd.svc)
 
 	if versions {
 		bd.versions = make(chan []types.ObjectIdentifier, threads)
@@ -330,11 +342,6 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 	} else {
 		bd.objects = make(chan []types.Object, threads)
 		bd.lister.objects = bd.objects
-	}
-
-	bd.svc, err = checkBucket(sess, detectRegion, sourceURL.Host)
-	if err != nil {
-		return nil, err
 	}
 
 	return bd, nil

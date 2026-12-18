@@ -51,6 +51,9 @@ type BucketLister struct {
 	// versionID, when set (cp --version-id), makes listObjects give the one version of the source's object instead of
 	// listing its prefix: see listVersion.
 	versionID string
+	// sel, when set, is the source's wildcards and filters: the listing asks for its prefix and gives only the keys it
+	// selects (match.go).
+	sel *selection
 }
 
 // stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
@@ -157,13 +160,13 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	listVersionsInput := s3.ListObjectVersionsInput{
 		Bucket: aws.String(bl.source.Host),
 	}
-	if len(bl.source.Path) > 0 {
-		listVersionsInput.Prefix = aws.String(bl.source.Path[1:])
+	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
+		listVersionsInput.Prefix = aws.String(prefix)
 	}
 
 	var exactMatchKey string
-	if exactMatch {
-		exactMatchKey = bl.source.Path[1:]
+	if exactMatch && !bl.sel.hasPattern() { // with wildcards, the pattern says which keys
+		exactMatchKey = strings.TrimPrefix(bl.source.Path, "/")
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
 
@@ -176,6 +179,14 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			break
 		}
 
+		if bl.sel != nil {
+			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
+				return !bl.sel.matchKey(aws.ToString(v.Key))
+			})
+			result.DeleteMarkers = slices.DeleteFunc(result.DeleteMarkers, func(m types.DeleteMarkerEntry) bool {
+				return !bl.sel.matchKey(aws.ToString(m.Key))
+			})
+		}
 		if bl.json != nil {
 			bl.listedVersions(result.Versions, result.DeleteMarkers)
 		}
@@ -271,8 +282,8 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		Bucket: aws.String(bl.source.Host),
 	}
 
-	if len(bl.source.Path) > 0 {
-		listInput.Prefix = aws.String(bl.source.Path[1:])
+	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
+		listInput.Prefix = aws.String(prefix)
 	}
 
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
@@ -290,8 +301,11 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		if bl.onlyKey != "" {
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
 			if len(contents) > 0 {
-				bl.onlyKeyFound.Store(true)
+				bl.onlyKeyFound.Store(true) // found, even if a filter then leaves it out
 			}
+		}
+		if bl.sel != nil {
+			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return !bl.sel.matchKey(aws.ToString(o.Key)) })
 		}
 		if len(contents) > 0 {
 			bl.wg.Add(1)
@@ -315,6 +329,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 // with a HeadObject. A version that doesn't exist, or is a delete marker, is a listing failure.
 func (bl *BucketLister) listVersion(withSize bool) error {
 	key := strings.TrimPrefix(bl.source.Path, "/")
+	if !bl.sel.matchKey(key) {
+		return nil // left out by --include/--exclude: nothing to copy
+	}
 	h, err := bl.svc.HeadObject(bl.ctx, &s3.HeadObjectInput{
 		Bucket:    aws.String(bl.source.Host),
 		Key:       aws.String(key),
@@ -366,20 +383,11 @@ func (bl *BucketLister) List(versions bool) error {
 
 }
 
-func initBucketLister(source string, versions bool, threads int) (*BucketLister, error) {
-	sourceURL, err := parseLocation(source) // refuses a key url.Parse would misread (literalS3URI)
-	if err != nil {
-		return nil, err
-	}
-
-	if sourceURL.Scheme != "s3" {
-		return nil, errors.New("usage: aws s3 ls <S3Uri> ")
-
-	}
-
+func initBucketLister(source url.URL, sel *selection, versions bool, threads int) *BucketLister {
 	//construct a new structure.  Initialize resultsChan and sizechan even though they may be overridden
 	bl := &BucketLister{
-		source:   *sourceURL,
+		source:   source,
+		sel:      sel,
 		wg:       sync.WaitGroup{},
 		sizeChan: make(chan objectCounter, threads),
 		threads:  threads,
@@ -391,29 +399,33 @@ func initBucketLister(source string, versions bool, threads int) (*BucketLister,
 	} else {
 		bl.objects = make(chan []types.Object)
 	}
-	return bl, nil
+	return bl
 }
 
-// NewBucketLister creates a new BucketLister struct initialized with all variables needed to list a bucket
-func NewBucketLister(detectRegion bool, source string, versions bool, threads int, sess *awsSession) (*BucketLister, error) {
-
-	bl, err := initBucketLister(source, versions, threads)
-
-	if err == nil {
-		bl.svc, err = checkBucket(sess, detectRegion, bl.source.Host)
+// NewBucketLister makes ls's BucketLister for source, with its wildcards and filters (sf, nil for none: then a
+// wildcard is refused). A wildcard matches whole keys: ls has no -r.
+func NewBucketLister(detectRegion bool, source string, versions bool, threads int, sess *awsSession,
+	sf *selectFlags) (*BucketLister, error) {
+	sourceURL, err := parseLocation(source)
+	if err != nil {
+		return nil, err
 	}
-
+	if sourceURL.Scheme != "s3" {
+		return nil, errors.New("usage: aws s3 ls <S3Uri> ")
+	}
+	sel, err := resolveSelection(sourceURL, sf, false)
+	if err != nil {
+		return nil, err
+	}
+	bl := initBucketLister(*sourceURL, sel, versions, threads)
+	bl.svc, err = checkBucket(sess, detectRegion, bl.source.Host)
 	return bl, err
 }
 
-// NewBucketListerWithSvc creates a new BucketLister struct initialized with all variables needed to list a bucket
-func NewBucketListerWithSvc(source string, versions bool, threads int, svc *s3.Client) (*BucketLister, error) {
-
-	bl, err := initBucketLister(source, versions, threads)
-
-	if err == nil {
-		bl.svc = svc
-	}
-
-	return bl, err
+// NewBucketListerWithSvc makes a BucketLister of source (a URL parseLocation and resolveSelection have made) with sel,
+// its selection (nil for every key under its path), that lists through svc.
+func NewBucketListerWithSvc(source url.URL, sel *selection, versions bool, threads int, svc *s3.Client) *BucketLister {
+	bl := initBucketLister(source, sel, versions, threads)
+	bl.svc = svc
+	return bl
 }

@@ -154,7 +154,7 @@ func emptyBucket(sess *awsSession, detectRegion bool, svc *s3.Client, bucket str
 	if err == nil && v.Status == "" {
 		allVersions = false
 	}
-	deleter, err := NewBucketDeleter(detectRegion, "s3://"+bucket+"/", rep, threads, allVersions, true, true, sess)
+	deleter, err := NewBucketDeleter(detectRegion, "s3://"+bucket+"/", rep, threads, allVersions, true, true, sess, nil)
 	if err != nil {
 		return asSetupError(err) // nothing deleted yet
 	}

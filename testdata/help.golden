@@ -163,12 +163,22 @@ Flags:
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recurisvley delete
       --[no-]all-versions        Delete all versions and delete markers
-      --[no-]multi-part          Abort all inprogress multipart uploads
+      --[no-]multi-part          Also abort the in-progress multipart uploads of
+                                 the keys rm selects
   -c, --concurrent=30            Maximum number of objects to work on at once.
       --version-id=ID            Delete this version of the object for good (or
                                  this delete marker, which restores the version
                                  before it), rather than adding a delete marker;
                                  without -r or --all-versions
+      --include=PATTERN ...      Work on the keys or files that match PATTERN
+                                 after all, even if an earlier --exclude left
+                                 them out; repeatable, the last one that matches
+                                 decides (README: Wildcards and filters).
+      --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
+                                 repeatable, the last --include or --exclude
+                                 that matches decides.
+      --[no-]raw                 Take * and ? in an S3 key as part of the key,
+                                 not as wildcards.
 
 Args:
   <S3Uri>  S3 URL
@@ -214,6 +224,15 @@ Flags:
                                  line (dryrun)) and change nothing
       --[no-]all-versions        List all versions
   -c, --concurrent=30            Maximum number of objects to work on at once.
+      --include=PATTERN ...      Work on the keys or files that match PATTERN
+                                 after all, even if an earlier --exclude left
+                                 them out; repeatable, the last one that matches
+                                 decides (README: Wildcards and filters).
+      --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
+                                 repeatable, the last --include or --exclude
+                                 that matches decides.
+      --[no-]raw                 Take * and ? in an S3 key as part of the key,
+                                 not as wildcards.
 
 Args:
   <S3Uri>  S3 URL
@@ -331,6 +350,15 @@ Flags:
                                  10,000 parts (without it, a stream from stdin
                                  can be 10,000 parts of --part-size, 64MiB for
                                  stdin by default: 625 GiB).
+      --include=PATTERN ...      Work on the keys or files that match PATTERN
+                                 after all, even if an earlier --exclude left
+                                 them out; repeatable, the last one that matches
+                                 decides (README: Wildcards and filters).
+      --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
+                                 repeatable, the last --include or --exclude
+                                 that matches decides.
+      --[no-]raw                 Take * and ? in an S3 key as part of the key,
+                                 not as wildcards.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -491,6 +519,15 @@ Flags:
                                  checksum or ETag, reading local files),
                                  not modification times (README: Comparing with
                                  --checksum)
+      --include=PATTERN ...      Work on the keys or files that match PATTERN
+                                 after all, even if an earlier --exclude left
+                                 them out; repeatable, the last one that matches
+                                 decides (README: Wildcards and filters).
+      --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
+                                 repeatable, the last --include or --exclude
+                                 that matches decides.
+      --[no-]raw                 Take * and ? in an S3 key as part of the key,
+                                 not as wildcards.
       --max-delete=N             With --delete, delete nothing (and exit 1) if
                                  there are more than N to delete
 
@@ -636,6 +673,15 @@ Flags:
       --[no-]all-versions        Count every version of each object, not only
                                  the current one (delete markers have no size
                                  and aren't counted)
+      --include=PATTERN ...      Work on the keys or files that match PATTERN
+                                 after all, even if an earlier --exclude left
+                                 them out; repeatable, the last one that matches
+                                 decides (README: Wildcards and filters).
+      --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
+                                 repeatable, the last --include or --exclude
+                                 that matches decides.
+      --[no-]raw                 Take * and ? in an S3 key as part of the key,
+                                 not as wildcards.
 
 Args:
   <S3Uri>  s3://bucket or s3://bucket/prefix
@@ -774,6 +820,15 @@ Flags:
       --tags=KEY=VALUE ...       Tags of the objects written, KEY=VALUE
                                  (repeatable, or comma-separated); on an S3 to
                                  S3 copy they replace the source's.
+      --include=PATTERN ...      Work on the keys or files that match PATTERN
+                                 after all, even if an earlier --exclude left
+                                 them out; repeatable, the last one that matches
+                                 decides (README: Wildcards and filters).
+      --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
+                                 repeatable, the last --include or --exclude
+                                 that matches decides.
+      --[no-]raw                 Take * and ? in an S3 key as part of the key,
+                                 not as wildcards.
 
 Args:
   <source>       file or s3 location
