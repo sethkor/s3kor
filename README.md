@@ -168,7 +168,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Object metadata - head
 - [X] Presigned URLs - presign
 
-Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above.
+Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above; the groups `cp` and `sync` share are under [Flag groups for cp and sync](#flag-groups-for-cp-and-sync).
 
 ```
 usage: s3kor [<flags>] <command> [<args> ...]
@@ -739,7 +739,7 @@ Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, u
 `cp` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
 uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
 `KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts
-mean fewer requests, and faster single large files, but more memory per transfer, so s3kor keeps the memory caps below
+mean fewer requests, and faster single large files, but more memory per transfer, so s3kor keeps the memory caps of [Concurrency](#concurrency)
 the same in bytes: with 64 MiB parts, 2 large uploads run at once instead of 28, and large downloads share 125 parts
 instead of 200 (a download part's buffer stops at 8 MiB). One upload always runs, so 5 GiB parts hold about 35 GiB.
 An upload that would need more than S3's 10,000 parts uses larger ones. A file under the threshold is read into memory
