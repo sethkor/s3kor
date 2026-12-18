@@ -15,7 +15,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -39,85 +38,7 @@ var (
 	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
 	pOutput            = app.Flag("output", "What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
 	pDryRun            = app.Flag("dry-run", "For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
-
-	rm            = app.Command("rm", "remove")
-	rmQuiet       = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
-	rmRecursive   = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
-	rmAllVersions = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
-	rmMultiParts  = rm.Flag("multi-part", "Abort all inprogress multipart uploads").Default("false").Bool()
-	rmConcurrent  = concurrentFlag(rm, DefaultConcurrent, "Maximum number of objects to work on at once.")
-	rmPath        = rm.Arg("S3Uri", "S3 URL").Required().String()
-
-	ls            = app.Command("ls", "list")
-	lsAllVersions = ls.Flag("all-versions", "List all versions").Default("false").Bool()
-	lsConcurrent  = concurrentFlag(ls, DefaultConcurrent, "Maximum number of objects to work on at once.")
-	lsPath        = ls.Arg("S3Uri", "S3 URL").Required().String()
-
-	cp            = app.Command("cp", "copy")
-	cpSource      = cp.Arg("source", "file or s3 location").Required().String()
-	cpDestination = cp.Arg("destination", "file or s3 location (none with --tar)").Default("").String()
-	cpQuiet       = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
-	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
-	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
-	cpSSE         = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
-	cpSSEKMSKeyID = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	cpACL         = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
-		string(types.ObjectCannedACLAwsExecRead),
-		string(types.ObjectCannedACLBucketOwnerFullControl),
-		string(types.ObjectCannedACLBucketOwnerRead),
-		string(types.ObjectCannedACLPrivate),
-		string(types.ObjectCannedACLPublicRead),
-		string(types.ObjectCannedACLPublicReadWrite))
-	cpStorageClass = cp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(string(types.StorageClassStandard),
-		string(types.StorageClassStandardIa),
-		string(types.StorageClassDeepArchive),
-		string(types.StorageClassGlacier),
-		string(types.StorageClassOnezoneIa),
-		string(types.StorageClassReducedRedundancy),
-		string(types.StorageClassIntelligentTiering),
-		StorageClassOptimizeIA,
-		StorageClassOptimizeGlacier,
-		StorageClassOptimizeDeepArchive,
-	)
-	cpDestProfile = cp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
-	cpAccelerate  = cp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
-	cpPartSize    = sizeFlag(cp, "part-size", partSizeHelp)
-	cpThreshold   = sizeFlag(cp, "multipart-threshold", multipartThresholdHelp)
-	cpProps       = objectPropsFlagsFor(cp)
-	cpOverwrite   = overwriteFlagsFor(cp)
-
-	syncOp          = app.Command("sync", "sync")
-	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
-	syncDestination = syncOp.Arg("destination", "file or s3 location").Required().String()
-	syncQuiet       = syncOp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
-	syncConcurrent  = concurrentFlag(syncOp, DefaultTransferConcurrent, transferConcurrentHelp)
-	syncSSE         = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
-	syncSSEKMSKeyID = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	syncACL         = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
-		string(types.ObjectCannedACLAwsExecRead),
-		string(types.ObjectCannedACLBucketOwnerFullControl),
-		string(types.ObjectCannedACLBucketOwnerRead),
-		string(types.ObjectCannedACLPrivate),
-		string(types.ObjectCannedACLPublicRead),
-		string(types.ObjectCannedACLPublicReadWrite))
-	syncStorageClass = syncOp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(string(types.StorageClassStandard),
-		string(types.StorageClassStandardIa),
-		string(types.StorageClassDeepArchive),
-		string(types.StorageClassGlacier),
-		string(types.StorageClassOnezoneIa),
-		string(types.StorageClassReducedRedundancy),
-		string(types.StorageClassIntelligentTiering))
-	syncDestProfile = syncOp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
-	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
-	syncPartSize    = sizeFlag(syncOp, "part-size", partSizeHelp)
-	syncThreshold   = sizeFlag(syncOp, "multipart-threshold", multipartThresholdHelp)
-	syncProps       = objectPropsFlagsFor(syncOp)
-	syncDelete      = syncOp.Flag("delete", "Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.").Default("false").Bool()
-	syncMaxDelete   = syncOp.Flag("max-delete", "With --delete, delete nothing (and exit 1) if there are more than N to delete").PlaceHolder("N").IsSetByUser(&syncMaxDeleteSet).Int()
 )
-
-// syncMaxDeleteSet is whether --max-delete was given: 0 is a limit too.
-var syncMaxDeleteSet bool
 
 // version variable which can be overidden at compile time
 var (
@@ -343,15 +264,9 @@ func init() {
 
 // noJSON reports the commands that refuse --output=json: they print their own result (head's is JSON already), which
 // would break json's rule of nothing but its records on stdout. rb --force reports the objects it deletes, but rb
-// prints its own line too.
-// It's a function, not a map variable, because some of those commands are set up in init functions, which run after
-// package variables are initialised.
+// prints its own line too. Each command's file says so when it registers (command.noJSON).
 func noJSON(command string) bool {
-	switch command {
-	case mbCmd.FullCommand(), rbCmd.FullCommand(), duCmd.FullCommand(), headCmd.FullCommand(), presignCmd.FullCommand():
-		return true
-	}
-	return false
+	return commands[command].noJSON
 }
 
 // switchCommand runs the command. An error found before any object is touched is a setupError (exit 2); any other
@@ -361,9 +276,8 @@ func switchCommand(command string) (err error) {
 	logger.Debug("func switchCommand(command string) error")
 	stdout := reportStdout(command) // stderr with --tar -, whose stdout is the archive
 	terminal := isTerminal(stdout)
-	quiet := map[string]bool{rm.FullCommand(): *rmQuiet, cp.FullCommand(): *cpQuiet, syncOp.FullCommand(): *syncQuiet,
-		mvCmd.FullCommand(): *mvQuiet}
-	mode := outputMode(*pOutput, quiet[command], *pVerbose, terminal)
+	quiet := commands[command].quiet
+	mode := outputMode(*pOutput, quiet != nil && *quiet, *pVerbose, terminal)
 	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
 	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(stdout)
 	if mode == outputJSON && stdout != os.Stdout {
@@ -386,7 +300,7 @@ func switchCommand(command string) (err error) {
 		if command == cp.FullCommand() && *cpTar != "" {
 			return asSetupError(errors.New("--dry-run can't be used with --tar"))
 		}
-		if _, changes := quiet[command]; changes { // cp, sync and rm
+		if quiet != nil { // cp, sync and rm: the commands with a -q have a dry run
 			rep.note("--dry-run: nothing will be changed")
 			if m, ok := rep.(dryRunMarker); ok {
 				m.markDryRun()
@@ -398,94 +312,11 @@ func switchCommand(command string) (err error) {
 		return asSetupError(err)
 	}
 
-	switch command {
-	case rm.FullCommand():
-		var deleter *BucketDeleter
-		if *rmVersionID != "" {
-			_, _, err = versionedObject(*rmPath, *rmRecursive || *rmAllVersions)
-		}
-		if err == nil {
-			deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
-		}
-		err = asSetupError(err)
-		if err == nil {
-			deleter.dryRun = *pDryRun
-			deleter.versionID = *rmVersionID
-			err = deleter.delete()
-		}
-
-	case ls.FullCommand():
-		var lister *BucketLister
-		lister, err = NewBucketLister(*pDetectRegion, *lsPath, *lsAllVersions, *lsConcurrent, sess)
-		err = asSetupError(err)
-		if err == nil {
-			if jsonRep != nil {
-				lister.json = jsonRep
-				jsonRep.start(layoutCount)
-			}
-			err = lister.List(*lsAllVersions)
-		}
-
-	case cp.FullCommand():
-
-		inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
-		var copier *BucketCopier
-		if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != ""); err == nil && *cpTar != "" {
-			copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
-		} else if err == nil {
-			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
-				withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
-				withObjectProps(cpProps),
-				withOverwrite(cpOverwrite))
-			if err == nil && copier.srcLister != nil {
-				copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
-			}
-		}
-		err = asSetupError(err)
-		if err == nil {
-			copier.dryRun = *pDryRun
-			err = copier.copy()
-		}
-
-	case syncOp.FullCommand():
-
-		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
-		var syncer *BucketSyncer
-		maxDelete, limitErr := syncDeleteLimit(*syncDelete, *syncMaxDelete, syncMaxDeleteSet)
-		if limitErr != nil {
-			return asSetupError(limitErr)
-		}
-
-		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
-			withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}),
-			withObjectProps(syncProps))
-		err = asSetupError(err)
-		if err == nil {
-			syncer.dryRun = *pDryRun
-			if *syncDelete {
-				syncer.withDelete(maxDelete)
-			}
-			err = syncer.sync()
-		}
-
-	case mvCmd.FullCommand():
-		var mover *BucketCopier
-		mover, err = newMover(*pDetectRegion, *mvSource, *mvDestination, *mvConcurrent, *mvRecursive, rep, sess,
-			flagsUploadTemplate(*mvACL, *mvStorageClass, *mvSSE, *mvSSEKMSKeyID),
-			withTransferSizes(transferSizes{part: *mvPartSize, threshold: *mvThreshold}),
-			withObjectProps(mvProps))
-		err = asSetupError(err)
-		if err == nil {
-			err = mover.copy()
-		}
-		if err == nil {
-			err = missingKey(mover)
-		}
-
-	default:
-		err = runObjectCommand(command, sess, rep)
+	c, ok := commands[command]
+	if !ok {
+		return fmt.Errorf("unhandled command %q", command)
 	}
-	return err
+	return c.run(sess, rep)
 }
 
 // flagsUploadTemplate is the upload input that cp, mv and sync build from their flags. A KMS key ID means SSE-KMS with that
