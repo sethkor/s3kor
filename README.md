@@ -898,7 +898,7 @@ s3kor cat --version-id ID s3://bucket/config.json | jq .
 ```
 
 ```
-  -c, --concurrent=20       Ranges of the object fetched at once: at most 100 MiB of them (20 at the default --part-size), at least 2.
+  -c, --concurrent=20       Ranges of the object fetched at once: at most 100 MiB of them (20 at the default --part-size), at least 2, so over a 50MiB --part-size 2 ranges hold twice the part size.
       --part-size=SIZE      Size of the ranges the object is fetched in: 5MiB (the default) to 5GiB, e.g. 64MiB.
       --version-id=ID       Write this version of the object rather than its current one
       --[no-]force          Write to stdout even when it's a terminal.

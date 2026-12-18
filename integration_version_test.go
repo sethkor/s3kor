@@ -12,15 +12,15 @@ import (
 	"testing"
 )
 
-// putVersion puts body in a versioned bucket and returns the new version's ID.
-func putVersion(t *testing.T, bucket, key string, body []byte) string {
+// putVersion puts body in a versioned bucket, with any extra put-object arguments, and returns the new version's ID.
+func putVersion(t *testing.T, bucket, key string, body []byte, args ...string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "body")
 	if err := os.WriteFile(file, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out struct{ VersionId string }
-	awsJSON(t, &out, "s3api", "put-object", "--bucket", bucket, "--key", key, "--body", file)
+	awsJSON(t, &out, append([]string{"s3api", "put-object", "--bucket", bucket, "--key", key, "--body", file}, args...)...)
 	if out.VersionId == "" {
 		t.Fatalf("put %s: no version ID", key)
 	}
@@ -187,29 +187,21 @@ func TestIntegrationVersionID(t *testing.T) {
 	})
 }
 
-// A --dest-profile copy reads the version's headers and tags itself (dest.go: the GetObject of a small object, the
-// HeadObject and GetObjectTagging of one in parts), so the pin must reach each read: the copy gets the pinned
-// version's Content-Type, metadata and tags, not the current object's.
+// A --dest-profile copy reads the version's headers and tags itself (dest.go: the GetObject of a small object or the
+// HeadObject of one in parts, then GetObjectTagging for either), so the pin must reach each read: the copy gets the
+// pinned version's Content-Type, metadata and tags, not the current object's.
 func TestIntegrationVersionIDDestProfileHeaders(t *testing.T) {
 	needServer(t)
 	bucket := newBucket(t, true)
 	other := newBucket(t, false)
 	env := itDestProfileEnv(t)
 	for key, body := range map[string][]byte{"x.txt": []byte("one\n"), "big.bin": bigBody()} {
-		file := filepath.Join(t.TempDir(), "body")
-		if err := os.WriteFile(file, body, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		var put struct{ VersionId string }
-		awsJSON(t, &put, "s3api", "put-object", "--bucket", bucket, "--key", key, "--body", file,
+		version := putVersion(t, bucket, key, body,
 			"--metadata", "owner=first", "--content-type", "text/x-first", "--tagging", "team=first")
-		if put.VersionId == "" {
-			t.Fatalf("put %s: no version ID", key)
-		}
 		putObjectArgs(t, bucket, key, []byte("two\n"), "--metadata", "owner=second", "--content-type", "text/x-second",
 			"--tagging", "team=second")
 
-		s3korEnv(t, env, "cp", "--dest-profile", "dest", "--version-id", put.VersionId, "s3://"+bucket+"/"+key, "s3://"+other+"/")
+		s3korEnv(t, env, "cp", "--dest-profile", "dest", "--version-id", version, "s3://"+bucket+"/"+key, "s3://"+other+"/")
 		if got := getObject(t, other, key); sum(got) != sum(body) {
 			t.Errorf("%s: %d bytes, want the pinned version's %d", key, len(got), len(body))
 		}

@@ -23,7 +23,7 @@ type versionIDValue struct{ s *string }
 
 func (v versionIDValue) Set(s string) error {
 	if s == "" {
-		return errors.New("--version-id needs a version ID: it was given empty")
+		return errors.New("--version-id needs a version ID: it was given empty (or -)")
 	}
 	*v.s = s
 	return nil
