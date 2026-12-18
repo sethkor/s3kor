@@ -15,14 +15,15 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 ## Highlights
 
 - **Many small objects, fast:** each object is mostly a round trip, and s3kor runs 256 at once by default (`-c`).
-- **Memory stays bounded**, whatever the bucket size or `-c`: objects stream, and part buffers are capped (about 1 GB
-  for downloads, 1.5 GB for uploads). See [Concurrency](#concurrency).
+- **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped
+  (about 1 GB for downloads, 1.5 GB for uploads). See [Concurrency](#concurrency). (`sync` also holds a list of the
+  destination's keys, so its memory grows with the destination.)
 - **Cross-account copy and sync** with `--dest-profile`: the destination bucket gets its own credentials, region and
   endpoint.
 - **Server-side copy of objects over 5 GiB** between buckets, in 5 GiB parts, 5 at once; nothing passes through your
   machine.
-- **Consistent copies:** every object is copied from the version that was listed. One overwritten mid-copy fails
-  rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags.
+- **Consistent copies:** an S3 to S3 copy, or a tar archive, takes each object from the version that was listed: one
+  overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags.
 - **Built to keep going:** 30 retries per request, backing off up to 5 minutes, with no shared retry quota, so a burst
   of errors across thousands of parallel transfers doesn't leave later requests without retries.
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
