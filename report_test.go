@@ -214,7 +214,7 @@ func TestSummary(t *testing.T) {
 	var dry tally // --dry-run: no speed, as nothing moved
 	dry.add(objectEvent{op: opUpload, bytes: 1024, dryRun: true})
 	dry.add(objectEvent{op: opDelete, dryRun: true})
-	if got, want := dry.summary(time.Second, false), "Dry run: 1 object, 1.0 KiB in 1s, 1 deleted"; got != want {
+	if got, want := dry.summary(time.Second, false), "Dry run: 1 object, 1.0 KiB in 1s, 1 to delete"; got != want {
 		t.Errorf("summary = %q, want %q", got, want)
 	}
 }
@@ -229,7 +229,7 @@ func TestChattyDryRun(t *testing.T) {
 	c.finish()
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) != 3 || lines[0] != "(dryrun) delete: s3://b/k" || lines[1] != "(dryrun) upload: a to s3://b/a" ||
-		!strings.HasPrefix(lines[2], "Dry run: 1 object, 1 B in ") || !strings.HasSuffix(lines[2], ", 1 deleted") {
+		!strings.HasPrefix(lines[2], "Dry run: 1 object, 1 B in ") || !strings.HasSuffix(lines[2], ", 1 to delete") {
 		t.Errorf("output %q, want two (dryrun) lines and a dry run summary", lines)
 	}
 }

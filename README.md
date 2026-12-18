@@ -281,7 +281,7 @@ Done: 1204 objects, 3.1 GiB in 42.17s (75.3 MiB/s), 3 deleted, 18 up to date, 2 
 
 `--dry-run` (before or after the command) makes `cp`, `sync` and `rm` list, compare and report as usual, but copy,
 delete, abort and create nothing: not even a missing local destination folder. Chatty lines start `(dryrun)`, as the
-aws CLI's do, the summary starts `Dry run` instead of `Done` and gives no speed, and a note on stderr says nothing will
+aws CLI's do, the summary starts `Dry run` instead of `Done`, says `to delete` for `deleted` and gives no speed, and a note on stderr says nothing will
 be changed. `rm --multi-part` names each upload it would abort on stderr. A dry run still checks what it can without
 changing anything (a key that would land outside a local folder still fails), but not what only the write would find,
 such as a file that can't be read or a bucket that refuses the write. `cp --tar` refuses `--dry-run`.
@@ -290,7 +290,7 @@ such as a file that can't be read or a bucket that refuses the write. `cp --tar`
 s3kor --dry-run sync -v --delete photos s3://bucket/photos
 (dryrun) upload: photos/new.jpg to s3://bucket/photos/new.jpg
 (dryrun) delete: s3://bucket/photos/gone.jpg
-Dry run: 1 object, 2.1 MiB in 310ms, 1 deleted, 1203 up to date
+Dry run: 1 object, 2.1 MiB in 310ms, 1 to delete, 1203 up to date
 ```
 
 The errors themselves go to stderr, then the exit code says how it went ([Errors and exit codes](#errors-and-exit-codes)).
@@ -613,7 +613,7 @@ the destination unless given `--delete`.
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
-      --[no-]delete             Once every copy has succeeded, delete what the destination has under the destination path and the source doesn't. Nothing is deleted if anything failed.
+      --[no-]delete             Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.
       --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
@@ -643,11 +643,14 @@ The safety rules:
 - `--max-delete N` counts the deletes first and, if there are more than `N`, deletes none of them, reports one failure
   and exits `1` (the copies have still run). `--max-delete 0` only ever copies. It needs `--delete`.
 - Refused before anything is copied (exit `2`): an S3 to S3 sync within one bucket whose source and destination
-  overlap (the deletes could take the source), and a local source that is a file, not a folder.
+  overlap (the deletes could take the source), and a local source that is a file, not a folder. The overlap check goes
+  by bucket name, so with `--dest-profile` it also refuses a same-named bucket elsewhere, which can't overlap.
 - Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
   folder (the folder itself may be one): such a file is a failure instead. Folders left empty are kept.
+- Symbolic links in a local source are neither uploaded (the walk takes regular files only) nor kept from a delete:
+  a key at the destination that only a link in the source matches is deleted.
 - A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
   Windows by default) it is the file the download just wrote.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists

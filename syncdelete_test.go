@@ -431,3 +431,100 @@ func TestSyncDeleteUpload(t *testing.T) {
 		t.Errorf("%d delete events, want 1500", deletes)
 	}
 }
+
+// stubObject is one key a bucketsStub lists, with its LastModified.
+type stubObject struct {
+	key      string
+	modified string
+}
+
+// bucketsStub serves several buckets (virtual-hosted, by the host's first label) for an S3 to S3 sync: listings,
+// server-side CopyObject (recorded), and DeleteObjects (recorded).
+type bucketsStub struct {
+	buckets map[string][]stubObject
+	mu      sync.Mutex
+	copied  []string // bucket/key written
+	deleted []string // bucket/key deleted
+}
+
+func (s *bucketsStub) client() httpClientFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		bucket, _, _ := strings.Cut(r.URL.Host, ".")
+		switch {
+		case r.URL.Query().Get("list-type") == "2":
+			var b strings.Builder
+			fmt.Fprintf(&b, `<ListBucketResult><Name>%s</Name><IsTruncated>false</IsTruncated>`, bucket)
+			for _, o := range s.buckets[bucket] {
+				fmt.Fprintf(&b, `<Contents><Key>%s</Key><LastModified>%s</LastModified><ETag>"e"</ETag><Size>1</Size></Contents>`,
+					o.key, o.modified)
+			}
+			fmt.Fprintf(&b, "<KeyCount>%d</KeyCount></ListBucketResult>", len(s.buckets[bucket]))
+			return okResponse(b.String()), nil
+		case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":
+			s.mu.Lock()
+			s.copied = append(s.copied, bucket+"/"+strings.TrimPrefix(r.URL.Path, "/"))
+			s.mu.Unlock()
+			return okResponse(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`), nil
+		case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
+			var body struct {
+				Objects []struct{ Key string } `xml:"Object"`
+			}
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			if err := xml.Unmarshal(data, &body); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			for _, o := range body.Objects {
+				s.deleted = append(s.deleted, bucket+"/"+o.Key)
+			}
+			s.mu.Unlock()
+			return okResponse(`<DeleteResult></DeleteResult>`), nil
+		}
+		return nil, fmt.Errorf("unexpected %s %s", r.Method, r.URL)
+	}
+}
+
+// S3 to S3 with --delete, from start to finish: what the copy writes and what the delete compares are the same keys,
+// with and without a trailing / on the source (s3DestKey), so a copied or up-to-date object is never deleted.
+func TestSyncDeleteS3ToS3(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	source := []stubObject{{"p/keep", old}, {"p/new", old}}
+	tests := []struct {
+		name, source string
+		dest         []stubObject
+		wantCopied   []string
+		wantDeleted  []string
+	}{
+		{"a source folder: its prefix is dropped", "s3://src/p/",
+			[]stubObject{{"mirror/keep", newer}, {"mirror/gone", newer}, {"other/x", newer}, {"mirrored", newer}},
+			[]string{"dst/mirror/new"}, []string{"dst/mirror/gone"}},
+		{"a source prefix: it is kept", "s3://src/p",
+			[]stubObject{{"mirror/p/keep", newer}, {"mirror/p/gone", newer}, {"mirror/q", newer}},
+			[]string{"dst/mirror/p/new"}, []string{"dst/mirror/p/gone"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := &bucketsStub{buckets: map[string][]stubObject{"src": source, "dst": tt.dest}}
+			rec := &recordingReporter{}
+			sy, err := NewSync(false, tt.source, "s3://dst/mirror", 4, rec, offlineSessionWith(t, stub.client()),
+				uploadTemplate(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.withDelete(-1)
+			waitOrFail(t, func() { err = sy.sync() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec.check(t)
+			slices.Sort(stub.copied)
+			slices.Sort(stub.deleted)
+			if !slices.Equal(stub.copied, tt.wantCopied) || !slices.Equal(stub.deleted, tt.wantDeleted) {
+				t.Errorf("copied %q, deleted %q; want copied %q, deleted %q", stub.copied, stub.deleted, tt.wantCopied, tt.wantDeleted)
+			}
+		})
+	}
+}

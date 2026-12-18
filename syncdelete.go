@@ -228,7 +228,8 @@ func (sy *BucketSyncer) deleteFiles(rels []string) {
 
 // removableFile is the local file rel (below the destination folder, / between folders) for --delete: a regular file,
 // reached through folders, none of them a symbolic link, so a delete never leaves the destination folder. The folder
-// itself may be a link.
+// itself may be a link. A folder swapped for a link between these checks and the delete would still be followed: a
+// race with another local writer, accepted.
 func (sy *BucketSyncer) removableFile(rel string) (string, error) {
 	path, err := localPath(sy.dest.Path, rel)
 	if err != nil {

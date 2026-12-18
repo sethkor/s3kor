@@ -102,7 +102,7 @@ var (
 		string(types.StorageClassIntelligentTiering))
 	syncDestProfile = syncOp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
-	syncDelete      = syncOp.Flag("delete", "Once every copy has succeeded, delete what the destination has under the destination path and the source doesn't. Nothing is deleted if anything failed.").Default("false").Bool()
+	syncDelete      = syncOp.Flag("delete", "Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.").Default("false").Bool()
 	syncMaxDelete   = syncOp.Flag("max-delete", "With --delete, delete nothing (and exit 1) if there are more than N to delete").PlaceHolder("N").IsSetByUser(&syncMaxDeleteSet).Int()
 )
 

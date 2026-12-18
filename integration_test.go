@@ -1089,6 +1089,32 @@ func TestIntegrationSyncDelete(t *testing.T) {
 	})
 }
 
+// S3 to S3 sync --delete, with and without a trailing / on the source: what was copied stays, only the extras go.
+func TestIntegrationSyncDeleteS3ToS3(t *testing.T) {
+	needServer(t)
+	src := newBucket(t, false)
+	dest := newBucket(t, false)
+	putFixture(t, src, "orig/")
+
+	t.Run("a source folder", func(t *testing.T) {
+		s3kor(t, "sync", "s3://"+src+"/orig/", "s3://"+dest+"/flat/")
+		putObject(t, dest, "flat/extra.txt", []byte("x"))
+		s3kor(t, "sync", "--delete", "s3://"+src+"/orig/", "s3://"+dest+"/flat/")
+		checkObjects(t, dest, "flat/")
+	})
+
+	t.Run("a source prefix", func(t *testing.T) {
+		s3kor(t, "sync", "s3://"+src+"/orig", "s3://"+dest+"/kept")
+		putObject(t, dest, "kept/orig/extra.txt", []byte("x"))
+		putObject(t, dest, "kept/beside.txt", []byte("x")) // outside kept/orig
+		s3kor(t, "sync", "--delete", "s3://"+src+"/orig", "s3://"+dest+"/kept")
+		checkObjects(t, dest, "kept/orig/")
+		if got := keys(t, dest, "kept/beside"); len(got) != 1 {
+			t.Errorf("kept/beside.txt: %q, want kept", got)
+		}
+	})
+}
+
 // --dry-run copies and deletes nothing, for cp and rm too.
 func TestIntegrationDryRun(t *testing.T) {
 	needServer(t)

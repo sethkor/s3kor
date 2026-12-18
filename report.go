@@ -156,7 +156,7 @@ func (t *tally) add(ev objectEvent) {
 
 // summary is the closing line: objects and bytes done, the time taken and the average speed, then what was deleted,
 // up to date and failed, where there were any. Deletes alone (rm) are "N objects deleted". A --dry-run says "Dry run"
-// for "Done", and gives no speed: nothing moved. failed is coloured red and Done green when color is set.
+// for "Done" and "to delete" for "deleted", and gives no speed: nothing moved. failed is coloured red and Done green when color is set.
 func (t *tally) summary(elapsed time.Duration, color bool) string {
 	done := "Done"
 	if t.dryRun.Load() {
@@ -167,9 +167,13 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	}
 	objects, bytes, deleted := t.objects.Load(), t.bytes.Load(), t.deleted.Load()
 	onlyDeletes := objects == 0 && deleted > 0
+	deletedWord := "deleted"
+	if t.dryRun.Load() {
+		deletedWord = "to delete" // nothing was
+	}
 	var s string
 	if onlyDeletes {
-		s = done + ": " + plural(deleted, "object") + " deleted"
+		s = done + ": " + plural(deleted, "object") + " " + deletedWord
 	} else {
 		s = done + ": " + plural(objects, "object")
 	}
@@ -181,7 +185,7 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 		s += fmt.Sprintf(" (%s/s)", humanBytes(int64(float64(bytes)/secs)))
 	}
 	if !onlyDeletes && deleted > 0 {
-		s += fmt.Sprintf(", %d deleted", deleted)
+		s += fmt.Sprintf(", %d %s", deleted, deletedWord)
 	}
 	if n := t.skipped.Load(); n > 0 {
 		s += fmt.Sprintf(", %d up to date", n)
