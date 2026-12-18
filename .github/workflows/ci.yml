@@ -72,7 +72,7 @@ jobs:
   integration-backend:
     # End-to-end tests of every command against a real S3 API (integration_test.go, build tag integration), on two
     # servers: SeaweedFS, which checks SigV4 signatures, and moto, which follows S3's own behaviour more closely
-    # (Content-Type, conditional writes, checksums, versioning) but checks no signatures. Not MinIO: it is archived
+    # (Content-Type, conditional writes, versioning) but checks no signatures. Not MinIO: it is archived
     # and publishes no images or binaries. A test a backend can't run is skipped by name (skipOn, integration_test.go).
     # Runs on GitHub's runners only.
     name: integration (${{ matrix.backend }})

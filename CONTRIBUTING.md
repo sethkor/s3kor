@@ -43,7 +43,12 @@ servers in service containers, [SeaweedFS](https://github.com/seaweedfs/seaweedf
 [moto](https://github.com/getmoto/moto), which follows S3's own behaviour more closely (Content-Type, conditional
 writes, versioning): the `integration (seaweedfs)` and `integration (moto)` jobs, which the `integration` check
 requires both of. `S3KOR_TEST_BACKEND` (`seaweedfs` or `moto`) names the server, so a test one can't run is skipped
-by name with the reason (`skipOn`); unset, every test runs, and those skipped on your server may fail.
+by name with the reason (`skipOn`); unset, every test runs, and those skipped on your server may fail. Every test
+runs on both but these:
+- `TestIntegrationComboNoGuessMimeType` is skipped on SeaweedFS, which guesses a Content-Type itself.
+- `TestIntegrationMultipart`'s server-side copy is read back with s3kor rather than the aws CLI on moto, whose copy
+  carries the source's composite part checksum as a full-object one.
+
 The build tag `integration` keeps them out of `go test ./...`.
 
 To run them locally, start a throwaway S3 server (never point them at a real AWS account: they create buckets and
