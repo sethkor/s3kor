@@ -83,6 +83,37 @@ scoops:
     description: "Fast S3 Tools built in GoLang Using Multiparts and Concurrency"
     license: GPL-3.0-only
 
+winget:
+  - name: s3kor
+    publisher: sethkor
+    package_identifier: sethkor.s3kor
+    # From the Windows zips (amd64 and arm64), as zip installers holding a portable s3kor.exe: winget unpacks the zip
+    # and puts s3kor.exe on PATH.
+    short_description: "Fast S3 Tools built in GoLang Using Multiparts and Concurrency"
+    description: "s3kor copies, moves, syncs, lists and removes S3 objects fast, using multipart transfers and concurrency."
+    license: GPL-3.0-only
+    license_url: https://github.com/sethkor/s3kor/blob/master/LICENSE
+    homepage: https://github.com/sethkor/s3kor
+    publisher_url: https://github.com/sethkor
+    publisher_support_url: https://github.com/sethkor/s3kor/issues
+    release_notes_url: "https://github.com/sethkor/s3kor/releases/tag/{{ .Tag }}"
+    tags: [s3, aws, cli]
+    # Written to dist/winget/ only: release.yml pushes it to the fork of microsoft/winget-pkgs and opens the pull
+    # request after the release is published, like the cask, so the manifest never points at a draft's downloads.
+    # The repository below isn't used while skip_upload is true: it says where release.yml sends the manifest.
+    # WINGET_FORK_OWNER is the release environment's variable naming the account that owns the fork.
+    skip_upload: true
+    repository:
+      owner: '{{ envOrDefault "WINGET_FORK_OWNER" "sethkor" }}'
+      name: winget-pkgs
+      branch: "s3kor-{{ .Version }}"
+      pull_request:
+        enabled: true
+        base:
+          owner: microsoft
+          name: winget-pkgs
+          branch: master
+
 # A draft on the commit the checks ran on (release.yml has already made its tag on GitHub): release.yml attaches the attestation, then publishes it (immutable after).
 release:
   draft: true
