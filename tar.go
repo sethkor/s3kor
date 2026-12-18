@@ -27,7 +27,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/vbauerster/mpb/v5"
 )
 
 var (
@@ -114,6 +113,7 @@ var errArchiveFailed = errors.New("the archive could not be written")
 
 // tarCopier is a BucketCopier's state for --tar.
 type tarCopier struct {
+	path     string // --tar's FILE, or - for stdout
 	archive  *tarArchive
 	buffer   *partSemaphore // tarBufferBytes in units of tarBufferUnit
 	toStdout bool
@@ -121,14 +121,14 @@ type tarCopier struct {
 
 // NewTarCopier makes the copier for cp -r s3://... --tar FILE: NewBucketCopier's download from S3, but into a tar
 // archive. FILE (and the manifest's file, if any) is created here, so a path that can't be written is a setup error.
-func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threads int, quiet bool,
+func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threads int, rep reporter,
 	sess *awsSession) (*BucketCopier, error) {
 	if err := validateCpArgs(source, "", tarPath, manifestPath, true, ""); err != nil {
 		return nil, err
 	}
 	// The destination "." isn't used: copy() sends the objects to the archive. A recursive download from S3 checks
 	// nothing about it.
-	cp, err := NewBucketCopier(detectRegion, source, ".", threads, quiet, sess, transfermanager.UploadObjectInput{},
+	cp, err := NewBucketCopier(detectRegion, source, ".", threads, rep, sess, transfermanager.UploadObjectInput{},
 		"", true, false)
 	if err != nil {
 		return nil, err
@@ -176,6 +176,7 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 		return nil, err
 	}
 	cp.tar = &tarCopier{
+		path:     tarPath,
 		archive:  archive,
 		buffer:   newPartSemaphore(tarBufferBytes / tarBufferUnit),
 		toStdout: tarPath == "-",
@@ -209,24 +210,19 @@ func stdoutIsTerminal() bool {
 	return err != nil || !os.SameFile(info, null)
 }
 
-// barOptions are the progress bars' options: with --tar -, stdout carries the archive, so they go to stderr.
-func (cp *BucketCopier) barOptions() []mpb.ContainerOption {
-	if cp.tar != nil && cp.tar.toStdout {
-		return []mpb.ContainerOption{mpb.WithOutput(os.Stderr)}
+// reportStdout is where command's reporter writes what it would write to stdout: stderr for cp --tar -, whose stdout
+// carries the archive and nothing else.
+func reportStdout(command string) *os.File {
+	if command == cp.FullCommand() && *cpTar == "-" {
+		return os.Stderr
 	}
-	return nil
+	return os.Stdout
 }
 
 // copyS3ToTar is copyS3ToFile for --tar: it lists the source and archives each object as it is listed.
 func (cp *BucketCopier) copyS3ToTar() {
-	withSize := false
-	if !cp.quiet {
-		withSize = true
-		go cp.bars.updateBarListObjects(cp.srcLister.sizeChan)
-	} else {
-		close(cp.sizeChan)
-	}
-	go listObjectsReported(cp.srcLister, withSize, "source")
+	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
+	go listObjectsReported(cp.srcLister, true, "source")
 	cp.archiveAllObjects()
 	cp.ewg.Wait()
 }
@@ -289,7 +285,7 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 		return
 	}
 	if isFolderMarker(object) && name == "" {
-		cp.updateBars(1, 0, 0) // the archive's top folder: nothing to add, as a download makes the folder it has
+		t.done(cp, key, "", 0) // the archive's top folder: nothing to add, as a download makes the folder it has
 		return
 	}
 	if isFolderMarker(object) {
@@ -298,7 +294,7 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 			cp.reportObject(key, err)
 			return
 		}
-		cp.updateBars(1, 0, 0)
+		t.done(cp, key, name, 0)
 		return
 	}
 
@@ -306,7 +302,6 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 	units := bufferUnits(size)
 	t.buffer.acquire(units)
 	defer t.buffer.release(units)
-	start := time.Now()
 	// MinRead more than the object, or ReadFrom grows the buffer to twice its size for its last read.
 	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
 	// Pinned to the listed version, so the object is the size the memory cap counted.
@@ -324,7 +319,19 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 		cp.reportObject(key, err)
 		return
 	}
-	cp.updateBars(1, n, time.Since(start))
+	t.done(cp, key, name, n)
+}
+
+// done reports key archived as name (none for the top folder).
+func (t *tarCopier) done(cp *BucketCopier, key, name string, size int64) {
+	dst := t.path
+	if dst == "-" {
+		dst = "stdout"
+	}
+	if name != "" {
+		dst += ":" + name
+	}
+	cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: dst, bytes: size})
 }
 
 // bufferUnits is how many units of the memory cap an object of size bytes takes: at least one, so an empty object
@@ -349,7 +356,6 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	if t.archive.broken() {
 		return
 	}
-	start := time.Now()
 	head, err := cp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{
 		Bucket:  aws.String(cp.source.Host),
 		Key:     object.Key,
@@ -375,7 +381,7 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 		cp.reportObject(key, err)
 		return
 	}
-	cp.updateBars(1, size, time.Since(start))
+	t.done(cp, key, name, size)
 }
 
 // partResult is one part fetched by partReader.

@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -28,10 +26,9 @@ type deleteErrorList struct {
 // BucketDeleter stores everything we need to delete srcObjects in a bucket
 type BucketDeleter struct {
 	source    url.URL
-	quiet     bool
+	rep       reporter // what rm says it does (--output)
 	recursive bool
 	multiPart bool
-	total     int64
 	objects   chan []types.Object
 	versions  chan []types.ObjectIdentifier
 	wg        sync.WaitGroup
@@ -41,23 +38,6 @@ type BucketDeleter struct {
 	errors    chan deleteError
 	errorList deleteErrorList
 	threads   semaphore // bounds the DeleteObjects calls in flight to --concurrent
-	out       io.Writer // the progress count; os.Stdout when nil
-	printMu   sync.Mutex
-}
-
-// progress prints the deleted count so far. The batches run at once, so the count is read and printed under printMu:
-// a print never shows a count older than one already shown, and the last shows the total.
-func (bd *BucketDeleter) progress() {
-	bd.printMu.Lock()
-	defer bd.printMu.Unlock()
-	_, _ = fmt.Fprintf(bd.output(), "\r%d Deleted", atomic.LoadInt64(&bd.total))
-}
-
-func (bd *BucketDeleter) output() io.Writer {
-	if bd.out == nil {
-		return os.Stdout
-	}
-	return bd.out
 }
 
 func (de deleteError) Error() string {
@@ -81,7 +61,31 @@ func (bd *BucketDeleter) collectErrors() {
 	defer bd.ewg.Done()
 	for err := range bd.errors {
 		bd.errorList.errorList = append(bd.errorList.errorList, err)
+		bd.rep.failed(err)
 	}
+}
+
+// keyFailed is a key that DeleteObjects reported it couldn't delete.
+type keyFailed struct {
+	uri, versionID string // the object's S3 URI, and its version if one was given
+	code, message  string
+}
+
+func (kf keyFailed) Error() string {
+	what := kf.uri
+	if kf.versionID != "" {
+		what += " (version " + kf.versionID + ")"
+	}
+	return fmt.Sprintf("%s: %s: %s", what, kf.code, kf.message)
+}
+
+// deletedURI is how the output names a deleted object: its S3 URI, and its version where one was given.
+func (bd *BucketDeleter) deletedURI(key, versionID string) string {
+	uri := s3URI(bd.source.Host, key)
+	if versionID != "" {
+		uri += " (version " + versionID + ")"
+	}
+	return uri
 }
 
 func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
@@ -96,28 +100,41 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 				Quiet:   aws.Bool(true)},
 		}
 
-		_, err := bd.svc.DeleteObjects(context.Background(), &deleteInput)
-
-		atomic.AddInt64(&bd.total, int64(len(item)))
-		if !bd.quiet {
-			bd.progress()
-		}
-
+		bd.rep.found(int64(len(item)), 0)
+		out, err := bd.svc.DeleteObjects(context.Background(), &deleteInput)
 		if err != nil {
 			bd.errors <- deleteError{
 				error:             err,
 				deleteObjectInput: &deleteInput,
 			}
+			return
 		}
 
+		// With Quiet set, S3 lists only the keys it couldn't delete; every other key in the batch is gone.
+		// An error without a version ID (an S3-compatible server may leave it out) fails every version of its key.
+		failed := make(map[string]bool, len(out.Errors))
+		for _, e := range out.Errors {
+			failed[objectID(e.Key, e.VersionId)] = true
+			bd.errors <- deleteError{error: keyFailed{uri: s3URI(bd.source.Host, aws.ToString(e.Key)),
+				versionID: aws.ToString(e.VersionId), code: aws.ToString(e.Code), message: aws.ToString(e.Message)}}
+		}
+		for _, id := range item {
+			if failed[objectID(id.Key, id.VersionId)] || failed[objectID(id.Key, nil)] {
+				continue
+			}
+			bd.rep.done(objectEvent{op: opDelete, src: bd.deletedURI(aws.ToString(id.Key), aws.ToString(id.VersionId))})
+		}
 	}
+}
+
+// objectID names an object version for comparing a batch with DeleteObjects' errors: its key, and its version if
+// given. A NUL can't be in a key, so two never run together.
+func objectID(key, versionID *string) string {
+	return aws.ToString(key) + "\x00" + aws.ToString(versionID)
 }
 
 func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 	deleteObjectsFunc := bd.deleteObjects()
-	if !bd.quiet {
-		_, _ = fmt.Fprint(bd.output(), "0 Deleted")
-	}
 
 	if versions {
 		for item := range bd.versions {
@@ -143,9 +160,6 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 	}
 
 	bd.wg.Wait()
-	if !bd.quiet {
-		_, _ = fmt.Fprintln(bd.output())
-	}
 	close(bd.errors)
 
 }
@@ -182,61 +196,68 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 }
 
 func (bd *BucketDeleter) delete() error {
+	bd.rep.start(layoutCount)
+	err := bd.deleteAll()
+	bd.rep.finish()
+	return err
+}
 
-	var err error
-
+// deleteAll deletes what delete was asked to, and reports each object deleted and each failure.
+func (bd *BucketDeleter) deleteAll() error {
 	versions := bd.versions != nil
 
-	if versions || bd.recursive {
-
-		if bd.multiPart {
-			bd.wg.Add(1)
-			go bd.abortMultiPartUploads()
-		}
-
-		// ewg is for the error collector, added before it starts so ewg.Wait can't return first. It returns once
-		// deleteAllObjects has closed bd.errors, which it does only after every delete (and abortMultiPartUploads) is
-		// done, so ewg.Wait alone waits for them all.
-		bd.ewg.Add(1)
-		go bd.collectErrors()
-		go bd.deleteAllObjects(versions)
-
-		if versions {
-			// bd.recursive determines if an exact match is looked for when looking for versions.  if the value is true
-			// then an exact match is not searched for.
-			err = bd.lister.listObjectVersions(!bd.recursive)
-		} else {
-
-			err = bd.lister.listObjects(false)
-		}
-
-		// Wait for deletes still in flight and their errors, even when the listing failed. Not bd.wg.Wait here:
-		// deleteAllObjects may not have added its first delete yet.
-		bd.ewg.Wait()
-
-		if len(bd.errorList.errorList) > 0 {
-			if err != nil {
-				return errors.Join(err, bd.errorList)
-			}
-			return bd.errorList
-		}
+	if !versions && !bd.recursive {
+		key := bd.source.Path[1:]
+		bd.rep.found(1, 0)
+		_, err := bd.svc.DeleteObject(context.Background(), &s3.DeleteObjectInput{
+			Bucket: aws.String(bd.source.Host),
+			Key:    aws.String(key),
+		})
 		if err != nil {
+			bd.rep.failed(err)
 			return err
 		}
-	} else {
-
-		_, err = bd.svc.DeleteObject(context.Background(), &s3.DeleteObjectInput{
-			Bucket: aws.String(bd.source.Host),
-			Key:    aws.String(bd.source.Path[1:]),
-		})
-
+		bd.rep.done(objectEvent{op: opDelete, src: s3URI(bd.source.Host, key)})
+		return nil
 	}
-	return err
 
+	if bd.multiPart {
+		bd.wg.Add(1)
+		go bd.abortMultiPartUploads()
+	}
+
+	// ewg is for the error collector, added before it starts so ewg.Wait can't return first. It returns once
+	// deleteAllObjects has closed bd.errors, which it does only after every delete (and abortMultiPartUploads) is
+	// done, so ewg.Wait alone waits for them all.
+	bd.ewg.Add(1)
+	go bd.collectErrors()
+	go bd.deleteAllObjects(versions)
+
+	var err error
+	if versions {
+		// bd.recursive determines if an exact match is looked for when looking for versions.  if the value is true
+		// then an exact match is not searched for.
+		err = bd.lister.listObjectVersions(!bd.recursive)
+	} else {
+		err = bd.lister.listObjects(false)
+	}
+
+	// Wait for deletes still in flight and their errors, even when the listing failed. Not bd.wg.Wait here:
+	// deleteAllObjects may not have added its first delete yet.
+	bd.ewg.Wait()
+	if err != nil {
+		// Listed with the other failures, so the summary's count and main's agree (failureCount).
+		bd.errorList.errorList = append([]deleteError{{error: err}}, bd.errorList.errorList...)
+		bd.rep.failed(err)
+	}
+	if len(bd.errorList.errorList) > 0 {
+		return bd.errorList
+	}
+	return nil
 }
 
 // NewBucketDeleter creates a new BucketDeleter struct initialized with all variables needed to list a bucket
-func NewBucketDeleter(detectRegion bool, source string, quite bool, threads int, versions bool, recursive bool, multiPart bool, sess *awsSession) (*BucketDeleter, error) {
+func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads int, versions bool, recursive bool, multiPart bool, sess *awsSession) (*BucketDeleter, error) {
 
 	sourceURL, err := url.Parse(source)
 	if err != nil {
@@ -263,11 +284,13 @@ func NewBucketDeleter(detectRegion bool, source string, quite bool, threads int,
 		}
 	}
 
+	if rep == nil {
+		rep = silentReporter{}
+	}
 	bd := &BucketDeleter{
 		source:    *sourceURL,
-		quiet:     quite,
+		rep:       rep,
 		wg:        sync.WaitGroup{},
-		total:     0,
 		recursive: recursive,
 		multiPart: multiPart,
 		errors:    make(chan deleteError, threads),

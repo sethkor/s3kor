@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/pprof"
@@ -244,7 +245,7 @@ func sha(b []byte) string {
 func copyToTar(t *testing.T, stub httpClientFunc, concurrent int, manifest string) ([]tarEntry, error) {
 	t.Helper()
 	archive := filepath.Join(t.TempDir(), "out.tar")
-	cp, err := NewTarCopier(false, "s3://bucket/", archive, manifest, concurrent, true, offlineSessionWith(t, stub))
+	cp, err := NewTarCopier(false, "s3://bucket/", archive, manifest, concurrent, nil, offlineSessionWith(t, stub))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +410,7 @@ func TestCopyS3ToTarWriteFails(t *testing.T) {
 		requests.Add(1)
 		return stub(r)
 	})
-	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", 20, true,
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", 20, nil,
 		offlineSessionWith(t, counting))
 	if err != nil {
 		t.Fatal(err)
@@ -435,7 +436,7 @@ func TestCopyS3ToTarMemoryBounded(t *testing.T) {
 	const maxHeap = 64 << 20
 
 	archive := filepath.Join(t.TempDir(), "out.tar")
-	cp, err := NewTarCopier(false, "s3://bucket/", archive, "", concurrent, true,
+	cp, err := NewTarCopier(false, "s3://bucket/", archive, "", concurrent, nil,
 		offlineSessionWith(t, listingStub(objects)))
 	if err != nil {
 		t.Fatal(err)
@@ -474,7 +475,7 @@ func TestCopyS3ToTarLargeObjectsMemoryBounded(t *testing.T) {
 	const size = 2*transferPartSize + 1<<20
 	const maxHeap = 96 << 20 // the 40 objects are 440 MiB
 
-	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", concurrent, true,
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", concurrent, nil,
 		offlineSessionWith(t, headWithoutBody(largeListingStub(objects, size))))
 	if err != nil {
 		t.Fatal(err)
@@ -517,16 +518,28 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// The archive's bars go to stderr only when the archive is stdout.
-func TestTarBarOptions(t *testing.T) {
-	if n := len((&BucketCopier{}).barOptions()); n != 0 {
-		t.Errorf("a copy to a folder: %d options, want none", n)
+// With --tar -, the reporter writes to stderr: stdout is the archive.
+func TestReportStdout(t *testing.T) {
+	saved := *cpTar
+	defer func() { *cpTar = saved }()
+	*cpTar = "-"
+	if reportStdout(cp.FullCommand()) != os.Stderr || reportStdout(syncOp.FullCommand()) != os.Stdout {
+		t.Error("--tar -: want cp's reports on stderr, sync's on stdout")
 	}
-	if n := len((&BucketCopier{tar: &tarCopier{}}).barOptions()); n != 0 {
-		t.Errorf("--tar FILE: %d options, want none", n)
+	*cpTar = "a.tar"
+	if reportStdout(cp.FullCommand()) != os.Stdout {
+		t.Error("--tar FILE: want reports on stdout")
 	}
-	if n := len((&BucketCopier{tar: &tarCopier{toStdout: true}}).barOptions()); n != 1 {
-		t.Errorf("--tar -: %d options, want one (stderr)", n)
+}
+
+// Each archived object is reported as a download to the archive, so --output=chatty lists them.
+func TestTarDoneEvents(t *testing.T) {
+	var out bytes.Buffer
+	cp := &BucketCopier{source: url.URL{Host: "bucket"}, rep: &chattyReporter{out: &out, errOut: io.Discard}}
+	(&tarCopier{path: "-"}).done(cp, "k/a", "k/a", 3)
+	(&tarCopier{path: "x.tar"}).done(cp, "/", "", 0)
+	if got, want := out.String(), "download: s3://bucket/k/a to stdout:k/a\ndownload: s3://bucket/ to x.tar\n"; got != want {
+		t.Errorf("chatty output %q, want %q", got, want)
 	}
 }
 
@@ -566,7 +579,7 @@ func TestCopyS3ToTarMemoryCap(t *testing.T) {
 	const capBytes = 16 << 20
 	const maxHeap = 64 << 20
 
-	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", concurrent, true,
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", concurrent, nil,
 		offlineSessionWith(t, headWithoutBody(largeListingStub(objects, size))))
 	if err != nil {
 		t.Fatal(err)
@@ -614,7 +627,7 @@ func TestNewTarCopierManifestIsArchive(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "a.tar")
 	sep := string(filepath.Separator) // not filepath.Join, which would clean ./ away and leave only the string check
-	_, err := NewTarCopier(false, "s3://bucket/", archive, dir+sep+"."+sep+"a.tar", 2, true,
+	_, err := NewTarCopier(false, "s3://bucket/", archive, dir+sep+"."+sep+"a.tar", 2, nil,
 		offlineSessionWith(t, listingStub(1)))
 	if err == nil || !strings.Contains(err.Error(), "different file") {
 		t.Errorf("error %v, want the manifest refused as the archive", err)

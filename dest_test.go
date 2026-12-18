@@ -152,14 +152,14 @@ func TestCopySingleOperationWithDestinationProfileGetsWhole(t *testing.T) {
 	cp := &BucketCopier{
 		source:        url.URL{Scheme: "s3", Host: "src", Path: "/"},
 		dest:          url.URL{Scheme: "s3", Host: "dst", Path: "/"},
-		quiet:         true,
+		rep:           silentReporter{},
 		svc:           svc,
 		destSvc:       svc,
 		uploadManager: newTransferManager(svc),
 		template:      template,
 		errors:        make(chan copyError, 1),
 	}
-	newRemoteCopier(cp, nil).copySingleOperationWithDestinationProfile(
+	newRemoteCopier(cp).copySingleOperationWithDestinationProfile(
 		types.Object{Key: aws.String("obj"), Size: aws.Int64(int64(len(data))), ETag: aws.String(`"listed"`)})
 
 	select {

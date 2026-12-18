@@ -7,9 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/vbauerster/mpb/v5"
-	"github.com/vbauerster/mpb/v5/decor"
-
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -62,10 +59,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	wg.Add(1)
 	go sy.obj2Map(&wg)
 
-	if !sy.quiet {
-
-		go sy.bars.updateBarListObjects(sy.srcLister.sizeChan)
-	}
+	sy.reportTotals(func() { foundObjects(sy.rep, sy.srcLister.sizeChan) })
 
 	//list the source objects now, these drive the UI
 	go listObjectsReported(sy.srcLister, true, "source")
@@ -78,7 +72,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 
 	allThreads := cap(sy.threads)
 
-	rp := newRemoteCopier(sy.BucketCopier, nil)
+	rp := newRemoteCopier(sy.BucketCopier)
 
 	//wait here until the destination listing is complete
 	wg.Wait()
@@ -108,9 +102,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 				}
 
 			} else {
-				if !sy.quiet {
-					sy.bars.count.Increment()
-				}
+				sy.rep.done(objectEvent{op: opSkip, src: s3URI(sy.source.Host, aws.ToString(object.Key)), bytes: aws.ToInt64(object.Size)})
 			}
 		}
 	}
@@ -141,14 +133,8 @@ func (sy *BucketSyncer) syncFileToS3() {
 		return
 	}
 
-	if !sy.quiet {
-		go walkFiles(sy.source.Path, sy.files, sy.fileCounter, sy.errors)
-
-		go sy.bars.updateBar(sy.fileCounter)
-
-	} else {
-		go walkFilesQuiet(sy.source.Path, sy.files, sy.errors)
-	}
+	go walkFiles(sy.source.Path, sy.files, sy.fileCounter, sy.errors)
+	sy.reportTotals(func() { foundFiles(sy.rep, sy.fileCounter) })
 
 	uploadFileFunc := sy.uploadFile()
 
@@ -175,11 +161,9 @@ func (sy *BucketSyncer) syncFileToS3() {
 			sy.threads.acquire(1)
 			go uploadFileFunc(file)
 		} else {
-			if !sy.quiet {
-				sy.bars.count.IncrInt64(1)
-			}
+			local, _ := sy.uploadPaths(file)
+			sy.rep.done(objectEvent{op: opSkip, src: local, bytes: file.info.Size()})
 		}
-
 	}
 	sy.threads.acquire(allThreads)
 	close(sy.errors)
@@ -193,9 +177,7 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 			if !sy.fileUpToDate(object) {
 				d.start(object)
 			} else {
-				if !sy.quiet {
-					sy.bars.count.IncrInt64(1)
-				}
+				sy.rep.done(objectEvent{op: opSkip, src: s3URI(sy.source.Host, aws.ToString(object.Key)), bytes: aws.ToInt64(object.Size)})
 			}
 		}
 	}
@@ -232,14 +214,8 @@ func (sy *BucketSyncer) syncS3ToFile() {
 	wg.Add(1)
 	go sy.file2Map(&wg)
 
-	if sy.quiet {
-		close(sy.sizeChan)
-	}
-
 	// List Objects
 	go listObjectsReported(sy.srcLister, false, "source")
-
-	var total int64 = 1
 
 	d := sy.newDownloader()
 	syncObjToFileFunc := sy.syncObjToFile(&wg, d)
@@ -247,18 +223,9 @@ func (sy *BucketSyncer) syncS3ToFile() {
 	wg.Wait()
 
 	for item := range sy.srcObjects {
-		total = total + int64(len(item))
-
-		if !sy.quiet {
-			sy.bars.count.SetTotal(total, false)
-		}
+		sy.rep.found(int64(len(item)), 0)
 		wg.Add(1)
 		go syncObjToFileFunc(item)
-
-	}
-
-	if !sy.quiet {
-		sy.bars.count.SetTotal(total-1, false)
 	}
 	wg.Wait()
 	d.wait()
@@ -266,39 +233,10 @@ func (sy *BucketSyncer) syncS3ToFile() {
 
 }
 
-func (sy *BucketSyncer) setupBars(opts ...mpb.ContainerOption) *mpb.Progress {
-	progress := mpb.New(append([]mpb.ContainerOption{mpb.WithWaitGroup(&sy.wg)}, opts...)...)
-
-	sy.bars.count = progress.AddBar(0,
-		mpb.PrependDecorators(
-			// simple name decorator
-			decor.Name("Files", decor.WC{W: 6}),
-			decor.CountersNoUnit(" %d / %d", counterWidth),
-		),
-		mpb.AppendDecorators(
-			// replace empty decorator with "done" message, OnComplete event
-			decor.OnComplete(
-				// Empty decorator
-				decor.Name(""), "Done!",
-			),
-		),
-	)
-
-	sy.bars.ignoreCompleteUntilListed()
-
-	return progress
-}
-
 func (sy *BucketSyncer) sync() error {
-
-	var progress *mpb.Progress
 	sy.wg.Add(1)
-
-	if !sy.quiet {
-		progress = sy.setupBars()
-	}
-
-	var err error
+	// A count only: the totals include objects already up to date, which transfer no bytes.
+	sy.rep.start(layoutCount)
 	go sy.collectErrors()
 
 	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" {
@@ -313,25 +251,13 @@ func (sy *BucketSyncer) sync() error {
 	}
 
 	sy.wg.Wait()
-
-	if progress != nil {
-		if !sy.quiet {
-			sy.bars.count.SetTotal(sy.bars.count.Current(), true)
-		}
-		progress.Wait()
-	}
-
 	sy.ewg.Wait()
-	sy.errorList.errorList = append(sy.errorList.errorList, listingErrors(sy.srcLister, sy.destLister)...)
-	if len(sy.errorList.errorList) > 0 {
-		err = sy.errorList
-	}
-	return err
+	return sy.finish(sy.srcLister, sy.destLister)
 }
 
 // NewSync creates a new BucketSyncer struct initialized with all variables needed to sync files and objects in and out of
 // a bucket
-func NewSync(detectRegion bool, source string, dest string, threads int, quiet bool, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, accelerate bool) (*BucketSyncer, error) {
+func NewSync(detectRegion bool, source string, dest string, threads int, rep reporter, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, accelerate bool) (*BucketSyncer, error) {
 
 	sy := &BucketSyncer{
 		destMap: make(map[string]objDateSize),
@@ -356,7 +282,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, quiet b
 		}
 	}
 
-	sy.BucketCopier, err = NewBucketCopier(detectRegion, source, dest, threads, quiet, sess, template, destProfile, true, accelerate)
+	sy.BucketCopier, err = NewBucketCopier(detectRegion, source, dest, threads, rep, sess, template, destProfile, true, accelerate)
 	if err != nil {
 		return nil, err
 	}
