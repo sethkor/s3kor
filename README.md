@@ -530,12 +530,10 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
-      --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
-      --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
 
 Args:
-  <source>         file or s3 location
-  [<destination>]  file or s3 location (none with --tar)
+  <source>       file or s3 location
+  <destination>  file or s3 location
 ```
 
 ## Tested with
