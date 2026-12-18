@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,18 +37,35 @@ func newMultipartStub(partDelay time.Duration) *multipartStub {
 }
 
 // bodySize reads r's body to the end and returns its data's size, decoding aws-chunked (the SDK's trailing checksum).
+// It streams: the stub holds no copy of a body, so the memory tests' heap is the uploader's alone.
 func bodySize(r *http.Request) (int64, error) {
 	if r.Body == nil {
 		return 0, nil
 	}
-	b, err := io.ReadAll(r.Body)
-	if err != nil {
-		return 0, err
+	if !strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") {
+		return io.Copy(io.Discard, r.Body)
 	}
-	if strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") {
-		b, err = decodeAWSChunked(b)
+	br := bufio.NewReader(r.Body)
+	var n int64
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return 0, fmt.Errorf("aws-chunked size line: %w", err)
+		}
+		sizeText, _, _ := strings.Cut(strings.TrimRight(line, "\r\n"), ";")
+		size, err := strconv.ParseInt(sizeText, 16, 64)
+		if err != nil {
+			return 0, fmt.Errorf("aws-chunked size %q: %w", sizeText, err)
+		}
+		if size == 0 {
+			_, err = io.Copy(io.Discard, br) // the trailer (the checksum)
+			return n, err
+		}
+		if _, err := io.CopyN(io.Discard, br, size+2); err != nil { // and its \r\n
+			return 0, fmt.Errorf("aws-chunked chunk: %w", err)
+		}
+		n += size
 	}
-	return int64(len(b)), err
 }
 
 func (s *multipartStub) Do(r *http.Request) (*http.Response, error) {
@@ -145,13 +165,20 @@ func checkUploaded(t *testing.T, got map[string]int64, prefix string, sizes map[
 
 // Each upload of a file over one part holds uploadPartBuffers part buffers (about 35 MiB) while in flight, whatever
 // its size, so before cp.largeUploads, -c 256 over a folder of such files could hold about 9 GB. With 2 of them
-// allowed, these 16 files at -c 16 hold at most 2 uploads' buffers (70 MiB), where 16 at once would hold 560 MiB:
-// the cap binds, and the live heap stays far below that. The default, largeUploadsFor(16) = 16, wouldn't bind here,
-// which is why the test sets 2.
+// allowed, these 16 files at -c 16 hold at most 2 uploads' buffers, where 16 at once would hold 560 MiB: the cap
+// binds. The default, largeUploadsFor(16) = 16, wouldn't bind here, which is why the test sets 2.
+//
+// What's measured is the live heap's growth over what it held before the copy (earlier tests' leftovers, the race
+// detector's runtime), and the stub streams the bodies it receives, so the growth is the uploads' own. The limit is
+// slots × (uploadPartBuffers+2) part buffers, 90 MiB: an upload's 7 buffers, plus 2 for the first part, which the
+// transfer manager reads with io.ReadAll, whose last growth holds the old and the new slice at once. 3 uploads at once
+// would hold at least 105 MiB in their buffers alone, so a cap that let one more through still fails
+// (https://github.com/sethkor/s3kor/issues/111: an absolute 160 MiB, with the stub's copies of each part in it, failed
+// now and then on every runner).
 func TestCopyFileToS3LargeFilesMemoryBounded(t *testing.T) {
 	const files, concurrent, slots = 16, 16, 2
 	const size = transferPartSize + 1 // two parts
-	const maxHeap = 160 << 20
+	const maxGrowth = slots * (uploadPartBuffers + 2) * transferPartSize
 
 	src := t.TempDir()
 	sizes := map[string]int64{}
@@ -173,6 +200,10 @@ func TestCopyFileToS3LargeFilesMemoryBounded(t *testing.T) {
 		err  error
 	}
 	results := make(chan result, 1)
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	before := ms.HeapAlloc
 	waitOrFail(t, func() {
 		heap, err := peakHeap(cp.copy)
 		results <- result{heap, err}
@@ -181,13 +212,15 @@ func TestCopyFileToS3LargeFilesMemoryBounded(t *testing.T) {
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
-	t.Logf("live heap peaked at %d MiB", r.heap>>20)
+	growth := r.heap - min(r.heap, before)
+	t.Logf("live heap peaked at %d MiB, %d MiB over the %d MiB before the copy", r.heap>>20, growth>>20, before>>20)
 	checkUploaded(t, stub.uploaded(), "prefix", sizes)
 	if got := stub.most.Load(); got > slots {
 		t.Errorf("%d multipart uploads at once, want at most %d", got, slots)
 	}
-	if r.heap > maxHeap {
-		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", r.heap>>20, maxHeap>>20)
+	if growth > maxGrowth {
+		t.Errorf("live heap grew by %d MiB, want at most %d MiB: %d uploads' part buffers", growth>>20,
+			maxGrowth>>20, slots)
 	}
 }
 
