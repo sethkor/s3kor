@@ -89,6 +89,10 @@ type BucketCopier struct {
 	totals        sync.WaitGroup // the goroutines reporting the totals (reportTotals)
 	errors        chan copyError
 	errorList     copyErrorList
+
+	// largeUploads and smallUploads bound the memory of uploads in flight (uploader.go).
+	largeUploads semaphore
+	smallUploads *partSemaphore
 }
 
 // collectErrors processes any any errors passed via the error channel
@@ -216,25 +220,14 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 	}
 }
 
-func (cp *BucketCopier) uploadFile() func(file fileJob) {
-
-	return func(file fileJob) {
-		defer cp.threads.release(1)
-		cp.copyFile(file) // the walk sends regular files only
-	}
-}
-
 func (cp *BucketCopier) processFiles() {
 	defer cp.wg.Done()
 
-	allThreads := cap(cp.threads)
-	uploadFileFunc := cp.uploadFile()
-
+	u := cp.newUploader()
 	for file := range cp.files {
-		cp.threads.acquire(1) // or block until one slot is free
-		go uploadFileFunc(file)
+		u.start(file)
 	}
-	cp.threads.acquire(allThreads) // don't continue until all goroutines complete
+	u.wait() // don't continue until every upload has ended
 	close(cp.errors)
 
 }
@@ -396,7 +389,7 @@ const maxDownloadParts = 200
 
 // downloadPartsFor is how many parts large-object downloads may hold in flight at once with threads objects in
 // flight: as many as threads large objects would use, transferConcurrency each, up to maxDownloadParts. So -c 8 gives
-// 40, and -c 40 or more, the default 100 included, gives 200: 40 objects of five or more parts at once (over 20 MiB),
+// 40, and -c 40 or more, the default 256 included, gives 200: 40 objects of five or more parts at once (over 20 MiB),
 // more of smaller ones. Never below transferConcurrency, so one download's downloadPartSlots always fit. A download takes its
 // slots before it creates its file. --concurrent still bounds the objects in flight, small ones included.
 func downloadPartsFor(threads int) int {
@@ -1003,6 +996,8 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.srcLister.threads = threads
 		cp.srcLister.sizeChan = cp.sizeChan
 	} else {
+		cp.largeUploads = make(semaphore, largeUploadsFor(threads))
+		cp.smallUploads = newPartSemaphore(smallUploadSlotsTotal)
 		cp.files = make(chan fileJob, bigChanSize)
 		cp.fileCounter = make(chan int64, threads*2)
 	}
