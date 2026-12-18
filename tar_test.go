@@ -601,3 +601,35 @@ func headWithoutBody(stub httpClientFunc) httpClientFunc {
 		return resp, err
 	}
 }
+
+// A --tar-manifest that is the archive by another name is refused before anything is written.
+func TestNewTarCopierManifestIsArchive(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.tar")
+	sep := string(filepath.Separator) // not filepath.Join, which would clean ./ away and leave only the string check
+	_, err := NewTarCopier(false, "s3://bucket/", archive, dir+sep+"."+sep+"a.tar", 2, true,
+		offlineSessionWith(t, listingStub(1)))
+	if err == nil || !strings.Contains(err.Error(), "different file") {
+		t.Errorf("error %v, want the manifest refused as the archive", err)
+	}
+}
+
+// A server that ignores Range (200 and the whole object for each part) fails the object instead of archiving the
+// object's start over and over.
+func TestCopyS3ToTarRangeIgnored(t *testing.T) {
+	big := pattern(2*transferPartSize + 1000)
+	stub := tarStub(map[string]tarObject{"big.bin": {body: big}}, 0)
+	ignoring := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		r.Header.Del("Range")
+		return stub(r)
+	})
+	entries, err := copyToTar(t, ignoring, 2, "")
+	if err == nil || !strings.Contains(err.Error(), "ignored the range") {
+		t.Errorf("copy error %v, want the ignored range reported", err)
+	}
+	for _, e := range entries {
+		if e.hdr.Name == "big.bin" && bytes.Equal(e.data, big) {
+			t.Error("big.bin archived whole: the test didn't exercise the check")
+		}
+	}
+}

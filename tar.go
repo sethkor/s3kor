@@ -147,7 +147,18 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 	}
 	var sidecar *os.File
 	if manifestPath != "" {
-		if sidecar, err = os.Create(manifestPath); err != nil {
+		// Opened without truncating, and refused if it is the archive by another name (./a.tar, a link), which the
+		// sidecar's copy would overwrite.
+		if sidecar, err = os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE, 0o666); err == nil {
+			err = sameFileCheck(out, sidecar)
+			if err == nil {
+				err = sidecar.Truncate(0)
+			}
+			if err != nil {
+				_ = sidecar.Close()
+			}
+		}
+		if err != nil {
 			if closer != nil {
 				_ = closer.Close()
 			}
@@ -170,6 +181,20 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 		toStdout: tarPath == "-",
 	}
 	return cp, nil
+}
+
+// sameFileCheck refuses a --tar-manifest file that is the archive itself (out, a file or stdout).
+func sameFileCheck(out io.Writer, sidecar *os.File) error {
+	f, ok := out.(*os.File)
+	if !ok {
+		return nil
+	}
+	a, err1 := f.Stat()
+	b, err2 := sidecar.Stat()
+	if err1 == nil && err2 == nil && os.SameFile(a, b) {
+		return errors.New("--tar-manifest must be a different file from the archive")
+	}
+	return nil
 }
 
 // stdoutIsTerminal reports whether stdout is a character device other than the null device: a terminal, as tar
@@ -427,6 +452,13 @@ func fetchPart(ctx context.Context, svc *s3.Client, bucket, key string, etag *st
 		})
 		if err != nil {
 			return nil, err
+		}
+		// A server that ignores Range would answer every part with the object's start: refuse it rather than
+		// archive that, and the manifest's SHA-256 of it.
+		if n := aws.ToInt64(out.ContentLength); out.ContentLength != nil && n != int64(len(buf)) {
+			_ = out.Body.Close()
+			return nil, fmt.Errorf("asked for bytes %d-%d, got a response of %d bytes: the server ignored the range",
+				first, last, n)
 		}
 		_, err = io.ReadFull(out.Body, buf)
 		_ = out.Body.Close()
