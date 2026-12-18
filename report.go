@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -316,7 +315,8 @@ func (p *prettyReporter) finish() {
 	_, _ = fmt.Fprintln(p.out, p.t.summary(time.Since(p.t.started), p.color))
 }
 
-// s3URI is the s3://bucket/key form of an object, as the chatty output names it.
+// s3URI is the s3://bucket/key form of an object, as the chatty output names it. The key is printed as it is: one
+// that really starts with "/" shows as s3://bucket//key.
 func s3URI(bucket, key string) string {
-	return "s3://" + bucket + "/" + strings.TrimPrefix(key, "/")
+	return "s3://" + bucket + "/" + key
 }
