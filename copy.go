@@ -89,8 +89,9 @@ type BucketCopier struct {
 	errors        chan copyError
 	errorList     copyErrorList
 
-	// largeUploads bounds the uploads of files over one part in flight (largeUploadsFor).
+	// largeUploads and smallUploads bound the memory of uploads in flight (uploader.go).
 	largeUploads semaphore
+	smallUploads *partSemaphore
 }
 
 // collectErrors processes any any errors passed via the error channel
@@ -216,19 +217,6 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 	}
 }
 
-// uploadFile returns the function that uploads one file. Its caller (uploader) holds a --concurrent thread for it
-// and, for a large file (isLargeUpload), one of cp.largeUploads; it gives back that one, then the thread.
-func (cp *BucketCopier) uploadFile() func(file fileJob) {
-
-	return func(file fileJob) {
-		defer cp.threads.release(1) // deferred first, so given back last
-		if isLargeUpload(file.info.Size()) {
-			defer cp.largeUploads.release(1)
-		}
-		cp.copyFile(file) // the walk sends regular files only
-	}
-}
-
 func (cp *BucketCopier) processFiles() {
 	defer cp.wg.Done()
 
@@ -239,77 +227,6 @@ func (cp *BucketCopier) processFiles() {
 	u.wait() // don't continue until every upload has ended
 	close(cp.errors)
 
-}
-
-// uploadPartBuffers is how many part-sized (5 MiB) buffers an upload of a file over transferPartSize holds while in
-// flight, whatever the file's size: the transfer manager reads the first part into a buffer of its own, then fills a
-// pool of transferConcurrency+1 part buffers for the rest (feature/s3/transfermanager's UploadObject). About 35 MiB.
-const uploadPartBuffers = transferConcurrency + 2
-
-// maxLargeUploads is the ceiling on uploads of files over transferPartSize in flight at once: 28, whose part buffers
-// come to 196 (980 MiB) at most, as many as large downloads may hold (maxDownloadParts). Without it each such upload
-// --concurrent allowed held its own, about 9 GB at -c 256. A file of up to 5 MiB is one PutObject, holding a buffer
-// of its size, and takes none.
-const maxLargeUploads = maxDownloadParts / uploadPartBuffers
-
-// largeUploadsFor is how many uploads of files over one part may be in flight at once with threads files in flight:
-// threads, up to maxLargeUploads, and at least 1.
-func largeUploadsFor(threads int) int {
-	return max(1, min(threads, maxLargeUploads))
-}
-
-// isLargeUpload reports whether a file of size bytes uploads through the transfer manager in parts
-// (MultipartUploadThreshold is transferPartSize+1), holding uploadPartBuffers, rather than with one PutObject.
-func isLargeUpload(size int64) bool {
-	return size > transferPartSize
-}
-
-// uploader starts uploads as downloader starts downloads: a small file takes a --concurrent thread and starts at
-// once; a large one goes into a queue that one goroutine works through in order, taking one of cp.largeUploads, then
-// a thread, then starting the upload, which gives back both, the thread last. Nothing that holds a thread waits for
-// cp.largeUploads, so the two can't deadlock, small files never wait behind large ones, and a large file waiting
-// for its turn holds no thread, goroutine or open file.
-type uploader struct {
-	cp         *BucketCopier
-	upload     func(fileJob)
-	large      chan fileJob
-	dispatched chan struct{} // closed once every queued large file has started
-}
-
-func (cp *BucketCopier) newUploader() *uploader {
-	u := &uploader{
-		cp:         cp,
-		upload:     cp.uploadFile(),
-		large:      make(chan fileJob, largeQueueSize),
-		dispatched: make(chan struct{}),
-	}
-	go func() {
-		defer close(u.dispatched)
-		for file := range u.large {
-			cp.largeUploads.acquire(1)
-			cp.threads.acquire(1)
-			go u.upload(file)
-		}
-	}()
-	return u
-}
-
-// start starts file's upload. It waits for a thread (a small file) or for room in the queue (a large one), not for
-// the upload. Not safe after wait.
-func (u *uploader) start(file fileJob) {
-	if isLargeUpload(file.info.Size()) {
-		u.large <- file
-		return
-	}
-	u.cp.threads.acquire(1)
-	go u.upload(file)
-}
-
-// wait waits until every upload started has ended.
-func (u *uploader) wait() {
-	close(u.large)
-	<-u.dispatched
-	u.cp.threads.acquire(cap(u.cp.threads))
 }
 
 // reportTotals runs feed, one of foundFiles or foundObjects, in a goroutine; finish waits for it, so every total is
@@ -1040,6 +957,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.srcLister.sizeChan = cp.sizeChan
 	} else {
 		cp.largeUploads = make(semaphore, largeUploadsFor(threads))
+		cp.smallUploads = newPartSemaphore(smallUploadSlotsTotal)
 		cp.files = make(chan fileJob, bigChanSize)
 		cp.fileCounter = make(chan int64, threads*2)
 	}

@@ -15,13 +15,15 @@ import (
 )
 
 // multipartStub is an S3 that takes uploads, single and multipart, and answers a listing with no objects, so no
-// request leaves the process. It records each key's size once its upload completes, and the most multipart uploads
-// in flight at once (created, not yet completed). Each part takes partDelay, so uploads that are allowed to overlap
-// do.
+// request leaves the process. It records each key's size once its upload completes, the most multipart uploads in
+// flight at once (created, not yet completed), and the most PutObjects at once. Each part and each PutObject takes
+// partDelay, so uploads that are allowed to overlap do.
 type multipartStub struct {
 	partDelay time.Duration
 	inFlight  atomic.Int32
 	most      atomic.Int32
+	putsNow   atomic.Int32
+	mostPuts  atomic.Int32
 	mu        sync.Mutex
 	parts     map[string]int64 // bytes received per key, so far
 	done      map[string]int64 // size per key, once uploaded
@@ -55,12 +57,7 @@ func (s *multipartStub) Do(r *http.Request) (*http.Response, error) {
 	}
 	switch {
 	case r.Method == http.MethodPost && q.Has("uploads"): // CreateMultipartUpload
-		n := s.inFlight.Add(1)
-		for {
-			if m := s.most.Load(); n <= m || s.most.CompareAndSwap(m, n) {
-				break
-			}
-		}
+		raiseTo(&s.most, s.inFlight.Add(1))
 		return okResponse(fmt.Sprintf(`<InitiateMultipartUploadResult><Bucket>bucket</Bucket><Key>%s</Key>`+
 			`<UploadId>up-%s</UploadId></InitiateMultipartUploadResult>`, key, key)), nil
 	case r.Method == http.MethodPut && q.Has("partNumber"): // UploadPart
@@ -81,16 +78,28 @@ func (s *multipartStub) Do(r *http.Request) (*http.Response, error) {
 		return okResponse(`<CompleteMultipartUploadResult><Bucket>bucket</Bucket><Key>` + key +
 			`</Key><ETag>"e"</ETag></CompleteMultipartUploadResult>`), nil
 	case r.Method == http.MethodPut: // PutObject
+		raiseTo(&s.mostPuts, s.putsNow.Add(1))
+		defer s.putsNow.Add(-1)
 		n, err := bodySize(r)
 		if err != nil {
 			return nil, err
 		}
+		time.Sleep(s.partDelay)
 		s.mu.Lock()
 		s.done[key] = n
 		s.mu.Unlock()
 		return etag(okResponse("")), nil
 	}
 	return okResponse(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></ListBucketResult>`), nil
+}
+
+// raiseTo raises most to n if n is higher.
+func raiseTo(most *atomic.Int32, n int32) {
+	for {
+		if m := most.Load(); n <= m || most.CompareAndSwap(m, n) {
+			return
+		}
+	}
 }
 
 // uploaded returns a copy of the sizes of the keys uploaded so far.
@@ -291,6 +300,111 @@ func TestIsLargeUpload(t *testing.T) {
 	}{{0, false}, {10, false}, {transferPartSize, false}, {transferPartSize + 1, true}} {
 		if got := isLargeUpload(tt.size); got != tt.want {
 			t.Errorf("isLargeUpload(%d) = %v, want %v", tt.size, got, tt.want)
+		}
+	}
+}
+
+// Files of up to one part are read into memory whole, so they share cp.smallUploads by size: with room for two 5 MiB
+// files, no more than two upload at once, whatever -c allows.
+func TestUploadSmallFilesBounded(t *testing.T) {
+	const files, concurrent = 12, 12
+	const size = transferPartSize // the largest single PutObject
+	src := t.TempDir()
+	sizes := map[string]int64{}
+	for i := range files {
+		sizes[fmt.Sprintf("f-%02d", i)] = size
+	}
+	sparseFiles(t, src, sizes)
+	stub := newMultipartStub(30 * time.Millisecond)
+	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", concurrent, nil, offlineSessionWith(t, stub),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.smallUploads = newPartSemaphore(2 * smallUploadSlots(size))
+	waitOrFail(t, func() { err = cp.copy() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUploaded(t, stub.uploaded(), "prefix", sizes)
+	if got := stub.mostPuts.Load(); got > 2 {
+		t.Errorf("%d PutObjects at once, want at most 2", got)
+	}
+	if got := stub.mostPuts.Load(); got < 2 {
+		t.Errorf("%d PutObjects at once, want 2: the budget allows two", got)
+	}
+}
+
+// A file the walk saw small that has since grown past one part waits for a large upload's place, as the walk's large
+// files do, rather than uploading in parts on a small file's slots; then it uploads whole, at its new size.
+func TestUploadGrownFileTakesLargePlace(t *testing.T) {
+	src := t.TempDir()
+	sparseFiles(t, src, map[string]int64{"grows": 10})
+	info, err := os.Stat(filepath.Join(src, "grows"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = transferPartSize + 1
+	if err := os.Truncate(filepath.Join(src, "grows"), size); err != nil {
+		t.Fatal(err)
+	}
+	stub := newMultipartStub(0)
+	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 2, nil, offlineSessionWith(t, stub),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.largeUploads.acquire(cap(cp.largeUploads)) // every large upload's place taken: the grown file must wait
+
+	u := cp.newUploader()
+	waitOrFail(t, func() { u.start(fileJob{path: "grows", info: info}) })
+	// The small upload stats the file, gives back its thread and restarts it: the thread comes free.
+	waitOrFail(t, func() { cp.threads.acquire(cap(cp.threads)) })
+	cp.threads.release(cap(cp.threads))
+	if _, ok := stub.uploaded()["prefix/grows"]; ok {
+		t.Error("the grown file uploaded without a large upload's place")
+	}
+	cp.largeUploads.release(cap(cp.largeUploads))
+	waitOrFail(t, u.wait)
+	select {
+	case err := <-cp.errors:
+		t.Fatal(err)
+	default:
+	}
+	checkUploaded(t, stub.uploaded(), "prefix", map[string]int64{"grows": size})
+	if got := stub.most.Load(); got != 1 {
+		t.Errorf("%d multipart uploads, want 1", got)
+	}
+}
+
+func TestSmallUploadSlots(t *testing.T) {
+	for _, tt := range []struct {
+		size int64
+		want int
+	}{{0, 1}, {1, 1}, {smallUploadSlot, 1}, {smallUploadSlot + 1, 2}, {transferPartSize, 80}} {
+		if got := smallUploadSlots(tt.size); got != tt.want {
+			t.Errorf("smallUploadSlots(%d) = %d, want %d", tt.size, got, tt.want)
+		}
+	}
+	if smallUploadSlots(transferPartSize) > smallUploadSlotsTotal {
+		t.Error("a 5 MiB file needs more slots than the budget has: it would never start")
+	}
+}
+
+func TestCovers(t *testing.T) {
+	for _, tt := range []struct {
+		reserved, now int64
+		want          bool
+	}{
+		{10, 10, true},
+		{10, smallUploadSlot, true},       // still one slot
+		{10, smallUploadSlot + 1, false},  // needs two
+		{10, transferPartSize + 1, false}, // now large
+		{transferPartSize + 1, 10, true},  // a large place covers anything
+		{transferPartSize + 1, 1 << 40, true},
+	} {
+		if got := covers(tt.reserved, tt.now); got != tt.want {
+			t.Errorf("covers(%d, %d) = %v, want %v", tt.reserved, tt.now, got, tt.want)
 		}
 	}
 }
