@@ -27,7 +27,8 @@ func TestRetryerBoundsOtherErrors(t *testing.T) {
 	if got := r.MaxAttempts(); got != retryMaxAttempts {
 		t.Errorf("MaxAttempts %d, want %d", got, retryMaxAttempts)
 	}
-	internal := &smithy.GenericAPIError{Code: "InternalError", Message: "We encountered an internal error."}
+	internal := &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 500}},
+		Err: &smithy.GenericAPIError{Code: "InternalError", Message: "We encountered an internal error."}}
 	slowDown := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}
 	if !r.IsErrorRetryable(internal) {
 		t.Error("InternalError: want retryable")
@@ -81,7 +82,7 @@ func (f *failingWrites) Do(r *http.Request) (*http.Response, error) {
 	key := strings.TrimPrefix(r.URL.Path, "/") // virtual-hosted-style: the bucket is in the host name
 	q := r.URL.Query()
 	var what string
-	resp := okResponse("")
+	var resp *http.Response
 	switch {
 	case r.Method == http.MethodPost && q.Has("uploads"):
 		resp = okResponse(`<InitiateMultipartUploadResult><Bucket>bucket</Bucket><Key>` + key +
