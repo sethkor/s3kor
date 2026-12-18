@@ -376,6 +376,9 @@ func initBucketLister(source string, versions bool, threads int) (*BucketLister,
 		return nil, errors.New("usage: aws s3 ls <S3Uri> ")
 
 	}
+	if err = literalS3URI(source, sourceURL); err != nil {
+		return nil, err
+	}
 
 	//construct a new structure.  Initialize resultsChan and sizechan even though they may be overridden
 	bl := &BucketLister{

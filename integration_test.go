@@ -1315,6 +1315,20 @@ func TestIntegrationSyncDelete(t *testing.T) {
 		}
 	})
 
+	// url.Parse reads s3://bucket/m#x/ as s3://bucket/m: --delete would then delete under m. It's refused instead.
+	t.Run("a # in the destination: refused, nothing deleted, exit 2", func(t *testing.T) {
+		res := runS3kor(t, nil, "sync", "--delete", src, "s3://"+bucket+"/m#x/")
+		if res.code != 2 || !strings.Contains(res.stderr, "would be read as another key") {
+			t.Errorf("exit %d, stderr %q; want 2 and the refusal", res.code, res.stderr)
+		}
+		if d := deleteCalls(res.reqs); len(d) != 0 {
+			t.Errorf("DeleteObjects sent: %v", d)
+		}
+		if got := keys(t, bucket, "m/"); len(got) != len(fixture)+2 {
+			t.Errorf("keys %q, want the fixture and both extras untouched", got)
+		}
+	})
+
 	t.Run("--max-delete without --delete is a usage error", func(t *testing.T) {
 		if res := runS3kor(t, nil, "sync", "--max-delete", "1", src, dest); res.code != 2 {
 			t.Errorf("exit %d, want 2", res.code)
