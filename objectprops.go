@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,7 +47,7 @@ func objectPropsFlagsFor(cmd *kingpin.CmdClause) objectPropsFlags {
 			"e.g. 2027-01-31T00:00:00Z.").PlaceHolder("TIME").String(),
 		metadata: new(keyValues),
 		tags:     new(keyValues),
-		metadataDirective: cmd.Flag("metadata-directive", "S3 to S3: COPY (the default) keeps each source "+
+		metadataDirective: cmd.Flag("metadata-directive", "S3 to S3: COPY (the default, unless --metadata is given) keeps each source "+
 			"object's metadata and headers, REPLACE sets them from these flags alone.").PlaceHolder("COPY|REPLACE").
 			Enum(metadataCopy, metadataReplace),
 	}
@@ -87,13 +88,17 @@ func (kv *keyValues) String() string {
 // IsCumulative tells kingpin the flag can be repeated.
 func (kv *keyValues) IsCumulative() bool { return true }
 
-// parseExpiresFlag reads --expires: RFC 3339 (2027-01-31T00:00:00Z), a date alone (2027-01-31, midnight UTC), or an
-// HTTP date (Sun, 31 Jan 2027 00:00:00 GMT).
+// parseExpiresFlag reads --expires as the aws CLI does: RFC 3339 (2027-01-31T00:00:00Z), ISO 8601 without a zone
+// (2027-01-31T00:00:00, UTC), a date alone (2027-01-31, midnight UTC), seconds since 1970, or an HTTP date
+// (Sun, 31 Jan 2027 00:00:00 GMT).
 func parseExpiresFlag(s string) (time.Time, error) {
-	for _, layout := range []string{time.RFC3339, "2006-01-02"} {
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
 		if t, err := time.Parse(layout, s); err == nil {
 			return t, nil
 		}
+	}
+	if secs, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return time.Unix(secs, 0).UTC(), nil
 	}
 	if t, err := http.ParseTime(s); err == nil {
 		return t, nil
@@ -126,7 +131,7 @@ func nonEmpty(s string) *string {
 // the upload template, which uploads send as they are (with the PutObject, or the CreateMultipartUpload of a file in
 // parts), and S3 to S3 copies send with --metadata-directive REPLACE (copyHeaders) or, for tags, always
 // (copyTagging). An S3 to S3 copy without REPLACE keeps the source's metadata and headers, so it refuses the flags that
-// would set them rather than ignore them. Downloads ignore them all, as they do --sse and --acl.
+// would set them rather than ignore them, except --metadata, which asks for REPLACE as in aws s3 cp. Downloads ignore them all, as they do --sse and --acl.
 func withObjectProps(f objectPropsFlags) copierOption {
 	return func(cp *BucketCopier) error {
 		t := &cp.template
@@ -147,11 +152,15 @@ func withObjectProps(f objectPropsFlags) copierOption {
 		t.Tagging = encodeTags(*f.tags)
 		cp.noGuessMimeType = *f.noGuessMimeType
 		cp.replaceMetadata = *f.metadataDirective == metadataReplace
+		// As aws s3 cp does, --metadata on its own asks for REPLACE.
+		if *f.metadataDirective == "" && len(t.Metadata) > 0 {
+			cp.replaceMetadata = true
+		}
 
 		if cp.source.Scheme == "s3" && cp.dest.Scheme == "s3" && !cp.replaceMetadata && setsHeaders(*t) {
 			return errors.New("an S3 to S3 copy keeps each source object's metadata and headers: add " +
 				"--metadata-directive REPLACE to set them from --content-type, --cache-control, --content-encoding, " +
-				"--content-disposition, --expires and --metadata instead")
+				"--content-disposition and --expires instead")
 		}
 		return nil
 	}

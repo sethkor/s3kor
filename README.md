@@ -366,7 +366,7 @@ Please raise an issue if theres a specific feature you. would like considered or
                                 Content-Disposition header of the objects written.
       --expires=TIME            Expires header of the objects written: a date and time, e.g. 2027-01-31T00:00:00Z.
       --metadata-directive=COPY|REPLACE
-                                S3 to S3: COPY (the default) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
+                                S3 to S3: COPY (the default, unless --metadata is given) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
       --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
       --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
@@ -398,12 +398,13 @@ built-in table for common web types (`.html`, `.css`, `.js`, `.json`, `.svg`, im
 system's MIME types; text types say `; charset=utf-8`, and a file with an extension neither knows gets S3's default.
 `--content-type` sets one type for every object instead, and `--no-guess-mime-type` turns the guess off.
 
-Uploads (`cp` and `sync`, from disk or with `--dest-profile`) also take `--cache-control`, `--content-encoding`,
+Uploads from disk (`cp` and `sync`) also take `--cache-control`, `--content-encoding`,
 `--content-disposition`, `--expires`, `--metadata KEY=VALUE` and `--tags KEY=VALUE`, sent with the PutObject or, for a
 file in parts, the CreateMultipartUpload. `--metadata` and `--tags` can be repeated, or take several pairs separated
 by commas as the aws CLI's shorthand does (so a value can't hold a comma); JSON isn't read. `--expires` takes
-RFC 3339 (`2027-01-31T00:00:00Z`), a date alone (midnight UTC) or an HTTP date. Downloads ignore these flags, as they
-do `--sse` and `--acl`.
+RFC 3339 (`2027-01-31T00:00:00Z`), ISO 8601 without a zone (UTC), a date alone (midnight UTC), seconds since 1970
+or an HTTP date. `--tags` needs `s3:PutObjectTagging` on the destination. Downloads ignore these flags, as they do
+`--sse` and `--acl`.
 
 An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
 Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
@@ -412,11 +413,12 @@ silently. Setting them needs `s3:PutObjectTagging` on the destination. Each obje
 listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
 versions or copying a newer one; copy it again.
 
-`--metadata-directive REPLACE` gives an S3 to S3 copy the flags' metadata and headers instead of the source's: the
-whole set, so anything not given is dropped, and a Content-Type from `--content-type` or else guessed from the key
-(unless `--no-guess-mime-type`). Without it (or with `COPY`, the default) the source's are kept, and s3kor refuses
-`--content-type`, `--cache-control`, `--content-encoding`, `--content-disposition`, `--expires` and `--metadata`
-rather than ignore them. `--tags` needs no directive: the copy gets those tags instead of the source's.
+`--metadata-directive REPLACE` gives an S3 to S3 copy (with or without `--dest-profile`) the flags' metadata and
+headers instead of the source's: the whole set, so anything not given is dropped, and a Content-Type from `--content-type` or else guessed from the key
+(unless `--no-guess-mime-type`). `--metadata` without `--metadata-directive` means REPLACE, as in `aws s3 cp`.
+Otherwise, without REPLACE (or with `COPY`, the default) the source's are kept, and s3kor refuses `--content-type`,
+`--cache-control`, `--content-encoding`, `--content-disposition` and `--expires` rather than ignore them, as
+`aws s3 cp` does. `--tags` needs no directive: the copy gets those tags instead of the source's.
 
 As well as the usualy S3 storage classes, you can specify some additional classes:
 * `S3KOR_OPT_IA`: optimize to `STANDARD_IA` for files greater than 128K
@@ -592,7 +594,7 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
                                 Content-Disposition header of the objects written.
       --expires=TIME            Expires header of the objects written: a date and time, e.g. 2027-01-31T00:00:00Z.
       --metadata-directive=COPY|REPLACE
-                                S3 to S3: COPY (the default) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
+                                S3 to S3: COPY (the default, unless --metadata is given) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
       --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
       --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
 

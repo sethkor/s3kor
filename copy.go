@@ -581,7 +581,7 @@ func (d *downloader) wait() {
 }
 
 // copyObjectTemplate is the server-side copy input for the upload template's flags: ACL, storage class and
-// encryption, the KMS key included. An s3kor optimize class is set per object instead (copyObjects).
+// encryption, the KMS key included, and --tags (TaggingDirective REPLACE). An s3kor optimize class is set per object instead (copyObjects).
 func copyObjectTemplate(template transfermanager.UploadObjectInput, destBucket string) s3.CopyObjectInput {
 	in := s3.CopyObjectInput{
 		ACL:                  types.ObjectCannedACL(template.ACL),

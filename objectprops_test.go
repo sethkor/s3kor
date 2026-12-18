@@ -60,7 +60,8 @@ func TestKeyValues(t *testing.T) {
 
 func TestParseExpiresFlag(t *testing.T) {
 	want := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
-	for _, s := range []string{"2027-01-31T00:00:00Z", "2027-01-31", "Sun, 31 Jan 2027 00:00:00 GMT", "2027-01-31T10:00:00+10:00"} {
+	for _, s := range []string{"2027-01-31T00:00:00Z", "2027-01-31", "Sun, 31 Jan 2027 00:00:00 GMT", "2027-01-31T10:00:00+10:00",
+		"2027-01-31T00:00:00", "1801353600"} {
 		got, err := parseExpiresFlag(s)
 		if err != nil || !got.Equal(want) {
 			t.Errorf("parseExpiresFlag(%q) = %v, %v; want %v", s, got, err, want)
@@ -119,7 +120,7 @@ func TestNoGuessMimeType(t *testing.T) {
 // An S3 to S3 copy keeps the source's metadata unless --metadata-directive REPLACE, so it refuses the flags that would
 // be ignored; --tags need no REPLACE, and a download takes the flags without a word.
 func TestObjectPropsS3ToS3NeedsReplace(t *testing.T) {
-	for _, p := range []props{{contentType: "a/b"}, {cacheControl: "x"}, {metadata: keyValues{"k": "v"}},
+	for _, p := range []props{{contentType: "a/b"}, {cacheControl: "x"}, {metadata: keyValues{"k": "v"}, directive: metadataCopy},
 		{expires: "2027-01-31"}, {contentType: "a/b", directive: metadataCopy}} {
 		if _, err := copierFor(t, "s3://a/", "s3://b/", p); err == nil || !strings.Contains(err.Error(), "REPLACE") {
 			t.Errorf("%+v: %v, want a REPLACE error", p, err)
@@ -133,6 +134,11 @@ func TestObjectPropsS3ToS3NeedsReplace(t *testing.T) {
 	}
 	if _, err := copierFor(t, "s3://a/", t.TempDir(), props{contentType: "a/b"}); err != nil {
 		t.Errorf("a download: %v", err)
+	}
+	// As aws s3 cp, --metadata alone means REPLACE.
+	cp, err := copierFor(t, "s3://a/", "s3://b/", props{metadata: keyValues{"k": "v"}, cacheControl: "x"})
+	if err != nil || !cp.replaceMetadata {
+		t.Errorf("--metadata alone: %v, replace %v; want REPLACE", err, cp != nil && cp.replaceMetadata)
 	}
 }
 

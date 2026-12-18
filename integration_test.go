@@ -743,6 +743,29 @@ func TestIntegrationDestProfile(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/117: a --dest-profile copy, whole (a.txt) or in parts (big.bin), takes
+	// the flags' headers and tags with REPLACE.
+	t.Run("replace", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "--metadata-directive", "REPLACE",
+			"--cache-control", "no-cache", "--metadata", "owner=flag", "--tags", "team=flag",
+			"s3://"+src+"/orig/", "s3://"+dest+"/replaced")
+		for _, key := range []string{"replaced/a.txt", "replaced/big.bin"} {
+			var h struct {
+				Metadata     map[string]string
+				CacheControl string
+			}
+			awsJSON(t, &h, "s3api", "head-object", "--bucket", dest, "--key", key)
+			if h.CacheControl != "no-cache" || h.Metadata["owner"] != "flag" {
+				t.Errorf("%s: %+v; want the flags' headers", key, h)
+			}
+			var tags struct{ TagSet []struct{ Key, Value string } }
+			awsJSON(t, &tags, "s3api", "get-object-tagging", "--bucket", dest, "--key", key)
+			if len(tags.TagSet) != 1 || tags.TagSet[0].Key != "team" || tags.TagSet[0].Value != "flag" {
+				t.Errorf("%s: tags %v, want team=flag", key, tags.TagSet)
+			}
+		}
+	})
+
 	t.Run("source without one keeps its prefix", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
 		checkBig(t, "whole/orig/")
@@ -838,7 +861,6 @@ func TestIntegrationMultipart(t *testing.T) {
 	})
 }
 
-// https://github.com/sethkor/s3kor/issues/124: an upload from disk stores each object with its file's Content-Type,
 // https://github.com/sethkor/s3kor/issues/117: uploads set the flags' headers, metadata and tags, in one PutObject or
 // a multipart upload alike; an S3 to S3 copy sets them with --metadata-directive REPLACE, and --tags replace the
 // source's even without it.
@@ -853,9 +875,9 @@ func TestIntegrationObjectProps(t *testing.T) {
 		}
 	}
 	type head struct {
-		Metadata                                      map[string]string
-		ContentType, CacheControl, ContentDisposition string
-		Expires, ExpiresString                        string
+		Metadata                                                       map[string]string
+		ContentType, CacheControl, ContentDisposition, ContentEncoding string
+		Expires, ExpiresString                                         string
 	}
 	headOf := func(key string) head {
 		var h head
@@ -873,13 +895,13 @@ func TestIntegrationObjectProps(t *testing.T) {
 	}
 	const expires = "2030-01-02T03:04:05Z"
 
-	s3kor(t, "cp", "-r", "--content-type", "text/x-flag", "--cache-control", "max-age=60",
+	s3kor(t, "cp", "-r", "--content-type", "text/x-flag", "--cache-control", "max-age=60", "--content-encoding", "gzip",
 		"--content-disposition", "attachment", "--expires", expires, "--metadata", "owner=s3kor,stage=up",
 		"--tags", "team=s3kor", "--tags", "note=two words", dir, "s3://"+bucket+"/up")
 	for _, key := range []string{"up/small.html", "up/big.html"} {
 		h := headOf(key)
 		if h.ContentType != "text/x-flag" || h.CacheControl != "max-age=60" || h.ContentDisposition != "attachment" ||
-			h.Metadata["owner"] != "s3kor" || h.Metadata["stage"] != "up" {
+			h.Metadata["owner"] != "s3kor" || h.Metadata["stage"] != "up" || h.ContentEncoding != "gzip" {
 			t.Errorf("%s: %+v", key, h)
 		}
 		if got, ok := cliTime(h.ExpiresString, h.Expires); !ok || !got.Equal(mustParseTime(t, "Wed, 02 Jan 2030 03:04:05 GMT")) {
@@ -925,6 +947,7 @@ func TestIntegrationObjectProps(t *testing.T) {
 	})
 }
 
+// https://github.com/sethkor/s3kor/issues/124: an upload from disk stores each object with its file's Content-Type,
 // whether it is one PutObject (page.HTML) or a multipart upload (big.css); sync uploads the same way.
 func TestIntegrationUploadContentType(t *testing.T) {
 	needServer(t)
