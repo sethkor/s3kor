@@ -408,7 +408,9 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   `--tar-manifest`'s file, else in `TMPDIR`), about 250 bytes per object, so it takes room where the output goes rather
   than in memory. On Linux and macOS it is unlinked at once, so it never shows; Windows can't unlink an open file, so
   there it is removed at the end, and an interrupted run leaves it behind. The ETag of an object uploaded in parts isn't an MD5, so the
-  SHA-256 is what to check the archive against. After extracting it:
+  SHA-256 is what to check the archive against. It is of the bytes as received: an object of up to 5 MiB is fetched
+  whole with S3's checksum checked, where it has one, but S3 gives no checksum for the byte ranges a larger object is
+  streamed in, so for those TLS is the only check in transit. After extracting it:
 
   ```
   jq -r 'select(.sha256) | "\(.sha256)  \(.name)"' s3kor-manifest.jsonl | shasum -a 256 -c --quiet

@@ -103,6 +103,9 @@ func TestTarName(t *testing.T) {
 		{key: `a\.`},
 		{key: tarManifestName},
 		{key: "sub/" + tarManifestName, want: "sub/" + tarManifestName},
+		{key: tarManifestName + "/x"},
+		{key: "/" + tarManifestName + "/", dir: true},
+		{key: tarManifestName + ".bak", want: tarManifestName + ".bak"},
 	}
 	// A folder marker for the top folder itself has no entry, and isn't a failure.
 	if got, err := tarName("/", true); got != "" || err != nil {

@@ -624,6 +624,10 @@ func tarName(key string, dir bool) (string, error) {
 		}
 	}
 	name := strings.TrimPrefix(path.Clean("/"+key), "/")
+	// Nothing may sit at or under the manifest's name, the last entry: a folder there would block its extraction.
+	if first, _, _ := strings.Cut(name, "/"); first == tarManifestName {
+		return "", fmt.Errorf("%s: not archived, it has the name of the archive's manifest", key)
+	}
 	if dir {
 		if name == "" {
 			return "", nil // the archive's top folder (a key of /): no entry
@@ -633,9 +637,6 @@ func tarName(key string, dir bool) (string, error) {
 	// On / or \ whatever the OS (namesFile splits on \ only on Windows), so the archive is the same wherever it's made.
 	if last := key[strings.LastIndexAny(key, `/\`)+1:]; last == "" || last == "." || last == ".." {
 		return "", fmt.Errorf("%s: not archived, its key doesn't end in a file name", key)
-	}
-	if name == tarManifestName {
-		return "", fmt.Errorf("%s: not archived, it has the name of the archive's manifest", key)
 	}
 	return name, nil
 }
