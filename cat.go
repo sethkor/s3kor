@@ -15,7 +15,7 @@ var (
 		"to 5GiB, e.g. 64MiB.")
 	catVersionID = catCmd.Flag("version-id", "Write this version of the object rather than its current one").
 			PlaceHolder("ID").String()
-	catForce = catCmd.Flag("force", forceHelp).Bool()
+	catForce = catCmd.Flag("force", "Write to stdout even when it's a terminal.").Bool()
 )
 
 func init() {
@@ -30,7 +30,7 @@ func init() {
 
 // runCat writes the object to stdout (copyS3ToStdout).
 func runCat(sess *awsSession, rep reporter) error {
-	if err := refuseTerminal(*catForce); err != nil {
+	if err := refuseTerminal(*catForce, "give --force"); err != nil {
 		return err
 	}
 	err := pinVersion(sess, *catPath, *catVersionID, false)

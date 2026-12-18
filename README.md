@@ -497,7 +497,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
-      --[no-]force              Write to stdout even when it's a terminal (cat, or - as the destination).
+      --expected-size=SIZE      With - as the source: stdin's size, or more, e.g. 200GiB. Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, 64MiB for stdin by default: 625 GiB).
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -623,18 +623,34 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
 ```
 
 - **Upload from stdin:** a stream that ends within `--multipart-threshold` (5 MiB by default) goes in one PutObject;
-  a longer one goes as a multipart upload as it arrives, in parts of `--part-size`, with up to `-c` parts in flight
-  but no more than 100 MiB of them (20 at the default 5 MiB, at least 2), so memory stays bounded whatever its length:
-  about one more part than are in flight, plus the first read of up to `--multipart-threshold` (about 110 MiB at the
-  defaults; 3 parts at a `--part-size` over 50 MiB).
-  Its size isn't known up front, and S3 takes at most 10,000 parts, so **the largest stream is 10,000 times
-  `--part-size`**: about 48.8 GiB at the default 5 MiB, 156 GiB at 16 MiB, 625 GiB at 64 MiB, and 5 TiB (S3's largest
-  object) at 525 MiB or more. A longer stream fails when it reaches that, and the upload is aborted.
+  a longer one goes as a multipart upload as it arrives. Its size isn't known up front, and S3 takes at most 10,000
+  parts, so the parts are larger than a file's: **64 MiB by default, so a stream of up to 625 GiB fits**. If you know
+  about how large it is, or an upper bound, give `--expected-size` (as with `aws s3 cp -`): the parts are then sized to
+  fit it before anything is uploaded, at least 5 MiB (or `--part-size`), up to 5 TiB, S3's largest object (a larger
+  `--expected-size` is refused). `--part-size` alone sets them yourself:
+
+  | Part size | Largest stream | Memory (about) |
+  |---|---|---|
+  | 5 MiB (`--part-size 5MiB`) | 48.8 GiB | 110 MiB |
+  | 16 MiB | 156 GiB | 128 MiB |
+  | 64 MiB (the default for stdin) | 625 GiB | 256 MiB |
+  | about 524 MiB (what `--expected-size 5TiB` gives) | 5 TiB | 2.0 GiB |
+
+  Up to `-c` parts are in flight, but no more than 100 MiB of them and at least 2, so memory is about (parts in
+  flight + 2) times the part size: the parts being sent, one being filled, and the transfer manager's spare, or more
+  with a `--multipart-threshold` above the part size, since the first read holds up to the threshold whole. A stream
+  that outgrows 10,000 parts fails when it gets there, and the upload is aborted: stdin can't be read again, so give
+  `--expected-size` (or a larger `--part-size`) when it may.
 - **Aborted, not left behind:** an upload that fails, or is interrupted (Ctrl-C, SIGTERM, SIGHUP), aborts its
-  multipart upload, so no parts are left to pay for; a second Ctrl-C ends s3kor at once. s3kor can't tell a stream
-  that ended early from one that finished: if the command feeding it fails (`pg_dump` exits 1), stdin just ends, and
-  what it wrote is uploaded. That can happen on Ctrl-C too, if the command feeding it exits and s3kor reads the end of
-  stdin before its own interrupt arrives. Check its exit status (`set -o pipefail` in bash and zsh) and remove the object if it failed.
+  multipart upload, so no parts are left to pay for; a second Ctrl-C ends s3kor at once. A signal s3kor's parent
+  ignores stays ignored if it's SIGHUP or SIGINT, so `nohup` and a script's background jobs aren't aborted by the hangup or a Ctrl-C they were
+  shielded from.
+- **A stream that ends early is uploaded:** s3kor can't tell a stream that ended early from one that finished. If the
+  command feeding it fails (`pg_dump` exits 1), stdin just ends and what it wrote is uploaded, over the object that was
+  there. That can happen on Ctrl-C too, if the command feeding it exits and s3kor reads the end of stdin before its own
+  interrupt arrives. `set -o pipefail` (bash and zsh) tells you afterwards, too late to keep the old object, so for
+  backups write each run to a new key (`backups/mydb-$(date +%F).sql.zst`), add `--no-clobber`, or turn on bucket
+  versioning, and check the exit status.
 - **Object properties:** `--content-type`, `--metadata`, `--tags`, `--cache-control` and the rest apply as to a
   file's upload, as do `--sse`, `--acl`, `--storage-class`, `--accelerate` and `--dest-profile`. With no file name to
   guess from, the Content-Type is `application/octet-stream` unless `--content-type` gives one. The `S3KOR_OPT_*`
@@ -643,24 +659,27 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
   the stream uploads is kept by the conditional write (`If-None-Match`), the upload aborted. An endpoint without
   conditional writes fails the copy then (exit 1): stdin can't be read again to write it without the condition.
   `--if-size-differ` and `--if-source-newer` are refused (exit `2`): stdin has no size or time to compare.
-- **Download to stdout:** the object is fetched in ranges of `--part-size`, up to `-c` at once but no more than 100 MiB
-  of them (as above), each pinned to the ETag a HeadObject gave so they are all of one version, and written in order.
+- **Download to stdout:** the object is fetched in ranges of `--part-size` (5 MiB by default), up to `-c` at once but
+  no more than 100 MiB of them and at least 2, so memory is about that many ranges (100 MiB at the default, 2 parts
+  at a `--part-size` over 50 MiB), each pinned to the ETag a HeadObject gave so they are all of one version, and written in order.
   `--version-id` reads that version. S3 gives no checksum for a byte range, so TLS is the only check in transit. A
   range that fails part way, after its retries, can't take back what stdout already has: the copy fails (exit 1)
   and what was written is truncated. A pipe closed by its reader (`| head`) ends s3kor at once: on Linux and macOS by SIGPIPE (exit 141, which `set -o
   pipefail` reports), on Windows with a write error (exit 1).
 - **Output:** with `-` as the destination, stdout carries the object and nothing else: what `--output` prints and every
   message go to stderr, and the default mode follows whether stderr is a terminal. s3kor refuses to write an object to a
-  terminal (exit `2`), as binary data can leave it unusable; redirect or pipe it, or give `--force`. With stdin as the
+  terminal (exit `2`), as binary data can leave it unusable: redirect or pipe it, or use `s3kor cat --force`. `cp` has
+  no `--force` (to most, `cp -f` means overwrite). With stdin as the
   source, stdout carries the report as for any upload.
 
 `-` names one object on the other side, `s3://bucket/key` (not a prefix ending in `/`), and is refused (exit `2`) with
 `-r`, `--tar`, `--dry-run` (a stream can't be shown without reading or writing it), and `-` on both sides;
-`--version-id` is refused with stdin as the source; with `-` as
+`--version-id` is refused with stdin as the source, and `--expected-size` with anything else; with `-` as
 the destination, `--no-clobber`, `--if-size-differ`, `--if-source-newer`, `--dest-profile` and `--multipart-threshold`
 (the object is always read in ranges of `--part-size`) are refused too. An empty argument (an unset variable, say)
-stays an error: only `-` means stdin or stdout. `mv` and `sync` don't stream; for them a `-` after `--` is a local file
-named `-`.
+stays an error: only `-` means stdin or stdout. For `cp`, `-` after `--` is stdin or stdout too (`cp -- - s3://…`); to
+copy a local file named `-`, give `./-`. `mv` and `sync` don't stream: for them a `-` after `--` is a local file named
+`-`.
 
 ### Transfer Acceleration
 `--accelerate` sends uploads to the destination bucket through its
@@ -853,7 +872,7 @@ s3kor cat --version-id ID s3://bucket/config.json | jq .
   -c, --concurrent=20       Ranges of the object fetched at once: at most 100 MiB of them (20 at the default --part-size), at least 2.
       --part-size=SIZE      Size of the ranges the object is fetched in: 5MiB (the default) to 5GiB, e.g. 64MiB.
       --version-id=ID       Write this version of the object rather than its current one
-      --[no-]force          Write to stdout even when it's a terminal (cat, or - as the destination).
+      --[no-]force          Write to stdout even when it's a terminal.
 
 Args:
   <S3Uri>  s3://bucket/key
@@ -1026,7 +1045,8 @@ uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole numb
 mean fewer requests, and faster single large files, but more memory per transfer, so s3kor keeps the memory caps of [Concurrency](#concurrency)
 the same in bytes: with 64 MiB parts, 2 large uploads run at once instead of 28, and large downloads share 125 parts
 instead of 200 (a download part's buffer stops at 8 MiB). One upload always runs, so 5 GiB parts hold about 35 GiB.
-An upload that would need more than S3's 10,000 parts uses larger ones. A file under the threshold is read into memory
+An upload that would need more than S3's 10,000 parts uses larger ones. A stream from stdin, whose size isn't known,
+goes in 64 MiB parts unless `--part-size` or `--expected-size` says otherwise ([Streaming stdin and stdout](#streaming-stdin-and-stdout--)). A file under the threshold is read into memory
 whole, so a high threshold uses more memory too. Server-side S3 to S3 copies (no `--dest-profile`) and `--tar` keep
 their own part sizes. At the default part size, downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
 

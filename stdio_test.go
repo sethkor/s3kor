@@ -8,10 +8,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -47,7 +50,7 @@ func cpParse(t *testing.T, args ...string) (source, dest string, err error) {
 	t.Helper()
 	versionID := *cpVersionID
 	t.Cleanup(func() { *cpVersionID = versionID })
-	saved := []any{*cpSource, *cpDestination, *cpTar, *cpRecursive, *cpForce, *cpThreshold, *cpDestProfile,
+	saved := []any{*cpSource, *cpDestination, *cpTar, *cpRecursive, *cpExpectedSize, *cpThreshold, *cpDestProfile,
 		*cpOverwrite.noClobber, *cpOverwrite.ifSizeDiffer, *cpOverwrite.ifSourceNewer, *cpStorageClass}
 	raw := cpRawArgs
 	part, props := *cpPartSize, cpProps
@@ -57,13 +60,13 @@ func cpParse(t *testing.T, args ...string) (source, dest string, err error) {
 		*cpPartSize, cpProps = part, props
 		*cpProps.contentType, *cpProps.metadata, *cpProps.tags = propValues, metadata, tags
 		*cpSource, *cpDestination, *cpTar = saved[0].(string), saved[1].(string), saved[2].(string)
-		*cpRecursive, *cpForce, *cpThreshold = saved[3].(bool), saved[4].(bool), saved[5].(int64)
+		*cpRecursive, *cpExpectedSize, *cpThreshold = saved[3].(bool), saved[4].(int64), saved[5].(int64)
 		*cpDestProfile = saved[6].(string)
 		*cpOverwrite.noClobber, *cpOverwrite.ifSizeDiffer = saved[7].(bool), saved[8].(bool)
 		*cpOverwrite.ifSourceNewer, *cpStorageClass = saved[9].(bool), saved[10].(string)
 		cpRawArgs = raw
 	})
-	*cpSource, *cpDestination, *cpTar, *cpRecursive, *cpForce, *cpThreshold, *cpDestProfile = "", "", "", false, false, 0, ""
+	*cpSource, *cpDestination, *cpTar, *cpRecursive, *cpExpectedSize, *cpThreshold, *cpDestProfile = "", "", "", false, 0, 0, ""
 	*cpOverwrite.noClobber, *cpOverwrite.ifSizeDiffer, *cpOverwrite.ifSourceNewer = false, false, false
 	// Flags without a default keep their value from the last parse (kingpin resets only those with one), and
 	// --metadata and --tags add to theirs.
@@ -89,6 +92,8 @@ func TestCpStdioArgs(t *testing.T) {
 		{args: []string{"cp", "s3://b/k", ""}, wantErr: "required argument 'destination'"},
 		{args: []string{"cp", "s3://b/k"}, wantErr: "required argument 'destination'"},
 		{args: []string{"cp", "-", "-"}, wantErr: "no S3 side"},
+		// After --, kingpin passes - itself: for cp it is stdin too.
+		{args: []string{"cp", "--", "-", "s3://b/k"}, wantSrc: "-", wantDest: "s3://b/k"},
 	} {
 		src, dest, err := cpParse(t, tt.args...)
 		if tt.wantErr != "" {
@@ -127,9 +132,11 @@ func TestCpStdioRefusals(t *testing.T) {
 		{[]string{"cp", "--multipart-threshold", "64MiB", "s3://b/k", "-"}, "--multipart-threshold"},
 		{[]string{"cp", "--multipart-threshold", "64MiB", "--part-size", "16MiB", "-", "s3://b/k"}, ""},
 		{[]string{"cp", "--part-size", "16MiB", "s3://b/k", "-"}, ""},
-		{[]string{"cp", "--force", "s3://b/k", "-"}, ""},
-		{[]string{"cp", "--force", "-", "s3://b/k"}, "needs - as the destination"},
-		{[]string{"cp", "--force", "s3://b/k", "local"}, "needs - as the destination"},
+		{[]string{"cp", "--force", "s3://b/k", "-"}, "unknown long flag"}, // cat's alone: cp -f means overwrite
+		{[]string{"cp", "--expected-size", "200GiB", "-", "s3://b/k"}, ""},
+		{[]string{"cp", "--expected-size", "6TiB", "-", "s3://b/k"}, "5 TiB"},
+		{[]string{"cp", "--expected-size", "1GiB", "s3://b/k", "-"}, "needs - as the source"},
+		{[]string{"cp", "--expected-size", "1GiB", "local", "s3://b/k"}, "needs - as the source"},
 		{[]string{"cp", "--version-id", "v1", "-", "s3://b/k"}, "--version-id"},
 		{[]string{"cp", "--version-id", "v1", "s3://b/k", "-"}, ""},
 		{[]string{"cp", "--content-type", "text/plain", "--metadata", "a=b", "--tags", "t=v", "-", "s3://b/k"}, ""},
@@ -174,14 +181,16 @@ func TestRefuseTerminal(t *testing.T) {
 	saved := stdoutTerminal
 	defer func() { stdoutTerminal = saved }()
 	stdoutTerminal = func() bool { return true }
-	if err := refuseTerminal(false); err == nil || exitCode(err) != exitUsage {
-		t.Errorf("a terminal: %v (exit %d), want refused with exit %d", err, exitCode(err), exitUsage)
+	if err := refuseTerminal(false, "use s3kor cat --force"); err == nil || exitCode(err) != exitUsage ||
+		!strings.Contains(err.Error(), "cat --force") {
+		t.Errorf("a terminal: %v (exit %d), want refused with exit %d, pointing to cat --force", err, exitCode(err),
+			exitUsage)
 	}
-	if err := refuseTerminal(true); err != nil {
+	if err := refuseTerminal(true, "give --force"); err != nil {
 		t.Errorf("a terminal with --force: %v, want nil", err)
 	}
 	stdoutTerminal = func() bool { return false }
-	if err := refuseTerminal(false); err != nil {
+	if err := refuseTerminal(false, "give --force"); err != nil {
 		t.Errorf("not a terminal: %v, want nil", err)
 	}
 }
@@ -460,6 +469,8 @@ func (s *streamStub) Do(r *http.Request) (*http.Response, error) {
 // uploadStdin runs cp - s3://bucket/key with stdin, and returns its error.
 func uploadStdin(t *testing.T, stub *streamStub, stdin io.Reader, rep reporter, opts ...copierOption) error {
 	t.Helper()
+	// 5 MiB parts, as tests of a few parts need, unless opts give other sizes.
+	opts = append([]copierOption{withTransferSizes(transferSizes{part: 5 << 20})}, opts...)
 	c := streamCopier(t, stub, "-", "s3://bucket/key", 8, rep, opts...)
 	c.stdin = stdin
 	var err error
@@ -589,7 +600,7 @@ func TestCopyStdinToS3Interrupted(t *testing.T) {
 	stub := newStreamStub()
 	stdin := &blockingReader{data: bytes.NewReader(pattern(11 << 20)), release: make(chan struct{})}
 	defer close(stdin.release)
-	c := streamCopier(t, stub, "-", "s3://bucket/key", 8, nil)
+	c := streamCopier(t, stub, "-", "s3://bucket/key", 8, nil, withTransferSizes(transferSizes{part: 5 << 20}))
 	c.stdin = stdin
 	done := make(chan error, 1)
 	go func() { done <- c.copy() }()
@@ -676,4 +687,89 @@ type creatingReader struct {
 func (c *creatingReader) Read(p []byte) (int, error) {
 	c.once.Do(c.create)
 	return c.r.Read(p)
+}
+
+// stdin's part size: 64 MiB by default, --part-size if given, grown to fit --expected-size in 10,000 parts.
+func TestStdinPartSize(t *testing.T) {
+	for _, tt := range []struct{ part, expected, want int64 }{
+		{0, 0, 64 << 20},
+		{5 << 20, 0, 5 << 20},
+		{0, 200 << 30, (200<<30 + 9999) / 10000},       // 20.5 MiB parts fit 200 GiB
+		{5 << 20, 200 << 30, (200<<30 + 9999) / 10000}, // 20.5 MiB parts
+		{0, 5 << 40, (5<<40 + 9999) / 10000},           // 5 TiB: 525 MiB parts
+		{0, 1000, 5 << 20},                             // never under S3's 5 MiB
+		{64 << 20, 1000, 64 << 20},                     // nor under --part-size
+	} {
+		if got := stdinPartSize(tt.part, tt.expected); got != tt.want {
+			t.Errorf("--part-size %d, --expected-size %d: %d, want %d", tt.part, tt.expected, got, tt.want)
+		}
+		if got := stdinPartSize(tt.part, tt.expected); tt.expected > 0 && got*uploadPartLimit < tt.expected {
+			t.Errorf("--expected-size %d doesn't fit in %d parts of %d", tt.expected, uploadPartLimit, got)
+		}
+	}
+}
+
+// Without --part-size, stdin goes in 64 MiB parts; --expected-size grows them before the upload starts.
+func TestCopyStdinToS3PartSizes(t *testing.T) {
+	saved := uploadPartLimit
+	defer func() { uploadPartLimit = saved }()
+	uploadPartLimit = 2
+	body := pattern(12<<20 + 7)
+	for _, tt := range []struct {
+		name      string
+		opts      []copierOption
+		wantParts []int
+	}{
+		{"default", []copierOption{withTransferSizes(transferSizes{})}, []int{len(body)}},
+		{"expected size", []copierOption{withExpectedSize(int64(len(body)))}, []int{(len(body) + 1) / 2, len(body) / 2}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := newStreamStub()
+			if err := uploadStdin(t, stub, bytes.NewReader(body), nil, tt.opts...); err != nil {
+				t.Fatal(err)
+			}
+			var got []int
+			for i := 1; i <= len(stub.parts["upload-1"]); i++ {
+				got = append(got, len(stub.parts["upload-1"][i]))
+			}
+			if !slices.Equal(got, tt.wantParts) || !bytes.Equal(stub.objects["key"], body) {
+				t.Errorf("parts %v, want %v, the object whole", got, tt.wantParts)
+			}
+		})
+	}
+}
+
+// A signal s3kor's parent ignored (nohup's SIGHUP) stays ignored: an upload from stdin doesn't listen for it.
+func TestStreamSignalsSkipIgnored(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGHUP to ignore on Windows")
+	}
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("SIGHUP is already ignored (run under nohup)")
+	}
+	signal.Ignore(syscall.SIGHUP)
+	defer func() {
+		// signal.Reset doesn't undo Ignore; Notify does, and Reset then gives back the default.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
+		signal.Reset(syscall.SIGHUP)
+	}()
+	if slices.Contains(streamSignals(), os.Signal(syscall.SIGHUP)) {
+		t.Error("SIGHUP is ignored: want it left out of streamSignals")
+	}
+	if !slices.Contains(streamSignals(), os.Interrupt) && !signal.Ignored(os.Interrupt) {
+		t.Error("SIGINT isn't ignored: want it in streamSignals")
+	}
+}
+
+// Without withStreams (mv, sync), - is a local file named -, never stdin.
+func TestDashIsAFileWithoutStreams(t *testing.T) {
+	_, err := NewBucketCopier(false, "-", "s3://bucket/key", 2, nil, offlineSessionWith(t, newStreamStub()),
+		uploadTemplate(), "", false, false)
+	if err == nil || !strings.Contains(err.Error(), "path - does not exist") {
+		t.Fatalf("NewBucketCopier from - without withStreams: %v, want the missing file - refused", err)
+	}
+	c := streamCopier(t, newStreamStub(), "-", "s3://bucket/key", 2, nil)
+	if c.stdin == nil {
+		t.Error("with withStreams: want - read as stdin")
+	}
 }

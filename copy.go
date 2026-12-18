@@ -110,6 +110,8 @@ type BucketCopier struct {
 	streams bool
 	stdin   io.Reader
 	stdout  io.Writer
+	// expectedSize is --expected-size, stdin's size if given (0 otherwise), for its part size (stdinPartSize).
+	expectedSize int64
 
 	// claim, when set (mv), is asked for each download's file and server-side copy's key before it is written, and
 	// refuses (false) one that another object of this run has claimed: see destinationClaims.

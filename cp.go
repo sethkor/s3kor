@@ -46,7 +46,9 @@ var (
 			PlaceHolder("FILE"))
 	cpVersionID = cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
 		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID").String()
-	cpForce = cp.Flag("force", forceHelp).Bool()
+	cpExpectedSize = sizeFlag(cp, "expected-size", "With - as the source: stdin's size, or more, e.g. 200GiB. "+
+		"Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, "+
+		"64MiB for stdin by default: 625 GiB).")
 )
 
 func init() {
@@ -54,7 +56,7 @@ func init() {
 	cp.Validate(func(*kingpin.CmdClause) error {
 		*cpSource, *cpDestination = stdioArgs(cpRawArgs(), *cpSource, *cpDestination)
 		if err := validateStdio(*cpSource, *cpDestination, cpStreamFlags{
-			recursive: *cpRecursive, force: *cpForce, tar: *cpTar, destProfile: *cpDestProfile, threshold: *cpThreshold,
+			recursive: *cpRecursive, expectedSize: *cpExpectedSize, tar: *cpTar, destProfile: *cpDestProfile, threshold: *cpThreshold,
 			versionID:    *cpVersionID,
 			storageClass: *cpStorageClass,
 			overwrite: overwritePolicy{noClobber: *cpOverwrite.noClobber, ifSizeDiffer: *cpOverwrite.ifSizeDiffer,
@@ -81,7 +83,7 @@ func init() {
 func runCp(sess *awsSession, rep reporter) error {
 	var err error
 	if *cpDestination == stdio {
-		if err = refuseTerminal(*cpForce); err != nil {
+		if err = refuseTerminal(false, "use s3kor cat --force"); err != nil {
 			return err
 		}
 	}
@@ -94,7 +96,8 @@ func runCp(sess *awsSession, rep reporter) error {
 			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 			withObjectProps(cpProps),
 			withOverwrite(cpOverwrite),
-			withStreams())
+			withStreams(),
+			withExpectedSize(*cpExpectedSize))
 		if err == nil && copier.srcLister != nil {
 			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
 		}

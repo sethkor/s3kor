@@ -32,6 +32,11 @@ const (
 	streamAbortTimeout = 30 * time.Second
 	// streamReadSize is the size of each read of stdin.
 	streamReadSize = 64 << 10
+	// stdinDefaultPartSize is the part size of an upload from stdin without --part-size: 64 MiB, so a stream of
+	// up to 625 GiB fits in S3's 10,000 parts. A file's size is known, so its parts can be 5 MiB; a stream's isn't.
+	stdinDefaultPartSize = 64 << 20
+	// maxObjectSize is S3's largest object, 5 TiB: the most --expected-size takes.
+	maxObjectSize = 5 << 40
 	// stdinContentType is the Content-Type of an object uploaded from stdin without --content-type: there is no
 	// file name to guess one from.
 	stdinContentType = "application/octet-stream"
@@ -41,14 +46,41 @@ const (
 // parts of --part-size; a variable so that tests can reach it.
 var uploadPartLimit int64 = 10000
 
-// streamContext is the context of an upload from stdin, cancelled by SIGINT, SIGTERM or SIGHUP (the terminal
-// closed); a variable so that tests can interrupt one.
+// streamContext is the context of an upload from stdin, cancelled by the streamSignals; a variable so that tests can
+// interrupt one.
 var streamContext = func() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	if sigs := streamSignals(); len(sigs) > 0 {
+		return signal.NotifyContext(context.Background(), sigs...)
+	}
+	return context.WithCancel(context.Background())
 }
 
-// forceHelp is cp's and cat's --force help.
-const forceHelp = "Write to stdout even when it's a terminal (cat, or - as the destination)."
+// streamSignals are the signals that interrupt an upload from stdin: SIGINT, SIGTERM and SIGHUP (the terminal
+// closed), but not SIGINT or SIGHUP when s3kor's parent ignored them (the Go runtime keeps an inherited ignore for
+// those two only). Asking to be notified of a signal stops it being ignored (Go's os/signal), so nohup, or a
+// background job of a script, would otherwise be aborted by the hangup or the Ctrl-C it was shielded from.
+func streamSignals() []os.Signal {
+	var sigs []os.Signal
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			sigs = append(sigs, sig)
+		}
+	}
+	return sigs
+}
+
+// stdinPartSize is the part size of an upload from stdin. With --expected-size (expected, 0 if not given) it is
+// what fits that many bytes in S3's parts, but no less than --part-size (part, 0 if not given) or 5 MiB. Without it,
+// it is --part-size, else stdinDefaultPartSize, since the stream's size is unknown.
+func stdinPartSize(part, expected int64) int64 {
+	if expected > 0 {
+		return max(part, (expected+uploadPartLimit-1)/uploadPartLimit, minPartSize)
+	}
+	if part == 0 {
+		return stdinDefaultPartSize
+	}
+	return part
+}
 
 // streamParts is how many parts of a stream are in flight at once: ranged GETs of an object written to stdout, or
 // parts of stdin being uploaded. threads (--concurrent) of them, but no more than streamBudget's worth (20 at the
@@ -141,8 +173,9 @@ func streamObjectURI(uri string) error {
 
 // cpStreamFlags are the cp flags that validateStdio checks.
 type cpStreamFlags struct {
-	recursive, force bool
+	recursive        bool
 	tar, destProfile string
+	expectedSize     int64
 	versionID        string
 	threshold        int64
 	storageClass     string
@@ -153,10 +186,10 @@ type cpStreamFlags struct {
 // Flags that need what a stream hasn't (a source's size or time, a file to overwrite) are refused rather than ignored.
 func validateStdio(source, dest string, f cpStreamFlags) error {
 	in, out := source == stdio, dest == stdio
+	if !in && f.expectedSize != 0 {
+		return errors.New("--expected-size is the size of stdin: it needs - as the source")
+	}
 	if !in && !out {
-		if f.force {
-			return errors.New("--force writes to stdout when it's a terminal: it needs - as the destination")
-		}
 		return nil
 	}
 	switch {
@@ -176,8 +209,8 @@ func validateStdio(source, dest string, f cpStreamFlags) error {
 			f.storageClass == StorageClassOptimizeDeepArchive:
 			return fmt.Errorf("--storage-class %s picks a class by the object's size, which stdin doesn't give: "+
 				"choose the class", f.storageClass)
-		case f.force:
-			return errors.New("--force writes to stdout when it's a terminal: it needs - as the destination")
+		case f.expectedSize > maxObjectSize:
+			return fmt.Errorf("--expected-size %s is over S3's largest object, 5 TiB", formatSize(f.expectedSize))
 		case f.versionID != "":
 			return errors.New("--version-id reads a version of the source object: stdin has none")
 		}
@@ -196,6 +229,14 @@ func validateStdio(source, dest string, f cpStreamFlags) error {
 	return streamObjectURI(source)
 }
 
+// withExpectedSize is the copierOption for --expected-size.
+func withExpectedSize(n int64) copierOption {
+	return func(cp *BucketCopier) error {
+		cp.expectedSize = n
+		return nil
+	}
+}
+
 // withStreams is the copierOption of cp and cat: a source or destination of - is stdin or stdout. Without it (mv,
 // sync), - is a local file named -, as before; kingpin passes a lone - to them only after --.
 func withStreams() copierOption {
@@ -208,12 +249,12 @@ func withStreams() copierOption {
 // stdoutTerminal reports whether stdout is a terminal; a variable so that tests can set it.
 var stdoutTerminal = stdoutIsTerminal
 
-// refuseTerminal refuses to write an object to stdout when it's a terminal, unless force (--force): binary data
-// there can leave the terminal unusable, and is most likely a missing pipe or redirect.
-func refuseTerminal(force bool) error {
+// refuseTerminal refuses to write an object to stdout when it's a terminal, unless force (cat's --force): binary
+// data there can leave the terminal unusable, and is most likely a missing pipe or redirect. cp has no --force (to
+// most users cp -f means overwrite): its refusal points to cat's.
+func refuseTerminal(force bool, how string) error {
 	if !force && stdoutTerminal() {
-		return asSetupError(errors.New("refusing to write an object to a terminal: redirect or pipe stdout, " +
-			"or give --force"))
+		return asSetupError(errors.New("refusing to write an object to a terminal: redirect or pipe stdout, or " + how))
 	}
 	return nil
 }
@@ -242,7 +283,7 @@ func streams(command string) bool {
 }
 
 // copyStdinToS3 uploads stdin to the destination object: in one PutObject if it ends within --multipart-threshold,
-// otherwise in parts of --part-size, streamParts of them in flight, so at most 10,000 parts' worth (largestStream). An
+// otherwise in parts of stdinPartSize, streamParts of them in flight, so at most 10,000 parts' worth (largestStream). An
 // upload that fails, or is interrupted (SIGINT, SIGTERM, SIGHUP), aborts its multipart upload, so no parts are left behind
 // to pay for; a second interrupt ends s3kor at once.
 func (cp *BucketCopier) copyStdinToS3() {
@@ -279,8 +320,10 @@ func (cp *BucketCopier) copyStdinToS3() {
 	}
 	input.IfNoneMatch = cp.ifNoneMatch() // on the PutObject, or the CompleteMultipartUpload
 	parts := &partProgress{rep: cp.rep}
+	sizes := transferSizes{part: stdinPartSize(cp.sizes.part, cp.expectedSize), threshold: cp.sizes.threshold}
 	_, err := cp.uploadManager.UploadObject(ctx, &input, parts.listen, func(o *transfermanager.Options) {
-		o.Concurrency = cp.sizes.streamParts(cap(cp.threads))
+		o.PartSizeBytes = sizes.partSize()
+		o.Concurrency = sizes.streamParts(cap(cp.threads))
 		o.FailTimeout = streamAbortTimeout
 		o.MaxUploadParts = uploadPartLimit
 	})
@@ -291,20 +334,24 @@ func (cp *BucketCopier) copyStdinToS3() {
 		// Created since keepObject looked: the condition kept it, and the parts were aborted.
 		cp.rep.done(objectEvent{op: opKept, src: stdio, dst: dst})
 	default:
-		cp.errors <- copyError{error: fmt.Errorf("%s: %w", dst, cp.streamError(ctx, err))}
+		cp.errors <- copyError{error: fmt.Errorf("%s: %w", dst, cp.streamError(ctx, err, sizes, body.n))}
 	}
 }
 
-// streamError explains an upload from stdin's err: an interrupt, S3's 10,000 part limit, or an endpoint that can't
-// keep --no-clobber's condition. stdin is read once, so unlike a file's upload (writeOnce) it can't be sent again
-// without the condition.
-func (cp *BucketCopier) streamError(ctx context.Context, err error) error {
+// streamError explains an upload from stdin's err, at sizes after read bytes of stdin: an interrupt, S3's 10,000
+// part limit (more read than fits), or an endpoint that can't keep --no-clobber's condition. stdin is read once, so
+// unlike a file's upload (writeOnce) it can't be sent again without the condition.
+func (cp *BucketCopier) streamError(ctx context.Context, err error, sizes transferSizes, read int64) error {
 	switch {
 	case ctx.Err() != nil:
 		return fmt.Errorf("interrupted, so the upload was aborted: %w", err)
-	case strings.Contains(err.Error(), "MaxUploadParts"):
-		return fmt.Errorf("stdin is over %s, %d parts of %s: give a larger --part-size (the upload was aborted): %w",
-			formatSize(cp.sizes.largestStream()), uploadPartLimit, formatSize(cp.sizes.partSize()), err)
+	case read > sizes.largestStream():
+		hint := "give its size with --expected-size, or a larger --part-size"
+		if cp.expectedSize > 0 {
+			hint = "it outgrew --expected-size " + formatSize(cp.expectedSize) + ": give a larger one"
+		}
+		return fmt.Errorf("stdin is over %s, %d parts of %s: %s (the upload was aborted): %w",
+			formatSize(sizes.largestStream()), uploadPartLimit, formatSize(sizes.partSize()), hint, err)
 	case cp.overwrite.noClobber && conditionalUnsupported(err):
 		return fmt.Errorf("the endpoint doesn't support the conditional write --no-clobber needs, and stdin can't "+
 			"be read again to write without it: %w", err)
