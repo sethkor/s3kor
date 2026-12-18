@@ -320,7 +320,7 @@ func switchCommand(command string) error {
 	terminal := isTerminal(os.Stdout)
 	quiet := map[string]bool{rm.FullCommand(): *rmQuiet, cp.FullCommand(): *cpQuiet, syncOp.FullCommand(): *syncQuiet}
 	rep := newReporter(outputMode(*pOutput, quiet[command], *pVerbose, terminal), os.Stdout, os.Stderr,
-		useColor(terminal, os.Getenv))
+		useColor(terminal && ansiCapable(os.Stdout), os.Getenv))
 	sess, err := getAwsSession(rep)
 	if err != nil {
 		return asSetupError(err)
