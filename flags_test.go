@@ -220,7 +220,7 @@ func TestMultipartCopyRefusesTooManyParts(t *testing.T) {
 }
 
 // wantFlags is TestFlagsUnchanged's inventory: each command's flags (name, short, default), "" for the global ones.
-// Each command's test file adds its own (rm_test.go, ls_test.go, cp_test.go, sync_test.go), with the shared groups'.
+// Each command's test file adds its own (rm_test.go, ls_test.go, cp_test.go, sync_test.go, mv_test.go), with the shared groups'.
 var wantFlags = map[string][]string{
 	"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose v false",
 		"debug  false", "log-file  ", "request-payer  ", "no-sign-request  ", "no-verify-ssl  ", "output  ", "dry-run  false"},
