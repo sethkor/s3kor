@@ -457,7 +457,7 @@ func TestIntegrationComboRequestPayer(t *testing.T) {
 }
 
 // --no-guess-mime-type: an upload sends no Content-Type, so the object gets the server's default, as one put with
-// none does. Not on SeaweedFS, which guesses one itself (TestNoGuessMimeType checks that s3kor sends none).
+// none does. Not on SeaweedFS, which guesses one itself (TestUploadNoGuessSendsNoType checks that s3kor sends none).
 func TestIntegrationComboNoGuessMimeType(t *testing.T) {
 	needServer(t)
 	skipOn(t, backendSeaweed, "it guesses a Content-Type itself for an upload without one")
