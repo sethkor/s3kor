@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,7 +34,7 @@ var (
 	pVerbose           = app.Flag("verbose", "For cp, sync and rm, a line per object (chatty), unless --output or -q is given").Short('v').Default("false").Bool()
 	pDebug             = app.Flag("debug", "Write a debug-level log: to --log-file if given, otherwise to stderr").Default("false").Bool()
 	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --debug, info level without)").PlaceHolder("PATH").String()
-	pOutput            = app.Flag("output", "What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty)
+	pOutput            = app.Flag("output", "What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts; ls too). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
 
 	rm            = app.Command("rm", "remove")
 	rmQuiet       = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
@@ -311,7 +312,7 @@ func init() {
 
 // switchCommand runs the command. An error found before any object is touched is a setupError (exit 2); any other
 // error means some or all objects failed (exit 1).
-func switchCommand(command string) error {
+func switchCommand(command string) (err error) {
 	logger := zap.S()
 	logger.Debug("func switchCommand(command string) error")
 	stdout := reportStdout(command) // stderr with --tar -, whose stdout is the archive
@@ -320,7 +321,14 @@ func switchCommand(command string) error {
 	mode := outputMode(*pOutput, quiet[command], *pVerbose, terminal)
 	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
 	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(stdout)
+	if mode == outputJSON && stdout != os.Stdout {
+		return asSetupError(errors.New("--output=json writes to stdout, which --tar - takes for the archive"))
+	}
 	rep := newReporter(mode, stdout, os.Stderr, color)
+	jsonRep, _ := rep.(*jsonReporter)
+	if jsonRep != nil {
+		defer func() { jsonRep.end(err) }() // a summary even after a setup error; ls's listing error
+	}
 	sess, err := getAwsSession(rep)
 	if err != nil {
 		return asSetupError(err)
@@ -340,6 +348,10 @@ func switchCommand(command string) error {
 		lister, err = NewBucketLister(*pDetectRegion, *lsPath, *lsAllVersions, *lsConcurrent, sess)
 		err = asSetupError(err)
 		if err == nil {
+			if jsonRep != nil {
+				lister.json = jsonRep
+				jsonRep.start(layoutCount)
+			}
 			err = lister.List(*lsAllVersions)
 		}
 

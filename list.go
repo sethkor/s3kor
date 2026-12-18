@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -30,6 +32,8 @@ type BucketLister struct {
 	wg       sync.WaitGroup
 	svc      *s3.Client
 	threads  int
+	// json, for ls --output=json, takes the listing instead of the plain lines: a record per object or version.
+	json *jsonReporter
 
 	errMu   sync.Mutex
 	listErr error // a listing failure, for listings run in a goroutine; see listError
@@ -161,6 +165,9 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			break
 		}
 
+		if bl.json != nil {
+			bl.listedVersions(result.Versions, result.DeleteMarkers)
+		}
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			bl.wg.Add(1)
 			go processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
@@ -177,10 +184,14 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	return err
 }
 
-// Prints objets found in the list operation
+// Prints objets found in the list operation. With json, versions are reported as they are listed (listedVersions),
+// so here they are only drained.
 func (bl *BucketLister) printAllObjects(versions bool) {
 	if versions {
 		for item := range bl.versions {
+			if bl.json != nil {
+				continue
+			}
 			for _, object := range item {
 				fmt.Println(aws.ToString(object.VersionId) + " " + aws.ToString(object.Key))
 			}
@@ -188,11 +199,49 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 	} else {
 		for item := range bl.objects {
 			for _, object := range item {
+				if bl.json != nil {
+					bl.json.listed(bl.listRecord(object.Key, object.Size, object.LastModified, object.ETag,
+						string(object.StorageClass), nil))
+					continue
+				}
 				fmt.Println(aws.ToString(object.Key))
 			}
 		}
 	}
 
+}
+
+// listedVersions reports a page of versions and delete markers to bl.json.
+func (bl *BucketLister) listedVersions(versions []types.ObjectVersion, markers []types.DeleteMarkerEntry) {
+	for _, v := range versions {
+		rec := bl.listRecord(v.Key, v.Size, v.LastModified, v.ETag, string(v.StorageClass), v.IsLatest)
+		rec.VersionID = aws.ToString(v.VersionId)
+		bl.json.listed(rec)
+	}
+	for _, m := range markers {
+		rec := bl.listRecord(m.Key, nil, m.LastModified, nil, "", m.IsLatest)
+		rec.VersionID = aws.ToString(m.VersionId)
+		rec.DeleteMarker = true
+		bl.json.listed(rec)
+	}
+}
+
+// listRecord is ls --output=json's record of an object. The ETag loses the quotes S3 gives it; size is left out
+// when there is none (a delete marker).
+func (bl *BucketLister) listRecord(key *string, size *int64, mtime *time.Time, etag *string, class string,
+	latest *bool) jsonRecord {
+	rec := jsonRecord{
+		Src:          s3URI(bl.source.Host, aws.ToString(key)),
+		Key:          aws.ToString(key),
+		Size:         size,
+		ETag:         strings.Trim(aws.ToString(etag), `"`),
+		StorageClass: class,
+		IsLatest:     latest,
+	}
+	if mtime != nil {
+		rec.Mtime = mtime.UTC().Format(time.RFC3339)
+	}
+	return rec
 }
 
 // listObjects lists srcObjects in a bucket

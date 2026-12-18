@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -127,6 +128,7 @@ func TestOutputMode(t *testing.T) {
 		{outputPretty, true, false, false, outputPretty}, // --output beats both shortcuts
 		{outputSilent, false, true, true, outputSilent},
 		{outputChatty, false, false, true, outputChatty},
+		{outputJSON, true, true, true, outputJSON},
 	}
 	for _, tt := range tests {
 		if got := outputMode(tt.output, tt.quiet, tt.verbose, tt.terminal); got != tt.want {
@@ -148,6 +150,9 @@ func TestNewReporter(t *testing.T) {
 	}
 	if r, ok := newReporter(outputSummary, io.Discard, io.Discard, false).(*chattyReporter); !ok || !r.summaryOnly {
 		t.Error("summary: not a summary-only chattyReporter")
+	}
+	if _, ok := newReporter(outputJSON, io.Discard, io.Discard, false).(*jsonReporter); !ok {
+		t.Error("json: not a jsonReporter")
 	}
 }
 
@@ -262,6 +267,100 @@ func TestSummaryReporter(t *testing.T) {
 	}
 }
 
+// parseJSONLines parses json output: every line a JSON object of the current schema, the last the summary. It returns
+// the others in order, and the summary.
+func parseJSONLines(t *testing.T, out string) ([]jsonRecord, jsonRecord) {
+	t.Helper()
+	var records []jsonRecord
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		var rec jsonRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("line %q is not JSON: %v", line, err)
+		}
+		if rec.Schema != jsonSchema {
+			t.Errorf("line %q: schema %d, want %d", line, rec.Schema, jsonSchema)
+		}
+		records = append(records, rec)
+	}
+	last := records[len(records)-1]
+	if last.Op != "summary" || last.Objects == nil || last.Bytes == nil || last.Skipped == nil || last.Failed == nil ||
+		last.Seconds == nil {
+		t.Fatalf("last line %+v, want the summary with all its fields", last)
+	}
+	return records[:len(records)-1], last
+}
+
+// json prints a JSON object per object and failure, then the summary, on stdout, and the note alone on stderr.
+func TestJSONReporter(t *testing.T) {
+	var out, errOut bytes.Buffer
+	fakeTransfer(newReporter(outputJSON, &out, &errOut, true))
+
+	want := []string{
+		`{"schema":1,"op":"upload","src":` + jsonString(filepath.Join("src", "a.txt")) + `,"dst":"s3://b/a.txt","size":10}`,
+		`{"schema":1,"op":"copy","src":"s3://b/c.bin","dst":"s3://d/c.bin","size":10}`,
+		`{"schema":1,"op":"download","src":"s3://b/d.txt","dst":` + jsonString(filepath.Join("dst", "d.txt")) + `,"size":10}`,
+		`{"schema":1,"op":"skip","src":"s3://b/e.txt","size":5}`,
+		`{"schema":1,"op":"delete","src":"s3://b/f.txt"}`,
+		`{"schema":1,"op":"error","error":"g.txt: AccessDenied"}`,
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != len(want)+1 || !slices.Equal(lines[:len(want)], want) {
+		t.Fatalf("stdout lines\n%s\nwant\n%s\nthen the summary", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	_, summary := parseJSONLines(t, out.String())
+	if *summary.Objects != 4 || *summary.Bytes != 30 || *summary.Skipped != 1 || *summary.Failed != 1 {
+		t.Errorf("summary %+v, want 4 objects, 30 bytes, 1 skipped, 1 failed", summary)
+	}
+	if strings.Contains(out.String(), "\x1b[") {
+		t.Errorf("json stdout has colour codes: %q", out.String())
+	}
+	if got := errOut.String(); got != "s3kor: a note\n" {
+		t.Errorf("stderr %q, want only the note", got)
+	}
+}
+
+func jsonString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// end closes the stream with a summary when the command stopped before finishing (a setup error, ls), reporting its
+// error first, and adds nothing to a stream already finished. A key with & or < prints as it is.
+func TestJSONReporterEnd(t *testing.T) {
+	var out bytes.Buffer
+	j := newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
+	j.end(errors.New("no such file: a&b<c"))
+	records, summary := parseJSONLines(t, out.String())
+	if len(records) != 1 || records[0] != (jsonRecord{Schema: jsonSchema, Op: "error", Error: "no such file: a&b<c"}) {
+		t.Errorf("records %+v, want the one error", records)
+	}
+	if *summary.Failed != 1 || *summary.Objects != 0 || *summary.Seconds != 0 {
+		t.Errorf("summary %+v, want 1 failed, nothing done, 0 s (never started)", summary)
+	}
+	if !strings.Contains(out.String(), "a&b<c") {
+		t.Errorf("stdout %q: & and < escaped", out.String())
+	}
+
+	out.Reset()
+	j = newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
+	j.start(layoutCount)
+	j.failed(errors.New("k: AccessDenied"))
+	j.finish()
+	j.end(errors.New("k: AccessDenied"))
+	j.end(nil)
+	if records, summary := parseJSONLines(t, out.String()); len(records) != 1 || *summary.Failed != 1 {
+		t.Errorf("records %+v, summary %+v: want the error once and one summary", records, summary)
+	}
+
+	out.Reset()
+	j = newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
+	j.start(layoutCount)
+	j.end(nil)
+	if records, summary := parseJSONLines(t, out.String()); len(records) != 0 || *summary.Failed != 0 {
+		t.Errorf("records %+v, summary %+v: want the summary alone", records, summary)
+	}
+}
+
 func TestSilentReporter(t *testing.T) {
 	var out, errOut bytes.Buffer
 	fakeTransfer(newReporter(outputSilent, &out, &errOut, true))
@@ -334,7 +433,7 @@ func TestPrettyBarsCountDoneBeforeListing(t *testing.T) {
 
 // Many goroutines report at once, as the copy's threads do: every event counts (run with -race).
 func TestReportersConcurrent(t *testing.T) {
-	for _, mode := range []string{outputSilent, outputSummary, outputPretty, outputChatty} {
+	for _, mode := range []string{outputSilent, outputSummary, outputPretty, outputChatty, outputJSON} {
 		var out bytes.Buffer
 		var mu sync.Mutex
 		r := newReporter(mode, lockedWriter{&mu, &out}, io.Discard, false)
@@ -355,6 +454,13 @@ func TestReportersConcurrent(t *testing.T) {
 		mu.Lock()
 		got := out.String()
 		mu.Unlock()
+		if mode == outputJSON {
+			records, summary := parseJSONLines(t, got)
+			if len(records) != 50 || *summary.Objects != 50 || *summary.Bytes != 100 {
+				t.Errorf("json: %d records, summary %+v; want 50 records of 100 B in all", len(records), summary)
+			}
+			continue
+		}
 		if !strings.Contains(got, "Done: 50 objects, 100 B in ") {
 			t.Errorf("%s: no summary of 50 objects in %q", mode, got)
 		}
@@ -501,14 +607,32 @@ func TestDeleteReportsEachKey(t *testing.T) {
 	}
 }
 
-// A deleted version is named with its version ID.
-func TestDeletedURI(t *testing.T) {
+// A deleted version is named with its version ID: chatty after the URI, json in version_id.
+func TestDeletedVersion(t *testing.T) {
 	bd := &BucketDeleter{source: url.URL{Scheme: "s3", Host: "b"}}
-	if got := bd.deletedURI("k", ""); got != "s3://b/k" {
-		t.Errorf("got %q", got)
+	if got := bd.deleted("k", ""); got != (objectEvent{op: opDelete, src: "s3://b/k"}) {
+		t.Errorf("got %+v", got)
 	}
-	if got := bd.deletedURI("k", "v1"); got != "s3://b/k (version v1)" {
-		t.Errorf("got %q", got)
+	ev := bd.deleted("k", "v1")
+	if ev != (objectEvent{op: opDelete, src: "s3://b/k", versionID: "v1"}) {
+		t.Errorf("got %+v", ev)
+	}
+
+	var chatty bytes.Buffer
+	r := newReporter(outputChatty, &chatty, io.Discard, false)
+	r.start(layoutCount)
+	r.done(ev)
+	if line, _, _ := strings.Cut(chatty.String(), "\n"); line != "delete: s3://b/k (version v1)" {
+		t.Errorf("chatty line %q", line)
+	}
+
+	var js bytes.Buffer
+	r = newReporter(outputJSON, &js, io.Discard, false)
+	r.start(layoutCount)
+	r.done(ev)
+	r.finish()
+	if line, _, _ := strings.Cut(js.String(), "\n"); line != `{"schema":1,"op":"delete","src":"s3://b/k","version_id":"v1"}` {
+		t.Errorf("json line %q", line)
 	}
 }
 

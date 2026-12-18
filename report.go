@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ const (
 	outputSummary = "summary" // the summary line only; the default when stdout isn't a terminal
 	outputPretty  = "pretty"  // progress bars and a summary; the default on a terminal
 	outputChatty  = "chatty"  // a line per object and a summary
+	outputJSON    = "json"    // a JSON object per line: one per object and error, then a summary (jsonReporter)
 )
 
 // op is what happened to one object, named as the chatty output and the aws CLI name it.
@@ -29,6 +31,7 @@ const (
 	opCopy     op = "copy"
 	opDelete   op = "delete"
 	opSkip     op = "skip" // sync: the destination is already up to date
+	opList     op = "list" // ls, in the json output only
 )
 
 // objectEvent is one object done: copied, deleted or skipped.
@@ -39,6 +42,8 @@ type objectEvent struct {
 	bytes int64  // the object's size
 	// reported is how much of bytes was already reported through progress, part by part, so it isn't counted twice.
 	reported int64
+	// versionID is the version deleted, where rm named one (--all-versions); src is then the object's URI alone.
+	versionID string
 }
 
 // layout is what the progress bars show: an object count, and a byte count where the totals are known.
@@ -95,6 +100,10 @@ func newReporter(mode string, stdout, stderr io.Writer, color bool) reporter {
 		return &prettyReporter{out: stdout, errOut: stderr, color: color}
 	case outputSummary:
 		return &chattyReporter{out: stdout, errOut: stderr, summaryOnly: true}
+	case outputJSON:
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false) // keys print as they are: no \u0026 for &
+		return &jsonReporter{enc: enc, errOut: stderr}
 	default:
 		return &chattyReporter{out: stdout, errOut: stderr}
 	}
@@ -213,6 +222,9 @@ func (c *chattyReporter) done(ev objectEvent) {
 		return
 	}
 	line := string(ev.op) + ": " + ev.src
+	if ev.versionID != "" {
+		line += " (version " + ev.versionID + ")"
+	}
 	if ev.dst != "" {
 		line += " to " + ev.dst
 	}
@@ -313,6 +325,122 @@ func (p *prettyReporter) finish() {
 	}
 	p.progressBars.Wait()
 	_, _ = fmt.Fprintln(p.out, p.t.summary(time.Since(p.t.started), p.color))
+}
+
+// jsonSchema is the version of --output=json's schema, in every line's "schema" field. It goes up only when a field
+// changes meaning or goes away; new fields and new op values keep it (README "JSON output").
+const jsonSchema = 1
+
+// jsonRecord is one line of --output=json: an object done (op is the objectEvent's), an object listed (op list), an
+// error (op error) or the summary (op summary, with the summary's fields). Fields that don't apply are left out.
+type jsonRecord struct {
+	Schema int    `json:"schema"`
+	Op     string `json:"op"`
+	Src    string `json:"src,omitempty"`
+	Dst    string `json:"dst,omitempty"`
+	// Key is the object's key, in a list record: src's key without the bucket.
+	Key          string `json:"key,omitempty"`
+	VersionID    string `json:"version_id,omitempty"`
+	Size         *int64 `json:"size,omitempty"`  // bytes; left out for a delete and a delete marker
+	Mtime        string `json:"mtime,omitempty"` // RFC 3339, UTC
+	ETag         string `json:"etag,omitempty"`  // without S3's quotes
+	StorageClass string `json:"storage_class,omitempty"`
+	// IsLatest and DeleteMarker are ls --all-versions': whether this is the key's current version, and a delete marker.
+	IsLatest     *bool  `json:"is_latest,omitempty"`
+	DeleteMarker bool   `json:"delete_marker,omitempty"`
+	Error        string `json:"error,omitempty"`
+
+	// The summary's.
+	Objects *int64   `json:"objects,omitempty"`
+	Bytes   *int64   `json:"bytes,omitempty"`
+	Skipped *int64   `json:"skipped,omitempty"`
+	Failed  *int64   `json:"failed,omitempty"`
+	Seconds *float64 `json:"seconds,omitempty"`
+}
+
+// jsonReporter is --output=json: a JSON object per line on stdout for every object done, skipped or listed and every
+// failure, then a summary object, and nothing else on stdout (no bars, no colour). Notes go to stderr; main prints the
+// errors on stderr too (reportError), so they show the same as in the other modes. ls uses it as well (listed).
+type jsonReporter struct {
+	enc      *json.Encoder
+	errOut   io.Writer
+	mu       sync.Mutex // one line at a time
+	t        tally
+	finished bool
+}
+
+func (j *jsonReporter) start(layout)       { j.t.begin() }
+func (j *jsonReporter) found(int64, int64) {}
+func (j *jsonReporter) progress(int64)     {}
+
+func (j *jsonReporter) done(ev objectEvent) {
+	j.t.add(ev)
+	rec := jsonRecord{Op: string(ev.op), Src: ev.src, Dst: ev.dst, VersionID: ev.versionID}
+	if ev.op != opDelete { // a delete doesn't know the size
+		rec.Size = &ev.bytes
+	}
+	j.write(rec)
+}
+
+// listed reports one object (or version, or delete marker) that ls found.
+func (j *jsonReporter) listed(rec jsonRecord) {
+	rec.Op = string(opList)
+	var size int64
+	if rec.Size != nil {
+		size = *rec.Size
+	}
+	j.t.add(objectEvent{op: opList, bytes: size})
+	j.write(rec)
+}
+
+func (j *jsonReporter) failed(err error) {
+	j.t.failures.Add(1)
+	j.write(jsonRecord{Op: "error", Error: err.Error()})
+}
+
+func (j *jsonReporter) note(msg string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	_, _ = fmt.Fprintln(j.errOut, "s3kor: "+msg)
+}
+
+func (j *jsonReporter) finish() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.finished {
+		return
+	}
+	j.finished = true
+	objects, bytes, skipped, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(), j.t.failures.Load()
+	var seconds float64
+	if !j.t.started.IsZero() {
+		seconds = time.Since(j.t.started).Round(time.Millisecond).Seconds()
+	}
+	_ = j.enc.Encode(jsonRecord{Schema: jsonSchema, Op: "summary", Objects: &objects, Bytes: &bytes, Skipped: &skipped,
+		Failed: &failed, Seconds: &seconds})
+}
+
+// end closes the stream for a command that returned err, so it always ends with a summary: a command stopped before
+// it started reporting (a setup error, exit 2), or ls, whose listing error comes back here, has its error reported
+// first. A command that has finished already reported its errors as they came.
+func (j *jsonReporter) end(err error) {
+	j.mu.Lock()
+	finished := j.finished
+	j.mu.Unlock()
+	if finished {
+		return
+	}
+	if err != nil {
+		j.failed(err)
+	}
+	j.finish()
+}
+
+func (j *jsonReporter) write(rec jsonRecord) {
+	rec.Schema = jsonSchema
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	_ = j.enc.Encode(rec)
 }
 
 // s3URI is the s3://bucket/key form of an object, as the chatty output names it. The key is printed as it is: one
