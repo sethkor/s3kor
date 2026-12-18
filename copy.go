@@ -1154,10 +1154,10 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	if cp.dest.Scheme == "s3" {
 		if destProfile != "" {
-			cp.uploadManager = newTransferManager(destSvc, cp.sizes)
+			cp.uploadManager = newTransferManager(destSvc, cp.sizes, cp.putOptions)
 			cp.destSvc = destSvc
 		} else {
-			cp.uploadManager = newTransferManager(cp.svc, cp.sizes)
+			cp.uploadManager = newTransferManager(cp.svc, cp.sizes, cp.putOptions)
 			cp.destSvc = cp.svc
 		}
 	}
