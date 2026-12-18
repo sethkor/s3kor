@@ -1411,7 +1411,7 @@ func TestIntegrationOutput(t *testing.T) {
 		for _, name := range fixtureKeys("up/") {
 			want = append(want, "delete: s3://"+bucket+"/"+name)
 		}
-		if got := objectLines(t, res, "Done: 3 objects in "); !slices.Equal(got, want) {
+		if got := objectLines(t, res, "Done: 3 objects deleted in "); !slices.Equal(got, want) {
 			t.Errorf("stdout lines %q, want %q", got, want)
 		}
 	})

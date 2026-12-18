@@ -265,7 +265,7 @@ func TestChattyReporter(t *testing.T) {
 		t.Fatalf("stdout lines %q, want %q then the summary", lines, want)
 	}
 	summary := lines[len(want)]
-	if !strings.HasPrefix(summary, "Done: 4 objects, 30 B in ") || !strings.HasSuffix(summary, ", 1 up to date, 1 failed") {
+	if !strings.HasPrefix(summary, "Done: 3 objects, 30 B in ") || !strings.HasSuffix(summary, ", 1 deleted, 1 up to date, 1 failed") {
 		t.Errorf("summary %q", summary)
 	}
 	if strings.Contains(out.String(), "\x1b[") {
@@ -281,7 +281,7 @@ func TestSummaryReporter(t *testing.T) {
 	var out, errOut bytes.Buffer
 	fakeTransfer(newReporter(outputSummary, &out, &errOut, true))
 	got := out.String()
-	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "Done: 4 objects, 30 B in ") ||
+	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "Done: 3 objects, 30 B in ") ||
 		!strings.HasSuffix(got, ", 1 up to date, 1 failed\n") {
 		t.Errorf("stdout %q, want only the summary line", got)
 	}
@@ -316,7 +316,7 @@ func TestPrettyReporter(t *testing.T) {
 	if !p.count.Completed() || !p.size.Completed() {
 		t.Error("bars not completed by finish")
 	}
-	if !strings.Contains(out.String(), "Done: 4 objects, 30 B in ") || !strings.Contains(out.String(), ", 1 failed\n") {
+	if !strings.Contains(out.String(), "Done: 3 objects, 30 B in ") || !strings.Contains(out.String(), ", 1 failed\n") {
 		t.Errorf("stdout has no summary: %q", out.String())
 	}
 	if got := errOut.String(); got != "s3kor: a note\n" {
