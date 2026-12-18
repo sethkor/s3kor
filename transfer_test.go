@@ -16,6 +16,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
+// transferSizeFlagNames is transferSizeFlagsFor's flags, for TestFlagsUnchanged.
+var transferSizeFlagNames = []string{"part-size  ", "multipart-threshold  "}
+
 const mib = 1 << 20
 
 func TestParseSize(t *testing.T) {

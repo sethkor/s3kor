@@ -1,0 +1,90 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/alecthomas/kingpin/v2"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// cp's flags and arguments, in the order --help lists them; cp itself is made in the command table (commands.go).
+var (
+	cpSource      = cp.Arg("source", "file or s3 location").Required().String()
+	cpDestination = cp.Arg("destination", "file or s3 location (none with --tar)").Default("").String()
+	cpQuiet       = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
+	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
+	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
+	cpSSE         = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
+	cpSSEKMSKeyID = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
+	cpACL         = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+		string(types.ObjectCannedACLAwsExecRead),
+		string(types.ObjectCannedACLBucketOwnerFullControl),
+		string(types.ObjectCannedACLBucketOwnerRead),
+		string(types.ObjectCannedACLPrivate),
+		string(types.ObjectCannedACLPublicRead),
+		string(types.ObjectCannedACLPublicReadWrite))
+	cpStorageClass = cp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(string(types.StorageClassStandard),
+		string(types.StorageClassStandardIa),
+		string(types.StorageClassDeepArchive),
+		string(types.StorageClassGlacier),
+		string(types.StorageClassOnezoneIa),
+		string(types.StorageClassReducedRedundancy),
+		string(types.StorageClassIntelligentTiering),
+		StorageClassOptimizeIA,
+		StorageClassOptimizeGlacier,
+		StorageClassOptimizeDeepArchive,
+	)
+	cpDestProfile           = cp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
+	cpAccelerate            = cp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
+	cpPartSize, cpThreshold = transferSizeFlagsFor(cp)
+	cpProps                 = objectPropsFlagsFor(cp)
+	cpOverwrite             = overwriteFlagsFor(cp)
+	cpTar                   = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout) "+
+		"instead of a folder. No destination argument then.").PlaceHolder("FILE"))
+	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
+			PlaceHolder("FILE"))
+	cpVersionID = cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
+		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID").String()
+)
+
+func init() {
+	addCommand(cp, command{run: runCp, quiet: cpQuiet})
+	cp.Validate(func(*kingpin.CmdClause) error {
+		for _, flag := range []string{"tar", "tar-manifest"} {
+			if v, given := rawFlagValue(cpRawArgs(), flag); given && v == "" {
+				return fmt.Errorf("--%s needs a file name (- for stdout with --tar): it was given empty", flag)
+			}
+		}
+		if o := cpOverwrite; *cpTar != "" && (*o.noClobber || *o.ifSizeDiffer || *o.ifSourceNewer) {
+			return errors.New("--tar writes one new archive, so --no-clobber, --if-size-differ and --if-source-newer have no use with it")
+		}
+		if *cpTar != "" && (*cpPartSize != 0 || *cpThreshold != 0) {
+			return errors.New("--tar keeps its own 5 MiB parts: --part-size and --multipart-threshold don't apply to it")
+		}
+		return validateCpArgs(*cpSource, *cpDestination, *cpTar, *cpTarManifest, *cpRecursive, *cpDestProfile)
+	})
+}
+
+// runCp copies the objects or files (copy.go), or with --tar archives them (tar.go).
+func runCp(sess *awsSession, rep reporter) error {
+	var err error
+	inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
+	var copier *BucketCopier
+	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != ""); err == nil && *cpTar != "" {
+		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
+	} else if err == nil {
+		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
+			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
+			withObjectProps(cpProps),
+			withOverwrite(cpOverwrite))
+		if err == nil && copier.srcLister != nil {
+			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
+		}
+	}
+	err = asSetupError(err)
+	if err == nil {
+		err = copier.copy()
+	}
+	return err
+}

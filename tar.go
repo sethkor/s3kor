@@ -31,13 +31,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-var (
-	cpTar = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout) "+
-		"instead of a folder. No destination argument then.").PlaceHolder("FILE"))
-	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
-			PlaceHolder("FILE"))
-)
-
 // tarPathValue is --tar's and --tar-manifest's value. kingpin hands a bare - to a flag as "" (its tokenizer drops the
 // dash), so "" given means -, which is stdout for --tar and refused for --tar-manifest. An empty value really given
 // (--tar "") is refused by cp's validator, which reads the command line itself (rawFlagValue).
@@ -57,23 +50,6 @@ func tarFlag(f *kingpin.FlagClause) *string {
 	v := new(tarPathValue)
 	f.SetValue(v)
 	return (*string)(v)
-}
-
-func init() {
-	cp.Validate(func(*kingpin.CmdClause) error {
-		for _, flag := range []string{"tar", "tar-manifest"} {
-			if v, given := rawFlagValue(cpRawArgs(), flag); given && v == "" {
-				return fmt.Errorf("--%s needs a file name (- for stdout with --tar): it was given empty", flag)
-			}
-		}
-		if o := cpOverwrite; *cpTar != "" && (*o.noClobber || *o.ifSizeDiffer || *o.ifSourceNewer) {
-			return errors.New("--tar writes one new archive, so --no-clobber, --if-size-differ and --if-source-newer have no use with it")
-		}
-		if *cpTar != "" && (*cpPartSize != 0 || *cpThreshold != 0) {
-			return errors.New("--tar keeps its own 5 MiB parts: --part-size and --multipart-threshold don't apply to it")
-		}
-		return validateCpArgs(*cpSource, *cpDestination, *cpTar, *cpTarManifest, *cpRecursive, *cpDestProfile)
-	})
 }
 
 // cpRawArgs is the command line as given, for rawFlagValue; a variable so that tests can set it.

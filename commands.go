@@ -2,29 +2,39 @@ package main
 
 import (
 	"errors"
-	"fmt"
-	"os"
+
+	"github.com/alecthomas/kingpin/v2"
 )
 
-// runObjectCommand runs mb, rb, head, presign and du, which print what they do on stdout themselves; rb --force reports
-// its deletes through rep, as rm does.
-func runObjectCommand(command string, sess *awsSession, rep reporter) error {
-	switch command {
-	case mbCmd.FullCommand():
-		return makeBucket(sess, *mbPath, os.Stdout)
-	case rbCmd.FullCommand():
-		return removeBucket(sess, *pDetectRegion, *rbPath, *rbForce, *rbConcurrent, rep, os.Stdout)
-	case headCmd.FullCommand():
-		return headObject(sess, *pDetectRegion, *headPath, *headVersionID, os.Stdout, os.Stderr)
-	case presignCmd.FullCommand():
-		if err := presignSigns(*pNoSignRequest); err != nil {
-			return err
-		}
-		return presignObject(sess, *pDetectRegion, *presignPath, *presignPut, *presignExpiresIn, os.Stdout)
-	case duCmd.FullCommand():
-		return diskUsage(sess, *pDetectRegion, *duPath, *duHumanize, *duByClass, *duAllVersions, os.Stdout)
-	}
-	return fmt.Errorf("unhandled command %q", command)
+// The commands, in the order --help lists them. kingpin lists commands in the order they are made, so they are all
+// made here, together; each command's file adds its flags and arguments (in the order --help lists them) and registers
+// its run function in commands from init. A new command adds its line here and everything else in its own file.
+var (
+	rm         = app.Command("rm", "remove")
+	ls         = app.Command("ls", "list")
+	cp         = app.Command("cp", "copy")
+	syncOp     = app.Command("sync", "sync")
+	mbCmd      = app.Command("mb", "Make a bucket, in --region (or the profile's region)")
+	rbCmd      = app.Command("rb", "Remove a bucket. It must be empty, unless --force is given")
+	duCmd      = app.Command("du", "Print the total size and number of the objects under a prefix")
+	headCmd    = app.Command("head", "Print an object's metadata, size, ETag, checksums, storage class and tags as JSON")
+	mvCmd      = app.Command("mv", "move: copy, then delete each source once its copy is checked")
+	presignCmd = app.Command("presign", "Print a presigned URL that downloads (GET) the object, or uploads it with --put")
+)
+
+// command is how switchCommand runs a command: run does the work, and quiet is the command's -q flag (nil without
+// one), for the reporter's output mode.
+type command struct {
+	run   func(sess *awsSession, rep reporter) error
+	quiet *bool
+}
+
+// commands is every command, by its FullCommand. Each command's file adds its own from init, with addCommand.
+var commands = map[string]command{}
+
+// addCommand registers the command made as clause.
+func addCommand(clause *kingpin.CmdClause, c command) {
+	commands[clause.FullCommand()] = c
 }
 
 // presignSigns refuses presign with --no-sign-request: a presigned URL is its signature, and the SDK can't sign one
