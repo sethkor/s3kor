@@ -25,8 +25,12 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Consistent copies:** an S3 to S3 copy, or a tar archive, takes each object from the version that was listed: one
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags, or
   sets them from flags (`--metadata-directive REPLACE`, `--tags`).
-- **Built to keep going:** 30 retries per request, backing off up to 5 minutes, with no shared retry quota, so a burst
-  of errors across thousands of parallel transfers doesn't leave later requests without retries.
+- **Built to keep going:** a request the server throttles (SlowDown, any 503) is retried 30 times, backing off up to 5
+  minutes, with no shared retry quota, so a burst of errors across thousands of parallel transfers doesn't leave later
+  requests without retries. Other transient errors (a 500, a dropped connection) get 9 retries, backing off about 25
+  seconds in all, so a server that fails every write ends the copy with its error rather than leaving it running for
+  most of an hour. The other side of that: a network outage longer than about half a minute fails the files in flight
+  (run the sync again).
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
   `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
   refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
@@ -130,6 +134,16 @@ scoop install sethkor/s3kor
 
 `scoop update s3kor` upgrades it. The Windows binary isn't code-signed: installed by Scoop it runs without a
 SmartScreen prompt, while a zip downloaded in a browser may get one.
+
+Or, once Microsoft has accepted the package into [winget](https://learn.microsoft.com/windows/package-manager/)'s
+repository (releases' manifests go there as pull requests, and Microsoft's checks take hours to days), with
+nothing to add first:
+
+```
+winget install sethkor.s3kor
+```
+
+`winget upgrade sethkor.s3kor` upgrades it.
 
 For other platforms take a look at the releases in Github.  I build binaries for:
 
