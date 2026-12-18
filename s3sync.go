@@ -150,8 +150,6 @@ func (sy *BucketSyncer) syncFileToS3() {
 		go walkFilesQuiet(sy.source.Path, sy.files, sy.errors)
 	}
 
-	uploadFileFunc := sy.uploadFile()
-
 	allThreads := cap(sy.threads)
 
 	//wait here until the destination listing is complete
@@ -163,6 +161,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 		close(sy.errors)
 		return
 	}
+	u := sy.newUploader()
 	for file := range sy.files {
 		copyFile := true
 		_, key := sy.uploadPaths(file) // the key the upload writes, prefix and all (sethkor/s3kor#39)
@@ -172,8 +171,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 			}
 		}
 		if copyFile {
-			sy.threads.acquire(1)
-			go uploadFileFunc(file)
+			u.start(file)
 		} else {
 			if !sy.quiet {
 				sy.bars.count.IncrInt64(1)
@@ -181,7 +179,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 		}
 
 	}
-	sy.threads.acquire(allThreads)
+	u.wait()
 	close(sy.errors)
 }
 

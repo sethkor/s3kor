@@ -65,6 +65,20 @@ func TestEveryCommandHasConcurrentFlag(t *testing.T) {
 	}
 }
 
+// cp's and sync's default is s5cmd's worker count (README, Performance), and the open file limits Go raises to at
+// start on a stock macOS (kern.maxfilesperproc, 10240 or more) and Linux (1024 at the least) leave it uncapped, so
+// it prints no "near the open file limit" warning. Windows has no limit to read (0).
+func TestDefaultTransferConcurrent(t *testing.T) {
+	if DefaultTransferConcurrent != 256 {
+		t.Errorf("DefaultTransferConcurrent = %d, want 256", DefaultTransferConcurrent)
+	}
+	for _, limit := range []uint64{0, 1024, 10240, 61440, 524288} {
+		if got := capConcurrent(DefaultTransferConcurrent, limit); got != DefaultTransferConcurrent {
+			t.Errorf("capConcurrent(%d, %d) = %d: the default would be capped", DefaultTransferConcurrent, limit, got)
+		}
+	}
+}
+
 func TestCapConcurrent(t *testing.T) {
 	tests := []struct {
 		n     int
