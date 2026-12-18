@@ -54,7 +54,10 @@ var (
 	itProxyURL string    // the recording proxy in front of it, which s3kor uses
 	itBinary   string    // the s3kor binary under test
 	itLog      *recorder // the requests s3kor made
-	itBuckets  atomic.Int64
+	// itOnResponse, when a test sets it, sees each response before s3kor does, so the test can change the server in
+	// between (onResponse).
+	itOnResponse atomic.Pointer[func(*http.Response)]
+	itBuckets    atomic.Int64
 )
 
 func TestMain(m *testing.M) {
@@ -104,6 +107,11 @@ func runIntegration(m *testing.M) (int, error) {
 		itLog.add(pr.In)
 		pr.SetURL(target)
 		pr.Out.Host = pr.In.Host // the Host header is signed
+	}, ModifyResponse: func(resp *http.Response) error {
+		if hook := itOnResponse.Load(); hook != nil {
+			(*hook)(resp)
+		}
+		return nil
 	}}
 	server := httptest.NewServer(proxy)
 	defer server.Close()
@@ -247,12 +255,18 @@ func s3kor(t *testing.T, args ...string) result {
 // awsCLI runs the aws CLI against the server directly (not through the proxy) and returns its output.
 func awsCLI(t *testing.T, args ...string) []byte {
 	t.Helper()
+	return awsCLIEnv(t, nil, args...)
+}
+
+// awsCLIEnv is awsCLI with env added to its environment.
+func awsCLIEnv(t *testing.T, env []string, args ...string) []byte {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "aws", append([]string{"--endpoint-url", itEndpoint, "--output", "json"}, args...)...)
 	// Checksums only where an API requires them, so a new aws CLI default on the runner can't change what the
 	// server is sent for set-up. s3kor itself runs with the SDK's defaults, as its users do.
-	cmd.Env = isolatedEnv(t, "AWS_REQUEST_CHECKSUM_CALCULATION=when_required")
+	cmd.Env = isolatedEnv(t, append([]string{"AWS_REQUEST_CHECKSUM_CALCULATION=when_required"}, env...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -880,19 +894,18 @@ func TestIntegrationMultipart(t *testing.T) {
 	// One CopyObject: 12 MiB is far below MaxCopyPartSize (5 GiB), so multicopy.go's part copy isn't covered.
 	t.Run("server-side copy", func(t *testing.T) {
 		s3kor(t, "cp", "-r", "s3://"+bucket+"/mp/", "s3://"+other+"/mp2")
-		var got []byte
+		var env []string
 		if itBackend == backendMoto {
 			// moto gives the copy the source's composite part checksum as a full-object one, which the aws CLI
-			// rejects: read it back with s3kor, whose ranged GETs check no full-object checksum.
-			t.Log("on moto: reading the copy back with s3kor, not the aws CLI")
-			out := t.TempDir()
-			s3kor(t, "cp", "s3://"+other+"/mp2/big.bin", out)
-			var err error
-			if got, err = os.ReadFile(filepath.Join(out, "mp2", "big.bin")); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			got = getObject(t, other, "mp2/big.bin")
+			// rejects: this one read checks no response checksum, and the bytes are compared below.
+			t.Log("on moto: reading the copy back without response checksum validation")
+			env = []string{"AWS_RESPONSE_CHECKSUM_VALIDATION=when_required"}
+		}
+		file := filepath.Join(t.TempDir(), "body")
+		awsCLIEnv(t, env, "s3api", "get-object", "--bucket", other, "--key", "mp2/big.bin", file)
+		got, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
 		}
 		if !bytes.Equal(got, big) {
 			t.Errorf("mp2/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))

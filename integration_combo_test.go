@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -273,11 +276,15 @@ func TestIntegrationComboMv(t *testing.T) {
 		gone(t, bucket, "down/")
 	})
 
-	t.Run("S3 to S3, REPLACE and part size", func(t *testing.T) {
+	// One CopyObject: --part-size changes nothing for a server-side copy under 5 GiB (MaxCopyPartSize).
+	t.Run("S3 to S3, REPLACE, part size unused", func(t *testing.T) {
 		bucket := newBucket(t, false)
 		putObjectWithHeaders(t, bucket, "from/big.bin", big)
-		s3kor(t, append([]string{"mv", "-r", "--part-size", "6MiB", "--metadata-directive", "REPLACE", "--content-type", "text/x-mv"},
+		res := s3kor(t, append([]string{"mv", "-r", "--part-size", "6MiB", "--metadata-directive", "REPLACE", "--content-type", "text/x-mv"},
 			append(props, "s3://"+bucket+"/from/", "s3://"+bucket+"/to/")...)...)
+		if n := partsTo(res.reqs, bucket); n != 0 {
+			t.Errorf("%d parts, want one CopyObject", n)
+		}
 		if got := getObject(t, bucket, "to/big.bin"); !bytes.Equal(got, big) {
 			t.Fatalf("to/big.bin: %d bytes, want the 12 MiB moved", len(got))
 		}
@@ -313,100 +320,154 @@ func TestIntegrationComboMv(t *testing.T) {
 }
 
 // --request-payer with each command that reaches S3: every request it makes, through either profile, carries
-// x-amz-request-payer. presign reaches nothing. The cases run in order and some use what an earlier one made (mv's
-// three directions, cp then sync --delete then rm -r of copy/, mb then rb), so run the whole test, not one case.
+// x-amz-request-payer. presign reaches nothing. Each case makes its own buckets and objects.
 func TestIntegrationComboRequestPayer(t *testing.T) {
 	needServer(t)
-	bucket := newBucket(t, false)
-	versioned := newBucket(t, true)
-	other := newBucket(t, false)
-	putFixture(t, bucket, "src/")
-	putObject(t, bucket, "src/big.bin", bigBody())
-	first := putVersion(t, versioned, "v.txt", []byte("one\n"))
-	putObject(t, versioned, "v.txt", []byte("two\n"))
-	local := localTree(t)
-	profile := itDestProfileEnv(t)
-	tmp := func() string { return t.TempDir() }
-	mbName := unusedBucketName(t)
+	skipOn(t, backendMoto, "it checks only the headers s3kor sends, the same on any server: SeaweedFS's run covers it")
+	withFixture := func(t *testing.T) string {
+		t.Helper()
+		b := newBucket(t, false)
+		putFixture(t, b, "src/")
+		return b
+	}
+	withBig := func(t *testing.T) string {
+		t.Helper()
+		b := newBucket(t, false)
+		putObject(t, b, "src/big.bin", bigBody())
+		return b
+	}
+	// withVersions is a versioned bucket where v.txt has two versions, and the first's ID.
+	withVersions := func(t *testing.T) (string, string) {
+		t.Helper()
+		b := newBucket(t, true)
+		first := putVersion(t, b, "v.txt", []byte("one\n"))
+		putObject(t, b, "v.txt", []byte("two\n"))
+		return b, first
+	}
+	bigFile := func(t *testing.T) string {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), "big.bin")
+		if err := os.WriteFile(file, bigBody(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
 
 	for _, tc := range []struct {
-		name string
-		env  []string
-		args func() []string
+		name    string
+		profile bool // run with itDestProfileEnv
+		args    func(t *testing.T) []string
 	}{
-		{"ls", nil, func() []string { return []string{"ls", "s3://" + bucket + "/src/"} }},
-		{"ls --all-versions", nil, func() []string { return []string{"ls", "--all-versions", "s3://" + versioned} }},
-		{"du", nil, func() []string { return []string{"du", "s3://" + bucket} }},
-		{"du --all-versions", nil, func() []string { return []string{"du", "--all-versions", "s3://" + versioned} }},
-		{"head", nil, func() []string { return []string{"head", "s3://" + bucket + "/src/a.txt"} }},
-		{"head --version-id", nil, func() []string { return []string{"head", "--version-id", first, "s3://" + versioned + "/v.txt"} }},
-		{"cp upload", nil, func() []string { return []string{"cp", "-r", local, "s3://" + other + "/up/"} }},
-		{"cp upload in parts", nil, func() []string {
-			file := filepath.Join(tmp(), "big.bin")
-			if err := os.WriteFile(file, bigBody(), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return []string{"cp", file, "s3://" + other + "/upbig/"}
+		{"ls", false, func(t *testing.T) []string { return []string{"ls", "s3://" + withFixture(t) + "/src/"} }},
+		{"ls --all-versions", false, func(t *testing.T) []string {
+			b, _ := withVersions(t)
+			return []string{"ls", "--all-versions", "s3://" + b}
 		}},
-		{"cp download in parts", nil, func() []string { return []string{"cp", "-r", "s3://" + bucket + "/src/", tmp()} }},
-		{"cp S3 to S3", nil, func() []string { return []string{"cp", "-r", "s3://" + bucket + "/src/", "s3://" + other + "/copy/"} }},
-		{"cp --no-clobber S3 to S3", nil, func() []string {
-			return []string{"cp", "-r", "--no-clobber", "s3://" + bucket + "/src/", "s3://" + other + "/copy/"}
+		{"du", false, func(t *testing.T) []string { return []string{"du", "s3://" + withFixture(t)} }},
+		{"du --all-versions", false, func(t *testing.T) []string {
+			b, _ := withVersions(t)
+			return []string{"du", "--all-versions", "s3://" + b}
 		}},
-		{"cp --dest-profile", profile, func() []string {
-			return []string{"cp", "-r", "--dest-profile", "dest", "s3://" + bucket + "/src/", "s3://" + other + "/viaprofile/"}
+		{"head", false, func(t *testing.T) []string { return []string{"head", "s3://" + withFixture(t) + "/src/a.txt"} }},
+		{"head --version-id", false, func(t *testing.T) []string {
+			b, first := withVersions(t)
+			return []string{"head", "--version-id", first, "s3://" + b + "/v.txt"}
 		}},
-		{"cp --version-id", nil, func() []string {
-			return []string{"cp", "--version-id", first, "s3://" + versioned + "/v.txt", "s3://" + other + "/version/"}
+		{"cp upload", false, func(t *testing.T) []string {
+			return []string{"cp", "-r", localTree(t), "s3://" + newBucket(t, false) + "/up/"}
 		}},
-		{"cp --tar", nil, func() []string {
-			return []string{"cp", "-r", "s3://" + bucket + "/src/", "--tar", filepath.Join(tmp(), "a.tar")}
+		{"cp upload in parts", false, func(t *testing.T) []string {
+			return []string{"cp", bigFile(t), "s3://" + newBucket(t, false) + "/up/"}
 		}},
-		{"sync up", nil, func() []string { return []string{"sync", local, "s3://" + other + "/sync/"} }},
-		{"sync down", nil, func() []string { return []string{"sync", "s3://" + bucket + "/src/", tmp()} }},
-		{"sync S3 to S3 --delete", nil, func() []string {
-			return []string{"sync", "--delete", "s3://" + bucket + "/src/", "s3://" + other + "/copy/"}
+		{"cp download in parts", false, func(t *testing.T) []string {
+			return []string{"cp", "-r", "s3://" + withBig(t) + "/src/", t.TempDir()}
 		}},
-		{"sync --dest-profile", profile, func() []string {
-			return []string{"sync", "--dest-profile", "dest", "s3://" + bucket + "/src/", "s3://" + other + "/syncprofile/"}
+		{"cp S3 to S3", false, func(t *testing.T) []string {
+			return []string{"cp", "-r", "s3://" + withFixture(t) + "/src/", "s3://" + newBucket(t, false) + "/copy/"}
 		}},
-		{"mv upload", nil, func() []string { return []string{"mv", "-r", localTree(t), "s3://" + other + "/mvup/"} }},
-		{"mv S3 to S3", nil, func() []string { return []string{"mv", "-r", "s3://" + other + "/mvup/", "s3://" + other + "/mvs3/"} }},
-		{"mv download", nil, func() []string { return []string{"mv", "-r", "s3://" + other + "/mvs3/", tmp()} }},
-		{"rm", nil, func() []string { return []string{"rm", "s3://" + other + "/up/a.txt"} }},
-		{"rm -r", nil, func() []string { return []string{"rm", "-r", "s3://" + other + "/copy/"} }},
-		{"rm --version-id", nil, func() []string { return []string{"rm", "--version-id", first, "s3://" + versioned + "/v.txt"} }},
-		{"rm -r --all-versions", nil, func() []string { return []string{"rm", "-r", "--all-versions", "s3://" + versioned + "/"} }},
-		{"mb", nil, func() []string { return []string{"mb", "s3://" + mbName} }},
-		{"rb --force", nil, func() []string { return []string{"rb", "--force", "s3://" + mbName} }},
+		{"cp --no-clobber S3 to S3, all kept", false, func(t *testing.T) []string {
+			dest := newBucket(t, false)
+			putFixture(t, dest, "copy/")
+			return []string{"cp", "-r", "--no-clobber", "s3://" + withFixture(t) + "/src/", "s3://" + dest + "/copy/"}
+		}},
+		{"cp --dest-profile", true, func(t *testing.T) []string {
+			return []string{"cp", "-r", "--dest-profile", "dest", "s3://" + withBig(t) + "/src/", "s3://" + newBucket(t, false) + "/p/"}
+		}},
+		{"cp --version-id", false, func(t *testing.T) []string {
+			b, first := withVersions(t)
+			return []string{"cp", "--version-id", first, "s3://" + b + "/v.txt", "s3://" + b + "/restored/"}
+		}},
+		{"cp --tar", false, func(t *testing.T) []string {
+			return []string{"cp", "-r", "s3://" + withFixture(t) + "/src/", "--tar", filepath.Join(t.TempDir(), "a.tar")}
+		}},
+		{"sync up", false, func(t *testing.T) []string {
+			return []string{"sync", localTree(t), "s3://" + newBucket(t, false) + "/sync/"}
+		}},
+		{"sync down", false, func(t *testing.T) []string { return []string{"sync", "s3://" + withFixture(t) + "/src/", t.TempDir()} }},
+		{"sync S3 to S3 --delete", false, func(t *testing.T) []string {
+			dest := newBucket(t, false)
+			putObject(t, dest, "copy/stale.txt", []byte("stale\n"))
+			return []string{"sync", "--delete", "s3://" + withFixture(t) + "/src/", "s3://" + dest + "/copy/"}
+		}},
+		{"sync --dest-profile", true, func(t *testing.T) []string {
+			return []string{"sync", "--dest-profile", "dest", "s3://" + withFixture(t) + "/src/", "s3://" + newBucket(t, false) + "/p/"}
+		}},
+		{"mv upload", false, func(t *testing.T) []string {
+			return []string{"mv", "-r", localTree(t), "s3://" + newBucket(t, false) + "/mv/"}
+		}},
+		{"mv S3 to S3", false, func(t *testing.T) []string {
+			return []string{"mv", "-r", "s3://" + withFixture(t) + "/src/", "s3://" + newBucket(t, false) + "/mv/"}
+		}},
+		{"mv download", false, func(t *testing.T) []string {
+			return []string{"mv", "-r", "s3://" + withFixture(t) + "/src/", t.TempDir()}
+		}},
+		{"rm", false, func(t *testing.T) []string { return []string{"rm", "s3://" + withFixture(t) + "/src/a.txt"} }},
+		{"rm -r", false, func(t *testing.T) []string { return []string{"rm", "-r", "s3://" + withFixture(t) + "/src/"} }},
+		{"rm --version-id", false, func(t *testing.T) []string {
+			b, first := withVersions(t)
+			return []string{"rm", "--version-id", first, "s3://" + b + "/v.txt"}
+		}},
+		{"rm -r --all-versions", false, func(t *testing.T) []string {
+			b, _ := withVersions(t)
+			return []string{"rm", "-r", "--all-versions", "s3://" + b + "/"}
+		}},
+		{"mb", false, func(t *testing.T) []string {
+			name := unusedBucketName(t)
+			t.Cleanup(func() { awsCLI(t, "s3api", "delete-bucket", "--bucket", name) })
+			return []string{"mb", "s3://" + name}
+		}},
+		{"rb --force", false, func(t *testing.T) []string { return []string{"rb", "--force", "s3://" + withFixture(t)} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := tc.args()
-			res := s3korEnv(t, tc.env, append([]string{"--request-payer", "requester"}, args...)...)
+			var env []string
+			if tc.profile {
+				env = itDestProfileEnv(t)
+			}
+			args := tc.args(t)
+			res := s3korEnv(t, env, append([]string{"--request-payer", "requester"}, args...)...)
 			if len(res.reqs) == 0 {
 				t.Fatalf("no requests reached S3")
 			}
-			var missing []string
 			for _, r := range res.reqs {
 				if r.payer != "requester" {
-					missing = append(missing, r.String())
+					t.Errorf("%s: x-amz-request-payer %q, want requester", r, r.payer)
 				}
-			}
-			if len(missing) > 0 {
-				slices.Sort(missing)
-				t.Errorf("%d of %d requests without x-amz-request-payer: requester: %q", len(missing), len(res.reqs), missing)
 			}
 		})
 	}
 }
 
-// --no-guess-mime-type: an upload sends no Content-Type, so the object's isn't the one s3kor would guess (S3 stores its
-// default; this checks only that it isn't text/html). Not on SeaweedFS, which guesses
-// one itself (TestNoGuessMimeType checks that s3kor sends none).
+// --no-guess-mime-type: an upload sends no Content-Type, so the object gets the server's default, as one put with
+// none does. Not on SeaweedFS, which guesses one itself (TestNoGuessMimeType checks that s3kor sends none).
 func TestIntegrationComboNoGuessMimeType(t *testing.T) {
 	needServer(t)
 	skipOn(t, backendSeaweed, "it guesses a Content-Type itself for an upload without one")
 	bucket := newBucket(t, false)
+	putObject(t, bucket, "control.html", []byte("<p>control</p>")) // put-object sends no Content-Type
+	want := itHead(t, bucket, "control.html").ContentType
+	if strings.HasPrefix(want, "text/html") {
+		t.Fatalf("the server guessed %q for an object put without a Content-Type", want)
+	}
 	dir := t.TempDir()
 	for name, body := range map[string][]byte{"small.html": []byte("<p>hi</p>"), "big.html": bigBody()} {
 		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
@@ -415,8 +476,118 @@ func TestIntegrationComboNoGuessMimeType(t *testing.T) {
 	}
 	s3kor(t, "cp", "-r", "--no-guess-mime-type", "--part-size", "6MiB", dir, "s3://"+bucket+"/up/")
 	for _, key := range []string{"up/small.html", "up/big.html"} {
-		if h := itHead(t, bucket, key); strings.HasPrefix(h.ContentType, "text/html") {
-			t.Errorf("%s: Content-Type %q, want none guessed", key, h.ContentType)
+		if got := itHead(t, bucket, key).ContentType; got != want {
+			t.Errorf("%s: Content-Type %q, want %q, as an object put without one", key, got, want)
 		}
+	}
+}
+
+// onResponse has hook see each response before s3kor does, until the test ends.
+func onResponse(t *testing.T, hook func(*http.Response)) {
+	t.Helper()
+	itOnResponse.Store(&hook)
+	t.Cleanup(func() { itOnResponse.Store(nil) })
+}
+
+// --no-clobber when the destination appears between s3kor's HeadObject of it (404) and its write: the write's
+// If-None-Match: * gets 412 Precondition Failed, s3kor heads the key again, finds it and keeps it. The proxy writes the
+// racing object once it has seen that 404, before passing it on. A server that answers 501 to If-None-Match is skipped
+// by name: s3kor then writes without it (overwrite.go, writeOnce), so the race isn't caught there.
+func TestIntegrationComboNoClobberRace(t *testing.T) {
+	needServer(t)
+	src := newBucket(t, false)
+	putObject(t, src, "orig/small.txt", []byte("small\n"))
+	big := bigBody()
+	putObject(t, src, "orig/big.bin", big)
+	dir := t.TempDir()
+	small, bigFile := filepath.Join(dir, "small.txt"), filepath.Join(dir, "big.bin")
+	if err := os.WriteFile(small, []byte("small\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bigFile, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	racer := []byte("written by someone else\n")
+	racerFile := filepath.Join(dir, "racer")
+	if err := os.WriteFile(racerFile, racer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		profile bool
+		key     string // the destination key, under the case's prefix
+		args    func(prefix string) []string
+	}{
+		{"upload, one PutObject", false, "small.txt", func(p string) []string { return []string{small, p} }},
+		{"upload in parts", false, "big.bin", func(p string) []string { return []string{"--part-size", "6MiB", bigFile, p} }},
+		{"S3 to S3, CopyObject", false, "orig/small.txt", func(p string) []string { return []string{"s3://" + src + "/orig/small.txt", p} }},
+		{"dest-profile, one PutObject", true, "orig/small.txt", func(p string) []string {
+			return []string{"--dest-profile", "dest", "s3://" + src + "/orig/small.txt", p}
+		}},
+		{"dest-profile in parts", true, "orig/big.bin", func(p string) []string {
+			return []string{"--dest-profile", "dest", "--part-size", "6MiB", "s3://" + src + "/orig/big.bin", p}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := newBucket(t, false)
+			path := "/" + dest + "/" + tc.key
+			racerEnv := isolatedEnv(t)
+			var (
+				mu       sync.Mutex
+				raced    bool
+				raceErr  error
+				statuses []string // the responses to the writes of the key after the race
+			)
+			onResponse(t, func(resp *http.Response) {
+				if resp.Request.URL.Path != path {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case !raced && resp.Request.Method == http.MethodHead && resp.StatusCode == http.StatusNotFound:
+					raced = true
+					cmd := exec.Command("aws", "--endpoint-url", itEndpoint, "s3api", "put-object",
+						"--bucket", dest, "--key", tc.key, "--body", racerFile)
+					cmd.Env = racerEnv
+					if out, err := cmd.CombinedOutput(); err != nil {
+						raceErr = fmt.Errorf("%v: %s", err, out)
+					}
+				case raced && resp.Request.Method != http.MethodHead && resp.Request.Method != http.MethodGet:
+					statuses = append(statuses, fmt.Sprintf("%s %d", resp.Request.Method, resp.StatusCode))
+				}
+			})
+			var env []string
+			if tc.profile {
+				env = itDestProfileEnv(t)
+			}
+			res := runS3kor(t, env, append([]string{"cp", "--no-clobber"}, tc.args("s3://"+dest+"/")...)...)
+			itOnResponse.Store(nil)
+
+			mu.Lock()
+			defer mu.Unlock()
+			if raceErr != nil {
+				t.Fatalf("the racing write: %v", raceErr)
+			}
+			if !raced {
+				t.Fatalf("no HeadObject of %s answered 404, so there was no race\nstderr: %s", path, res.stderr)
+			}
+			if slices.ContainsFunc(statuses, func(s string) bool { return strings.HasSuffix(s, " 501") }) {
+				t.Skipf("not on %s: it answers 501 to If-None-Match (%v)", itBackend, statuses)
+			}
+			if res.code != 0 {
+				t.Fatalf("exit %d, want 0\nstderr: %s", res.code, res.stderr)
+			}
+			if !slices.ContainsFunc(statuses, func(s string) bool { return strings.HasSuffix(s, " 412") }) {
+				t.Errorf("writes after the race %v, want one refused with 412", statuses)
+			}
+			if !strings.Contains(res.stdout, "1 not overwritten") {
+				t.Errorf("summary %q, want 1 not overwritten", res.stdout)
+			}
+			if got := getObject(t, dest, tc.key); !bytes.Equal(got, racer) {
+				t.Errorf("%s: %d bytes, want the racing object kept", tc.key, len(got))
+			}
+		})
 	}
 }
