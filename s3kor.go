@@ -376,10 +376,16 @@ func switchCommand(command string) error {
 	switch command {
 	case rm.FullCommand():
 		var deleter *BucketDeleter
-		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
+		if *rmVersionID != "" {
+			_, _, err = versionedObject(*rmPath, *rmRecursive || *rmAllVersions)
+		}
+		if err == nil {
+			deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
+		}
 		err = asSetupError(err)
 		if err == nil {
 			deleter.dryRun = *pDryRun
+			deleter.versionID = *rmVersionID
 			err = deleter.delete()
 		}
 
@@ -395,13 +401,16 @@ func switchCommand(command string) error {
 
 		inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 		var copier *BucketCopier
-		if *cpTar != "" {
+		if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != ""); err == nil && *cpTar != "" {
 			copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
-		} else {
+		} else if err == nil {
 			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
 				withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 				withObjectProps(cpProps),
 				withOverwrite(cpOverwrite))
+			if err == nil && copier.srcLister != nil {
+				copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
+			}
 		}
 		err = asSetupError(err)
 		if err == nil {

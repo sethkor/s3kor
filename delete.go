@@ -38,6 +38,7 @@ type BucketDeleter struct {
 	errors    chan deleteError
 	errorList deleteErrorList
 	threads   semaphore // bounds the DeleteObjects calls in flight to --concurrent
+	versionID string    // rm --version-id: the version to delete, of the one object (versionedObject checks)
 	dryRun    bool      // --dry-run: report what would be deleted or aborted, and change nothing
 }
 
@@ -222,18 +223,22 @@ func (bd *BucketDeleter) deleteAll() error {
 		key := bd.source.Path[1:]
 		bd.rep.found(1, 0)
 		if bd.dryRun {
-			bd.rep.done(objectEvent{op: opDelete, src: s3URI(bd.source.Host, key), dryRun: true})
+			bd.rep.done(objectEvent{op: opDelete, src: bd.deletedURI(key, bd.versionID), dryRun: true})
 			return nil
 		}
-		_, err := bd.svc.DeleteObject(context.Background(), &s3.DeleteObjectInput{
+		in := &s3.DeleteObjectInput{
 			Bucket: aws.String(bd.source.Host),
 			Key:    aws.String(key),
-		})
+		}
+		if bd.versionID != "" {
+			in.VersionId = aws.String(bd.versionID)
+		}
+		_, err := bd.svc.DeleteObject(context.Background(), in)
 		if err != nil {
 			bd.rep.failed(err)
 			return err
 		}
-		bd.rep.done(objectEvent{op: opDelete, src: s3URI(bd.source.Host, key)})
+		bd.rep.done(objectEvent{op: opDelete, src: bd.deletedURI(key, bd.versionID)})
 		return nil
 	}
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -36,6 +37,10 @@ type BucketLister struct {
 
 	ctx    context.Context    // the object listing's; stop cancels it
 	cancel context.CancelFunc //
+
+	// versionID, when set (cp --version-id), makes listObjects give the one version of the source's object instead of
+	// listing its prefix: see listVersion.
+	versionID string
 }
 
 // stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
@@ -203,6 +208,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if withSize {
 		defer close(bl.sizeChan) // after the pages' goroutines have sent their sizes (bl.wg.Wait below)
 	}
+	if bl.versionID != "" {
+		return bl.listVersion(withSize)
+	}
 
 	listInput := s3.ListObjectsV2Input{
 		Bucket: aws.String(bl.source.Host),
@@ -239,6 +247,33 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		bl.setListError(err)
 	}
 	return err
+}
+
+// listVersion is listObjects for cp --version-id: the source's exact key (not keys it prefixes), at bl.versionID, read
+// with a HeadObject. A version that doesn't exist, or is a delete marker, is a listing failure.
+func (bl *BucketLister) listVersion(withSize bool) error {
+	key := strings.TrimPrefix(bl.source.Path, "/")
+	h, err := bl.svc.HeadObject(bl.ctx, &s3.HeadObjectInput{
+		Bucket:    aws.String(bl.source.Host),
+		Key:       aws.String(key),
+		VersionId: aws.String(bl.versionID),
+	})
+	if err != nil {
+		err = fmt.Errorf("%s version %s: %w", s3URI(bl.source.Host, key), bl.versionID, err)
+		bl.setListError(err)
+		return err
+	}
+	bl.objects <- []types.Object{{
+		Key:          aws.String(key),
+		Size:         h.ContentLength,
+		ETag:         h.ETag,
+		LastModified: h.LastModified,
+		StorageClass: types.ObjectStorageClass(h.StorageClass),
+	}}
+	if withSize {
+		bl.sizeChan <- objectCounter{count: 1, size: aws.ToInt64(h.ContentLength)}
+	}
+	return nil
 }
 
 // List srcObjects for a bucket whose details are stored in the srcLister receiver.  Can list versions too
