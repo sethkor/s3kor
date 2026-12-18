@@ -97,6 +97,8 @@ func TestTarName(t *testing.T) {
 		{key: `a\..\x`},
 		{key: "a/."},
 		{key: "a/b/"},
+		{key: `a\`},
+		{key: `a\.`},
 		{key: tarManifestName},
 		{key: "sub/" + tarManifestName, want: "sub/" + tarManifestName},
 	}
@@ -123,6 +125,7 @@ type tarObject struct {
 	body     []byte
 	headers  map[string]string
 	failOnce *atomic.Bool // set: the first whole GetObject's body fails part way
+	denyGet  bool         // every GetObject is refused (403), as for GLACIER or SSE-KMS without kms:Decrypt; HEAD works
 }
 
 // tarStub serves a listing of objects, and their HeadObject, GetObject and ranged GetObject, so no request leaves the
@@ -146,6 +149,10 @@ func tarStub(objects map[string]tarObject, failFrom int64) httpClientFunc {
 		if !ok {
 			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{},
 				Body: io.NopCloser(strings.NewReader("<Error><Code>NoSuchKey</Code></Error>"))}, nil
+		}
+		if obj.denyGet && r.Method == http.MethodGet {
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader("<Error><Code>AccessDenied</Code></Error>"))}, nil
 		}
 		size := int64(len(obj.body))
 		first, last := int64(0), size-1
@@ -631,5 +638,58 @@ func TestCopyS3ToTarRangeIgnored(t *testing.T) {
 		if e.hdr.Name == "big.bin" && bytes.Equal(e.data, big) {
 			t.Error("big.bin archived whole: the test didn't exercise the check")
 		}
+	}
+}
+
+// A large object that can be headed but not read (GLACIER, SSE-KMS without kms:Decrypt) is left out and reported, not
+// archived as zeros.
+func TestCopyS3ToTarLargeUnreadable(t *testing.T) {
+	objects := map[string]tarObject{
+		"cold.bin":  {body: pattern(2 * transferPartSize), denyGet: true},
+		"small.txt": {body: []byte("ok")},
+	}
+	entries, err := copyToTar(t, tarStub(objects, 0), 2, "")
+	if err == nil || !strings.Contains(err.Error(), "cold.bin") {
+		t.Errorf("copy error %v, want cold.bin reported", err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.hdr.Name)
+		if e.hdr.Name == tarManifestName && strings.Contains(string(e.data), "cold.bin") {
+			t.Errorf("the manifest lists cold.bin: %s", e.data)
+		}
+	}
+	if slices.Contains(names, "cold.bin") || !slices.Contains(names, "small.txt") {
+		t.Errorf("entries %v, want small.txt and not cold.bin", names)
+	}
+}
+
+// A header tar can't encode fails that object only: the archive goes on.
+func TestTarArchiveBadHeader(t *testing.T) {
+	var buf bytes.Buffer
+	a, err := newTarArchive(&buf, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := tarHeader("a\x00b", tar.TypeReg, 1, "a\x00b", objectMeta{})
+	if err := a.add(bad, strings.NewReader("x"), "a\x00b", objectMeta{}); err == nil || errors.Is(err, errArchiveFailed) {
+		t.Errorf("bad header: error %v, want that object's own", err)
+	}
+	if a.broken() {
+		t.Fatal("the archive failed for one bad header")
+	}
+	if err := a.add(tarHeader("ok.txt", tar.TypeReg, 2, "ok.txt", objectMeta{}), strings.NewReader("ok"), "ok.txt",
+		objectMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.finish(); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range readTar(t, &buf) {
+		names = append(names, e.hdr.Name)
+	}
+	if !slices.Equal(names, []string{"ok.txt", tarManifestName}) {
+		t.Errorf("entries %v, want ok.txt and the manifest", names)
 	}
 }

@@ -333,10 +333,12 @@ func bufferUnits(size int64) int {
 	return int(max(1, (size+tarBufferUnit-1)/tarBufferUnit))
 }
 
-// addLarge streams an object over one part into the archive: a HeadObject pinned to the listed ETag gives the
-// entry's size and metadata, then partReader fetches its parts in order. The archive is held from the HeadObject to
-// the last byte. A read that fails part way, after its retries, can't take back the header already written: the rest
-// of the entry is zeros, the manifest gives the error, and the object is reported as failed.
+// addLarge streams an object over one part into the archive. A HeadObject pinned to the listed ETag gives the
+// entry's size and metadata, then partReader fetches its parts in order. Both, and the first part, happen before the
+// archive is taken, so an object that can't be read at all (GLACIER without a restore, SSE-KMS without kms:Decrypt,
+// replaced since the listing) is left out and reported, as a download to a folder leaves it out, rather than archived
+// as zeros. Once its header is written, a read that fails part way, after its retries, can't take it back: the rest of
+// the entry is zeros, the manifest gives the error, and the object is reported as failed.
 func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	key := aws.ToString(object.Key)
 	name, err := tarName(key, false)
@@ -348,27 +350,28 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 		return
 	}
 	start := time.Now()
-	var size int64
-	err = t.archive.locked(func(a *tarArchive) error {
-		head, err := cp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{
-			Bucket:  aws.String(cp.source.Host),
-			Key:     object.Key,
-			IfMatch: object.ETag,
-		})
-		if err != nil {
-			return err
-		}
-		size = aws.ToInt64(head.ContentLength)
-		etag := head.ETag
-		if etag == nil {
-			etag = object.ETag
-		}
-		body := newPartReader(cp.svc, cp.source.Host, key, etag, size)
-		defer body.close()
-		meta := metaFromHead(head).withListing(object)
-		return a.addLocked(tarHeader(name, tar.TypeReg, size, key, meta), body, key, meta)
+	head, err := cp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{
+		Bucket:  aws.String(cp.source.Host),
+		Key:     object.Key,
+		IfMatch: object.ETag,
 	})
 	if err != nil {
+		cp.reportObject(key, err)
+		return
+	}
+	size := aws.ToInt64(head.ContentLength)
+	etag := head.ETag
+	if etag == nil {
+		etag = object.ETag
+	}
+	body := newPartReader(cp.svc, cp.source.Host, key, etag, size)
+	defer body.close()
+	if err := body.prime(); err != nil {
+		cp.reportObject(key, err)
+		return
+	}
+	meta := metaFromHead(head).withListing(object)
+	if err := t.archive.add(tarHeader(name, tar.TypeReg, size, key, meta), body, key, meta); err != nil {
 		cp.reportObject(key, err)
 		return
 	}
@@ -413,6 +416,22 @@ func newPartReader(svc *s3.Client, bucket, key string, etag *string, size int64)
 		}
 	}()
 	return r
+}
+
+// prime waits for the first part, so a failure to read the object at all is known before its entry is started. An
+// object of no parts primes with nothing.
+func (r *partReader) prime() error {
+	if len(r.cur) > 0 || r.err != nil {
+		return nil
+	}
+	ch, ok := <-r.window
+	if !ok {
+		r.err = io.EOF
+		return nil
+	}
+	res := <-ch
+	r.cur, r.err = res.buf, res.err
+	return r.err
 }
 
 func (r *partReader) Read(p []byte) (int, error) {
@@ -489,7 +508,8 @@ func tarName(key string, dir bool) (string, error) {
 		}
 		return name + "/", nil
 	}
-	if !namesFile(key) {
+	// On / or \ whatever the OS (namesFile splits on \ only on Windows), so the archive is the same wherever it's made.
+	if last := key[strings.LastIndexAny(key, `/\`)+1:]; last == "" || last == "." || last == ".." {
 		return "", fmt.Errorf("%s: not archived, its key doesn't end in a file name", key)
 	}
 	if name == tarManifestName {
@@ -691,6 +711,11 @@ func (zeroFill) Read(p []byte) (int, error) {
 // read error of an object that ended early, whose entry is then padded with zeros to its size.
 func (a *tarArchive) addLocked(hdr *tar.Header, body io.Reader, key string, m objectMeta) error {
 	if err := a.tw.WriteHeader(hdr); err != nil {
+		// A header tar can't encode is refused before anything is written and leaves the writer usable (Flush
+		// succeeds): that object fails on its own. Any other error is the archive's.
+		if a.tw.Flush() == nil {
+			return fmt.Errorf("not archived: %w", err)
+		}
 		return a.fail(fmt.Errorf("writing the archive: %w", err))
 	}
 	rec := manifestRecord{Name: hdr.Name, Key: key, Size: hdr.Size, ETag: m.etag, StorageClass: m.storageClass}

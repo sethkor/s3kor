@@ -338,6 +338,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   most 256 MiB, whatever `--concurrent` is. A larger object is streamed straight into the archive, one at a time, its
   parts read up to 25 MiB ahead; other downloads wait for the archive meanwhile.
 - **Failures:** an object that fails before its entry starts is left out and reported (exit 1); the rest are archived.
+  That includes a large object that can be headed but not read (GLACIER without a restore, SSE-KMS without
+  `kms:Decrypt`): its first part is fetched before its entry starts.
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
   itself can't be written (a full disk), s3kor stops downloading, finishes the listing and reports that once. A pipe
