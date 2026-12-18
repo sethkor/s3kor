@@ -50,7 +50,7 @@ const (
 	layoutCountAndBytes
 )
 
-// reporter is how cp, sync and rm say what they do: one interface, with an implementation per --output mode. Every
+// reporter is how cp, sync, rm and rb --force say what they do: one interface, with an implementation per --output mode. Every
 // method but start and finish may be called from many goroutines at once. A command calls start once before any other
 // event and finish once after the last one.
 type reporter interface {
