@@ -5,35 +5,38 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
-	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// mb and rb: make and remove a bucket, as aws s3 mb and rb do. They are declared in init, after s3kor.go's commands,
-// so that --help lists them after rm, ls, cp and sync.
+// mb and rb: make and remove a bucket, as aws s3 mb and rb do. The commands are made in the command table
+// (commands.go).
 var (
-	mbCmd  *kingpin.CmdClause
 	mbPath *string
 
-	rbCmd        *kingpin.CmdClause
 	rbForce      *bool
 	rbConcurrent *int
 	rbPath       *string
 )
 
 func init() {
-	mbCmd = app.Command("mb", "Make a bucket, in --region (or the profile's region)")
 	mbPath = mbCmd.Arg("S3Uri", "s3://bucket").Required().String()
+	addCommand(mbCmd, command{run: func(sess *awsSession, _ reporter) error {
+		return makeBucket(sess, *mbPath, os.Stdout)
+	}, noJSON: true})
 
-	rbCmd = app.Command("rb", "Remove a bucket. It must be empty, unless --force is given")
 	rbForce = rbCmd.Flag("force", "Empty the bucket first: delete every object, object version and delete marker, "+
 		"and abort its multipart uploads, as rm -r --all-versions --multi-part does").Default("false").Bool()
 	rbConcurrent = concurrentFlag(rbCmd, DefaultConcurrent, "With --force: maximum number of delete requests at once.")
 	rbPath = rbCmd.Arg("S3Uri", "s3://bucket").Required().String()
+	// rb --force reports its deletes through rep, as rm does.
+	addCommand(rbCmd, command{run: func(sess *awsSession, rep reporter) error {
+		return removeBucket(sess, *pDetectRegion, *rbPath, *rbForce, *rbConcurrent, rep, os.Stdout)
+	}, noJSON: true})
 }
 
 // splitS3URI splits s3://bucket/key into its bucket and key. The key is everything after the first / following the
