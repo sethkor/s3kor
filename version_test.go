@@ -59,6 +59,16 @@ func TestVersionedObject(t *testing.T) {
 		{"s3://b/dir/", false, ""}, // a folder marker's key: a copy's destination name would come out odd
 		{"s3://b", false, ""},
 		{"/tmp/k", false, ""},
+		{"S3://B/k", false, "k"}, // as typed, so these pass the literal check
+		{"s3://b/k x", false, "k x"},
+		{"s3://b/a+b", false, "a+b"},
+		{"s3://b/ünï", false, "ünï"},
+		{"s3://b/k;x", false, "k;x"},
+		{"s3://b/k?x", false, ""},    // url.Parse would read the key as k
+		{"s3://b/k#x", false, ""},    //
+		{"s3://b/k%20x", false, ""},  // ... as "k x"
+		{"s3://user@b/k", false, ""}, // not a bucket name
+		{"s3://b:1/k", false, ""},    //
 	} {
 		_, key, err := versionedObject(tc.uri, tc.many)
 		if key != tc.key || (err == nil) != (tc.key != "") {
