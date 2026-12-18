@@ -233,6 +233,11 @@ func TestFlagsUnchanged(t *testing.T) {
 		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  "}, upload...),
 		"sync": upload,
 	}
+	// The object property flags (objectprops.go), on cp and sync alike.
+	for _, cmd := range []string{"cp", "sync"} {
+		want[cmd] = append(want[cmd], "content-type  ", "no-guess-mime-type  ", "cache-control  ", "content-encoding  ",
+			"content-disposition  ", "expires  ", "metadata  ", "metadata-directive  ", "tags  ")
+	}
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {
 		got := map[string]bool{}
 		for _, f := range fs {

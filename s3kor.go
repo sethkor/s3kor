@@ -75,6 +75,7 @@ var (
 	)
 	cpDestProfile = cp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	cpAccelerate  = cp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
+	cpProps       = objectPropsFlagsFor(cp)
 
 	syncOp          = app.Command("sync", "sync")
 	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
@@ -99,6 +100,7 @@ var (
 		string(types.StorageClassIntelligentTiering))
 	syncDestProfile = syncOp.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	syncAccelerate  = syncOp.Flag("accelerate", "Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled").Default("false").Bool()
+	syncProps       = objectPropsFlagsFor(syncOp)
 )
 
 // version variable which can be overidden at compile time
@@ -353,7 +355,8 @@ func switchCommand(command string) error {
 		if *cpTar != "" {
 			copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess)
 		} else {
-			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
+				withObjectProps(cpProps))
 		}
 		err = asSetupError(err)
 		if err == nil {
@@ -365,7 +368,8 @@ func switchCommand(command string) error {
 		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 		var syncer *BucketSyncer
 
-		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
+		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
+			withObjectProps(syncProps))
 		err = asSetupError(err)
 		if err == nil {
 			err = syncer.sync()

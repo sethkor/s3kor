@@ -335,6 +335,19 @@ Please raise an issue if theres a specific feature you. would like considered or
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --content-type=TYPE       Content-Type of the objects written, instead of one guessed from each file's extension.
+      --[no-]no-guess-mime-type Don't guess a Content-Type from the file's extension: objects without --content-type get S3's default.
+      --cache-control=CACHE-CONTROL
+                                Cache-Control header of the objects written.
+      --content-encoding=CONTENT-ENCODING
+                                Content-Encoding header of the objects written.
+      --content-disposition=CONTENT-DISPOSITION
+                                Content-Disposition header of the objects written.
+      --expires=TIME            Expires header of the objects written: a date and time, e.g. 2027-01-31T00:00:00Z.
+      --metadata-directive=COPY|REPLACE
+                                S3 to S3: COPY (the default) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
+      --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
+      --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
 
@@ -362,6 +375,14 @@ And remember the performance of the source storage device is important, you don'
 An upload from disk (`cp` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
 built-in table for common web types (`.html`, `.css`, `.js`, `.json`, `.svg`, images, fonts and so on), then the
 system's MIME types; text types say `; charset=utf-8`, and a file with an extension neither knows gets S3's default.
+`--content-type` sets one type for every object instead, and `--no-guess-mime-type` turns the guess off.
+
+Uploads (`cp` and `sync`, from disk or with `--dest-profile`) also take `--cache-control`, `--content-encoding`,
+`--content-disposition`, `--expires`, `--metadata KEY=VALUE` and `--tags KEY=VALUE`, sent with the PutObject or, for a
+file in parts, the CreateMultipartUpload. `--metadata` and `--tags` can be repeated, or take several pairs separated
+by commas as the aws CLI's shorthand does (so a value can't hold a comma); JSON isn't read. `--expires` takes
+RFC 3339 (`2027-01-31T00:00:00Z`), a date alone (midnight UTC) or an HTTP date. Downloads ignore these flags, as they
+do `--sse` and `--acl`.
 
 An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
 Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
@@ -369,6 +390,12 @@ Tags need `s3:GetObjectTagging` on the source: without it S3 doesn't say an obje
 silently. Setting them needs `s3:PutObjectTagging` on the destination. Each object is copied from the version that was
 listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
 versions or copying a newer one; copy it again.
+
+`--metadata-directive REPLACE` gives an S3 to S3 copy the flags' metadata and headers instead of the source's: the
+whole set, so anything not given is dropped, and a Content-Type from `--content-type` or else guessed from the key
+(unless `--no-guess-mime-type`). Without it (or with `COPY`, the default) the source's are kept, and s3kor refuses
+`--content-type`, `--cache-control`, `--content-encoding`, `--content-disposition`, `--expires` and `--metadata`
+rather than ignore them. `--tags` needs no directive: the copy gets those tags instead of the source's.
 
 As well as the usualy S3 storage classes, you can specify some additional classes:
 * `S3KOR_OPT_IA`: optimize to `STANDARD_IA` for files greater than 128K
@@ -534,6 +561,19 @@ Sync only compares mod timestamps and sizes as the only true way to get a MD5 or
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --content-type=TYPE       Content-Type of the objects written, instead of one guessed from each file's extension.
+      --[no-]no-guess-mime-type Don't guess a Content-Type from the file's extension: objects without --content-type get S3's default.
+      --cache-control=CACHE-CONTROL
+                                Cache-Control header of the objects written.
+      --content-encoding=CONTENT-ENCODING
+                                Content-Encoding header of the objects written.
+      --content-disposition=CONTENT-DISPOSITION
+                                Content-Disposition header of the objects written.
+      --expires=TIME            Expires header of the objects written: a date and time, e.g. 2027-01-31T00:00:00Z.
+      --metadata-directive=COPY|REPLACE
+                                S3 to S3: COPY (the default) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
+      --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
+      --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
 
 Args:
   <source>       file or s3 location

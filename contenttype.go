@@ -67,12 +67,15 @@ func contentTypeFor(name string) string {
 	return mime.TypeByExtension(ext)
 }
 
-// uploadContentType is the Content-Type to upload the local file at path with, or nil for S3's default. A type the
-// upload template already has wins. The override flags of https://github.com/sethkor/s3kor/issues/117 belong here:
-// --content-type sets the template's type, and --no-guess-mime-type returns it (nil, if unset) before the guess.
+// uploadContentType is the Content-Type to upload the local file at path with (or, with --metadata-directive
+// REPLACE, to copy the object at that key with), or nil for S3's default. --content-type, the template's, wins;
+// --no-guess-mime-type turns the guess from the extension off.
 func (cp *BucketCopier) uploadContentType(path string) *string {
 	if cp.template.ContentType != nil {
 		return cp.template.ContentType
+	}
+	if cp.noGuessMimeType {
+		return nil
 	}
 	if t := contentTypeFor(path); t != "" {
 		return aws.String(t)

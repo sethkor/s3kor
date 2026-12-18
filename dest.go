@@ -190,10 +190,12 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 		return
 	}
 
-	// Upload the file to S3, with the source's metadata and tags.
+	// Upload the file to S3, with the source's metadata and tags, or the flags' (copyHeaders, copyTagging).
 	input := rp.template
-	headersFromGet(out).toUpload(&input)
-	input.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), out.TagCount)
+	rp.copyHeaders(headersFromGet(out), aws.ToString(object.Key)).toUpload(&input)
+	input.Tagging, err = rp.copyTagging(func() (*string, error) {
+		return sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), out.TagCount)
+	})
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
@@ -248,8 +250,10 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 		rp.errors <- copyError{error: err}
 		return
 	}
-	headersFromHead(head).toMultipart(params)
-	params.Tagging, err = sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), head.TagCount)
+	rp.copyHeaders(headersFromHead(head), aws.ToString(object.Key)).toMultipart(params)
+	params.Tagging, err = rp.copyTagging(func() (*string, error) {
+		return sourceTagging(context.Background(), rp.svc, rp.source.Host, aws.ToString(object.Key), head.TagCount)
+	})
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
