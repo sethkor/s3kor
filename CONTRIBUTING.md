@@ -69,6 +69,8 @@ wrote (`dist/winget/manifests/s/sethkor/s3kor/<version>/`, three files) is pushe
 `WINGET_FORK_OWNER` owns, and a pull request to microsoft/winget-pkgs is opened from it ("New package" the first time,
 then "New version"). Microsoft's checks take hours to days; `winget install sethkor.s3kor` gets the version once it
 merges. Until the variable and the secret `WINGET_GITHUB_TOKEN` are both set, that step is skipped with a notice.
+Once only, on that account's first pull request: Microsoft's CLA bot asks it to agree to Microsoft's Contributor
+License Agreement in a comment, and the pull request waits until it has.
 
 A run that fails after tagging leaves the tag (and perhaps an unpublished draft: delete the draft): release again
 with the next version. If only the Homebrew step failed (the release is out), copy the cask
@@ -78,16 +80,18 @@ that didn't happen is done by the next release. If the Scoop step failed, copy t
 first. Two failures leave no manifest in the log: GoReleaser wrote none (the step says so), or the Homebrew step
 failed, so the Scoop step didn't run. Then the tap keeps the previous version's manifest, and the next release
 replaces it (or write it by hand from the previous one, with this version, its URLs and the hashes from
-`checksums.txt`). If the winget step failed (the release, cask and Scoop manifest are out), copy
-its three manifests from the step's log into `manifests/s/sethkor/s3kor/<version>/` on a branch of the fork, and open the pull
-request to microsoft/winget-pkgs from it; or leave it, and the next release's pull request brings winget up to date.
+`checksums.txt`). The winget step runs last, so it didn't run if an earlier step failed. If it failed or didn't run,
+copy its three manifests from the step's log (or the GoReleaser step's `dist/winget/` paths, written from the same
+release) into `manifests/s/sethkor/s3kor/<version>/` on a branch of the fork, and open the pull request to
+microsoft/winget-pkgs from it; or leave it, and the next release's pull request brings winget up to date.
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
 writes the Scoop manifest too) is a secret of the `release` environment, which only `master` can deploy to. So is
 the winget token, `WINGET_GITHUB_TOKEN`: a classic token with only `public_repo`, of a separate account that has
-Write on nothing of sethkor's and owns the fork: opening the pull request writes to microsoft/winget-pkgs, which a
-fine-grained token, limited to its own account's repositories, isn't known to be able to do.
+Write on nothing of sethkor's and owns the fork. It has to be classic: opening the pull request writes to
+microsoft/winget-pkgs, and GitHub's docs list contributing to public repositories the user isn't a member of as
+something a fine-grained token can't do.
 
 ## Licence of contributions
 

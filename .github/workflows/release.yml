@@ -238,6 +238,8 @@ jobs:
           else fail "reading $pkg from microsoft/winget-pkgs: $out"
           fi
           title="$kind: sethkor.s3kor version $version"
+          out=$(gh api "$fork" --jq .fork 2>&1) || fail "reading $FORK_OWNER/winget-pkgs (is it there?): $out"
+          [ "$out" = true ] || fail "$FORK_OWNER/winget-pkgs isn't a fork"
           # The fork's master brought up to microsoft's, so the branch starts from its head (the account never
           # commits to its master, so this only fast-forwards).
           gh api -X POST "$fork/merge-upstream" -f branch=master --jq .message
