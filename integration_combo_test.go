@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -323,7 +324,7 @@ func TestIntegrationComboMv(t *testing.T) {
 // x-amz-request-payer. presign reaches nothing. Each case makes its own buckets and objects.
 func TestIntegrationComboRequestPayer(t *testing.T) {
 	needServer(t)
-	skipOn(t, backendMoto, "it checks only the headers s3kor sends, the same on any server: SeaweedFS's run covers it")
+	skipOn(t, backendMoto, "it checks only the headers s3kor sends, the same on any server, so it runs once, on SeaweedFS, to save time")
 	withFixture := func(t *testing.T) string {
 		t.Helper()
 		b := newBucket(t, false)
@@ -433,7 +434,11 @@ func TestIntegrationComboRequestPayer(t *testing.T) {
 		}},
 		{"mb", false, func(t *testing.T) []string {
 			name := unusedBucketName(t)
-			t.Cleanup(func() { awsCLI(t, "s3api", "delete-bucket", "--bucket", name) })
+			t.Cleanup(func() {
+				if !t.Failed() {
+					awsCLI(t, "s3api", "delete-bucket", "--bucket", name)
+				}
+			})
 			return []string{"mb", "s3://" + name}
 		}},
 		{"rb --force", false, func(t *testing.T) []string { return []string{"rb", "--force", "s3://" + withFixture(t)} }},
@@ -448,10 +453,14 @@ func TestIntegrationComboRequestPayer(t *testing.T) {
 			if len(res.reqs) == 0 {
 				t.Fatalf("no requests reached S3")
 			}
+			var missing []string
 			for _, r := range res.reqs {
 				if r.payer != "requester" {
-					t.Errorf("%s: x-amz-request-payer %q, want requester", r, r.payer)
+					missing = append(missing, r.String())
 				}
+			}
+			if len(missing) > 0 {
+				t.Errorf("%d of %d requests without x-amz-request-payer: requester: %q", len(missing), len(res.reqs), missing)
 			}
 		})
 	}
@@ -517,22 +526,23 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 		name    string
 		profile bool
 		key     string // the destination key, under the case's prefix
+		refused string // the write that gets 412: PUT (PutObject, CopyObject) or POST (CompleteMultipartUpload)
 		args    func(prefix string) []string
 	}{
-		{"upload, one PutObject", false, "small.txt", func(p string) []string { return []string{small, p} }},
-		{"upload in parts", false, "big.bin", func(p string) []string { return []string{"--part-size", "6MiB", bigFile, p} }},
-		{"S3 to S3, CopyObject", false, "orig/small.txt", func(p string) []string { return []string{"s3://" + src + "/orig/small.txt", p} }},
-		{"dest-profile, one PutObject", true, "orig/small.txt", func(p string) []string {
+		{"upload, one PutObject", false, "small.txt", http.MethodPut, func(p string) []string { return []string{small, p} }},
+		{"upload in parts", false, "big.bin", http.MethodPost, func(p string) []string { return []string{"--part-size", "6MiB", bigFile, p} }},
+		{"S3 to S3, CopyObject", false, "orig/small.txt", http.MethodPut, func(p string) []string { return []string{"s3://" + src + "/orig/small.txt", p} }},
+		{"dest-profile, one PutObject", true, "orig/small.txt", http.MethodPut, func(p string) []string {
 			return []string{"--dest-profile", "dest", "s3://" + src + "/orig/small.txt", p}
 		}},
-		{"dest-profile in parts", true, "orig/big.bin", func(p string) []string {
+		{"dest-profile in parts", true, "orig/big.bin", http.MethodPost, func(p string) []string {
 			return []string{"--dest-profile", "dest", "--part-size", "6MiB", "s3://" + src + "/orig/big.bin", p}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dest := newBucket(t, false)
 			path := "/" + dest + "/" + tc.key
-			racerEnv := isolatedEnv(t)
+			racerEnv := isolatedEnv(t, "AWS_REQUEST_CHECKSUM_CALCULATION=when_required") // as awsCLIEnv's
 			var (
 				mu       sync.Mutex
 				raced    bool
@@ -548,7 +558,9 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 				switch {
 				case !raced && resp.Request.Method == http.MethodHead && resp.StatusCode == http.StatusNotFound:
 					raced = true
-					cmd := exec.Command("aws", "--endpoint-url", itEndpoint, "s3api", "put-object",
+					ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
+					defer cancel()
+					cmd := exec.CommandContext(ctx, "aws", "--endpoint-url", itEndpoint, "s3api", "put-object",
 						"--bucket", dest, "--key", tc.key, "--body", racerFile)
 					cmd.Env = racerEnv
 					if out, err := cmd.CombinedOutput(); err != nil {
@@ -579,8 +591,8 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 			if res.code != 0 {
 				t.Fatalf("exit %d, want 0\nstderr: %s", res.code, res.stderr)
 			}
-			if !slices.ContainsFunc(statuses, func(s string) bool { return strings.HasSuffix(s, " 412") }) {
-				t.Errorf("writes after the race %v, want one refused with 412", statuses)
+			if want := tc.refused + " 412"; !slices.Contains(statuses, want) {
+				t.Errorf("writes after the race %v, want %s", statuses, want)
 			}
 			if !strings.Contains(res.stdout, "1 not overwritten") {
 				t.Errorf("summary %q, want 1 not overwritten", res.stdout)
