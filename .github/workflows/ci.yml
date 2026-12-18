@@ -69,22 +69,38 @@ jobs:
           go-version-file: go.mod
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
-  integration:
-    # End-to-end tests of every command against a real S3 API (integration_test.go, build tag integration). SeaweedFS
-    # rather than MinIO: MinIO is archived and no longer publishes images or binaries. Runs on GitHub's runners only.
+  integration-backend:
+    # End-to-end tests of every command against a real S3 API (integration_test.go, build tag integration), on two
+    # servers: SeaweedFS, which checks SigV4 signatures, and moto, which follows S3's own behaviour more closely
+    # (Content-Type, conditional writes, checksums, versioning) but checks no signatures. Not MinIO: it is archived
+    # and publishes no images or binaries. A test a backend can't run is skipped by name (skipOn, integration_test.go).
+    # Runs on GitHub's runners only.
+    name: integration (${{ matrix.backend }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: seaweedfs
+            # Its default command, `weed mini -dir=/data`, serves S3 on 8333 and creates the access key from the env.
+            image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+            port: 8333
+          - backend: moto
+            # moto_server serves every AWS API on 5000, S3 included, and takes any access key.
+            image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+            port: 5000
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
       s3:
-        # Its default command, `weed mini -dir=/data`, serves S3 on 8333 and creates this access key from the env.
-        image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+        image: ${{ matrix.image }}
         ports:
-          - 8333:8333
+          - ${{ matrix.port }}:${{ matrix.port }}
         env:
           AWS_ACCESS_KEY_ID: s3kor-test
           AWS_SECRET_ACCESS_KEY: s3kor-test-secret
     env:
-      S3KOR_TEST_ENDPOINT: http://127.0.0.1:8333
+      S3KOR_TEST_BACKEND: ${{ matrix.backend }}
+      S3KOR_TEST_ENDPOINT: http://127.0.0.1:${{ matrix.port }}
       AWS_ACCESS_KEY_ID: s3kor-test   # a test key for the throwaway server above, not a secret
       AWS_SECRET_ACCESS_KEY: s3kor-test-secret
     steps:
@@ -94,15 +110,31 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Wait for SeaweedFS
+      - name: Wait for the S3 server
         run: |
           for _ in $(seq 60); do
-            if curl -s -o /dev/null http://127.0.0.1:8333/; then exit 0; fi
+            if curl -s -o /dev/null "$S3KOR_TEST_ENDPOINT/"; then exit 0; fi
             sleep 2
           done
-          echo "SeaweedFS isn't answering on port 8333" >&2
+          echo "$S3KOR_TEST_BACKEND isn't answering at $S3KOR_TEST_ENDPOINT" >&2
           exit 1
       - run: aws --version
       # The aws CLI (preinstalled on the runner) sets up and checks the buckets; the logs of the service container
       # are printed when the job stops it.
       - run: go test -tags integration -count=1 -v -run '^TestIntegration' .
+
+  integration:
+    # The check the branch ruleset requires, under the name it had before the matrix: a matrix job's checks are named
+    # "integration (seaweedfs)" and so on. Green only when every backend's run is; always() so that a failed or
+    # cancelled backend fails it rather than skipping it, which a ruleset counts as passed.
+    if: always()
+    needs: integration-backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every backend passed
+        env:
+          RESULT: ${{ needs.integration-backend.result }}
+        run: |
+          echo "integration-backend: $RESULT"
+          test "$RESULT" = success

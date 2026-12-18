@@ -1,8 +1,9 @@
 //go:build integration
 
-// End-to-end tests: every command, run as the built binary against a real S3 API. CI runs them against SeaweedFS
-// (ci.yml, job integration); CONTRIBUTING.md says how to run them locally. They need the integration build tag and
-// S3KOR_TEST_ENDPOINT, so `go test ./...` stays offline.
+// End-to-end tests: every command, run as the built binary against a real S3 API. CI runs them against SeaweedFS and
+// moto (ci.yml, job integration-backend); CONTRIBUTING.md says how to run them locally. They need the integration build
+// tag and S3KOR_TEST_ENDPOINT, so `go test ./...` stays offline. S3KOR_TEST_BACKEND names the server, so that a test
+// it can't run skips itself by name (skipOn).
 //
 // The binary talks to the server through a recording proxy, so a test can check which requests a command made (a
 // repeat sync must transfer nothing). The tests set up and check buckets with the aws CLI, not the Go SDK, so they
@@ -41,7 +42,14 @@ const (
 	bigSize   = 12 << 20        // above the 5 MiB part size, so uploads and downloads go in parts
 )
 
+// The servers CI runs the tests against, as S3KOR_TEST_BACKEND names them.
+const (
+	backendSeaweed = "seaweedfs"
+	backendMoto    = "moto"
+)
+
 var (
+	itBackend  string    // which server itEndpoint is, as S3KOR_TEST_BACKEND says: "" runs every test
 	itEndpoint string    // the S3 server, which the aws CLI uses directly
 	itProxyURL string    // the recording proxy in front of it, which s3kor uses
 	itBinary   string    // the s3kor binary under test
@@ -56,6 +64,12 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv("AWS_ACCESS_KEY_ID") == "" || os.Getenv("AWS_SECRET_ACCESS_KEY") == "" {
 		fmt.Fprintln(os.Stderr, "S3KOR_TEST_ENDPOINT needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the server")
+		os.Exit(2)
+	}
+	switch itBackend = os.Getenv("S3KOR_TEST_BACKEND"); itBackend {
+	case "", backendSeaweed, backendMoto:
+	default:
+		fmt.Fprintf(os.Stderr, "S3KOR_TEST_BACKEND %q: want %s, %s or unset\n", itBackend, backendSeaweed, backendMoto)
 		os.Exit(2)
 	}
 	code, err := runIntegration(m)
@@ -159,6 +173,14 @@ func needServer(t *testing.T) {
 	t.Helper()
 	if itEndpoint == "" {
 		t.Skip("S3KOR_TEST_ENDPOINT is not set")
+	}
+}
+
+// skipOn skips the test on backend, which can't run it, saying why: never silently.
+func skipOn(t *testing.T, backend, why string) {
+	t.Helper()
+	if itBackend == backend {
+		t.Skipf("not on %s: %s", backend, why)
 	}
 }
 

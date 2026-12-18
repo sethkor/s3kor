@@ -38,15 +38,26 @@ When they do open:
 
 `integration_test.go` runs every command, as the built binary, against a real S3 API: copies up, down and S3 to S3,
 sync in each direction (a repeat sync must transfer nothing), rm (with `--all-versions` and `--multi-part`), ls, and an
-object large enough to go in parts. CI's `integration` job runs them against [SeaweedFS](https://github.com/seaweedfs/seaweedfs)
-in a service container. The build tag `integration` keeps them out of `go test ./...`.
+object large enough to go in parts; `integration_combo_test.go` runs the flags in combination. CI runs them against two
+servers in service containers, [SeaweedFS](https://github.com/seaweedfs/seaweedfs), which checks SigV4 signatures, and
+[moto](https://github.com/getmoto/moto), which follows S3's own behaviour more closely (Content-Type, conditional
+writes, versioning): the `integration (seaweedfs)` and `integration (moto)` jobs, which the `integration` check
+requires both of. `S3KOR_TEST_BACKEND` (`seaweedfs` or `moto`) names the server, so a test one can't run is skipped
+by name with the reason (`skipOn`); unset, every test runs. The build tag `integration` keeps them out of `go test ./...`.
 
 To run them locally, start a throwaway S3 server (never point them at a real AWS account: they create buckets and
 delete objects), install the aws CLI, then:
 
 ```
 docker run --rm -p 8333:8333 -e AWS_ACCESS_KEY_ID=s3kor-test -e AWS_SECRET_ACCESS_KEY=s3kor-test-secret chrislusf/seaweedfs:4.57
-S3KOR_TEST_ENDPOINT=http://127.0.0.1:8333 AWS_ACCESS_KEY_ID=s3kor-test AWS_SECRET_ACCESS_KEY=s3kor-test-secret make integration
+S3KOR_TEST_BACKEND=seaweedfs S3KOR_TEST_ENDPOINT=http://127.0.0.1:8333 AWS_ACCESS_KEY_ID=s3kor-test AWS_SECRET_ACCESS_KEY=s3kor-test-secret make integration
+```
+
+or with moto, which takes any access key:
+
+```
+docker run --rm -p 5000:5000 motoserver/moto:5.2.7
+S3KOR_TEST_BACKEND=moto S3KOR_TEST_ENDPOINT=http://127.0.0.1:5000 AWS_ACCESS_KEY_ID=s3kor-test AWS_SECRET_ACCESS_KEY=s3kor-test-secret make integration
 ```
 
 They read no AWS config or credentials files. A known bug's case is skipped with `t.Skip` naming its issue; the fix
