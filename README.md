@@ -1206,13 +1206,14 @@ it's part of the key. `--version-id` names one object, so a wildcard there is re
 
 **`--include` and `--exclude`** (repeatable) filter what a command selects, with `aws s3`'s rules: every key or file is
 in until a filter matches it, and the last filter that matches decides. A pattern is matched against the key relative
-to the source's folder (the part after its last `/`; with `-r`, for `sync`, and for `cp` without `-r` (which copies
-every key its source prefixes), an S3 source with filters must end in `/` or have a wildcard, since `aws s3` reads
-`s3://bucket/logs` as the folder `logs/` while s3kor lists the prefix `logs`, and refuses it otherwise (exit 2);
-`cp --version-id`, which names one key, is exempt; for a local source, the file's path below the folder, with `/`
-between folders on Windows too, or a single file's name). In a filter, `*` and `?` match `/` too, as `aws s3`'s do.
-`[` is refused: `aws s3` reads `[...]` as a set of characters, which s3kor doesn't support, so the same filter would
-select other keys.
+to the source's folder: for an S3 source, the part after its last `/`; for a local source, the file's path below the
+folder, with `/` between folders on Windows too, or a single file's name. In a filter, `*` and `?` match `/` too, as
+`aws s3`'s do. `[` is refused: `aws s3` reads `[...]` as a set of characters, which s3kor doesn't support, so the
+same filter would select other keys.
+
+With `-r`, for `sync`, and for `cp` without `-r` (which copies every key its source prefixes), an S3 source with
+filters must end in `/` or have a wildcard, and is refused otherwise (exit 2): `aws s3` reads `s3://bucket/logs` as
+the folder `logs/`, while s3kor lists the prefix `logs`. `cp --version-id`, which names one key, is exempt.
 
 ```
 s3kor cp -r --exclude '*' --include '*.jpg' s3://bucket/photos/ ./photos   # only the .jpg keys

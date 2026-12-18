@@ -342,7 +342,7 @@ func (bl *BucketLister) filteredOutNote() string {
 	if key == "" {
 		key = strings.TrimPrefix(bl.source.Path, "/")
 	}
-	return s3URI(bl.source.Host, key) + ": left out by --include/--exclude, so nothing is copied"
+	return s3URI(bl.source.Host, key) + ": left out by --include/--exclude, so nothing is copied or moved"
 }
 
 // listVersion is listObjects for cp --version-id: the source's exact key (not keys it prefixes), at bl.versionID, read

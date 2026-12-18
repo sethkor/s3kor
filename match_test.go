@@ -403,7 +403,7 @@ func TestFilteredOutNote(t *testing.T) {
 	exclude := func(pattern string) *selection {
 		return &selection{rules: []filterRule{{pattern: pattern, glob: mustGlob(t, pattern, true)}}}
 	}
-	want := "s3://b/k: left out by --include/--exclude, so nothing is copied"
+	want := "s3://b/k: left out by --include/--exclude, so nothing is copied or moved"
 	for _, tc := range []struct {
 		name, onlyKey string
 		sel           *selection

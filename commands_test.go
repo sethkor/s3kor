@@ -18,6 +18,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+func init() {
+	wantFlags["rb"] = []string{"quiet q false", "force  false", "concurrent c 30"}
+}
+
 // fakeS3 answers an S3 client's requests in a unit test: it is given each request and returns the status, headers
 // and body to answer with. calls records each request as "METHOD /path?query". Requests may come from several
 // goroutines at once (rb --force lists the multipart uploads while it deletes); read calls once they are done.
