@@ -637,7 +637,12 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 - Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
   failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
   in case (one file on macOS's and Windows' default file systems; compared that way on Linux too).
-- An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1).
+- An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1). The copy still runs
+  first, so flags that change the object (`--metadata-directive REPLACE`, `--metadata`, `--tags`, `--storage-class`,
+  `--sse`) have already rewritten it, as `cp` would.
+- An S3 to S3 move copies headers and tags as `cp` does, and an object changed during its copy fails (412) and is kept.
+  Without `s3:GetObjectTagging` on the source, tags are skipped silently, so the source is deleted and its tags are
+  lost: give mv that permission, or `--tags`, when the tags matter.
 - A recursive move within one bucket whose source and destination prefixes overlap (`s3://bucket/a/` into
   `s3://bucket/a/sub/`, or into the bucket's root) is refused (exit 2) before anything is copied.
 - A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure,
