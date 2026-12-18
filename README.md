@@ -38,8 +38,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   (with `-r` or `--all-versions`) aborts every unfinished multipart upload in the bucket.
 - **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
-- **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object, and
-  `--log-file`. A key that would write outside the destination folder (`../`) is refused.
+- **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object,
+  `--output=json` for scripts, and `--log-file`. A key that would write outside the destination folder (`../`) is refused.
 
 ## Performance
 
@@ -192,7 +192,7 @@ Flags:
       --[no-]no-sign-request
                             Send requests unsigned, without credentials, as for a public bucket.
       --[no-]no-verify-ssl  Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).
-      --output=MODE         What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.
+      --output=MODE         What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.
       --[no-]dry-run        For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing
       --[no-]version        Show application version.
 
@@ -264,7 +264,9 @@ after any failure ([Deleting with --delete](#deleting-with---delete)).
 
 ### Output
 
-`--output` chooses what `cp`, `mv`, `sync`, `rm` and `rb --force` print on stdout (`ls` always prints its listing; `mb`, `rb`, `du`, `head` and `presign` print their result as described under each):
+`--output` chooses what `cp`, `mv`, `sync`, `rm` and `rb --force` print on stdout (`ls` prints its listing, or with
+`--output=json` its records; `mb`, `rb`, `du`, `head` and `presign` print their result as described under each, and
+refuse `--output=json`):
 
 ![pretty, chatty, summary and silent output, recorded against a local S3 server](docs/output-demo.gif)
 
@@ -275,6 +277,7 @@ after any failure ([Deleting with --delete](#deleting-with---delete)).
 | `summary` | The summary line only | when stdout isn't a terminal: a pipe, a file, a cron or CI log |
 | `chatty` | A line per object, as the aws CLI does, then a summary | with `-v` |
 | `silent` | Nothing: errors only, on stderr | with `-q` |
+| `json` | A JSON object per line, for scripts ([JSON output](#json-output)) | |
 
 Off a terminal the default is `summary`, not a line per object: a copy of millions of objects would otherwise write
 millions of lines into a cron or CI log. Ask for the lines with `-v` or `--output=chatty`.
@@ -340,6 +343,51 @@ where the console refuses it. Notes such as a flag having no effect go to stderr
 
 `rm` deletes in batches of up to 1,000 keys; a key S3 refuses within a batch (`AccessDenied`, say) is reported as a
 failure with its own error, and exits `1`.
+
+#### JSON output
+
+`--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
+`sync`, `rm` and `ls`: one per object listed, copied, moved, skipped, kept or deleted (or, with `--dry-run`, that would be), one per error, then a summary, always last. Nothing
+else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
+stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
+
+```
+$ s3kor --output=json cp -r s3://bucket/photos/ photos
+{"schema":1,"op":"download","src":"s3://bucket/photos/a.jpg","dst":"photos/a.jpg","size":52133}
+{"schema":1,"op":"error","src":"s3://bucket/photos/b.jpg","error":"photos/b.jpg operation error S3: GetObject, ... AccessDenied ..."}
+{"schema":1,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":1,"seconds":0.412}
+$ s3kor --output=json ls s3://bucket/photos/
+{"schema":1,"op":"list","src":"s3://bucket/photos/a.jpg","key":"photos/a.jpg","size":52133,"mtime":"2026-12-01T03:04:05Z","etag":"9b2cf535f27731c974343645a3985328","storage_class":"STANDARD"}
+{"schema":1,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":0,"seconds":0.087}
+```
+
+Every object has `schema` and `op`; a field that doesn't apply is left out.
+
+| Field | In | What |
+|---|---|---|
+| `schema` | every object | The schema's version, `1`. It goes up only if a field changes meaning or is removed; new fields and new `op` values can be added without it, so ignore what you don't know. |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `list` (`ls`), `error` or `summary` |
+| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
+| `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
+| `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
+| `version_id` | `delete`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), listed (`ls --all-versions`) or refused |
+| `key` | `list` | The key, without the bucket |
+| `mtime` | `list` | Last modified, RFC 3339 in UTC |
+| `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
+| `storage_class` | `list` | `STANDARD`, `STANDARD_IA`, … as S3 gives it |
+| `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
+| `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
+| `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
+| `dry_run` | objects, `summary` | `true` under `--dry-run`: the object would be copied or deleted, and nothing was changed. Left out otherwise |
+| `objects`, `bytes` | `summary` | Objects done (listed, for `ls`) and their bytes; skipped, kept and deleted ones not included |
+| `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
+| `skipped`, `kept`, `failed` | `summary` | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures |
+| `seconds` | `summary` | Time taken |
+
+An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
+on stdout. One found while reading the arguments (an unknown flag) or opening `--log-file` gives only its message on
+stderr. `--output=json` with `--tar -` is refused (exit `2`): stdout carries the archive there. So is it with `mb`,
+`rb` (`--force` too), `du`, `head` and `presign`, which print their own result (`head`'s is JSON already).
 
 ### Logging
 
@@ -765,7 +813,8 @@ When deleting a large number of objects, the final outcome may not be reflected 
 
 ## List - ls
 `ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
-folders, and prints no sizes or dates. Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
+folders, and prints no sizes or dates. `--output=json` gives each object's size, date, ETag, storage class and, with
+`--all-versions`, version ID ([JSON output](#json-output)). Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
 `a/b` and `ab` alike.
 
 You can list all versions if you like, the version id is outputted first:

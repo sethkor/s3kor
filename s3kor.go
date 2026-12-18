@@ -37,7 +37,7 @@ var (
 	pRequestPayer      = app.Flag("request-payer", "Agree to pay for requests to a Requester Pays bucket: requester.").PlaceHolder("requester").Enum("requester")
 	pNoSignRequest     = app.Flag("no-sign-request", "Send requests unsigned, without credentials, as for a public bucket.").Bool()
 	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
-	pOutput            = app.Flag("output", "What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty)
+	pOutput            = app.Flag("output", "What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
 	pDryRun            = app.Flag("dry-run", "For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
 
 	rm            = app.Command("rm", "remove")
@@ -341,9 +341,22 @@ func init() {
 	app.HelpFlag.Short('h')
 }
 
+// noJSON reports the commands that refuse --output=json: they print their own result (head's is JSON already), which
+// would break json's rule of nothing but its records on stdout. rb --force reports the objects it deletes, but rb
+// prints its own line too.
+// It's a function, not a map variable, because some of those commands are set up in init functions, which run after
+// package variables are initialised.
+func noJSON(command string) bool {
+	switch command {
+	case mbCmd.FullCommand(), rbCmd.FullCommand(), duCmd.FullCommand(), headCmd.FullCommand(), presignCmd.FullCommand():
+		return true
+	}
+	return false
+}
+
 // switchCommand runs the command. An error found before any object is touched is a setupError (exit 2); any other
 // error means some or all objects failed (exit 1).
-func switchCommand(command string) error {
+func switchCommand(command string) (err error) {
 	logger := zap.S()
 	logger.Debug("func switchCommand(command string) error")
 	stdout := reportStdout(command) // stderr with --tar -, whose stdout is the archive
@@ -353,7 +366,17 @@ func switchCommand(command string) error {
 	mode := outputMode(*pOutput, quiet[command], *pVerbose, terminal)
 	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
 	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(stdout)
+	if mode == outputJSON && stdout != os.Stdout {
+		return asSetupError(errors.New("--output=json writes to stdout, which --tar - takes for the archive"))
+	}
+	if mode == outputJSON && noJSON(command) {
+		return asSetupError(fmt.Errorf("%s has no --output=json: it prints its own result", command))
+	}
 	rep := newReporter(mode, stdout, os.Stderr, color)
+	jsonRep, _ := rep.(*jsonReporter)
+	if jsonRep != nil {
+		defer func() { jsonRep.end(err) }() // a summary even after a setup error; ls's listing error
+	}
 	if *pDryRun {
 		// mb, rb and mv change things but have no dry run: refused rather than run for real. (mv's reporter deletes
 		// each source when its copy is reported done, so a dry run's events would still delete.)
@@ -396,6 +419,10 @@ func switchCommand(command string) error {
 		lister, err = NewBucketLister(*pDetectRegion, *lsPath, *lsAllVersions, *lsConcurrent, sess)
 		err = asSetupError(err)
 		if err == nil {
+			if jsonRep != nil {
+				lister.json = jsonRep
+				jsonRep.start(layoutCount)
+			}
 			err = lister.List(*lsAllVersions)
 		}
 

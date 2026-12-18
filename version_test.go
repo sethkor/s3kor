@@ -196,7 +196,7 @@ func TestDeleteVersion(t *testing.T) {
 	if r := fake.last(); r.Method != http.MethodDelete || r.URL.Query().Get("versionId") != "v1" {
 		t.Errorf("request %s %s, want a DELETE of version v1", r.Method, r.URL)
 	}
-	if got := bd.deletedURI("k.txt", bd.versionID); got != "s3://b/k.txt (version v1)" {
-		t.Errorf("reported as %q", got)
+	if got := bd.deleted("k.txt", bd.versionID); got != (objectEvent{op: opDelete, src: "s3://b/k.txt", versionID: "v1"}) {
+		t.Errorf("reported as %+v", got)
 	}
 }
