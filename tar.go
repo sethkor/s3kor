@@ -194,6 +194,8 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 			existing, tarIsFile = info, info.Mode().IsRegular()
 		}
 	}
+	// /dev/stdout redirected to a file stats as that file, but its folder is /dev: the spool goes elsewhere.
+	spoolBeside := tarIsFile && !namesStdout(tarPath)
 	var sidecar *os.File
 	if manifestPath != "" {
 		_, statErr := os.Stat(manifestPath)
@@ -213,7 +215,7 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 			return nil, errors.New("--tar-manifest must be a different file from the archive")
 		}
 	}
-	if archive, err = newTarArchive(io.Discard, nil, sidecar, spoolDir(tarPath, tarIsFile, manifestPath)); err != nil {
+	if archive, err = newTarArchive(io.Discard, nil, sidecar, spoolDir(tarPath, spoolBeside, manifestPath)); err != nil {
 		return nil, err
 	}
 	spool := archive.spool // not archive in the closure: an error return sets archive to nil
