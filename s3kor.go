@@ -407,7 +407,7 @@ func switchCommand(command string) error {
 	return err
 }
 
-// flagsUploadTemplate is the upload input that cp and sync build from their flags. A KMS key ID means SSE-KMS with that
+// flagsUploadTemplate is the upload input that cp, mv and sync build from their flags. A KMS key ID means SSE-KMS with that
 // key: S3 wants ServerSideEncryption aws:kms and the key in SSEKMSKeyId, whatever --sse says.
 func flagsUploadTemplate(acl, storageClass, sse, kmsKeyID string) transfermanager.UploadObjectInput {
 	in := transfermanager.UploadObjectInput{

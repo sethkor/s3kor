@@ -124,6 +124,14 @@ func TestNewMoverTransferSizes(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--part-size") {
 		t.Errorf("mv --part-size 1KiB: %v, want a refusal", err)
 	}
+	cp, err := newMover(false, t.TempDir(), "s3://bucket/k", 4, true, nil, offlineSessionWith(t, newMultipartStub(0)),
+		uploadTemplate(), withTransferSizes(transferSizes{part: 64 << 20}))
+	if err != nil {
+		t.Fatalf("mv --part-size 64MiB: %v", err)
+	}
+	if cp.sizes.part != 64<<20 {
+		t.Errorf("mv --part-size 64MiB: sizes %+v, want part 64MiB", cp.sizes)
+	}
 }
 
 func TestSplitURI(t *testing.T) {

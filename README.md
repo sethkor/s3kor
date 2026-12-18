@@ -315,8 +315,8 @@ and object keys, so delete it when you're done.
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
 ### Concurrency
-Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp` and `sync` and
-30 for `rm` and `ls`. For `cp` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
+Every command (`cp`, `mv`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
+`sync` and 30 for `rm` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
 requests (each of up to 1,000 objects) at once. `ls` reads the listing one page at a time, so for it the value only sets
 how many pages are buffered.
 
@@ -348,11 +348,11 @@ the `-c` places, and a large one waiting doesn't hold up smaller ones. A file th
 for since the folder was walked waits for room for its new size. `sync` to S3 uploads the same way. An S3 to S3 copy
 with `--dest-profile` moves at most 5 parts through s3kor at once, whatever `-c` is.
 
-Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
+Each one in flight holds at least one open file descriptor (its network connection, and for `cp`, `mv` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
 per process: check it with `ulimit -n`. Go raises that limit to the hard limit when s3kor starts (on macOS, to
 `kern.maxfilesperproc`), so the shell's value can be lower than s3kor's. There is no 1 to 1 relation between that limit
-and `--concurrent`, so keep `--concurrent` at least 20% below it: `cp` and `sync` lower a higher value to 80% of the
+and `--concurrent`, so keep `--concurrent` at least 20% below it: `cp`, `mv` and `sync` lower a higher value to 80% of the
 limit, and say so; raising the limit itself differs between operating systems and is not described
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
@@ -430,7 +430,7 @@ For optimal throughput consider using a S3 VPC Gateway endpoint if you are execu
 
 And remember the performance of the source storage device is important, you don't want to choke it reading lots of data at once.  Use an optimized iops device or SAN.
 
-An upload from disk (`cp` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
+An upload from disk (`cp`, `mv` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
 built-in table for common web types (`.html`, `.css`, `.js`, `.json`, `.svg`, images, fonts and so on), then the
 system's MIME types; text types say `; charset=utf-8`, and a file with an extension neither knows gets S3's default.
 
@@ -603,6 +603,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 - The delete isn't conditional: an object overwritten between its copy and the delete loses the newer data, as with
   `aws s3 mv`. In a versioned bucket it stays as an older version.
 - No `--dest-profile`, `--accelerate` or `--tar`.
+- With `--no-sign-request`, each delete is unsigned too: from a bucket that doesn't allow anonymous deletes, every
+  object is copied and then kept, and mv exits 1.
 
 `-v` (or `--output=chatty`) prints `move: <source> to <destination>` for each object moved.
 
