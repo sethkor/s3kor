@@ -375,17 +375,20 @@ func TestCountObjects(t *testing.T) {
 			if !r.URL.Query().Has("versions") {
 				t.Errorf("request %s, want a version listing", r.URL)
 			}
+			// Versions and delete markers interleaved, in key order, as S3 lists them. aws-sdk-go-v2's service/s3
+			// v1.119.0 kept only the versions after the last delete marker (here, it lost a's two).
 			return 200, nil, `<ListVersionsResult><IsTruncated>false</IsTruncated>` +
 				`<Version><Key>a</Key><VersionId>1</VersionId><Size>3</Size></Version>` +
 				`<Version><Key>a</Key><VersionId>2</VersionId><Size>4</Size></Version>` +
-				`<DeleteMarker><Key>b</Key><VersionId>3</VersionId></DeleteMarker></ListVersionsResult>`
+				`<DeleteMarker><Key>b</Key><VersionId>3</VersionId></DeleteMarker>` +
+				`<Version><Key>b</Key><VersionId>4</VersionId><Size>5</Size></Version></ListVersionsResult>`
 		}}
 		tot, err := countObjects(context.Background(), offlineSessionWith(t, fake).s3Client(), "b", "", true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tot.total != (duCount{2, 7}) {
-			t.Errorf("got %+v, want 2 versions, 7 bytes", tot.total)
+		if tot.total != (duCount{3, 12}) {
+			t.Errorf("got %+v, want 3 versions, 12 bytes", tot.total)
 		}
 	})
 

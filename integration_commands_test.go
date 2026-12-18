@@ -216,7 +216,8 @@ func TestIntegrationDu(t *testing.T) {
 	putObject(t, bucket, "old.txt", []byte("22\n"))
 	awsCLI(t, "s3api", "delete-object", "--bucket", bucket, "--key", "old.txt") // a delete marker is its current version
 
-	// Every version, as the aws CLI lists them: the fixture's 3 and old.txt's 2 on S3 (5 objects, 47 bytes).
+	// Every version, as the aws CLI lists them: the fixture's 3 and old.txt's 2 (5 objects, 47 bytes). Old.txt's delete
+	// marker comes between the versions in the listing, which aws-sdk-go-v2's service/s3 v1.119.0 mis-parsed.
 	var listed struct{ Versions []struct{ Size int64 } }
 	awsJSON(t, &listed, "s3api", "list-object-versions", "--bucket", bucket)
 	var versionBytes int64
@@ -224,7 +225,6 @@ func TestIntegrationDu(t *testing.T) {
 		versionBytes += v.Size
 	}
 	allVersions := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(listed.Versions), versionBytes)
-	t.Logf("the server lists %d versions, %d bytes (S3: 5, 47)", len(listed.Versions), versionBytes)
 
 	for _, tc := range []struct {
 		args []string
