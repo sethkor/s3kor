@@ -468,7 +468,7 @@ func TestCopyS3ToTarLargeObjectsMemoryBounded(t *testing.T) {
 	const maxHeap = 96 << 20 // the 40 objects are 440 MiB
 
 	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", concurrent, true,
-		offlineSessionWith(t, largeListingStub(objects, size)))
+		offlineSessionWith(t, headWithoutBody(largeListingStub(objects, size))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +560,7 @@ func TestCopyS3ToTarMemoryCap(t *testing.T) {
 	const maxHeap = 64 << 20
 
 	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", concurrent, true,
-		offlineSessionWith(t, largeListingStub(objects, size)))
+		offlineSessionWith(t, headWithoutBody(largeListingStub(objects, size))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,5 +586,18 @@ func TestCopyS3ToTarMemoryCap(t *testing.T) {
 	}
 	if n := w.n.Load(); n < objects*size {
 		t.Errorf("archive of %d bytes, want over %d", n, objects*size)
+	}
+}
+
+// headWithoutBody answers a HeadObject as S3 does, with no body. largeListingStub gives it the object's body, which the
+// SDK's check for an error in a 200 response decodes as XML, byte by byte: 40 objects of 11 MiB took minutes.
+func headWithoutBody(stub httpClientFunc) httpClientFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		resp, err := stub(r)
+		if err == nil && r.Method == http.MethodHead {
+			_ = resp.Body.Close()
+			resp.Body = io.NopCloser(strings.NewReader(""))
+		}
+		return resp, err
 	}
 }
