@@ -1,11 +1,17 @@
 package main
 
 import (
+	"context"
 	"mime"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // webContentTypes are the Content-Types of common web and archive files, which take precedence over the mime
@@ -81,4 +87,46 @@ func (cp *BucketCopier) uploadContentType(path string) *string {
 		return aws.String(t)
 	}
 	return nil
+}
+
+// putOptions is the upload manager's option for uploads without --content-type: its PutObject sends no Content-Type
+// for an object that has none (--no-guess-mime-type, or an extension nothing knows), so S3 gives the object its own
+// default (binary/octet-stream), as it does for an object uploaded in parts and as aws s3 cp's objects get. Without it the SDK's serializer sends application/octet-stream with a PutObject that has a body
+// and no Content-Type (https://github.com/sethkor/s3kor/issues/160); CreateMultipartUpload has no body, so it sends
+// none there already. UploadPart still sends the SDK's, but a part's Content-Type doesn't become the object's.
+func (cp *BucketCopier) putOptions(o *transfermanager.Options) {
+	if cp.template.ContentType == nil {
+		o.S3 = noDefaultContentTypeClient{o.S3}
+	}
+}
+
+// noDefaultContentTypeClient is an S3 client whose PutObject sends no Content-Type for an input without one.
+type noDefaultContentTypeClient struct{ transfermanager.S3APIClient }
+
+func (c noDefaultContentTypeClient) PutObject(ctx context.Context, in *s3.PutObjectInput,
+	optFns ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+	return c.S3APIClient.PutObject(ctx, in, slices.Concat(optFns, []func(*s3.Options){withoutDefaultContentType})...)
+}
+
+// withoutDefaultContentType adds dropDefaultContentType to a request's middleware stack, right after the serializer
+// that sets the default: in the serialize step, so before SigV4 signs the headers in the finalize step.
+func withoutDefaultContentType(o *s3.Options) {
+	o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
+		return stack.Serialize.Insert(dropDefaultContentType{}, "OperationSerializer", middleware.After)
+	})
+}
+
+// dropDefaultContentType removes the Content-Type the serializer gave a PutObject whose input has none. It checks the
+// input rather than smithyhttp.GetIsContentTypeDefaultValue, which this SDK's serializer doesn't set.
+type dropDefaultContentType struct{}
+
+func (dropDefaultContentType) ID() string { return "s3korDropDefaultContentType" }
+
+func (dropDefaultContentType) HandleSerialize(ctx context.Context, in middleware.SerializeInput,
+	next middleware.SerializeHandler) (middleware.SerializeOutput, middleware.Metadata, error) {
+	put, ok := in.Parameters.(*s3.PutObjectInput)
+	if req, isHTTP := in.Request.(*smithyhttp.Request); ok && isHTTP && put.ContentType == nil {
+		req.Header.Del("Content-Type")
+	}
+	return next.HandleSerialize(ctx, in)
 }

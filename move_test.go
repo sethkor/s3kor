@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -101,10 +102,48 @@ func TestDestinationClaims(t *testing.T) {
 		{"s3://b/k", false},
 		{filepath.Join("d", "Foo.txt"), true},
 		{filepath.Join("d", "foo.txt"), false}, // one file on a case-insensitive file system
+		{filepath.Join("d", "bar"), true},
+		{filepath.Join("d", "bar. ."), false}, // one file on Windows, which drops trailing dots and spaces
+		{filepath.Join("d.", "baz"), true},
+		{filepath.Join("d", "baz"), false},
 	} {
 		if got := claim(tc.dst); got != tc.ok {
 			t.Errorf("claim(%q) = %v, want %v", tc.dst, got, tc.ok)
 		}
+	}
+}
+
+func TestLocalClaim(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"d/Foo.TXT", "d/foo.txt"},
+		{filepath.Join("d", "a. "), "d/a"},
+		{"d./a..", "d/a"},
+		{"d/../a", "d/../a"}, // only dots: kept (paths are cleaned before they're claimed)
+		{"d/...", "d/..."},
+	} {
+		if got := localClaim(tc.in); got != tc.want {
+			t.Errorf("localClaim(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// mv refuses a copy onto the source's own key before sending it, so flags that rewrite the object never run.
+func TestClaimCopy(t *testing.T) {
+	if err := (&BucketCopier{}).claimCopy("s3://b/k", "s3://b/k"); err != nil {
+		t.Errorf("cp: %v, want every copy sent", err)
+	}
+	cp := &BucketCopier{claim: destinationClaims()}
+	if err := cp.claimCopy("s3://b/k", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "onto itself") {
+		t.Errorf("onto itself: %v, want refused", err)
+	}
+	if err := cp.claimCopy("s3://b/x", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "another source") {
+		t.Errorf("onto a key that a copy onto itself claimed: %v, want refused", err)
+	}
+	if err := cp.claimCopy("s3://b/a", "s3://c/k"); err != nil {
+		t.Errorf("first claim: %v", err)
+	}
+	if err := cp.claimCopy("s3://b/b", "s3://c/k"); err == nil || !strings.Contains(err.Error(), "another source") {
+		t.Errorf("second claim: %v, want refused", err)
 	}
 }
 
@@ -270,14 +309,34 @@ func TestMoveReporter(t *testing.T) {
 		}
 	})
 
+	t.Run("upload: a file modified since, same size, is kept", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "a.txt")
+		if err := os.WriteFile(file, []byte("1234567"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		read := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) // the walk's ModTime, before the edit
+		cp, m, rec := newTestMover(t, &moveFake{size: "7"})
+		m.done(objectEvent{op: opUpload, src: file, dst: "s3://c/a.txt", bytes: 7, modTime: read})
+		if _, err := os.Stat(file); err != nil || len(cp.errors) != 1 || len(rec.events) != 0 {
+			t.Errorf("stat %v, %d failures, events %+v; want the file kept and one failure", err, len(cp.errors), rec.events)
+		}
+		if err := <-cp.errors; !strings.Contains(err.Error(), "modified since") {
+			t.Errorf("failure %q", err)
+		}
+	})
+
 	t.Run("upload: the local file removed", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "a.txt")
 		if err := os.WriteFile(file, []byte("1234567"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
 		fake := &moveFake{size: "7"}
 		cp, m, rec := newTestMover(t, fake)
-		m.done(objectEvent{op: opUpload, src: file, dst: "s3://c/a.txt", bytes: 7})
+		m.done(objectEvent{op: opUpload, src: file, dst: "s3://c/a.txt", bytes: 7, modTime: info.ModTime()})
 		if _, err := os.Stat(file); !os.IsNotExist(err) {
 			t.Errorf("the source file is still there: %v", err)
 		}

@@ -24,9 +24,14 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   nothing passes through your machine (with `--dest-profile`, every object does).
 - **Consistent copies:** an S3 to S3 copy, or a tar archive, takes each object from the version that was listed: one
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags, or
-  sets them from flags (`--metadata-directive REPLACE`, `--tags`).
-- **Built to keep going:** 30 retries per request, backing off up to 5 minutes, with no shared retry quota, so a burst
-  of errors across thousands of parallel transfers doesn't leave later requests without retries.
+  sets them from flags (`--metadata-directive REPLACE`, `--tags`). `cp --no-clobber`, `--if-size-differ` and
+  `--if-source-newer` keep a destination that exists rather than overwrite it.
+- **Built to keep going:** a request the server throttles (SlowDown, any 503) is retried 30 times, backing off up to 5
+  minutes, with no shared retry quota, so a burst of errors across thousands of parallel transfers doesn't leave later
+  requests without retries. Other transient errors (a 500, a dropped connection) get 9 retries, backing off about 25
+  seconds in all, so a server that fails every write ends the copy with its error rather than leaving it running for
+  most of an hour. The other side of that: a network outage longer than about half a minute fails the files in flight
+  (run the sync again).
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
   `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
   refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
@@ -130,6 +135,16 @@ scoop install sethkor/s3kor
 
 `scoop update s3kor` upgrades it. The Windows binary isn't code-signed: installed by Scoop it runs without a
 SmartScreen prompt, while a zip downloaded in a browser may get one.
+
+Or, once Microsoft has accepted the package into [winget](https://learn.microsoft.com/windows/package-manager/)'s
+repository (releases' manifests go there as pull requests, and Microsoft's checks take hours to days), with
+nothing to add first:
+
+```
+winget install sethkor.s3kor
+```
+
+`winget upgrade sethkor.s3kor` upgrades it.
 
 For other platforms take a look at the releases in Github.  I build binaries for:
 
@@ -352,7 +367,7 @@ failure with its own error, and exits `1`.
 #### JSON output
 
 `--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
-`sync`, `rm` and `ls`: one per object listed, copied, moved, skipped, kept or deleted (or, with `--dry-run`, that would be), one per error, then a summary, always last. Nothing
+`sync`, `rm` and `ls`: one per object listed, copied, moved, skipped, kept or deleted (or, with `--dry-run` on `cp`, `sync` or `rm`, that would be), one per error, then a summary, always last. Nothing
 else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
 stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
 
@@ -383,7 +398,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `dry_run` | objects, `summary` | `true` under `--dry-run`: the object would be copied or deleted, and nothing was changed. Left out otherwise |
+| `dry_run` | `upload`, `download`, `copy`, `delete`, `summary` | `true` under `--dry-run`: the object would be copied or deleted, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary` | Objects done (listed, for `ls`) and their bytes; skipped, kept and deleted ones not included |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures |
@@ -752,14 +767,19 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` or a wildcard is refused (exit 2).
 - Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
   failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
-  in case (one file on macOS's and Windows' default file systems; compared that way on Linux too).
+  in case (one file on macOS's and Windows' default file systems) or by a name's trailing dots and spaces (`a.` and
+  `a`, one file on Windows); both are compared that way on every OS, so on Linux a few safe moves are refused. Keys differing only in Unicode normalisation
+  (`é` as one character or as `e` and an accent) are one file on macOS but aren't compared that way: moving both to
+  a Mac loses the first. mv keeps every destination it has claimed until it ends, about 100 bytes plus the name per
+  object, so a move of ten million objects needs a GB or more for them.
 - An S3 URI's key is taken as typed: `#` and `%` are part of it, and `?` and `*` are wildcards unless `--raw`, so
   `mv 's3://bucket/report?.csv' .` moves every key that matches. A bucket that isn't a bucket name is refused (exit 2).
 - Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`; a wildcard pattern that matches
   nothing moves nothing and exits `0`.
-- An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1). The copy still runs
-  first, so flags that change the object (`--metadata-directive REPLACE`, `--metadata`, `--tags`, `--storage-class`,
-  `--sse`) have already rewritten it, as `cp` would.
+- An object that would be copied onto itself (`mv s3://bucket/k s3://bucket/`) is neither copied nor deleted: it's
+  reported as a failure (exit 1), so flags that change the object (`--metadata-directive REPLACE`, `--metadata`,
+  `--tags`, `--storage-class`, `--sse`) don't rewrite it. This compares bucket names as typed: an access point alias
+  for the source's bucket isn't recognised as the same bucket.
 - An S3 to S3 move copies headers and tags as `cp` does, and an object changed during its copy fails (412) and is kept.
   Without `s3:GetObjectTagging` on the source, tags are skipped silently, so the source is deleted and its tags are
   lost: give mv that permission, or `--tags`, when the tags matter.
@@ -767,8 +787,9 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   (`s3://bucket/a/` into `s3://bucket/a/sub/`, or into the bucket's root; for a pattern, its folder) is refused
   (exit 2) before anything is copied.
 - A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure,
-  as does an uploaded file whose size has changed since. (A symbolic link given as the source is checked by the link's
-  own size, so it fails the check and is kept.)
+  as does an uploaded file whose size or modification time has changed since it was opened (an edit within the file
+  system's timestamp resolution, a second or two on HFS+ and FAT, that keeps the size isn't seen). A symbolic link
+  given as the source uploads its target, and the link is removed; the target stays.
 - The delete isn't conditional: an object overwritten between its copy and the delete loses the newer data, as with
   `aws s3 mv`. In a versioned bucket it stays as an older version.
 - No `--dest-profile`, `--accelerate`, `--tar`, `--version-id`, `--no-clobber`, `--if-size-differ` or
@@ -966,12 +987,12 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
       --[no-]delete             Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.
-      --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
       --[no-]size-only          Copy only what differs in size from its destination, whatever the modification times
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
   <source>       file or s3 location
@@ -1016,7 +1037,7 @@ object; a file whose part count doesn't match is not compared that way. An objec
 (the first part's size is assumed for all but the last) compares as different and is copied again; it never compares
 as the same.
 
-A pair that can't be compared (the table's last row, values that show no difference only because the part sizes
+A pair that can't be compared (the table's last row, values that differ only because the part sizes
 differ, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
 `sync` prints one warning on stderr per run naming the first such object. The summary counts each pair as copied or
 up to date as usual.
@@ -1061,7 +1082,10 @@ The safety rules:
 - Symbolic links in a local source are neither uploaded (the walk takes regular files only) nor kept from a delete:
   a key at the destination that only a link in the source matches is deleted.
 - A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
-  Windows by default) it is the file the download just wrote.
+  Windows by default) it is the file the download just wrote. Names are compared as they are, not Unicode-normalised:
+  a file whose file system stores its name in another form than its key (HFS+ decomposes `é` into `e` and an accent)
+  doesn't match its key, so each sync downloads it again and `--delete` then deletes it. APFS, ext4 and NTFS keep
+  names as written.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 
@@ -1156,9 +1180,10 @@ to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writ
   writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if
   the object appeared in between, so nothing is overwritten even by a copy running at the same time. An S3-compatible
   endpoint that answers 501 Not Implemented to the condition gets the write again without it, so only the check before
-  it protects the object there; an endpoint that ignores the header is the same (a multipart `--dest-profile` copy
-  isn't written again: it fails). A local file is created with `O_EXCL`, so it is never truncated; one whose download
-  fails is removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
+  it protects the object there; an endpoint that ignores the header is the same. S3's 409
+  ConditionalRequestConflict (another write of the key in flight at the same moment) fails the object, and the
+  message says so. A local file is created with `O_EXCL`, so it is never truncated; one whose download fails is
+  removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
 - `--if-size-differ` overwrites only a destination whose size differs from the source's.
 - `--if-source-newer` overwrites only a destination modified before the source (a file's modification time, an
   object's Last-Modified).

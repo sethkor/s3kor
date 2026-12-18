@@ -318,8 +318,9 @@ func TestSyncDeleteDownload(t *testing.T) {
 		}
 		ops := map[op]int{}
 		for _, ev := range rec.events {
-			if !ev.dryRun && ev.op != opSkip {
-				t.Errorf("event %+v not marked as a dry run", ev)
+			// A skip changes nothing either way, so it carries no dry_run (the README's dry_run row).
+			if ev.dryRun == (ev.op == opSkip) {
+				t.Errorf("event %+v: want only a copy or delete marked as a dry run", ev)
 			}
 			ops[ev.op]++
 		}
@@ -456,15 +457,27 @@ type stubObject struct {
 // server-side CopyObject (recorded), and DeleteObjects (recorded).
 type bucketsStub struct {
 	buckets map[string][]stubObject
-	mu      sync.Mutex
-	copied  []string // bucket/key written
-	deleted []string // bucket/key deleted
+	// failPage2 is a bucket whose listing gives its first object and a continuation token, then fails the next
+	// page with 403 AccessDenied: a listing that fails part way.
+	failPage2 string
+	mu        sync.Mutex
+	copied    []string // bucket/key written
+	deleted   []string // bucket/key deleted
 }
 
 func (s *bucketsStub) client() httpClientFunc {
 	return func(r *http.Request) (*http.Response, error) {
 		bucket, _, _ := strings.Cut(r.URL.Host, ".")
 		switch {
+		case r.URL.Query().Get("list-type") == "2" && bucket == s.failPage2 && r.URL.Query().Has("continuation-token"):
+			body := s3Error("AccessDenied")
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}, nil
+		case r.URL.Query().Get("list-type") == "2" && bucket == s.failPage2:
+			o := s.buckets[bucket][0]
+			return okResponse(fmt.Sprintf(`<ListBucketResult><Name>%s</Name><IsTruncated>true</IsTruncated>`+
+				`<NextContinuationToken>next</NextContinuationToken><Contents><Key>%s</Key><LastModified>%s</LastModified>`+
+				`<ETag>"e"</ETag><Size>1</Size></Contents><KeyCount>1</KeyCount></ListBucketResult>`, bucket, o.key, o.modified)), nil
 		case r.URL.Query().Get("list-type") == "2":
 			var b strings.Builder
 			fmt.Fprintf(&b, `<ListBucketResult><Name>%s</Name><IsTruncated>false</IsTruncated>`, bucket)
@@ -540,5 +553,34 @@ func TestSyncDeleteS3ToS3(t *testing.T) {
 				t.Errorf("copied %q, deleted %q; want copied %q, deleted %q", stub.copied, stub.deleted, tt.wantCopied, tt.wantDeleted)
 			}
 		})
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/146: a source listing that fails part way deletes nothing, though its first
+// page lists only some of the source, and the sync fails (exit 1).
+func TestSyncDeleteSourceListingFails(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	stub := &bucketsStub{failPage2: "src", buckets: map[string][]stubObject{
+		"src": {{"p/keep", old}, {"p/later", old}},
+		"dst": {{"mirror/keep", newer}, {"mirror/later", newer}, {"mirror/gone", newer}},
+	}}
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, rec, offlineSessionWith(t, stub.client()),
+		uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	waitOrFail(t, func() { err = sy.sync() })
+	if exitCode(err) != exitFailed {
+		t.Fatalf("sync: %v, want a failure (exit 1)", err)
+	}
+	if len(stub.deleted) != 0 {
+		t.Errorf("deleted %q after the source listing failed, want nothing", stub.deleted)
+	}
+	for _, ev := range rec.events {
+		if ev.op == opDelete {
+			t.Errorf("delete event %+v after the source listing failed", ev)
+		}
 	}
 }

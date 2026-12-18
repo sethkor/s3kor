@@ -7,11 +7,14 @@
 # (OpenSSF Scorecard's Signed-Releases looks for it); then the draft is published, after which immutable releases keep
 # it as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
 # (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the
-# Scoop manifest as bucket/s3kor.json in the same repository.
+# Scoop manifest as bucket/s3kor.json in the same repository, and last the winget manifest, pushed to a fork of
+# microsoft/winget-pkgs with a pull request to microsoft/winget-pkgs.
 #
 # Needs HOMEBREW_TAP_TOKEN (for the cask and the Scoop manifest), a fine-grained token with contents: write on
 # sethkor/homebrew-tap only, as a secret of the `release` environment, which only master may deploy to: no workflow on
-# any other branch can read it.
+# any other branch can read it. For winget, the same environment holds WINGET_GITHUB_TOKEN, a classic public_repo
+# token of a separate account that has Write on nothing of sethkor's and owns the fork, and the variable
+# WINGET_FORK_OWNER, that account's name; without both, the winget step is skipped with a notice.
 name: Release
 
 on:
@@ -105,6 +108,8 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Names the winget fork's owner in .goreleaser.yml; a variable, not a secret (it is only an account name).
+          WINGET_FORK_OWNER: ${{ vars.WINGET_FORK_OWNER }}
       - name: Build provenance
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -193,4 +198,84 @@ jobs:
           else
             gh api -X PUT "$path" -f branch=master -f message="s3kor $TAG (Scoop)" \
               -f content="$(base64 -w0 "$f")" ${sha:+-f sha="$sha"} --jq '.commit.html_url'
+          fi
+      - name: Open the winget pull request
+        # Last, as it is the one that waits on Microsoft: pushes the manifest GoReleaser wrote to the fork of
+        # microsoft/winget-pkgs owned by the account named in WINGET_FORK_OWNER (a variable of the release
+        # environment), as one commit on microsoft's master on a branch s3kor-<version>, and opens its pull request
+        # to microsoft/winget-pkgs.
+        # Skipped, with a notice, until both WINGET_FORK_OWNER and WINGET_GITHUB_TOKEN are set.
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          FORK_OWNER: ${{ vars.WINGET_FORK_OWNER }}
+          TAG: ${{ needs.version.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$GH_TOKEN" ] || [ -z "$FORK_OWNER" ]; then
+            echo "::notice::winget skipped: set the release environment's secret WINGET_GITHUB_TOKEN and variable WINGET_FORK_OWNER (CONTRIBUTING.md, Releases)"
+            exit 0
+          fi
+          fail() { echo "::error::$*"; exit 1; }
+          [[ $FORK_OWNER =~ ^[A-Za-z0-9-]+$ ]] || fail "WINGET_FORK_OWNER '$FORK_OWNER' isn't a GitHub account name"
+          version=${TAG#v}
+          pkg=manifests/s/sethkor/s3kor
+          dir=dist/winget/$pkg/$version
+          files=(sethkor.s3kor.yaml sethkor.s3kor.installer.yaml sethkor.s3kor.locale.en-US.yaml)
+          for f in "${files[@]}"; do
+            [ -s "$dir/$f" ] || fail "GoReleaser wrote no $dir/$f"
+            # In the log, so a failed step can be finished by hand (CONTRIBUTING.md, Releases).
+            echo "::group::$dir/$f"; cat "$dir/$f"; echo "::endgroup::"
+          done
+          inst=$dir/sethkor.s3kor.installer.yaml
+          if ! grep -q 'Architecture: x64' "$inst" || ! grep -q 'Architecture: arm64' "$inst"; then
+            fail "$inst lacks the amd64 or arm64 build"
+          fi
+          upstream=repos/microsoft/winget-pkgs
+          fork=repos/$FORK_OWNER/winget-pkgs
+          branch=s3kor-$version
+          out=$(gh api "$fork" --jq '.parent.full_name // ""' 2>&1) || fail "reading $FORK_OWNER/winget-pkgs (is it there?): $out"
+          [ "$out" = microsoft/winget-pkgs ] || fail "$FORK_OWNER/winget-pkgs isn't a fork of microsoft/winget-pkgs"
+          # "New package" until microsoft/winget-pkgs has s3kor, then "New version": the titles winget-pkgs uses.
+          if out=$(gh api "$upstream/contents/$pkg?ref=master" --jq length 2>&1); then kind="New version"
+          elif grep -q 'HTTP 404' <<<"$out"; then kind="New package"
+          else fail "reading $pkg from microsoft/winget-pkgs: $out"
+          fi
+          title="$kind: sethkor.s3kor version $version"
+          # Until Microsoft accepts the package, one "New package" pull request at a time: if another version's is
+          # still open, this version waits (a release after acceptance brings winget up to date). Read from the
+          # fork's s3kor-* branches and each one's open pull request, not the search API, whose index lags.
+          if [ "$kind" = "New package" ]; then
+            refs=$(gh api "$fork/git/matching-refs/heads/s3kor-" --jq '.[].ref | ltrimstr("refs/heads/")')
+            for ref in $refs; do
+              [ "$ref" != "$branch" ] || continue
+              open=$(gh api "$upstream/pulls?state=open&head=$FORK_OWNER:$ref" --jq '.[0].html_url // empty')
+              if [ -n "$open" ]; then
+                echo "::notice::winget: not opening a second New package pull request while $open ($ref) is open; a release after Microsoft accepts it adds $version"
+                exit 0
+              fi
+            done
+          fi
+          # One commit with the three files on microsoft's master, made through the API (no clone of the very large
+          # winget-pkgs): a fork shares its parent's objects, so the fork's own master is never read or moved.
+          base=$(gh api "$upstream/git/ref/heads/master" --jq .object.sha)
+          base_tree=$(gh api "$upstream/git/commits/$base" --jq .tree.sha)
+          for f in "${files[@]}"; do
+            jq -n --arg path "$pkg/$version/$f" --rawfile content "$dir/$f" \
+              '{path: $path, mode: "100644", type: "blob", content: $content}'
+          done | jq -s --arg base_tree "$base_tree" '{base_tree: $base_tree, tree: .}' >winget-tree.json
+          tree=$(gh api -X POST "$fork/git/trees" --input winget-tree.json --jq .sha)
+          commit=$(gh api -X POST "$fork/git/commits" -f message="$title" -f tree="$tree" -f "parents[]=$base" --jq .sha)
+          # A branch left by an earlier attempt at this version is moved to the new commit.
+          if out=$(gh api "$fork/git/ref/heads/$branch" --jq .object.sha 2>&1); then
+            gh api -X PATCH "$fork/git/refs/heads/$branch" -f sha="$commit" -F force=true --jq .object.sha
+          elif grep -q 'HTTP 404' <<<"$out"; then
+            gh api -X POST "$fork/git/refs" -f ref="refs/heads/$branch" -f sha="$commit" --jq .object.sha
+          else fail "reading branch $branch of $FORK_OWNER/winget-pkgs: $out"
+          fi
+          pr=$(gh api "$upstream/pulls?state=open&head=$FORK_OWNER:$branch" --jq '.[0].html_url // empty')
+          if [ -n "$pr" ]; then
+            echo "Already open, now on this commit: $pr"
+          else
+            gh api -X POST "$upstream/pulls" -f title="$title" -f head="$FORK_OWNER:$branch" -f base=master \
+              -f body="Made by s3kor's release workflow with GoReleaser: $RUN_URL" --jq .html_url
           fi
