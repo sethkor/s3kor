@@ -15,18 +15,6 @@ const uploadPartBuffers = transferConcurrency + 2
 // --concurrent allowed held its own, about 9 GB at -c 256.
 const maxLargeUploads = maxDownloadParts / uploadPartBuffers
 
-// largeUploadsFor is how many uploads of files over one part may be in flight at once with threads files in flight:
-// threads, up to maxLargeUploads, and at least 1.
-func largeUploadsFor(threads int) int {
-	return max(1, min(threads, maxLargeUploads))
-}
-
-// isLargeUpload reports whether a file of size bytes uploads through the transfer manager in parts
-// (MultipartUploadThreshold is transferPartSize+1), holding uploadPartBuffers, rather than with one PutObject.
-func isLargeUpload(size int64) bool {
-	return size > transferPartSize
-}
-
 // smallUploadSlot is the unit of cp.smallUploads: a file of up to one part is one PutObject, which the transfer
 // manager reads into memory whole first, so each such upload in flight holds about its size. Before this budget,
 // -c 256 over files close to 5 MiB held about 1.3 GB.
@@ -36,21 +24,6 @@ const smallUploadSlot = 64 << 10
 // It binds only on larger small files: 102 of 5 MiB at once, but every file of up to 2 MiB at -c 256, and 8,192 of up
 // to 64 KiB.
 const smallUploadSlotsTotal = (512 << 20) / smallUploadSlot
-
-// smallUploadSlots is how many of cp.smallUploads' slots an upload of a size-byte file of up to one part takes: its
-// size in smallUploadSlot units, rounded up, and at least 1.
-func smallUploadSlots(size int64) int {
-	return int(max(1, (size+smallUploadSlot-1)/smallUploadSlot))
-}
-
-// covers reports whether what was reserved for a file of reserved bytes covers its upload at now bytes: a large
-// upload's place covers any size, a small file's slots any small size that needs no more of them.
-func covers(reserved, now int64) bool {
-	if isLargeUpload(reserved) {
-		return true
-	}
-	return !isLargeUpload(now) && smallUploadSlots(now) <= smallUploadSlots(reserved)
-}
 
 // uploader starts the uploads of a walk's files, bounding their memory as downloader bounds downloads'. A small file
 // (isLargeUpload false) takes its smallUploadSlots of cp.smallUploads, then a --concurrent thread, and starts. A large
@@ -90,21 +63,21 @@ func (cp *BucketCopier) newUploader() *uploader {
 // start starts file's upload. It waits for a reservation and a thread (a small file) or for room in the queue (a
 // large one), not for the upload. Not safe after wait.
 func (u *uploader) start(file fileJob) {
-	if isLargeUpload(file.info.Size()) {
+	if u.cp.sizes.isLargeUpload(file.info.Size()) {
 		u.large <- file
 		return
 	}
-	u.cp.smallUploads.acquire(smallUploadSlots(file.info.Size()))
+	u.cp.smallUploads.acquire(u.cp.sizes.smallUploadSlots(file.info.Size()))
 	u.cp.threads.acquire(1)
 	go u.upload(file, true)
 }
 
 // release gives back the reservation for a file of size bytes.
 func (u *uploader) release(size int64) {
-	if isLargeUpload(size) {
+	if u.cp.sizes.isLargeUpload(size) {
 		u.cp.largeUploads.release(1)
 	} else {
-		u.cp.smallUploads.release(smallUploadSlots(size))
+		u.cp.smallUploads.release(u.cp.sizes.smallUploadSlots(size))
 	}
 }
 
@@ -115,7 +88,7 @@ func (u *uploader) upload(file fileJob, recheck bool) {
 	defer u.release(file.info.Size())
 	if recheck {
 		local, _ := u.cp.uploadPaths(file)
-		if info, err := os.Stat(local); err == nil && !covers(file.info.Size(), info.Size()) {
+		if info, err := os.Stat(local); err == nil && !u.cp.sizes.covers(file.info.Size(), info.Size()) {
 			u.restart(fileJob{path: file.path, info: info})
 			return
 		}
@@ -129,10 +102,10 @@ func (u *uploader) restart(file fileJob) {
 	u.late.Add(1)
 	go func() {
 		defer u.late.Done()
-		if size := file.info.Size(); isLargeUpload(size) {
+		if size := file.info.Size(); u.cp.sizes.isLargeUpload(size) {
 			u.cp.largeUploads.acquire(1)
 		} else {
-			u.cp.smallUploads.acquire(smallUploadSlots(size))
+			u.cp.smallUploads.acquire(u.cp.sizes.smallUploadSlots(size))
 		}
 		u.cp.threads.acquire(1)
 		u.upload(file, false)

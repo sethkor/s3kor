@@ -109,6 +109,8 @@ type s3Request struct {
 	bucket string
 	key    string // "" for a bucket-level request, such as a listing
 	query  url.Values
+	payer  string // its x-amz-request-payer header
+	signed bool   // whether it has an Authorization header
 }
 
 func (s3r s3Request) String() string {
@@ -119,7 +121,8 @@ func (rc *recorder) add(r *http.Request) {
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/") // path-style, as --custom-endpoint-url uses
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	rc.reqs = append(rc.reqs, s3Request{method: r.Method, bucket: bucket, key: key, query: r.URL.Query()})
+	rc.reqs = append(rc.reqs, s3Request{method: r.Method, bucket: bucket, key: key, query: r.URL.Query(),
+		payer: r.Header.Get("X-Amz-Request-Payer"), signed: r.Header.Get("Authorization") != ""})
 }
 
 func (rc *recorder) take() []s3Request {
@@ -621,7 +624,7 @@ func TestIntegrationDestProfile(t *testing.T) {
 	putFixture(t, src, "orig/")
 	big := bigBody()
 	putObject(t, src, "orig/big.bin", big)
-	exact := big[:2*chunkSize] // a whole number of parts: the last range used to run past the end
+	exact := big[:2*transferPartSize] // a whole number of parts: the last range used to run past the end
 	putObject(t, src, "orig/exact.bin", exact)
 
 	config := filepath.Join(t.TempDir(), "config")
@@ -834,6 +837,91 @@ func TestIntegrationMultipart(t *testing.T) {
 		s3kor(t, "cp", "-r", "s3://"+bucket+"/mp/", "s3://"+other+"/mp2")
 		if got := getObject(t, other, "mp2/big.bin"); !bytes.Equal(got, big) {
 			t.Errorf("mp2/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
+		}
+	})
+}
+
+// https://github.com/sethkor/s3kor/issues/123: --part-size and --multipart-threshold set the parts of uploads and
+// downloads; --request-payer goes with every request, --no-sign-request signs none, --no-verify-ssl warns.
+func TestIntegrationTransferFlags(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	big := bigBody() // 12 MiB
+	file := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(file, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partNumbers := func(reqs []s3Request) int {
+		n := 0
+		for _, r := range writes(reqs) {
+			if r.query.Has("partNumber") {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("part size", func(t *testing.T) {
+		res := s3kor(t, "cp", "--part-size", "6MiB", file, "s3://"+bucket+"/six/")
+		if n := partNumbers(res.reqs); n != 2 {
+			t.Errorf("12 MiB in parts of 6 MiB: %d parts, want 2", n)
+		}
+		if got := getObject(t, bucket, "six/big.bin"); !bytes.Equal(got, big) {
+			t.Fatalf("six/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
+		}
+		out := t.TempDir()
+		res = s3kor(t, "cp", "--part-size", "6MiB", "s3://"+bucket+"/six/big.bin", out)
+		if n := len(reads(res.reqs)); n != 2 {
+			t.Errorf("downloaded in %d requests, want 2 of 6 MiB: %v", n, reads(res.reqs))
+		}
+		if got, err := os.ReadFile(filepath.Join(out, "six", "big.bin")); err != nil || !bytes.Equal(got, big) {
+			t.Errorf("downloaded %d bytes (%v), want the 12 MiB uploaded", len(got), err)
+		}
+	})
+
+	t.Run("threshold", func(t *testing.T) {
+		res := s3kor(t, "sync", "--multipart-threshold", "16MiB", filepath.Dir(file), "s3://"+bucket+"/whole/")
+		if n := partNumbers(res.reqs); n != 0 {
+			t.Errorf("12 MiB under a 16 MiB threshold went in %d parts, want one PutObject", n)
+		}
+		if got := getObject(t, bucket, "whole/big.bin"); !bytes.Equal(got, big) {
+			t.Fatalf("whole/big.bin: %d bytes, want the 12 MiB uploaded", len(got))
+		}
+	})
+
+	t.Run("bad part size", func(t *testing.T) {
+		res := runS3kor(t, nil, "cp", "--part-size", "1MiB", file, "s3://"+bucket+"/bad/")
+		if res.code != exitUsage || !strings.Contains(res.stderr, "--part-size") || len(res.reqs) != 0 {
+			t.Errorf("exit %d, %d requests, stderr %q; want exit %d before any request", res.code, len(res.reqs), res.stderr, exitUsage)
+		}
+	})
+
+	t.Run("request payer", func(t *testing.T) {
+		res := s3kor(t, "cp", "--request-payer", "requester", file, "s3://"+bucket+"/payer/")
+		res.reqs = append(res.reqs, s3kor(t, "ls", "--request-payer", "requester", "s3://"+bucket+"/payer/").reqs...)
+		for _, r := range res.reqs {
+			if r.payer != "requester" {
+				t.Errorf("%s: x-amz-request-payer %q, want requester", r, r.payer)
+			}
+		}
+	})
+
+	t.Run("no sign request", func(t *testing.T) {
+		res := runS3kor(t, nil, "ls", "--no-sign-request", "s3://"+bucket+"/")
+		if len(res.reqs) == 0 {
+			t.Fatalf("no requests: %s", res.stderr)
+		}
+		for _, r := range res.reqs {
+			if r.signed {
+				t.Errorf("%s: signed with --no-sign-request", r)
+			}
+		}
+	})
+
+	t.Run("no verify ssl", func(t *testing.T) {
+		res := s3kor(t, "ls", "--no-verify-ssl", "s3://"+bucket+"/")
+		if !strings.Contains(res.stderr, "warning: --no-verify-ssl") {
+			t.Errorf("stderr %q, want the warning", res.stderr)
 		}
 	})
 }

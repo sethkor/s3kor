@@ -14,15 +14,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-const chunkSize int64 = 5 * 1024 * 1024
-
 // maxParts is S3's limit on the parts of one multipart upload.
 const maxParts = 10000
 
-// partSize is the part size for a --dest-profile multipart copy of size bytes: chunkSize, or larger where that many
-// parts would pass maxParts (objects over about 48.8 GiB).
-func partSize(size int64) int64 {
-	return max(chunkSize, (size+maxParts-1)/maxParts)
+// remotePartSize is the part size for a --dest-profile multipart copy of size bytes: the part size (--part-size, 5 MiB
+// by default), or larger where that many parts would pass maxParts (objects over about 48.8 GiB at 5 MiB).
+func (s transferSizes) remotePartSize(size int64) int64 {
+	return max(s.partSize(), (size+maxParts-1)/maxParts)
 }
 
 type chunk struct {
@@ -226,7 +224,7 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 
 	defer rp.threads.release(1)
 
-	if aws.ToInt64(object.Size) <= chunkSize {
+	if aws.ToInt64(object.Size) <= rp.sizes.multipartThreshold() {
 		rp.chunkThreads.acquire(1)
 		rp.copySingleOperationWithDestinationProfile(object)
 		rp.chunkThreads.release(1)
@@ -272,7 +270,7 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 		return
 	}
 
-	part := partSize(aws.ToInt64(object.Size))
+	part := rp.sizes.remotePartSize(aws.ToInt64(object.Size))
 	parts := (aws.ToInt64(object.Size) + part - 1) / part
 
 	chunks := make(chan chunk, 20)

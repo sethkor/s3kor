@@ -255,7 +255,7 @@ func (sy *BucketSyncer) sync() error {
 
 // NewSync creates a new BucketSyncer struct initialized with all variables needed to sync files and objects in and out of
 // a bucket
-func NewSync(detectRegion bool, source string, dest string, threads int, rep reporter, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, accelerate bool) (*BucketSyncer, error) {
+func NewSync(detectRegion bool, source string, dest string, threads int, rep reporter, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, accelerate bool, opts ...copierOption) (*BucketSyncer, error) {
 
 	sy := &BucketSyncer{
 		destMap: make(map[string]objDateSize),
@@ -280,7 +280,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 		}
 	}
 
-	sy.BucketCopier, err = NewBucketCopier(detectRegion, source, dest, threads, rep, sess, template, destProfile, true, accelerate)
+	sy.BucketCopier, err = NewBucketCopier(detectRegion, source, dest, threads, rep, sess, template, destProfile, true, accelerate, opts...)
 	if err != nil {
 		return nil, err
 	}

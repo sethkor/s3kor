@@ -92,18 +92,18 @@ func TestDestinationSessionProfileEndpoint(t *testing.T) {
 
 func TestPartSize(t *testing.T) {
 	tests := []struct{ size, want int64 }{
-		{chunkSize + 1, chunkSize},
-		{chunkSize * maxParts, chunkSize},
-		{chunkSize*maxParts + 1, chunkSize + 1},
+		{transferPartSize + 1, transferPartSize},
+		{transferPartSize * maxParts, transferPartSize},
+		{transferPartSize*maxParts + 1, transferPartSize + 1},
 		{5 << 40, (5<<40 + maxParts - 1) / maxParts}, // 5 TiB, S3's largest object
 	}
 	for _, tt := range tests {
-		got := partSize(tt.size)
+		got := (transferSizes{}).remotePartSize(tt.size)
 		if got != tt.want {
-			t.Errorf("partSize(%d) = %d, want %d", tt.size, got, tt.want)
+			t.Errorf("remotePartSize(%d) = %d, want %d", tt.size, got, tt.want)
 		}
 		if parts := (tt.size + got - 1) / got; parts > maxParts {
-			t.Errorf("partSize(%d) = %d: %d parts, over %d", tt.size, got, parts, maxParts)
+			t.Errorf("remotePartSize(%d) = %d: %d parts, over %d", tt.size, got, parts, maxParts)
 		}
 	}
 }
@@ -155,7 +155,7 @@ func TestCopySingleOperationWithDestinationProfileGetsWhole(t *testing.T) {
 		rep:           silentReporter{},
 		svc:           svc,
 		destSvc:       svc,
-		uploadManager: newTransferManager(svc),
+		uploadManager: newTransferManager(svc, transferSizes{}),
 		template:      template,
 		errors:        make(chan copyError, 1),
 	}

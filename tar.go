@@ -339,7 +339,7 @@ func (cp *BucketCopier) archiveAllObjects() {
 			continue
 		}
 		for _, object := range item {
-			if !isFolderMarker(object) && isLargeDownload(object) {
+			if !isFolderMarker(object) && cp.sizes.isLargeDownload(object.Size) { // --tar takes no --part-size: the default
 				large <- object
 				continue
 			}
