@@ -1,0 +1,644 @@
+package main
+
+// cp -r from S3 to a tar stream (--tar FILE or -): https://github.com/sethkor/s3kor/issues/74.
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/alecthomas/kingpin/v2"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/vbauerster/mpb/v5"
+)
+
+var (
+	cpTar = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout) "+
+		"instead of a folder. No destination argument then.").PlaceHolder("FILE"))
+	cpTarManifest = cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
+			PlaceHolder("FILE").String()
+)
+
+// tarPathValue is --tar's value. kingpin hands a bare - to a flag as "" (its tokenizer drops the dash), so "" given
+// means stdout, as - does.
+type tarPathValue string
+
+func (v *tarPathValue) Set(s string) error {
+	if s == "" {
+		s = "-"
+	}
+	*v = tarPathValue(s)
+	return nil
+}
+
+func (v *tarPathValue) String() string { return string(*v) }
+
+func tarFlag(f *kingpin.FlagClause) *string {
+	v := new(tarPathValue)
+	f.SetValue(v)
+	return (*string)(v)
+}
+
+func init() {
+	cp.Validate(func(*kingpin.CmdClause) error {
+		return validateCpArgs(*cpSource, *cpDestination, *cpTar, *cpTarManifest, *cpRecursive, *cpDestProfile)
+	})
+}
+
+// validateCpArgs checks cp's arguments: the destination is required, except with --tar, which takes its place.
+func validateCpArgs(source, dest, tarPath, manifest string, recursive bool, destProfile string) error {
+	if tarPath == "" {
+		if manifest != "" {
+			return errors.New("--tar-manifest needs --tar")
+		}
+		if dest == "" {
+			return errors.New("required argument 'destination' not provided")
+		}
+		return nil
+	}
+	switch {
+	case dest != "":
+		return fmt.Errorf("--tar writes the archive itself: give no destination (got %s)", dest)
+	case !strings.HasPrefix(strings.ToLower(source), "s3://"):
+		return errors.New("--tar archives objects from S3: the source must be an s3:// URI")
+	case !recursive:
+		return errors.New("--tar needs -r (--recursive)")
+	case destProfile != "":
+		return errors.New("--tar uploads nothing, so --dest-profile has no use with it")
+	case manifest != "" && manifest == tarPath:
+		return errors.New("--tar-manifest must be a different file from --tar")
+	}
+	return nil
+}
+
+const (
+	// tarManifestName is the manifest's name in the archive: its last entry.
+	tarManifestName = "s3kor-manifest.jsonl"
+	// tarBufferBytes caps the memory that objects of up to one part (transferPartSize) hold while they wait for the
+	// archive: each is downloaded whole into memory, then written in one go. tarBufferUnit is the cap's granularity.
+	tarBufferBytes = 256 << 20
+	tarBufferUnit  = 64 << 10
+	// tarStreamBuffer is the transfer manager's read-ahead for the one large object streamed into the archive at a
+	// time: its 5 parts in flight.
+	tarStreamBuffer = transferConcurrency * transferPartSize
+	// tarXattr prefixes the PAX records that carry each object's S3 metadata. They are extended attributes in the
+	// user namespace (SCHILY.xattr.user.s3.*), which every tar reads: GNU tar ignores them silently, and restores them
+	// as xattrs with --xattrs, as bsdtar does. A namespace of s3kor's own would make GNU tar warn for every record.
+	tarXattr = "SCHILY.xattr.user.s3."
+)
+
+// errArchiveFailed marks an object not archived because writing the archive had already failed; that failure is
+// reported once, by tarArchive.finish.
+var errArchiveFailed = errors.New("the archive could not be written")
+
+// tarCopier is a BucketCopier's state for --tar.
+type tarCopier struct {
+	archive  *tarArchive
+	buffer   *partSemaphore // tarBufferBytes in units of tarBufferUnit
+	toStdout bool
+}
+
+// NewTarCopier makes the copier for cp -r s3://... --tar FILE: NewBucketCopier's download from S3, but into a tar
+// archive. FILE (and the manifest's file, if any) is created here, so a path that can't be written is a setup error.
+func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threads int, quiet bool,
+	sess *awsSession) (*BucketCopier, error) {
+	if err := validateCpArgs(source, "", tarPath, manifestPath, true, ""); err != nil {
+		return nil, err
+	}
+	// The destination "." isn't used: copy() sends the objects to the archive. A recursive download from S3 checks
+	// nothing about it.
+	cp, err := NewBucketCopier(detectRegion, source, ".", threads, quiet, sess, transfermanager.UploadObjectInput{},
+		"", true, false)
+	if err != nil {
+		return nil, err
+	}
+	var out io.Writer = os.Stdout
+	var closer io.Closer
+	if tarPath != "-" {
+		f, err := os.Create(tarPath)
+		if err != nil {
+			return nil, err
+		}
+		out, closer = f, f
+	}
+	var sidecar *os.File
+	if manifestPath != "" {
+		if sidecar, err = os.Create(manifestPath); err != nil {
+			if closer != nil {
+				_ = closer.Close()
+			}
+			return nil, err
+		}
+	}
+	archive, err := newTarArchive(out, closer, sidecar)
+	if err != nil {
+		if closer != nil {
+			_ = closer.Close()
+		}
+		if sidecar != nil {
+			_ = sidecar.Close()
+		}
+		return nil, err
+	}
+	cp.tar = &tarCopier{
+		archive:  archive,
+		buffer:   newPartSemaphore(tarBufferBytes / tarBufferUnit),
+		toStdout: tarPath == "-",
+	}
+	return cp, nil
+}
+
+// barOptions are the progress bars' options: with --tar -, stdout carries the archive, so they go to stderr.
+func (cp *BucketCopier) barOptions() []mpb.ContainerOption {
+	if cp.tar != nil && cp.tar.toStdout {
+		return []mpb.ContainerOption{mpb.WithOutput(os.Stderr)}
+	}
+	return nil
+}
+
+// copyS3ToTar is copyS3ToFile for --tar: it lists the source and archives each object as it is listed.
+func (cp *BucketCopier) copyS3ToTar() {
+	withSize := false
+	if !cp.quiet {
+		withSize = true
+		go cp.bars.updateBarListObjects(cp.srcLister.sizeChan)
+	} else {
+		close(cp.sizeChan)
+	}
+	go listObjectsReported(cp.srcLister, withSize, "source")
+	cp.archiveAllObjects()
+	cp.ewg.Wait()
+}
+
+// archiveAllObjects writes every listed object to the archive, in the order the downloads finish, then the manifest.
+// Objects of up to one part each take a --concurrent thread and their size of the memory cap (tarBufferBytes), are
+// downloaded whole into memory, and are written as soon as the archive is free. Larger ones queue, as downloads' do
+// (largeQueueSize), and one goroutine streams them into the archive one at a time, which holds the archive meanwhile:
+// a tar entry's data can't be interleaved. Nothing holding the archive waits for a thread or for memory, so there is
+// no deadlock; a small object holding a thread waits for the archive.
+func (cp *BucketCopier) archiveAllObjects() {
+	defer cp.wg.Done()
+	t := cp.tar
+	large := make(chan types.Object, largeQueueSize)
+	streamed := make(chan struct{})
+	go func() {
+		defer close(streamed)
+		for object := range large {
+			t.addLarge(cp, object)
+		}
+	}()
+	for item := range cp.srcObjects {
+		for _, object := range item {
+			if !isFolderMarker(object) && isLargeDownload(object) {
+				large <- object
+				continue
+			}
+			cp.threads.acquire(1)
+			go t.addSmall(cp, object)
+		}
+	}
+	close(large)
+	<-streamed
+	cp.threads.acquire(cap(cp.threads))
+	if err := t.archive.finish(); err != nil {
+		cp.errors <- copyError{error: err}
+	}
+	close(cp.errors)
+}
+
+// reportObject sends a failure to archive key, unless it is errArchiveFailed, which finish reports once.
+func (cp *BucketCopier) reportObject(key string, err error) {
+	if errors.Is(err, errArchiveFailed) {
+		return
+	}
+	cp.errors <- copyError{error: err, download: &transfermanager.DownloadObjectInput{
+		Bucket: aws.String(cp.source.Host), Key: aws.String(key)}}
+}
+
+// addSmall archives an object of up to one part, or a folder marker, and gives back its --concurrent thread.
+func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
+	defer cp.threads.release(1)
+	key := aws.ToString(object.Key)
+	name, err := tarName(key, isFolderMarker(object))
+	if err != nil {
+		cp.reportObject(key, err)
+		return
+	}
+	if t.archive.broken() {
+		return
+	}
+	if isFolderMarker(object) {
+		meta := objectMeta{}.withListing(object)
+		if err := t.archive.add(tarHeader(name, tar.TypeDir, 0, key, meta), nil, key, meta); err != nil {
+			cp.reportObject(key, err)
+			return
+		}
+		cp.updateBars(1, 0, 0)
+		return
+	}
+
+	size := aws.ToInt64(object.Size)
+	units := bufferUnits(size)
+	t.buffer.acquire(units)
+	defer t.buffer.release(units)
+	start := time.Now()
+	// MinRead more than the object, or ReadFrom grows the buffer to twice its size for its last read.
+	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
+	// Pinned to the listed version, so the object is the size the memory cap counted.
+	n, out, err := getWhole(context.Background(), cp.svc, cp.source.Host, key, object.ETag, buf, func() error {
+		buf.Reset()
+		return nil
+	})
+	if err != nil {
+		cp.reportObject(key, err)
+		return
+	}
+	meta := metaFromGet(out).withListing(object)
+	hdr := tarHeader(name, tar.TypeReg, n, key, meta)
+	if err := t.archive.add(hdr, bytes.NewReader(buf.Bytes()), key, meta); err != nil {
+		cp.reportObject(key, err)
+		return
+	}
+	cp.updateBars(1, n, time.Since(start))
+}
+
+// bufferUnits is how many units of the memory cap an object of size bytes takes: at least one, so an empty object
+// counts too.
+func bufferUnits(size int64) int {
+	return int(max(1, (size+tarBufferUnit-1)/tarBufferUnit))
+}
+
+// addLarge streams an object over one part into the archive through the transfer manager's GetObject, which reads
+// up to transferConcurrency parts ahead. The archive is held from the HeadObject that gives the entry's size until the
+// last byte. A read that fails part way, after the transfer manager's retries, can't take back the header already
+// written: the rest of the entry is zeros, the manifest gives the error, and the object is reported as failed.
+func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
+	key := aws.ToString(object.Key)
+	name, err := tarName(key, false)
+	if err != nil {
+		cp.reportObject(key, err)
+		return
+	}
+	if t.archive.broken() {
+		return
+	}
+	start := time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // stops the reader's part downloads if the entry ends early
+	var size int64
+	err = t.archive.locked(func(a *tarArchive) error {
+		out, err := cp.downloadManager.GetObject(ctx, &transfermanager.GetObjectInput{
+			Bucket:  aws.String(cp.source.Host),
+			Key:     object.Key,
+			IfMatch: object.ETag,
+		}, func(o *transfermanager.Options) { o.GetObjectBufferSize = tarStreamBuffer })
+		if err != nil {
+			return err
+		}
+		size = aws.ToInt64(out.ContentLength)
+		meta := metaFromTransfer(out).withListing(object)
+		return a.addLocked(tarHeader(name, tar.TypeReg, size, key, meta), out.Body, key, meta)
+	})
+	if err != nil {
+		cp.reportObject(key, err)
+		return
+	}
+	cp.updateBars(1, size, time.Since(start))
+}
+
+// tarName is the archive entry name for key: the key with its empty and . segments removed and no leading /, as a
+// download to a folder places it (localPath), and a trailing / for a folder marker. A key that would climb out of
+// the archive's top folder (..) is refused, as downloads refuse it, on / or \ (which Windows tars read as /), and so
+// is one whose last segment can't name a file, or one that would replace the manifest.
+func tarName(key string, dir bool) (string, error) {
+	for _, seg := range strings.FieldsFunc(key, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return "", fmt.Errorf("%s: not archived, its key has a .. segment", key)
+		}
+	}
+	name := strings.TrimPrefix(path.Clean("/"+key), "/")
+	if dir {
+		if name == "" {
+			return "", fmt.Errorf("%s: not archived, a folder marker for the archive's top folder", key)
+		}
+		return name + "/", nil
+	}
+	if !namesFile(key) {
+		return "", fmt.Errorf("%s: not archived, its key doesn't end in a file name", key)
+	}
+	if name == tarManifestName {
+		return "", fmt.Errorf("%s: not archived, it has the name of the archive's manifest", key)
+	}
+	return name, nil
+}
+
+// objectMeta is what an entry records of its object.
+type objectMeta struct {
+	etag, storageClass                                                              string
+	lastModified                                                                    time.Time
+	contentType, cacheControl, contentDisposition, contentEncoding, contentLanguage string
+	metadata                                                                        map[string]string
+	tagCount                                                                        int32
+}
+
+func metaFromGet(out *s3.GetObjectOutput) objectMeta {
+	return objectMeta{
+		etag:               aws.ToString(out.ETag),
+		storageClass:       string(out.StorageClass),
+		lastModified:       aws.ToTime(out.LastModified),
+		contentType:        aws.ToString(out.ContentType),
+		cacheControl:       aws.ToString(out.CacheControl),
+		contentDisposition: aws.ToString(out.ContentDisposition),
+		contentEncoding:    aws.ToString(out.ContentEncoding),
+		contentLanguage:    aws.ToString(out.ContentLanguage),
+		metadata:           out.Metadata,
+		tagCount:           aws.ToInt32(out.TagCount),
+	}
+}
+
+func metaFromTransfer(out *transfermanager.GetObjectOutput) objectMeta {
+	return objectMeta{
+		etag:               aws.ToString(out.ETag),
+		storageClass:       string(out.StorageClass),
+		lastModified:       aws.ToTime(out.LastModified),
+		contentType:        aws.ToString(out.ContentType),
+		cacheControl:       aws.ToString(out.CacheControl),
+		contentDisposition: aws.ToString(out.ContentDisposition),
+		contentEncoding:    aws.ToString(out.ContentEncoding),
+		contentLanguage:    aws.ToString(out.ContentLanguage),
+		metadata:           out.Metadata,
+		tagCount:           aws.ToInt32(out.TagCount),
+	}
+}
+
+// withListing fills in from the listing what the response left out: S3 gives no storage class for STANDARD in a
+// GetObject, and a folder marker isn't fetched at all.
+func (m objectMeta) withListing(object types.Object) objectMeta {
+	if m.etag == "" {
+		m.etag = aws.ToString(object.ETag)
+	}
+	if m.storageClass == "" {
+		m.storageClass = string(object.StorageClass)
+	}
+	if m.storageClass == "" {
+		m.storageClass = string(types.StorageClassStandard)
+	}
+	if m.lastModified.IsZero() {
+		m.lastModified = aws.ToTime(object.LastModified)
+	}
+
+	m.etag = strings.Trim(m.etag, `"`)
+	return m
+}
+
+// tarHeader is the entry for an object: its name and size, its Last-Modified as the entry's time, and its S3
+// metadata as PAX records (tarXattr). The key is recorded when the name differs from it.
+func tarHeader(name string, typ byte, size int64, key string, m objectMeta) *tar.Header {
+	pax := map[string]string{}
+	set := func(k, v string) {
+		if v != "" {
+			pax[tarXattr+k] = v
+		}
+	}
+	set("etag", m.etag)
+	set("storage-class", m.storageClass)
+	if !m.lastModified.IsZero() {
+		set("last-modified", m.lastModified.UTC().Format(time.RFC3339))
+	}
+	set("content-type", m.contentType)
+	set("cache-control", m.cacheControl)
+	set("content-disposition", m.contentDisposition)
+	set("content-encoding", m.contentEncoding)
+	set("content-language", m.contentLanguage)
+	if m.tagCount > 0 {
+		set("tag-count", strconv.Itoa(int(m.tagCount)))
+	}
+	for k, v := range m.metadata {
+		set("meta."+k, v)
+	}
+	if name != key {
+		set("key", key)
+	}
+	mode := int64(0o644)
+	if typ == tar.TypeDir {
+		mode = 0o755
+	}
+	modTime := m.lastModified
+	if modTime.IsZero() {
+		modTime = time.Unix(0, 0) // not year 1, which a tar can only give as a negative time
+	}
+	return &tar.Header{
+		Typeflag:   typ,
+		Name:       name,
+		Size:       size,
+		Mode:       mode,
+		ModTime:    modTime,
+		Format:     tar.FormatPAX,
+		PAXRecords: pax,
+	}
+}
+
+// manifestRecord is one line of the manifest (JSON Lines): an entry of the archive, in archive order.
+type manifestRecord struct {
+	Name         string `json:"name"`
+	Key          string `json:"key"`
+	Size         int64  `json:"size"`
+	ETag         string `json:"etag,omitempty"`
+	LastModified string `json:"last_modified,omitempty"`
+	StorageClass string `json:"storage_class,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// tarArchive is the archive being written: one writer, shared by the downloads under mu, and the manifest, spooled
+// to a temporary file so that it costs no memory however many objects there are, then appended as the last entry.
+type tarArchive struct {
+	mu       sync.Mutex
+	out      *bufio.Writer
+	closer   io.Closer // the archive's file, nil for stdout
+	tw       *tar.Writer
+	spool    *os.File
+	manifest *bufio.Writer
+	sidecar  *os.File    // --tar-manifest, or nil
+	err      error       // the first failure to write the archive or the manifest: nothing more is written
+	failed   atomic.Bool // err is set; read without mu by broken
+}
+
+func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File) (*tarArchive, error) {
+	spool, err := os.CreateTemp("", "s3kor-manifest-*.jsonl")
+	if err != nil {
+		return nil, fmt.Errorf("the manifest's temporary file: %w", err)
+	}
+	out := bufio.NewWriterSize(w, 1<<20)
+	return &tarArchive{
+		out:      out,
+		closer:   closer,
+		tw:       tar.NewWriter(out),
+		spool:    spool,
+		manifest: bufio.NewWriter(spool),
+		sidecar:  sidecar,
+	}, nil
+}
+
+// broken reports whether writing the archive has failed, so a download needn't start.
+func (a *tarArchive) broken() bool {
+	return a.failed.Load()
+}
+
+func (a *tarArchive) fail(err error) error {
+	if a.err == nil {
+		a.err = err
+		a.failed.Store(true)
+	}
+	return errArchiveFailed
+}
+
+// locked runs f holding the archive.
+func (a *tarArchive) locked(f func(*tarArchive) error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.err != nil {
+		return errArchiveFailed
+	}
+	return f(a)
+}
+
+// add writes an entry, its data read from body (nil for none), and its manifest line.
+func (a *tarArchive) add(hdr *tar.Header, body io.Reader, key string, m objectMeta) error {
+	return a.locked(func(a *tarArchive) error { return a.addLocked(hdr, body, key, m) })
+}
+
+// zeroFill reads as zeros: the rest of an entry whose object couldn't be read to the end.
+type zeroFill struct{}
+
+func (zeroFill) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// addLocked is add, with the archive held. It returns errArchiveFailed if the archive couldn't be written, or the
+// read error of an object that ended early, whose entry is then padded with zeros to its size.
+func (a *tarArchive) addLocked(hdr *tar.Header, body io.Reader, key string, m objectMeta) error {
+	if err := a.tw.WriteHeader(hdr); err != nil {
+		return a.fail(fmt.Errorf("writing the archive: %w", err))
+	}
+	rec := manifestRecord{Name: hdr.Name, Key: key, Size: hdr.Size, ETag: m.etag, StorageClass: m.storageClass}
+	if !m.lastModified.IsZero() {
+		rec.LastModified = m.lastModified.UTC().Format(time.RFC3339)
+	}
+	var readErr error
+	if hdr.Typeflag == tar.TypeReg {
+		h := sha256.New()
+		src := &bodyReader{Reader: body}
+		if body == nil {
+			src.Reader = bytes.NewReader(nil)
+		}
+		n, err := io.CopyN(io.MultiWriter(a.tw, h), src, hdr.Size)
+		if err != nil && src.err == nil && err != io.EOF {
+			return a.fail(fmt.Errorf("writing the archive: %w", err))
+		}
+		if n < hdr.Size {
+			readErr = src.err
+			if readErr == nil {
+				readErr = fmt.Errorf("the object ended after %d of %d bytes", n, hdr.Size)
+			}
+			readErr = fmt.Errorf("archived as zeros after %d of %d bytes: %w", n, hdr.Size, readErr)
+			if _, err := io.CopyN(a.tw, zeroFill{}, hdr.Size-n); err != nil {
+				return a.fail(fmt.Errorf("writing the archive: %w", err))
+			}
+			rec.Error = readErr.Error()
+		} else {
+			rec.SHA256 = hex.EncodeToString(h.Sum(nil))
+		}
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return a.fail(fmt.Errorf("writing the manifest: %w", err))
+	}
+	if _, err := a.manifest.Write(append(line, '\n')); err != nil {
+		return a.fail(fmt.Errorf("writing the manifest: %w", err))
+	}
+	return readErr
+}
+
+// finish appends the manifest as the archive's last entry, ends the archive, copies the manifest to the sidecar, and
+// closes the files. It returns the first failure to write any of them.
+func (a *tarArchive) finish() error {
+	defer func() { _ = os.Remove(a.spool.Name()) }()
+	err := a.locked(func(a *tarArchive) error {
+		if err := a.manifest.Flush(); err != nil {
+			return a.fail(fmt.Errorf("writing the manifest: %w", err))
+		}
+		size, err := a.spool.Seek(0, io.SeekEnd)
+		if err != nil {
+			return a.fail(fmt.Errorf("reading the manifest: %w", err))
+		}
+		if _, err := a.spool.Seek(0, io.SeekStart); err != nil {
+			return a.fail(fmt.Errorf("reading the manifest: %w", err))
+		}
+		hdr := &tar.Header{Typeflag: tar.TypeReg, Name: tarManifestName, Size: size, Mode: 0o644,
+			ModTime: time.Now().Truncate(time.Second), Format: tar.FormatPAX}
+		if err := a.tw.WriteHeader(hdr); err != nil {
+			return a.fail(fmt.Errorf("writing the archive: %w", err))
+		}
+		if _, err := io.Copy(a.tw, a.spool); err != nil {
+			return a.fail(fmt.Errorf("writing the archive's manifest: %w", err))
+		}
+		if err := a.tw.Close(); err != nil {
+			return a.fail(fmt.Errorf("writing the archive: %w", err))
+		}
+		if err := a.out.Flush(); err != nil {
+			return a.fail(fmt.Errorf("writing the archive: %w", err))
+		}
+		if a.sidecar != nil {
+			if _, err := a.spool.Seek(0, io.SeekStart); err != nil {
+				return a.fail(fmt.Errorf("reading the manifest: %w", err))
+			}
+			if _, err := io.Copy(a.sidecar, a.spool); err != nil {
+				return a.fail(fmt.Errorf("writing --tar-manifest: %w", err))
+			}
+		}
+		return nil
+	})
+	closeErr := a.closeFiles()
+	if errors.Is(err, errArchiveFailed) {
+		return a.err
+	}
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
+
+func (a *tarArchive) closeFiles() error {
+	var errs []error
+	_ = a.spool.Close()
+	if a.sidecar != nil {
+		if err := a.sidecar.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("writing --tar-manifest: %w", err))
+		}
+	}
+	if a.closer != nil {
+		if err := a.closer.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("writing the archive: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}

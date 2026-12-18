@@ -1,0 +1,510 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestValidateCpArgs(t *testing.T) {
+	tests := []struct {
+		name                            string
+		source, dest, tarPath, manifest string
+		recursive                       bool
+		destProfile                     string
+		wantErr                         string // "" for none
+	}{
+		{name: "plain cp", source: "s3://b/k", dest: "dir"},
+		{name: "no destination", source: "s3://b/k", wantErr: "required argument 'destination'"},
+		{name: "manifest without tar", source: "s3://b", dest: "d", manifest: "m", recursive: true,
+			wantErr: "--tar-manifest needs --tar"},
+		{name: "tar to stdout", source: "s3://b", tarPath: "-", recursive: true},
+		{name: "tar with manifest", source: "S3://b/p/", tarPath: "a.tar", manifest: "a.jsonl", recursive: true},
+		{name: "tar and a destination", source: "s3://b", dest: "d", tarPath: "a.tar", recursive: true,
+			wantErr: "give no destination"},
+		{name: "tar from a local folder", source: "dir", tarPath: "a.tar", recursive: true, wantErr: "s3:// URI"},
+		{name: "tar without -r", source: "s3://b", tarPath: "a.tar", wantErr: "needs -r"},
+		{name: "tar with --dest-profile", source: "s3://b", tarPath: "a.tar", recursive: true, destProfile: "p",
+			wantErr: "--dest-profile"},
+		{name: "manifest over the archive", source: "s3://b", tarPath: "a.tar", manifest: "a.tar", recursive: true,
+			wantErr: "different file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateCpArgs(tt.source, tt.dest, tt.tarPath, tt.manifest, tt.recursive, tt.destProfile)
+			if tt.wantErr == "" && err != nil {
+				t.Errorf("error %v, want none", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("error %v, want one containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// kingpin hands a bare - to a flag as "": --tar - is still stdout.
+func TestTarFlagBareDash(t *testing.T) {
+	saved := *cpTar
+	defer func() { *cpTar = saved }()
+	for _, args := range [][]string{{"--tar", "-"}, {"--tar=-"}} {
+		*cpTar = ""
+		if _, err := app.Parse(append([]string{"cp", "-r", "s3://b"}, args...)); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if *cpTar != "-" {
+			t.Errorf("%v: --tar is %q, want -", args, *cpTar)
+		}
+	}
+	*cpTar = ""
+}
+
+func TestTarName(t *testing.T) {
+	tests := []struct {
+		key  string
+		dir  bool
+		want string // "" for refused
+	}{
+		{key: "a/b.txt", want: "a/b.txt"},
+		{key: "/lead/x", want: "lead/x"},
+		{key: "a//b/./c", want: "a/b/c"},
+		{key: "a/", dir: true, want: "a/"},
+		{key: "a/b//", dir: true, want: "a/b/"},
+		{key: "/", dir: true},
+		{key: "../x"},
+		{key: "a/../../x"},
+		{key: "a/../b"}, // inside the top folder, but refused as downloads refuse it on Windows
+		{key: `a\..\x`},
+		{key: "a/."},
+		{key: "a/b/"},
+		{key: tarManifestName},
+		{key: "sub/" + tarManifestName, want: "sub/" + tarManifestName},
+	}
+	for _, tt := range tests {
+		got, err := tarName(tt.key, tt.dir)
+		if tt.want == "" {
+			if err == nil {
+				t.Errorf("tarName(%q): %q, want refused", tt.key, got)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("tarName(%q) = %q, %v; want %q", tt.key, got, err, tt.want)
+		}
+	}
+}
+
+// tarObject is an object of tarStub's bucket.
+type tarObject struct {
+	body    []byte
+	headers map[string]string
+}
+
+// tarStub serves a listing of objects, and their HeadObject, GetObject and ranged GetObject, so no request leaves the
+// process. failFrom > 0 makes every read of a range starting at or past it fail part way.
+func tarStub(objects map[string]tarObject, failFrom int64) httpClientFunc {
+	keys := slices.Sorted(maps.Keys(objects))
+	return func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("list-type") == "2" {
+			var b strings.Builder
+			b.WriteString(`<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>`)
+			for _, k := range keys {
+				fmt.Fprintf(&b, `<Contents><Key>%s</Key><ETag>"etag-%d"</ETag><Size>%d</Size>`+
+					`<LastModified>2026-12-01T10:00:00.000Z</LastModified><StorageClass>STANDARD</StorageClass></Contents>`,
+					k, len(objects[k].body), len(objects[k].body))
+			}
+			fmt.Fprintf(&b, "<KeyCount>%d</KeyCount></ListBucketResult>", len(keys))
+			return okResponse(b.String()), nil
+		}
+		key := strings.TrimPrefix(r.URL.Path, "/")
+		obj, ok := objects[key]
+		if !ok {
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader("<Error><Code>NoSuchKey</Code></Error>"))}, nil
+		}
+		size := int64(len(obj.body))
+		first, last := int64(0), size-1
+		rng := r.Header.Get("Range")
+		if rng != "" {
+			_, _ = fmt.Sscanf(rng, "bytes=%d-%d", &first, &last)
+			last = min(last, size-1)
+		}
+		var body io.Reader = bytes.NewReader(obj.body[first : last+1])
+		if failFrom > 0 && rng != "" && first >= failFrom {
+			body = failingBody{data: strings.NewReader(string(obj.body[first : first+1000]))}
+		}
+		if r.Method == http.MethodHead {
+			body = strings.NewReader("")
+		}
+		resp := objectResponse(int(last-first+1), body)
+		resp.Header.Set("ETag", fmt.Sprintf(`"etag-%d"`, size))
+		resp.Header.Set("Last-Modified", "Tue, 01 Dec 2026 10:00:00 GMT")
+		for k, v := range obj.headers {
+			resp.Header.Set(k, v)
+		}
+		if rng != "" {
+			resp.StatusCode = http.StatusPartialContent
+			resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, size))
+		}
+		return resp, nil
+	}
+}
+
+// tarEntry is an entry read back from an archive.
+type tarEntry struct {
+	hdr  *tar.Header
+	data []byte
+}
+
+// readTar reads an archive and returns its entries in order.
+func readTar(t *testing.T, r io.Reader) []tarEntry {
+	t.Helper()
+	tr := tar.NewReader(r)
+	var entries []tarEntry
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return entries
+		}
+		if err != nil {
+			t.Fatalf("reading the archive: %v", err)
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("reading %s: %v", hdr.Name, err)
+		}
+		entries = append(entries, tarEntry{hdr, data})
+	}
+}
+
+// readManifest parses the manifest's JSON Lines.
+func readManifest(t *testing.T, data []byte) []manifestRecord {
+	t.Helper()
+	var recs []manifestRecord
+	for line := range strings.Lines(string(data)) {
+		var rec manifestRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("manifest line %q: %v", line, err)
+		}
+		recs = append(recs, rec)
+	}
+	return recs
+}
+
+func pattern(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i * 7 % 251)
+	}
+	return b
+}
+
+func sha(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// copyToTar runs cp -r s3://bucket/ --tar into a temporary file through stub and returns the archive's entries and
+// the copy's error.
+func copyToTar(t *testing.T, stub httpClientFunc, concurrent int, manifest string) ([]tarEntry, error) {
+	t.Helper()
+	archive := filepath.Join(t.TempDir(), "out.tar")
+	cp, err := NewTarCopier(false, "s3://bucket/", archive, manifest, concurrent, true, offlineSessionWith(t, stub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copyErr error
+	waitOrFail(t, func() { copyErr = cp.copy() })
+	f, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	return readTar(t, f), copyErr
+}
+
+// cp -r --tar archives small and large objects, folder markers and metadata; a key that would leave the archive's
+// folder fails on its own; the manifest, last, lists every entry with its SHA-256, and the sidecar is the same.
+func TestCopyS3ToTar(t *testing.T) {
+	big := pattern(2*transferPartSize + 1000) // three parts, streamed
+	objects := map[string]tarObject{
+		"data/a.txt": {body: []byte("hello"), headers: map[string]string{
+			"x-amz-meta-owner": "me", "Content-Type": "text/plain", "Cache-Control": "max-age=60"}},
+		"data/empty":       {body: []byte{}},
+		"data/dir/":        {body: []byte{}},
+		"data/big.bin":     {body: big, headers: map[string]string{"x-amz-meta-kind": "big"}},
+		"data/../evil":     {body: []byte("no")},
+		"data/sub/c.json":  {body: []byte(`{"c":1}`), headers: map[string]string{"x-amz-storage-class": "STANDARD_IA"}},
+		"data/sub/d/e.txt": {body: pattern(transferPartSize)}, // exactly one part: the small path
+	}
+	sidecar := filepath.Join(t.TempDir(), "manifest.jsonl")
+	entries, err := copyToTar(t, tarStub(objects, 0), 3, sidecar)
+	if err == nil || !strings.Contains(err.Error(), "data/../evil") || strings.Count(err.Error(), "\n") != 0 {
+		t.Errorf("copy error %v, want one, for data/../evil", err)
+	}
+
+	if len(entries) == 0 || entries[len(entries)-1].hdr.Name != tarManifestName {
+		t.Fatalf("the last entry isn't %s: %d entries", tarManifestName, len(entries))
+	}
+	manifestData := entries[len(entries)-1].data
+	entries = entries[:len(entries)-1]
+	byName := map[string]tarEntry{}
+	for _, e := range entries {
+		if _, dup := byName[e.hdr.Name]; dup {
+			t.Errorf("%s archived twice", e.hdr.Name)
+		}
+		byName[e.hdr.Name] = e
+	}
+	want := map[string][]byte{"data/a.txt": []byte("hello"), "data/empty": {}, "data/big.bin": big,
+		"data/sub/c.json": []byte(`{"c":1}`), "data/sub/d/e.txt": objects["data/sub/d/e.txt"].body}
+	if len(byName) != len(want)+1 {
+		t.Errorf("entries %v, want %d files and data/dir/", slices.Sorted(maps.Keys(byName)), len(want))
+	}
+	for name, body := range want {
+		e, ok := byName[name]
+		if !ok {
+			t.Errorf("%s: not archived", name)
+			continue
+		}
+		if e.hdr.Typeflag != tar.TypeReg || !bytes.Equal(e.data, body) {
+			t.Errorf("%s: type %c, %d bytes, want a file of %d bytes", name, e.hdr.Typeflag, len(e.data), len(body))
+		}
+		if got := e.hdr.PAXRecords[tarXattr+"etag"]; got != fmt.Sprintf("etag-%d", len(body)) {
+			t.Errorf("%s: etag %q", name, got)
+		}
+		if got := e.hdr.ModTime.UTC().Format("2006-01-02T15:04:05"); got != "2026-12-01T10:00:00" {
+			t.Errorf("%s: mtime %s, want the object's Last-Modified", name, got)
+		}
+	}
+	if d, ok := byName["data/dir/"]; !ok || d.hdr.Typeflag != tar.TypeDir {
+		t.Errorf("data/dir/: want a directory entry, got %+v", d.hdr)
+	}
+	pax := byName["data/a.txt"].hdr.PAXRecords
+	for k, v := range map[string]string{"meta.owner": "me", "content-type": "text/plain",
+		"cache-control": "max-age=60", "storage-class": "STANDARD", "last-modified": "2026-12-01T10:00:00Z"} {
+		if pax[tarXattr+k] != v {
+			t.Errorf("data/a.txt: %s%s = %q, want %q (all: %v)", tarXattr, k, pax[tarXattr+k], v, pax)
+		}
+	}
+	if got := byName["data/sub/c.json"].hdr.PAXRecords[tarXattr+"storage-class"]; got != "STANDARD_IA" {
+		t.Errorf("data/sub/c.json: storage class %q, want the object's STANDARD_IA", got)
+	}
+	if got := byName["data/big.bin"].hdr.PAXRecords[tarXattr+"meta.kind"]; got != "big" {
+		t.Errorf("data/big.bin (streamed): meta.kind %q, want big", got)
+	}
+
+	recs := readManifest(t, manifestData)
+	if len(recs) != len(entries) {
+		t.Errorf("manifest has %d lines, want one per entry (%d)", len(recs), len(entries))
+	}
+	for i, rec := range recs {
+		if i < len(entries) && rec.Name != entries[i].hdr.Name {
+			t.Errorf("manifest line %d is %s, entry %d is %s: want archive order", i, rec.Name, i, entries[i].hdr.Name)
+		}
+		if body, ok := want[rec.Name]; ok {
+			if rec.SHA256 != sha(body) || rec.Size != int64(len(body)) || rec.Key != rec.Name || rec.Error != "" ||
+				rec.LastModified != "2026-12-01T10:00:00Z" {
+				t.Errorf("manifest %+v, want size %d and sha256 %s", rec, len(body), sha(body))
+			}
+		}
+	}
+	side, err := os.ReadFile(sidecar)
+	if err != nil || !bytes.Equal(side, manifestData) {
+		t.Errorf("--tar-manifest: %d bytes (%v), want the archive's manifest (%d bytes)", len(side), err, len(manifestData))
+	}
+}
+
+// A large object whose read fails part way, after the transfer manager's retries, keeps its entry's size with zeros,
+// so the archive stays readable; the manifest and the copy's error say so, and the other objects are archived.
+func TestCopyS3ToTarStreamFailsPartWay(t *testing.T) {
+	big := pattern(3 * transferPartSize)
+	objects := map[string]tarObject{"big.bin": {body: big}, "small.txt": {body: []byte("ok")}}
+	entries, err := copyToTar(t, tarStub(objects, transferPartSize), 2, "")
+	if err == nil || !strings.Contains(err.Error(), "big.bin") || !strings.Contains(err.Error(), "archived as zeros") {
+		t.Errorf("copy error %v, want big.bin archived as zeros", err)
+	}
+	var names []string
+	var recs []manifestRecord
+	for _, e := range entries {
+		names = append(names, e.hdr.Name)
+		switch e.hdr.Name {
+		case "big.bin":
+			if len(e.data) != len(big) || !bytes.Equal(e.data[:transferPartSize], big[:transferPartSize]) ||
+				bytes.Count(e.data[2*transferPartSize:], []byte{0}) != transferPartSize {
+				t.Errorf("big.bin: %d bytes, want the first part, then zeros to %d bytes", len(e.data), len(big))
+			}
+		case "small.txt":
+			if string(e.data) != "ok" {
+				t.Errorf("small.txt: %q", e.data)
+			}
+		case tarManifestName:
+			recs = readManifest(t, e.data)
+		}
+	}
+	if !slices.Contains(names, "small.txt") || !slices.Contains(names, "big.bin") {
+		t.Errorf("entries %v, want big.bin and small.txt", names)
+	}
+	for _, rec := range recs {
+		if rec.Name == "big.bin" && (rec.Error == "" || rec.SHA256 != "") {
+			t.Errorf("manifest %+v, want an error and no sha256", rec)
+		}
+	}
+}
+
+// failingWriter fails every write after the first n bytes, as a full disk or a closed pipe would.
+type failingWriter struct{ n atomic.Int64 }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.n.Add(-int64(len(p))) < 0 {
+		return 0, errors.New("no space left on device")
+	}
+	return len(p), nil
+}
+
+// Once the archive can't be written, the copy stops downloading, ends, and reports that once.
+func TestCopyS3ToTarWriteFails(t *testing.T) {
+	var requests atomic.Int64
+	stub := listingStub(20000)
+	counting := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return stub(r)
+	})
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", 20, true,
+		offlineSessionWith(t, counting))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &failingWriter{}
+	w.n.Store(2 << 20) // two of the archive's 1 MiB writes
+	if cp.tar.archive, err = newTarArchive(w, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var copyErr error
+	waitOrFail(t, func() { copyErr = cp.copy() })
+	var list copyErrorList
+	if !errors.As(copyErr, &list) || len(list.errorList) != 1 || !strings.Contains(copyErr.Error(), "no space left") {
+		t.Errorf("copy error %v, want the write failure once", copyErr)
+	}
+	if n := requests.Load(); n > 15000 {
+		t.Errorf("%d requests: the downloads went on after the archive failed", n)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/74: many small objects at once archive each exactly once, and the live heap
+// stays far below the memory cap.
+func TestCopyS3ToTarMemoryBounded(t *testing.T) {
+	const objects, concurrent = 10000, 50
+	const maxHeap = 64 << 20
+
+	archive := filepath.Join(t.TempDir(), "out.tar")
+	cp, err := NewTarCopier(false, "s3://bucket/", archive, "", concurrent, true,
+		offlineSessionWith(t, listingStub(objects)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	heap, err := peakHeap(cp.copy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heap > maxHeap {
+		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", heap>>20, maxHeap>>20)
+	}
+	f, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	seen := map[string]bool{}
+	for _, e := range readTar(t, f) {
+		if seen[e.hdr.Name] {
+			t.Errorf("%s archived twice", e.hdr.Name)
+		}
+		seen[e.hdr.Name] = true
+		if e.hdr.Name != tarManifestName && string(e.data) != "0123456789" {
+			t.Errorf("%s: %q", e.hdr.Name, e.data)
+		}
+	}
+	if len(seen) != objects+1 {
+		t.Errorf("%d entries, want %d objects and the manifest", len(seen), objects)
+	}
+}
+
+// Large objects stream one at a time, so their memory doesn't grow with --concurrent: the transfer manager's
+// read-ahead (tarStreamBuffer) and its part buffers, not 40 objects' worth.
+func TestCopyS3ToTarLargeObjectsMemoryBounded(t *testing.T) {
+	const objects, concurrent = 40, 40
+	const size = 2*transferPartSize + 1<<20
+	const maxHeap = 96 << 20 // the 40 objects are 440 MiB
+
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(t.TempDir(), "out.tar"), "", concurrent, true,
+		offlineSessionWith(t, largeListingStub(objects, size)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter := &countingWriter{}
+	if cp.tar.archive, err = newTarArchive(counter, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		heap uint64
+		err  error
+	}
+	results := make(chan result, 1)
+	waitOrFail(t, func() {
+		heap, err := peakHeap(cp.copy)
+		results <- result{heap, err}
+	})
+	r := <-results
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	t.Logf("live heap peaked at %d MiB", r.heap>>20)
+	if r.heap > maxHeap {
+		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", r.heap>>20, maxHeap>>20)
+	}
+	if n := counter.n.Load(); n < objects*size {
+		t.Errorf("archive of %d bytes, want over %d", n, objects*size)
+	}
+}
+
+// countingWriter counts what is written to it and keeps none of it.
+type countingWriter struct{ n atomic.Int64 }
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.n.Add(int64(len(p)))
+	return len(p), nil
+}
+
+// The archive's bars go to stderr only when the archive is stdout.
+func TestTarBarOptions(t *testing.T) {
+	if n := len((&BucketCopier{}).barOptions()); n != 0 {
+		t.Errorf("a copy to a folder: %d options, want none", n)
+	}
+	if n := len((&BucketCopier{tar: &tarCopier{}}).barOptions()); n != 0 {
+		t.Errorf("--tar FILE: %d options, want none", n)
+	}
+	if n := len((&BucketCopier{tar: &tarCopier{toStdout: true}}).barOptions()); n != 1 {
+		t.Errorf("--tar -: %d options, want one (stderr)", n)
+	}
+}
+
+func TestBufferUnits(t *testing.T) {
+	for size, want := range map[int64]int{0: 1, 1: 1, tarBufferUnit: 1, tarBufferUnit + 1: 2,
+		transferPartSize: transferPartSize / tarBufferUnit} {
+		if got := bufferUnits(size); got != want {
+			t.Errorf("bufferUnits(%d) = %d, want %d", size, got, want)
+		}
+	}
+}

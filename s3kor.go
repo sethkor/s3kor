@@ -48,7 +48,7 @@ var (
 
 	cp            = app.Command("cp", "copy")
 	cpSource      = cp.Arg("source", "file or s3 location").Required().String()
-	cpDestination = cp.Arg("destination", "file or s3 location").Required().String()
+	cpDestination = cp.Arg("destination", "file or s3 location (none with --tar)").Default("").String()
 	cpQuiet       = cp.Flag("quiet", "Does not display the operations performed from the specified command.").Short('q').Default("false").Bool()
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
@@ -340,7 +340,11 @@ func switchCommand(command string) error {
 
 		inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 		var copier *BucketCopier
-		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, *cpQuiet, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+		if *cpTar != "" {
+			copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, *cpQuiet, sess)
+		} else {
+			copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, *cpQuiet, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+		}
 		err = asSetupError(err)
 		if err == nil {
 			err = copier.copy()

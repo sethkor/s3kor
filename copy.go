@@ -97,6 +97,7 @@ type BucketCopier struct {
 	srcLister     *BucketLister
 	errors        chan copyError
 	errorList     copyErrorList
+	tar           *tarCopier // --tar (tar.go), or nil
 }
 
 // collectErrors processes any any errors passed via the error channel
@@ -850,7 +851,7 @@ func (cp *BucketCopier) copy() error {
 	cp.wg.Add(1)
 
 	if !cp.quiet {
-		progress = cp.setupBars()
+		progress = cp.setupBars(cp.barOptions()...)
 	}
 
 	var err error
@@ -863,6 +864,9 @@ func (cp *BucketCopier) copy() error {
 	} else if cp.source.Scheme != "s3" {
 		// Upload to S3
 		cp.copyFileToS3()
+	} else if cp.tar != nil {
+		// Download from S3 into a tar archive
+		cp.copyS3ToTar()
 	} else {
 		// Download from S3
 		cp.copyS3ToFile()
