@@ -227,7 +227,8 @@ func withRegion(region string) func(*s3.Options) {
 	return func(o *s3.Options) { o.Region = region }
 }
 
-func getAwsConfig() []func(*config.LoadOptions) error {
+// getAwsConfig gives the config's load options; a custom endpoint is noted to rep.
+func getAwsConfig(rep reporter) []func(*config.LoadOptions) error {
 	opts := []func(*config.LoadOptions) error{withRetries()}
 
 	if pCustomEndpointURL == nil || (pCustomEndpointURL != nil && *pCustomEndpointURL == "") {
@@ -237,7 +238,7 @@ func getAwsConfig() []func(*config.LoadOptions) error {
 		return opts
 	}
 
-	fmt.Fprintf(os.Stderr, "Using custom endpoint [%+v] on region [%+v]\n", *pCustomEndpointURL, *pRegion)
+	rep.note(fmt.Sprintf("using custom endpoint [%+v] on region [%+v]", *pCustomEndpointURL, *pRegion))
 	region := customEndpointRegion
 	if pRegion != nil && *pRegion != "" {
 		region = *pRegion
@@ -265,8 +266,8 @@ func withEndpointRegion(sess *awsSession) {
 	}
 }
 
-func getAwsSession() (*awsSession, error) {
-	opts := getAwsConfig()
+func getAwsSession(rep reporter) (*awsSession, error) {
+	opts := getAwsConfig(rep)
 	if *pProfile != "" {
 		opts = append(opts, config.WithSharedConfigProfile(*pProfile))
 	}
@@ -316,11 +317,10 @@ func switchCommand(command string) error {
 	logger := zap.S()
 	logger.Debug("func switchCommand(command string) error")
 	terminal := isTerminal(os.Stdout)
-	newCommandReporter := func(quiet bool) reporter {
-		return newReporter(outputMode(*pOutput, quiet, *pVerbose, terminal), os.Stdout, os.Stderr,
-			useColor(terminal, os.Getenv))
-	}
-	sess, err := getAwsSession()
+	quiet := map[string]bool{rm.FullCommand(): *rmQuiet, cp.FullCommand(): *cpQuiet, syncOp.FullCommand(): *syncQuiet}
+	rep := newReporter(outputMode(*pOutput, quiet[command], *pVerbose, terminal), os.Stdout, os.Stderr,
+		useColor(terminal, os.Getenv))
+	sess, err := getAwsSession(rep)
 	if err != nil {
 		return asSetupError(err)
 	}
@@ -328,7 +328,7 @@ func switchCommand(command string) error {
 	switch command {
 	case rm.FullCommand():
 		var deleter *BucketDeleter
-		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, newCommandReporter(*rmQuiet), *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
+		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess)
 		err = asSetupError(err)
 		if err == nil {
 			err = deleter.delete()
@@ -346,7 +346,7 @@ func switchCommand(command string) error {
 
 		inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 		var copier *BucketCopier
-		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, newCommandReporter(*cpQuiet), sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
+		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate)
 		err = asSetupError(err)
 		if err == nil {
 			err = copier.copy()
@@ -357,7 +357,7 @@ func switchCommand(command string) error {
 		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 		var syncer *BucketSyncer
 
-		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, newCommandReporter(*syncQuiet), sess, inputTemplate, *syncDestProfile, *syncAccelerate)
+		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate)
 		err = asSetupError(err)
 		if err == nil {
 			err = syncer.sync()
