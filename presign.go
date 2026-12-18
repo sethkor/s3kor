@@ -4,15 +4,16 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-// presign: a presigned URL for an object. The command is made in the command table (commands.go).
+// presign: a presigned URL for an object. Declared in init, as mb and rb are (bucket.go).
 var (
+	presignCmd       *kingpin.CmdClause
 	presignExpiresIn *int64
 	presignPut       *bool
 	presignPath      *string
@@ -22,18 +23,13 @@ var (
 const maxPresignExpiry = 604800
 
 func init() {
+	presignCmd = app.Command("presign", "Print a presigned URL that downloads (GET) the object, or uploads it with --put")
 	presignExpiresIn = presignCmd.Flag("expires-in", "Seconds until the URL expires: 3600 (an hour) by default, "+
 		"604800 (7 days) at most. A URL signed with temporary credentials stops working when they expire, whichever is "+
 		"sooner.").Default("3600").Int64()
 	presignPut = presignCmd.Flag("put", "A URL for uploading the object with an HTTP PUT, rather than downloading it").
 		Default("false").Bool()
 	presignPath = presignCmd.Arg("S3Uri", "s3://bucket/key").Required().String()
-	addCommand(presignCmd, command{run: func(sess *awsSession, _ reporter) error {
-		if err := presignSigns(*pNoSignRequest); err != nil {
-			return err
-		}
-		return presignObject(sess, *pDetectRegion, *presignPath, *presignPut, *presignExpiresIn, os.Stdout)
-	}})
 }
 
 // checkExpiresIn refuses an --expires-in outside 1 second to 7 days.
