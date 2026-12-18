@@ -232,9 +232,11 @@ func TestFlagsUnchanged(t *testing.T) {
 		"ls":   {"all-versions  false", "concurrent c 30"},
 		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  ", "version-id  "}, upload...),
 		"sync": upload,
+		"mv": {"quiet q false", "recursive r false", "concurrent c 256", "sse  AES256", "sse-kms-key-id  ", "acl  private",
+			"storage-class  STANDARD", "part-size  ", "multipart-threshold  "},
 	}
-	// The object property flags (objectprops.go), on cp and sync alike.
-	for _, cmd := range []string{"cp", "sync"} {
+	// The object property flags (objectprops.go), on cp, sync and mv alike.
+	for _, cmd := range []string{"cp", "sync", "mv"} {
 		want[cmd] = append(want[cmd], "content-type  ", "no-guess-mime-type  ", "cache-control  ", "content-encoding  ",
 			"content-disposition  ", "expires  ", "metadata  ", "metadata-directive  ", "tags  ")
 	}
