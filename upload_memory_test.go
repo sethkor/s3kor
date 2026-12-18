@@ -404,7 +404,9 @@ func TestUploadSmallFilesBounded(t *testing.T) {
 		sizes[fmt.Sprintf("f-%02d", i)] = size
 	}
 	sparseFiles(t, src, sizes)
-	stub := newMultipartStub(30 * time.Millisecond)
+	// Each PutObject takes 200 ms, longer than the SDK takes to read and checksum the next 5 MiB file under -race, so
+	// two do overlap; at 30 ms the second sometimes started after the first ended, and the test saw only one.
+	stub := newMultipartStub(200 * time.Millisecond)
 	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", concurrent, nil, offlineSessionWith(t, stub),
 		uploadTemplate(), "", true, false)
 	if err != nil {
