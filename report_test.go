@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
@@ -507,6 +509,113 @@ func TestDeletedURI(t *testing.T) {
 	}
 	if got := bd.deletedURI("k", "v1"); got != "s3://b/k (version v1)" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// A transfer manager's progress events carry the object's running total, and its parts' goroutines can deliver them
+// out of order: partProgress reports each byte once.
+func TestPartProgress(t *testing.T) {
+	rec := &recordingReporter{}
+	p := &partProgress{rep: rec}
+	for _, total := range []int64{5, 15, 10, 15, 30, 20} {
+		p.OnObjectBytesTransferred(context.Background(), &transfermanager.ObjectBytesTransferredEvent{BytesTransferred: total})
+	}
+	if rec.progressed != 30 || p.reported.Load() != 30 {
+		t.Errorf("progressed %d, reported %d; want 30 each", rec.progressed, p.reported.Load())
+	}
+
+	var wg sync.WaitGroup // and at once (run with -race)
+	p = &partProgress{rep: rec}
+	rec.progressed = 0
+	for i := range 100 {
+		wg.Go(func() {
+			p.OnObjectBytesTransferred(context.Background(), &transfermanager.ObjectBytesTransferredEvent{BytesTransferred: int64(i + 1)})
+		})
+	}
+	wg.Wait()
+	if rec.progressed != 100 {
+		t.Errorf("progressed %d, want 100", rec.progressed)
+	}
+}
+
+// A large download moves the bar part by part, and its done event says so, so the bytes aren't counted twice.
+func TestCopyReportsDownloadParts(t *testing.T) {
+	const big = 3*transferPartSize + 7 // four parts
+	sizes := map[string]int64{"small": 100, "big": big}
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", t.TempDir(), 2, rec, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.copy(); err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	if rec.progressed != big {
+		t.Errorf("progress %d bytes, want %d: the large download's parts", rec.progressed, big)
+	}
+	for _, ev := range rec.events {
+		want := int64(0) // a small object downloads in one GetObject, reported when done
+		if ev.src == "s3://bucket/big" {
+			want = big
+		}
+		if ev.reported != want {
+			t.Errorf("%s: reported %d, want %d", ev.src, ev.reported, want)
+		}
+	}
+}
+
+// An upload through the transfer manager reports its bytes as they go too: a single PutObject's all at once.
+func TestCopyReportsUploadBytes(t *testing.T) {
+	src := nestedTree(t)
+	httpClient, _ := stubS3(t)
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, src, "s3://bucket/prefix", 2, rec, offlineSessionWith(t, httpClient), uploadTemplate(),
+		"", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := within(t, "cp -r", cp.copy); err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	var total int64
+	for _, ev := range rec.events {
+		if ev.op != opUpload || ev.reported != ev.bytes {
+			t.Errorf("event %+v, want an upload with every byte reported", ev)
+		}
+		total += ev.bytes
+	}
+	if len(rec.events) != len(nestedTreeKeys) || rec.progressed != total {
+		t.Errorf("%d events, progress %d; want %d events, progress %d", len(rec.events), rec.progressed,
+			len(nestedTreeKeys), total)
+	}
+}
+
+// A server-side multipart copy calls PartCopied with each part's size.
+func TestMultipartCopyReportsParts(t *testing.T) {
+	const part = MinCopyPartSize + 1
+	stub := &stubCopyClient{size: 2*part + 3}
+	in := copyObjectTemplate(kmsTemplate(), "dest")
+	in.Key = aws.String("copy/big.bin")
+	var mu sync.Mutex
+	var parts []int64
+	c := NewCopyerWithClient(stub, func(c *Copyer) { c.PartSize = part })
+	_, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/big.bin")},
+		func(c *Copyer) {
+			c.PartCopied = func(bytes int64) {
+				mu.Lock()
+				defer mu.Unlock()
+				parts = append(parts, bytes)
+			}
+		})
+	if err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	slices.Sort(parts)
+	if want := []int64{3, part, part}; !slices.Equal(parts, want) {
+		t.Errorf("parts %v, want %v", parts, want)
 	}
 }
 

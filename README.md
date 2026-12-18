@@ -193,7 +193,7 @@ from a bucket also counts errors walking the local destination folder as failure
 
 | Mode | Prints | Default |
 |---|---|---|
-| `pretty` | Progress bars (files, and bytes for `cp`), then a summary | when stdout is a terminal |
+| `pretty` | Progress bars (files, and bytes for `cp`; drawn live on a terminal only), then a summary | when stdout is a terminal |
 | `summary` | The summary line only | when stdout isn't a terminal: a pipe, a file, a cron or CI log |
 | `chatty` | A line per object, as the aws CLI does, then a summary | with `-v` |
 | `silent` | Nothing: errors only, on stderr | with `-q` |
@@ -442,7 +442,7 @@ If you ever need to copy objects to an account which you don't own and need a se
 Multipart chunks size for Upload or Download is set to 5MB.  Any objects greater than 5MB in size shall be sent in multiparts. `s3kor` will send up to 5 parts concurrently per object. Downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`); see [Concurrency](#concurrency).
 
 ### Progress Bar Behaviour
-`cp`'s size bar follows the parts of an S3 to S3 copy with `--dest-profile`; uploads, downloads and server-side copies move it only once each object is done. A part already copied stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
+`cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
 
 ### S3 to S3 Large objects over 5GB
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
