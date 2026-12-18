@@ -491,9 +491,10 @@ func onResponse(t *testing.T, hook func(*http.Response)) {
 }
 
 // --no-clobber when the destination appears between s3kor's HeadObject of it (404) and its write: the write's
-// If-None-Match: * gets 412 Precondition Failed, s3kor heads the key again, finds it and keeps it. The proxy writes the
-// racing object once it has seen that 404, before passing it on. A server that answers 501 to If-None-Match is skipped
-// by name: s3kor then writes without it (overwrite.go, writeOnce), so the race isn't caught there.
+// If-None-Match: * gets 412 Precondition Failed, s3kor heads the key again (from stdin, the 412 alone does), finds it
+// and keeps it. The proxy writes the racing object once it has seen that 404, before passing it on. A server that
+// answers 501 to If-None-Match is skipped by name: s3kor then writes without it (overwrite.go, writeOnce), so the race
+// isn't caught there.
 func TestIntegrationComboNoClobberRace(t *testing.T) {
 	needServer(t)
 	src := newBucket(t, false)
@@ -534,6 +535,13 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 		{"dest-profile in parts", true, "orig/big.bin", http.MethodPost, "", func(p string) []string {
 			return []string{"--dest-profile", "dest", "--part-size", "6MiB", "s3://" + src + "/orig/big.bin", p}
 		}},
+		// From stdin (a source of -, whose body is small or big as the key says), with the object flags too.
+		{"stdin, one PutObject", false, "in/small.txt", http.MethodPut, "", func(p string) []string {
+			return []string{"--metadata", "owner=stdin", "-", p + "in/small.txt"}
+		}},
+		{"stdin in parts, --expected-size", false, "in/big.bin", http.MethodPost, "", func(p string) []string {
+			return []string{"--part-size", "6MiB", "--expected-size", "12MiB", "--tags", "team=stdin", "-", p + "in/big.bin"}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.skipMoto != "" {
@@ -573,7 +581,15 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 			if tc.profile {
 				env = itDestProfileEnv(t)
 			}
-			res := runS3kor(t, env, append([]string{"cp", "--no-clobber"}, tc.args("s3://"+dest+"/")...)...)
+			args := append([]string{"cp", "--no-clobber"}, tc.args("s3://"+dest+"/")...)
+			var stdin []byte
+			if slices.Contains(args, "-") {
+				stdin = []byte("small\n")
+				if strings.HasSuffix(tc.key, "big.bin") {
+					stdin = big
+				}
+			}
+			res := runS3korIn(t, env, stdin, args...)
 			itOnResponse.Store(nil)
 
 			mu.Lock()
