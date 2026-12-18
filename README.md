@@ -167,6 +167,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Disk usage - du
 - [X] Object metadata - head
 - [X] Presigned URLs - presign
+- [X] Move - mv
 
 Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above.
 
@@ -183,7 +184,7 @@ Flags:
       --profile=PROFILE     AWS credentials/config file profile to use
       --region=REGION       AWS region
       --[no-]detect-region  Auto detect region for the buckets
-  -v, --[no-]verbose        For cp, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given
+  -v, --[no-]verbose        For cp, mv, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given
       --[no-]debug          Write a debug-level log: to --log-file if given, otherwise to stderr
       --log-file=PATH       Write a log to this file (appended to; debug level with --debug, info level without)
       --request-payer=requester
@@ -191,7 +192,7 @@ Flags:
       --[no-]no-sign-request
                             Send requests unsigned, without credentials, as for a public bucket.
       --[no-]no-verify-ssl  Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).
-      --output=MODE         What cp, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, sync, rm and ls only). -q is silent, -v chatty.
+      --output=MODE         What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.
       --[no-]version        Show application version.
 
 Commands:
@@ -222,6 +223,9 @@ du [<flags>] <S3Uri>
 head [<flags>] <S3Uri>
     Print an object's metadata, size, ETag, checksums, storage class and tags as
     JSON
+
+mv [<flags>] <source> <destination>
+    move: copy, then delete each source once its copy is checked
 
 presign [<flags>] <S3Uri>
     Print a presigned URL that downloads (GET) the object, or uploads it with
@@ -258,7 +262,7 @@ from a bucket also counts errors walking the local destination folder as failure
 
 ### Output
 
-`--output` chooses what `cp`, `sync`, `rm` and `rb --force` print on stdout (`ls` prints its listing, or with
+`--output` chooses what `cp`, `mv`, `sync`, `rm` and `rb --force` print on stdout (`ls` prints its listing, or with
 `--output=json` its records; `mb`, `rb`, `du`, `head` and `presign` print their result as described under each, and
 refuse `--output=json`):
 
@@ -324,8 +328,8 @@ failure with its own error, and exits `1`.
 
 #### JSON output
 
-`--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `sync`,
-`rm` and `ls`: one per object listed, copied, skipped, kept or deleted, one per error, then a summary, always last. Nothing
+`--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
+`sync`, `rm` and `ls`: one per object listed, copied, moved, skipped, kept or deleted, one per error, then a summary, always last. Nothing
 else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
 stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
 
@@ -344,9 +348,9 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | Field | In | What |
 |---|---|---|
 | `schema` | every object | The schema's version, `1`. It goes up only if a field changes meaning or is removed; new fields and new `op` values can be added without it, so ignore what you don't know. |
-| `op` | every object | `upload`, `download`, `copy`, `skip` (`sync`: already up to date), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `list` (`ls`), `error` or `summary` |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `list` (`ls`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
-| `dst` | `upload`, `download`, `copy`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
+| `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), listed (`ls --all-versions`) or refused |
 | `key` | `list` | The key, without the bucket |
@@ -380,8 +384,8 @@ and object keys, so delete it when you're done.
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
 ### Concurrency
-Every command (`cp`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp` and `sync` and
-30 for `rm` and `ls`. For `cp` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
+Every command (`cp`, `mv`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
+`sync` and 30 for `rm` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
 requests (each of up to 1,000 objects) at once. `ls` reads the listing one page at a time, so for it the value only sets
 how many pages are buffered.
 
@@ -413,11 +417,11 @@ the `-c` places, and a large one waiting doesn't hold up smaller ones. A file th
 for since the folder was walked waits for room for its new size. `sync` to S3 uploads the same way. An S3 to S3 copy
 with `--dest-profile` moves at most 5 parts through s3kor at once, whatever `-c` is.
 
-Each one in flight holds at least one open file descriptor (its network connection, and for `cp` and `sync` to or from
+Each one in flight holds at least one open file descriptor (its network connection, and for `cp`, `mv` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
 per process: check it with `ulimit -n`. Go raises that limit to the hard limit when s3kor starts (on macOS, to
 `kern.maxfilesperproc`), so the shell's value can be lower than s3kor's. There is no 1 to 1 relation between that limit
-and `--concurrent`, so keep `--concurrent` at least 20% below it: `cp` and `sync` lower a higher value to 80% of the
+and `--concurrent`, so keep `--concurrent` at least 20% below it: `cp`, `mv` and `sync` lower a higher value to 80% of the
 limit, and say so; raising the limit itself differs between operating systems and is not described
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
@@ -521,12 +525,12 @@ For optimal throughput consider using a S3 VPC Gateway endpoint if you are execu
 
 And remember the performance of the source storage device is important, you don't want to choke it reading lots of data at once.  Use an optimized iops device or SAN.
 
-An upload from disk (`cp` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
+An upload from disk (`cp`, `mv` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
 built-in table for common web types (`.html`, `.css`, `.js`, `.json`, `.svg`, images, fonts and so on), then the
 system's MIME types; text types say `; charset=utf-8`, and a file with an extension neither knows gets S3's default.
 `--content-type` sets one type for every object instead, and `--no-guess-mime-type` turns the guess off.
 
-Uploads from disk (`cp` and `sync`) also take `--cache-control`, `--content-encoding`,
+Uploads from disk (`cp`, `mv` and `sync`) also take `--cache-control`, `--content-encoding`,
 `--content-disposition`, `--expires`, `--metadata KEY=VALUE` and `--tags KEY=VALUE`, sent with the PutObject or, for a
 file in parts, the CreateMultipartUpload. `--metadata` and `--tags` can be repeated, or take several pairs separated
 by commas as the aws CLI's shorthand does (so a value can't hold a comma); JSON isn't read. `--expires` takes
@@ -664,7 +668,7 @@ If you ever need to copy objects to an account which you don't own and need a se
 
 ### Multiparts
 Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, up to 5 parts at once per object.
-`cp` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
+`cp`, `mv` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
 uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
 `KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts
 mean fewer requests, and faster single large files, but more memory per transfer, so s3kor keeps the memory caps below
@@ -690,6 +694,74 @@ The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUC
 
 Defaults to `STANDARD`
 
+## Move - mv
+
+`mv` is `cp` (in every direction: up, down, and S3 to S3 server-side), and then, object by object, it checks the copy
+and deletes the source: the copy must have the source's size (a HeadObject of an S3 destination, the file's size on
+disk for a download). In a versioned bucket the delete adds a delete marker, as `aws s3 mv` does, so older versions
+stay. A recursive move from a folder deletes its files but leaves its folders.
+
+```
+  -q, --[no-]quiet              Print nothing but errors: --output=silent.
+  -r, --[no-]recursive          Recursively move
+  -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
+      --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
+      --sse-kms-key-id=SSE-KMS-KEY-ID
+                                The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
+      --acl=private             Object ACL
+      --storage-class=STANDARD  Storage Class
+      --part-size=SIZE          Size of the parts that uploads and downloads go in: 5MiB (the default) to 5GiB, e.g. 64MiB. Larger parts run fewer large uploads at once, to keep their memory the same.
+      --multipart-threshold=SIZE
+                                Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB.
+      --content-type=TYPE       Content-Type of the objects written, instead of one guessed from each file's extension.
+      --[no-]no-guess-mime-type Don't guess a Content-Type from the file's extension: objects without --content-type get S3's default.
+      --cache-control=CACHE-CONTROL
+                                Cache-Control header of the objects written.
+      --content-encoding=CONTENT-ENCODING
+                                Content-Encoding header of the objects written.
+      --content-disposition=CONTENT-DISPOSITION
+                                Content-Disposition header of the objects written.
+      --expires=TIME            Expires header of the objects written: a date and time, e.g. 2027-01-31T00:00:00Z.
+      --metadata-directive=COPY|REPLACE
+                                S3 to S3: COPY (the default, unless --metadata is given) keeps each source object's metadata and headers, REPLACE sets them from these flags alone.
+      --metadata=KEY=VALUE ...  User metadata of the objects written, KEY=VALUE (repeatable, or comma-separated).
+      --tags=KEY=VALUE ...      Tags of the objects written, KEY=VALUE (repeatable, or comma-separated); on an S3 to S3 copy they replace the source's.
+
+Args:
+  <source>       file or s3 location
+  <destination>  file or s3 location
+```
+
+Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
+
+- Without `-r`, an S3 source moves that one key only. (`cp` copies every key the source prefixes:
+  `s3://bucket/x.txt` would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` is refused (exit 2).
+- Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
+  failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
+  in case (one file on macOS's and Windows' default file systems; compared that way on Linux too).
+- An S3 URI whose key has `?`, `#` or `%`, or whose bucket isn't a bucket name, is refused (exit 2): s3kor would read
+  it as another key, and move and delete other objects.
+- Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`.
+- An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1). The copy still runs
+  first, so flags that change the object (`--metadata-directive REPLACE`, `--metadata`, `--tags`, `--storage-class`,
+  `--sse`) have already rewritten it, as `cp` would.
+- An S3 to S3 move copies headers and tags as `cp` does, and an object changed during its copy fails (412) and is kept.
+  Without `s3:GetObjectTagging` on the source, tags are skipped silently, so the source is deleted and its tags are
+  lost: give mv that permission, or `--tags`, when the tags matter.
+- A recursive move within one bucket whose source and destination prefixes overlap (`s3://bucket/a/` into
+  `s3://bucket/a/sub/`, or into the bucket's root) is refused (exit 2) before anything is copied.
+- A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure,
+  as does an uploaded file whose size has changed since. (A symbolic link given as the source is checked by the link's
+  own size, so it fails the check and is kept.)
+- The delete isn't conditional: an object overwritten between its copy and the delete loses the newer data, as with
+  `aws s3 mv`. In a versioned bucket it stays as an older version.
+- No `--dest-profile`, `--accelerate`, `--tar`, `--version-id`, `--no-clobber`, `--if-size-differ` or
+  `--if-source-newer`.
+- With `--no-sign-request`, each delete is unsigned too: from a bucket that doesn't allow anonymous deletes, every
+  object is copied and then kept, and mv exits 1.
+
+`-v` (or `--output=chatty`) prints `move: <source> to <destination>` for each object moved.
+
 ## Remove - rm
 ```
   -q, --[no-]quiet          Print nothing but errors: --output=silent.
@@ -705,7 +777,8 @@ Args:
 
 It is possible to remove all versions of an object recursively in a single command which is not possible with the AWS cli.
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
-everything under the prefix.
+everything under the prefix. A key with `?`, `#` or `%`, or a bucket that isn't a bucket name, is refused (exit
+2): s3kor would read it as another key and delete that one.
 
 `--multi-part`, with `-r` or `--all-versions`, also aborts every in-progress multipart upload in the bucket, whatever
 the prefix: their parts are billed until they're aborted.

@@ -269,6 +269,9 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 		return nil, errors.New("usage: aws s3 rm <S3Uri> ")
 
 	}
+	if err = literalS3URI(source, sourceURL); err != nil {
+		return nil, err
+	}
 
 	if !recursive {
 		invalidPath := false

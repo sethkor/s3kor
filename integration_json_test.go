@@ -84,6 +84,27 @@ func TestIntegrationJSONOutput(t *testing.T) {
 		}
 	})
 
+	t.Run("mv", func(t *testing.T) {
+		src := localTree(t)
+		res := s3kor(t, "--output", "json", "mv", "-r", src, "s3://"+bucket+"/mv/")
+		records, summary := jsonLines(t, res.stdout)
+		var got []string
+		for _, rec := range records {
+			if rec.Op != "move" || rec.Size == nil || !strings.HasPrefix(rec.Dst, "s3://"+bucket+"/mv/") {
+				t.Errorf("record %+v, want a move to s3://%s/mv/ with its size", rec, bucket)
+			}
+			got = append(got, rec.Dst)
+		}
+		var want []string
+		for _, key := range fixtureKeys("mv/") {
+			want = append(want, "s3://"+bucket+"/"+key)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) || *summary.Objects != 3 || *summary.Failed != 0 {
+			t.Errorf("moved to %q, summary %+v; want %q, 3 objects", got, summary, want)
+		}
+	})
+
 	t.Run("ls", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "ls", "s3://"+bucket+"/out/")
 		records, summary := jsonLines(t, res.stdout)
