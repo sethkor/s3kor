@@ -20,8 +20,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   destination's keys, so its memory grows with the destination.)
 - **Cross-account copy and sync** with `--dest-profile`: the destination bucket gets its own credentials, region and
   endpoint.
-- **Server-side copy of objects over 5 GiB** between buckets, in 5 GiB parts, 5 at once; nothing passes through your
-  machine.
+- **Server-side copy of objects over 5 GiB** between buckets with the same credentials, in 5 GiB parts, 5 at once;
+  nothing passes through your machine (with `--dest-profile`, every object does).
 - **Consistent copies:** an S3 to S3 copy, or a tar archive, takes each object from the version that was listed: one
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags.
 - **Built to keep going:** 30 retries per request, backing off up to 5 minutes, with no shared retry quota, so a burst
@@ -34,7 +34,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Size-optimised storage classes** (`S3KOR_OPT_IA`, `S3KOR_OPT_GLACIER`, `S3KOR_OPT_DEEPARCHIVE`): small objects
   stay in `STANDARD` where the cheaper class would cost more, with no lifecycle transitions to pay for.
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
-  aborts unfinished multipart uploads.
+  (with `-r` or `--all-versions`) aborts every unfinished multipart upload in the bucket.
 - **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
 - **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object, and
