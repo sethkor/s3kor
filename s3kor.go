@@ -38,6 +38,7 @@ var (
 	pNoSignRequest     = app.Flag("no-sign-request", "Send requests unsigned, without credentials, as for a public bucket.").Bool()
 	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
 	pOutput            = app.Flag("output", "What cp, mv, sync, rm and rb --force print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
+	pDryRun            = app.Flag("dry-run", "For cp, sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
 
 	rm            = app.Command("rm", "remove")
 	rmQuiet       = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
@@ -111,7 +112,12 @@ var (
 	syncPartSize    = sizeFlag(syncOp, "part-size", partSizeHelp)
 	syncThreshold   = sizeFlag(syncOp, "multipart-threshold", multipartThresholdHelp)
 	syncProps       = objectPropsFlagsFor(syncOp)
+	syncDelete      = syncOp.Flag("delete", "Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.").Default("false").Bool()
+	syncMaxDelete   = syncOp.Flag("max-delete", "With --delete, delete nothing (and exit 1) if there are more than N to delete").PlaceHolder("N").IsSetByUser(&syncMaxDeleteSet).Int()
 )
+
+// syncMaxDeleteSet is whether --max-delete was given: 0 is a limit too.
+var syncMaxDeleteSet bool
 
 // version variable which can be overidden at compile time
 var (
@@ -371,6 +377,22 @@ func switchCommand(command string) (err error) {
 	if jsonRep != nil {
 		defer func() { jsonRep.end(err) }() // a summary even after a setup error; ls's listing error
 	}
+	if *pDryRun {
+		// mb, rb and mv change things but have no dry run: refused rather than run for real. (mv's reporter deletes
+		// each source when its copy is reported done, so a dry run's events would still delete.)
+		if command == mbCmd.FullCommand() || command == rbCmd.FullCommand() || command == mvCmd.FullCommand() {
+			return asSetupError(fmt.Errorf("--dry-run can't be used with %s: it works with cp, sync and rm", command))
+		}
+		if command == cp.FullCommand() && *cpTar != "" {
+			return asSetupError(errors.New("--dry-run can't be used with --tar"))
+		}
+		if _, changes := quiet[command]; changes { // cp, sync and rm
+			rep.note("--dry-run: nothing will be changed")
+			if m, ok := rep.(dryRunMarker); ok {
+				m.markDryRun()
+			}
+		}
+	}
 	sess, err := getAwsSession(rep)
 	if err != nil {
 		return asSetupError(err)
@@ -387,6 +409,7 @@ func switchCommand(command string) (err error) {
 		}
 		err = asSetupError(err)
 		if err == nil {
+			deleter.dryRun = *pDryRun
 			deleter.versionID = *rmVersionID
 			err = deleter.delete()
 		}
@@ -420,6 +443,7 @@ func switchCommand(command string) (err error) {
 		}
 		err = asSetupError(err)
 		if err == nil {
+			copier.dryRun = *pDryRun
 			err = copier.copy()
 		}
 
@@ -427,12 +451,20 @@ func switchCommand(command string) (err error) {
 
 		inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 		var syncer *BucketSyncer
+		maxDelete, limitErr := syncDeleteLimit(*syncDelete, *syncMaxDelete, syncMaxDeleteSet)
+		if limitErr != nil {
+			return asSetupError(limitErr)
+		}
 
 		syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
 			withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}),
 			withObjectProps(syncProps))
 		err = asSetupError(err)
 		if err == nil {
+			syncer.dryRun = *pDryRun
+			if *syncDelete {
+				syncer.withDelete(maxDelete)
+			}
 			err = syncer.sync()
 		}
 

@@ -46,6 +46,8 @@ type objectEvent struct {
 	bytes int64  // the object's size
 	// reported is how much of bytes was already reported through progress, part by part, so it isn't counted twice.
 	reported int64
+	// dryRun marks what --dry-run would have done: nothing was changed.
+	dryRun bool
 	// versionID is the version deleted, where rm named one (--all-versions, --version-id); src is then the object's
 	// URI alone.
 	versionID string
@@ -144,16 +146,24 @@ type tally struct {
 	objects  atomic.Int64
 	bytes    atomic.Int64
 	skipped  atomic.Int64
+	deleted  atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
 	kept     atomic.Int64
 	failures atomic.Int64
+	dryRun   atomic.Bool // set by a --dry-run event, or up front (markDryRun)
 }
 
 func (t *tally) begin() { t.started = time.Now() }
 
 func (t *tally) add(ev objectEvent) {
+	if ev.dryRun {
+		t.dryRun.Store(true)
+	}
 	switch ev.op {
 	case opSkip:
 		t.skipped.Add(1)
+		return
+	case opDelete:
+		t.deleted.Add(1)
 		return
 	case opKept:
 		t.kept.Add(1)
@@ -163,21 +173,39 @@ func (t *tally) add(ev objectEvent) {
 	t.bytes.Add(ev.bytes)
 }
 
-// summary is the closing line: objects and bytes done, the time taken and the average speed, then what was up to
-// date and what failed, where there were any. failed is coloured red and Done green when color is set.
+// summary is the closing line: objects and bytes done, the time taken and the average speed, then what was deleted,
+// up to date and failed, where there were any. Deletes alone (rm) are "N objects deleted". A --dry-run says "Dry run"
+// for "Done" and "to delete" for "deleted", and gives no speed: nothing moved. failed is coloured red and Done green
+// when color is set.
 func (t *tally) summary(elapsed time.Duration, color bool) string {
 	done := "Done"
-	if color {
-		done = "\x1b[32mDone\x1b[0m"
+	if t.dryRun.Load() {
+		done = "Dry run"
 	}
-	objects, bytes := t.objects.Load(), t.bytes.Load()
-	s := done + ": " + plural(objects, "object")
+	if color {
+		done = "\x1b[32m" + done + "\x1b[0m"
+	}
+	objects, bytes, deleted := t.objects.Load(), t.bytes.Load(), t.deleted.Load()
+	onlyDeletes := objects == 0 && deleted > 0
+	deletedWord := "deleted"
+	if t.dryRun.Load() {
+		deletedWord = "to delete" // nothing was
+	}
+	var s string
+	if onlyDeletes {
+		s = done + ": " + plural(deleted, "object") + " " + deletedWord
+	} else {
+		s = done + ": " + plural(objects, "object")
+	}
 	if bytes > 0 {
 		s += ", " + humanBytes(bytes)
 	}
 	s += " in " + elapsed.Round(10*time.Millisecond).String()
-	if secs := elapsed.Seconds(); bytes > 0 && secs > 0 {
+	if secs := elapsed.Seconds(); bytes > 0 && secs > 0 && !t.dryRun.Load() {
 		s += fmt.Sprintf(" (%s/s)", humanBytes(int64(float64(bytes)/secs)))
+	}
+	if !onlyDeletes && deleted > 0 {
+		s += fmt.Sprintf(", %d %s", deleted, deletedWord)
 	}
 	if n := t.skipped.Load(); n > 0 {
 		s += fmt.Sprintf(", %d up to date", n)
@@ -239,11 +267,17 @@ func (c *chattyReporter) done(ev objectEvent) {
 	if ev.versionID != "" {
 		line += " (version " + ev.versionID + ")"
 	}
+	if ev.dryRun {
+		line = "(dryrun) " + line // as the aws CLI marks it
+	}
 	if ev.dst != "" {
 		line += " to " + ev.dst
 	}
 	c.println(c.out, line)
 }
+
+// markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
+func (c *chattyReporter) markDryRun() { c.t.dryRun.Store(true) }
 
 func (c *chattyReporter) note(msg string) { c.println(c.errOut, "s3kor: "+msg) }
 
@@ -330,6 +364,13 @@ func (p *prettyReporter) done(ev objectEvent) {
 
 func (p *prettyReporter) failed(error) { p.t.failures.Add(1) }
 
+// markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
+func (p *prettyReporter) markDryRun() { p.t.dryRun.Store(true) }
+
+// dryRunMarker is a reporter whose summary can be marked as a dry run's up front (--dry-run), so a dry run with
+// nothing to do still says so.
+type dryRunMarker interface{ markDryRun() }
+
 func (p *prettyReporter) note(msg string) { _, _ = fmt.Fprintln(p.errOut, "s3kor: "+msg) }
 
 func (p *prettyReporter) finish() {
@@ -363,12 +404,14 @@ type jsonRecord struct {
 	IsLatest     *bool  `json:"is_latest,omitempty"`
 	DeleteMarker bool   `json:"delete_marker,omitempty"`
 	Error        string `json:"error,omitempty"`
+	DryRun       bool   `json:"dry_run,omitempty"` // --dry-run: an object event that would happen, and the summary
 
 	// The summary's.
 	Objects *int64   `json:"objects,omitempty"`
 	Bytes   *int64   `json:"bytes,omitempty"`
 	Skipped *int64   `json:"skipped,omitempty"`
 	Kept    *int64   `json:"kept,omitempty"`
+	Deleted *int64   `json:"deleted,omitempty"`
 	Failed  *int64   `json:"failed,omitempty"`
 	Seconds *float64 `json:"seconds,omitempty"`
 }
@@ -390,7 +433,7 @@ func (j *jsonReporter) progress(int64)     {}
 
 func (j *jsonReporter) done(ev objectEvent) {
 	j.t.add(ev)
-	rec := jsonRecord{Op: string(ev.op), Src: ev.src, Dst: ev.dst, VersionID: ev.versionID}
+	rec := jsonRecord{Op: string(ev.op), Src: ev.src, Dst: ev.dst, VersionID: ev.versionID, DryRun: ev.dryRun}
 	if ev.op != opDelete { // a delete doesn't know the size (a kept object's is the source's)
 		rec.Size = &ev.bytes
 	}
@@ -455,6 +498,9 @@ func failedObject(err error) (src, dst, versionID string) {
 	return "", "", ""
 }
 
+// markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
+func (j *jsonReporter) markDryRun() { j.t.dryRun.Store(true) }
+
 func (j *jsonReporter) note(msg string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -468,14 +514,14 @@ func (j *jsonReporter) finish() {
 		return
 	}
 	j.finished = true
-	objects, bytes, skipped, kept, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(), j.t.kept.Load(),
-		j.t.failures.Load()
+	objects, bytes, skipped, kept, deleted, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(),
+		j.t.kept.Load(), j.t.deleted.Load(), j.t.failures.Load()
 	var seconds float64
 	if !j.t.started.IsZero() {
 		seconds = time.Since(j.t.started).Round(time.Millisecond).Seconds()
 	}
 	_ = j.enc.Encode(jsonRecord{Schema: jsonSchema, Op: "summary", Objects: &objects, Bytes: &bytes, Skipped: &skipped,
-		Kept: &kept, Failed: &failed, Seconds: &seconds})
+		Kept: &kept, Deleted: &deleted, Failed: &failed, Seconds: &seconds, DryRun: j.t.dryRun.Load()})
 }
 
 // end closes the stream for a command that returned err, so it always ends with a summary: a command stopped before

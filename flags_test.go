@@ -227,11 +227,11 @@ func TestFlagsUnchanged(t *testing.T) {
 		"storage-class  STANDARD", "dest-profile  ", "accelerate  false", "part-size  ", "multipart-threshold  "}
 	want := map[string][]string{
 		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose v false",
-			"debug  false", "log-file  ", "request-payer  ", "no-sign-request  ", "no-verify-ssl  ", "output  "},
+			"debug  false", "log-file  ", "request-payer  ", "no-sign-request  ", "no-verify-ssl  ", "output  ", "dry-run  false"},
 		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30", "version-id  "},
 		"ls":   {"all-versions  false", "concurrent c 30"},
 		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  ", "version-id  "}, upload...),
-		"sync": upload,
+		"sync": append([]string{"delete  false", "max-delete  "}, upload...),
 		"mv": {"quiet q false", "recursive r false", "concurrent c 256", "sse  AES256", "sse-kms-key-id  ", "acl  private",
 			"storage-class  STANDARD", "part-size  ", "multipart-threshold  "},
 	}
