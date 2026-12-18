@@ -1221,9 +1221,10 @@ note), to `--multi-part`'s uploads, and to `sync --delete`'s deletes ([Deleting 
 plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket
 name with a character a bucket can't have is refused (exit 2).
 
-**Upgrading: a `*` in a key.** Before wildcards, s3kor took a `*` in an S3 key as part of the key (and refused `?`).
-Now it is a wildcard: `rm s3://bucket/a*b`, which deleted the one key `a*b`, deletes every key the pattern matches,
-and `du s3://bucket/k*` counts the keys that match, not those the prefix `k*` starts. A script naming keys that
+**Upgrading: `*` and `?` in a key.** Before wildcards, s3kor took a `*` in an S3 key as part of the key, and `?`
+too in `du` (the other commands refused it). Now both are wildcards: `rm s3://bucket/a*b`, which deleted the one key
+`a*b`, deletes every key the pattern matches, and `du s3://bucket/k*` or `du s3://bucket/k?` counts the keys that
+match, not those the prefix `k*` or `k?` starts. A script naming keys that
 contain `*` or `?` needs `--raw`. A pattern that matches nothing is not an error: the command does nothing and exits
 `0` (`mv` and `rm` included).
 
