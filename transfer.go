@@ -131,12 +131,12 @@ func (s transferSizes) downloadPartSlots(size int64) int {
 	return int(min((size+s.partSize()-1)/s.partSize(), transferConcurrency))
 }
 
-// copierOption sets an optional part of a BucketCopier before NewBucketCopier builds its transfer managers.
-type copierOption func(*BucketCopier)
-
-// withTransferSizes is the copierOption for --part-size and --multipart-threshold.
+// withTransferSizes is the copierOption for --part-size and --multipart-threshold, which it checks.
 func withTransferSizes(s transferSizes) copierOption {
-	return func(cp *BucketCopier) { cp.sizes = s }
+	return func(cp *BucketCopier) error {
+		cp.sizes = s
+		return s.validate()
+	}
 }
 
 // sizeValue is a kingpin flag value for a size in bytes: a whole number, optionally followed by KB, MB, GB or TB

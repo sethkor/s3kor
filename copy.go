@@ -882,10 +882,9 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		errors:    make(chan copyError, threads),
 	}
 	for _, opt := range opts {
-		opt(cp)
-	}
-	if err := cp.sizes.validate(); err != nil {
-		return nil, err
+		if err := opt(cp); err != nil {
+			return nil, err
+		}
 	}
 
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later
