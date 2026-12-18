@@ -421,6 +421,27 @@ func TestCountObjects(t *testing.T) {
 	})
 }
 
+// --request-payer goes into a presigned URL's query string, not a signed header, so the URL alone works on a
+// Requester Pays bucket: a header the presigner signed would have to be sent with it.
+func TestPresignRequestPayer(t *testing.T) {
+	sess := offlineSession(t)
+	sess.requestPayer = true
+	for _, put := range []bool{false, true} {
+		u, err := presignURL(context.Background(), sess.s3Client(), "b", "k", put, 600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := parsed.Query()
+		if q.Get("x-amz-request-payer") != "requester" || q.Get("X-Amz-SignedHeaders") != "host" {
+			t.Errorf("put %v: %s, want x-amz-request-payer=requester in the query and only host signed", put, u)
+		}
+	}
+}
+
 func TestPresignSigns(t *testing.T) {
 	if err := presignSigns(false); err != nil {
 		t.Fatalf("presignSigns(false) = %v, want nil", err)
