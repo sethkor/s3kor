@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"runtime/pprof"
 	"testing"
 	"time"
 )
@@ -478,11 +479,17 @@ func TestCopyS3ToTarLargeObjectsMemoryBounded(t *testing.T) {
 		err  error
 	}
 	results := make(chan result, 1)
-	waitOrFail(t, func() {
+	go func() {
 		heap, err := peakHeap(cp.copy)
 		results <- result{heap, err}
-	})
-	r := <-results
+	}()
+	var r result
+	select {
+	case r = <-results:
+	case <-time.After(time.Minute):
+		_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
+		t.Fatalf("still running after a minute, %d bytes archived: deadlocked?", counter.n.Load())
+	}
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
