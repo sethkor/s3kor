@@ -240,6 +240,8 @@ func TestFlagsUnchanged(t *testing.T) {
 		want[cmd] = append(want[cmd], "content-type  ", "no-guess-mime-type  ", "cache-control  ", "content-encoding  ",
 			"content-disposition  ", "expires  ", "metadata  ", "metadata-directive  ", "tags  ")
 	}
+	// cp's overwrite flags (overwrite.go).
+	want["cp"] = append(want["cp"], "no-clobber  ", "if-size-differ  ", "if-source-newer  ")
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {
 		got := map[string]bool{}
 		for _, f := range fs {

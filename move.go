@@ -155,6 +155,10 @@ type moveReporter struct {
 }
 
 func (m *moveReporter) done(ev objectEvent) {
+	if ev.op == opKept || ev.op == opSkip { // not copied (mv's flags never ask for either): the source stays
+		m.reporter.done(ev)
+		return
+	}
 	if err := m.removeSource(context.Background(), ev); err != nil {
 		m.cp.errors <- copyError{error: err}
 		return

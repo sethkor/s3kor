@@ -93,6 +93,8 @@ type BucketCopier struct {
 	errorList     copyErrorList
 	tar           *tarCopier // --tar (tar.go), or nil
 
+	// overwrite is --no-clobber, --if-size-differ and --if-source-newer (overwrite.go); zero overwrites.
+	overwrite overwritePolicy
 	// noGuessMimeType is --no-guess-mime-type, and replaceMetadata --metadata-directive REPLACE (objectprops.go).
 	noGuessMimeType bool
 	replaceMetadata bool
@@ -196,6 +198,15 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 	var logger = zap.S()
 
 	local, key := cp.uploadPaths(file)
+	kept, err := cp.keepObject(key, file.info.Size(), file.info.ModTime())
+	if err != nil {
+		cp.errors <- copyError{error: fmt.Errorf("%s: %w", s3URI(cp.dest.Host, key), err)}
+		return
+	}
+	if kept {
+		cp.rep.done(objectEvent{op: opKept, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size()})
+		return
+	}
 	f, err := os.Open(local)
 	if err != nil {
 		logger.Debugf("failed to open file %q, %v", file.path, err)
@@ -212,11 +223,20 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 			input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(file.info.Size()))
 		}
 		parts := &partProgress{rep: cp.rep}
-		_, err = cp.uploadManager.UploadObject(context.Background(), &input, parts.listen)
+		kept, err = cp.writeOnce(key, func(ifNoneMatch *string) error {
+			if _, err := f.Seek(0, io.SeekStart); err != nil { // a write again without the condition starts over
+				return err
+			}
+			input.IfNoneMatch = ifNoneMatch // on the PutObject, or the CompleteMultipartUpload of a file in parts
+			_, err := cp.uploadManager.UploadObject(context.Background(), &input, parts.listen)
+			return err
+		})
 		closeErr := f.Close()
 
 		// One failure per object: a failed upload's Close error adds nothing, and a failed Close isn't done.
 		switch {
+		case kept:
+			cp.rep.done(objectEvent{op: opKept, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size()})
 		case err != nil:
 			cp.errors <- copyError{
 				error:  err,
@@ -337,7 +357,17 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			cp.errors <- copyError{error: errClaimed(s3URI(cp.source.Host, key), theFilePath)}
 			return
 		}
-		theFile, err := os.Create(theFilePath)
+		kept, err := cp.keepFile(theFilePath, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
+		var theFile *os.File
+		if err == nil && !kept {
+			theFile, err = cp.createFile(theFilePath)
+			kept = errors.Is(err, os.ErrExist) // --no-clobber: one made since keepFile looked
+		}
+		if kept {
+			cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, key), dst: theFilePath,
+				bytes: aws.ToInt64(object.Size)})
+			return
+		}
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
@@ -357,6 +387,10 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 		if err != nil {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
+			if cp.overwrite.noClobber {
+				// The file was made for this download (O_EXCL): left partial, a re-run with --no-clobber would keep it.
+				_ = os.Remove(theFilePath)
+			}
 			cp.errors <- copyError{
 				error:    err,
 				download: &downloadInput,
@@ -621,11 +655,26 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			copyInput.StorageClass = types.StorageClass(cp.optimizeStorageClass(size))
 		}
 
+		kept, err := cp.keepObject(aws.ToString(copyInput.Key), size, aws.ToTime(object.LastModified))
+		if err != nil {
+			cp.errors <- copyError{error: err, copy: &copyInput}
+			return
+		}
+		if kept {
+			cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, key),
+				dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)), bytes: size})
+			return
+		}
+
 		var reported atomic.Int64 // a multipart copy's parts, as they are copied
 		if size <= MaxCopyPartSize {
 
 			// The uploader's client: the destination's, which is the source's for a server-side copy.
-			_, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
+			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), func(ifNoneMatch *string) error {
+				copyInput.IfNoneMatch = ifNoneMatch
+				_, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
+				return err
+			})
 
 			if err != nil {
 				cp.errors <- copyError{
@@ -643,11 +692,15 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				Key:    aws.String(key),
 			}
 
-			_, err := cm.Copy(&cmi, func(c *Copyer) {
-				c.PartCopied = func(bytes int64) {
-					reported.Add(bytes)
-					cp.rep.progress(bytes)
-				}
+			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), func(ifNoneMatch *string) error {
+				copyInput.IfNoneMatch = ifNoneMatch // on the CompleteMultipartUpload
+				_, err := cm.Copy(&cmi, func(c *Copyer) {
+					c.PartCopied = func(bytes int64) {
+						reported.Add(bytes)
+						cp.rep.progress(bytes)
+					}
+				})
+				return err
 			})
 
 			if err != nil {
@@ -659,7 +712,11 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			}
 		}
 
-		cp.rep.done(objectEvent{op: opCopy, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
+		op := opCopy
+		if kept {
+			op = opKept
+		}
+		cp.rep.done(objectEvent{op: op, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
 			bytes: size, reported: reported.Load()})
 	}
 }

@@ -196,6 +196,18 @@ func TestMoveReporter(t *testing.T) {
 		}
 	})
 
+	t.Run("kept or skipped: nothing deleted", func(t *testing.T) {
+		fake := &moveFake{size: "7"}
+		cp, m, rec := newTestMover(t, fake)
+		for _, op := range []op{opKept, opSkip} {
+			m.done(objectEvent{op: op, src: "s3://b/k", dst: "s3://c/k", bytes: 7})
+		}
+		if len(fake.requests()) != 0 || len(cp.errors) != 0 || len(rec.events) != 2 {
+			t.Errorf("requests %q, %d failures, events %+v; want no request, no failure, both passed on",
+				fake.requests(), len(cp.errors), rec.events)
+		}
+	})
+
 	t.Run("upload: a file changed since is kept", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "a.txt")
 		if err := os.WriteFile(file, []byte("12345678"), 0o600); err != nil {
