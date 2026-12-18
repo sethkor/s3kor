@@ -12,7 +12,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -25,12 +25,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
 
 Commands:
 help [<command>...]
@@ -61,6 +62,9 @@ head [<flags>] <S3Uri>
     Print an object's metadata, size, ETag, checksums, storage class and tags as
     JSON
 
+mv [<flags>] <source> <destination>
+    move: copy, then delete each source once its copy is checked
+
 presign [<flags>] <S3Uri>
     Print a presigned URL that downloads (GET) the object, or uploads it with
     --put
@@ -80,7 +84,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -93,12 +97,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
 
 Args:
   [<command>]  Show help on command.
@@ -117,7 +122,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -130,12 +135,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recurisvley delete
       --[no-]all-versions        Delete all versions and delete markers
@@ -163,7 +169,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -176,12 +182,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
       --[no-]all-versions        List all versions
   -c, --concurrent=30            Maximum number of objects to work on at once.
 
@@ -202,7 +209,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -215,12 +222,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively copy
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -309,7 +317,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -322,12 +330,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -c, --concurrent=256           Maximum number of objects or files to copy
                                  at once: the main tuning knob for many small
@@ -401,7 +410,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -414,12 +423,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
 
 Args:
   <S3Uri>  s3://bucket
@@ -438,7 +448,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -451,12 +461,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
       --[no-]force               Empty the bucket first: delete every object,
                                  object version and delete marker, and abort
                                  its multipart uploads, as rm -r --all-versions
@@ -481,7 +492,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -494,12 +505,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
       --[no-]humanize            Sizes in binary units (KiB, MiB, GiB), rather
                                  than bytes
       --[no-]group-by-storage-class  
@@ -526,7 +538,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -539,17 +551,106 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
       --version-id=ID            The version of the object to show, rather than
                                  its current one
 
 Args:
   <S3Uri>  s3://bucket/key
+
+=== s3kor mv --help
+usage: s3kor mv [<flags>] <source> <destination>
+
+move: copy, then delete each source once its copy is checked
+
+
+Flags:
+  -h, --[no-]help                Show context-sensitive help (also try
+                                 --help-long and --help-man).
+      --custom-endpoint-url=CUSTOM-ENDPOINT-URL  
+                                 AWS S3 Custom Endpoint URL
+      --profile=PROFILE          AWS credentials/config file profile to use
+      --region=REGION            AWS region
+      --[no-]detect-region       Auto detect region for the buckets
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
+                                 object (chatty), unless --output or -q is given
+      --[no-]debug               Write a debug-level log: to --log-file if
+                                 given, otherwise to stderr
+      --log-file=PATH            Write a log to this file (appended to; debug
+                                 level with --debug, info level without)
+      --request-payer=requester  Agree to pay for requests to a Requester Pays
+                                 bucket: requester.
+      --[no-]no-sign-request     Send requests unsigned, without credentials,
+                                 as for a public bucket.
+      --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
+                                 S3-compatible endpoint with a self-signed one
+                                 (warns on stderr).
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
+  -q, --[no-]quiet               Print nothing but errors: --output=silent.
+  -r, --[no-]recursive           Recursively move
+  -c, --concurrent=256           Maximum number of objects or files to copy
+                                 at once: the main tuning knob for many small
+                                 objects. Capped at 80% of the open file limit
+                                 (ulimit -n). At the default --part-size,
+                                 downloads of objects over 5 MiB share at most 5
+                                 parts per thread, 200 in all; uploads of files
+                                 over 5 MiB run at most 28 at once, smaller ones
+                                 share 512 MiB.
+      --sse=AES256               Specifies server-side encryption of the object
+                                 in S3. Valid values are AES256 and aws:kms.
+      --sse-kms-key-id=SSE-KMS-KEY-ID  
+                                 The AWS KMS key ID that should be used to
+                                 server-side encrypt the object in S3. Implies
+                                 --sse=aws:kms.
+      --acl=private              Object ACL
+      --storage-class=STANDARD   Storage Class
+      --part-size=SIZE           Size of the parts that uploads and downloads
+                                 go in: 5MiB (the default) to 5GiB, e.g. 64MiB.
+                                 Larger parts run fewer large uploads at once,
+                                 to keep their memory the same.
+      --multipart-threshold=SIZE  
+                                 Files and objects over this size go in parts
+                                 (default 5MiB, at most 5GiB), e.g. 64MiB.
+      --content-type=TYPE        Content-Type of the objects written, instead of
+                                 one guessed from each file's extension.
+      --[no-]no-guess-mime-type  Don't guess a Content-Type from the file's
+                                 extension: objects without --content-type get
+                                 S3's default.
+      --cache-control=CACHE-CONTROL  
+                                 Cache-Control header of the objects written.
+      --content-encoding=CONTENT-ENCODING  
+                                 Content-Encoding header of the objects written.
+      --content-disposition=CONTENT-DISPOSITION  
+                                 Content-Disposition header of the objects
+                                 written.
+      --expires=TIME             Expires header of the objects written: a date
+                                 and time, e.g. 2027-01-31T00:00:00Z.
+      --metadata-directive=COPY|REPLACE  
+                                 S3 to S3: COPY (the default, unless --metadata
+                                 is given) keeps each source object's metadata
+                                 and headers, REPLACE sets them from these flags
+                                 alone.
+      --metadata=KEY=VALUE ...   User metadata of the objects written, KEY=VALUE
+                                 (repeatable, or comma-separated).
+      --tags=KEY=VALUE ...       Tags of the objects written, KEY=VALUE
+                                 (repeatable, or comma-separated); on an S3 to
+                                 S3 copy they replace the source's.
+
+Args:
+  <source>       file or s3 location
+  <destination>  file or s3 location
 
 === s3kor presign --help
 usage: s3kor presign [<flags>] <S3Uri>
@@ -565,7 +666,7 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, sync, rm and rb --force, a line per
+  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line per
                                  object (chatty), unless --output or -q is given
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
@@ -578,12 +679,13 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, sync, rm and rb --force print: silent
-                                 (nothing but errors), summary (a summary line;
-                                 the default when stdout isn't a terminal),
-                                 pretty (progress bars and a summary; the
-                                 default on a terminal) or chatty (a line per
-                                 object and a summary). -q is silent, -v chatty.
+      --output=MODE              What cp, mv, sync, rm and rb --force print:
+                                 silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal) or chatty (a line
+                                 per object and a summary). -q is silent,
+                                 -v chatty.
       --expires-in=3600          Seconds until the URL expires: 3600 (an hour)
                                  by default, 604800 (7 days) at most. A URL
                                  signed with temporary credentials stops working
