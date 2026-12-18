@@ -105,6 +105,14 @@ type BucketCopier struct {
 	largeUploads semaphore
 	smallUploads *partSemaphore
 
+	// streams (withStreams: cp and cat) makes a source or destination of - stdin or stdout rather than a file named
+	// -; stdin and stdout are then the stream of cp - s3://... and of cp s3://... - or cat (stdio.go), nil otherwise.
+	streams bool
+	stdin   io.Reader
+	stdout  io.Writer
+	// expectedSize is --expected-size, stdin's size if given (0 otherwise), for its part size (stdinPartSize).
+	expectedSize int64
+
 	// claim, when set (mv), is asked for each download's file and server-side copy's key before it is written, and
 	// refuses (false) one that another object of this run has claimed: see destinationClaims.
 	claim func(dst string) bool
@@ -906,7 +914,13 @@ func (cp *BucketCopier) copy() error {
 	cp.rep.start(layoutCountAndBytes)
 	go cp.collectErrors()
 
-	if cp.source.Scheme == "s3" && cp.dest.Scheme == "s3" {
+	if cp.stdin != nil {
+		// Upload stdin to S3
+		cp.copyStdinToS3()
+	} else if cp.stdout != nil {
+		// Download from S3 to stdout
+		cp.copyS3ToStdout()
+	} else if cp.source.Scheme == "s3" && cp.dest.Scheme == "s3" {
 		// S3 to S3
 		cp.copyS3ToS3()
 	} else if cp.source.Scheme != "s3" {
@@ -988,7 +1002,7 @@ func checkAccelerate(sess *awsSession) error {
 // a bucket
 func NewBucketCopier(detectRegion bool, source string, dest string, threads int, rep reporter, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, recursive bool, accelerate bool, opts ...copierOption) (*BucketCopier, error) {
 
-	sourceURL, err := parseLocation(source)
+	sourceURL, err := parseLocation(source) // - is a local path to it: withStreams makes it stdin or stdout
 	if err != nil {
 		return nil, err
 	}
@@ -1036,6 +1050,12 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	if err = literalDest(&cp.dest, cp.selectFlags); err != nil {
 		return nil, err
 	}
+	// A stream (- or cat) is one object: a pattern or a filter would choose among several. A - is never an S3 URI,
+	// so it is never read as a pattern itself.
+	if cp.streams && (source == stdio || dest == stdio) && cp.sel != nil {
+		return nil, errors.New("- is one stream, of one object: it takes no wildcards, --include or --exclude " +
+			"(give --raw if * or ? are part of the key)")
+	}
 
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later
 	switch class := string(template.StorageClass); class {
@@ -1044,7 +1064,9 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.template.StorageClass = tmtypes.StorageClassStandard
 	}
 
-	if cp.source.Scheme != "s3" {
+	if cp.streams && source == stdio {
+		cp.stdin = os.Stdin
+	} else if cp.source.Scheme != "s3" {
 		_, err = cp.checkPath(cp.source.Path)
 
 		if err != nil {
@@ -1058,7 +1080,9 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	}
 
 	// A recursive copy from S3 creates a missing local destination folder when it starts (copyS3ToFile).
-	if cp.dest.Scheme != "s3" && (!recursive || cp.source.Scheme != "s3") {
+	if cp.streams && dest == stdio {
+		cp.stdout = os.Stdout
+	} else if cp.dest.Scheme != "s3" && (!recursive || cp.source.Scheme != "s3") {
 		_, err = cp.checkPath(cp.dest.Path)
 
 		if err != nil {

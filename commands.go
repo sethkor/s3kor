@@ -13,6 +13,7 @@ var (
 	rm         = app.Command("rm", "remove")
 	ls         = app.Command("ls", "list")
 	cp         = app.Command("cp", "copy")
+	catCmd     = app.Command("cat", "Write an object to stdout, fetched in ranges of --part-size, several at once")
 	syncOp     = app.Command("sync", "sync")
 	mbCmd      = app.Command("mb", "Make a bucket, in --region (or the profile's region)")
 	rbCmd      = app.Command("rb", "Remove a bucket. It must be empty, unless --force is given")
@@ -28,6 +29,7 @@ type command struct {
 	run    func(sess *awsSession, rep reporter) error
 	quiet  *bool
 	noJSON bool // the command refuses --output=json (noJSON)
+	silent bool // the command prints nothing but errors unless --output asks (cat, whose stdout is the object)
 }
 
 // commands is every command, by its FullCommand. Each command's file adds its own from init, with addCommand.

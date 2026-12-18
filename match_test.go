@@ -354,3 +354,36 @@ func TestRmSingleKeyExcluded(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A stream (cp with -, or cat) is one object: a pattern or filter with it is refused, and - itself is never a pattern;
+// --raw takes * and ? as part of the one key.
+func TestStreamSelection(t *testing.T) {
+	sess := offlineSession(t)
+	ex := &selectFlags{rules: []filterRule{{pattern: "*", glob: mustGlob(t, "*", true)}}}
+	for _, tc := range []struct {
+		src, dst string
+		sf       *selectFlags
+	}{
+		{"s3://b/*.gz", stdio, &selectFlags{}},
+		{"s3://b/k", stdio, ex},
+		{stdio, "s3://b/k", ex},
+	} {
+		_, err := NewBucketCopier(false, tc.src, tc.dst, 4, nil, sess, uploadTemplate(), "", false, false,
+			withStreams(), withSelection(tc.sf))
+		if err == nil || !strings.Contains(err.Error(), "one stream") {
+			t.Errorf("cp %s %s: %v, want a refusal", tc.src, tc.dst, err)
+		}
+	}
+	cp, err := NewBucketCopier(false, "s3://b/what?.txt", stdio, 4, nil, sess, uploadTemplate(), "", false, false,
+		withStreams(), withSelection(&selectFlags{raw: true}))
+	if err != nil {
+		t.Fatalf("--raw: %v", err)
+	}
+	if cp.source.Path != "/what?.txt" {
+		t.Errorf("--raw stream source %q, want /what?.txt", cp.source.Path)
+	}
+	if _, err := NewBucketCopier(false, "s3://b/k", stdio, 4, nil, sess, uploadTemplate(), "", false, false,
+		withStreams(), withSelection(&selectFlags{})); err != nil {
+		t.Errorf("cp s3://b/k -: %v", err)
+	}
+}
