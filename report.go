@@ -29,6 +29,7 @@ const (
 	opCopy     op = "copy"
 	opDelete   op = "delete"
 	opSkip     op = "skip" // sync: the destination is already up to date
+	opKept     op = "kept" // cp: the destination exists, and --no-clobber or --if-* kept it
 )
 
 // objectEvent is one object done: copied, deleted or skipped.
@@ -132,8 +133,9 @@ type tally struct {
 	bytes    atomic.Int64
 	skipped  atomic.Int64
 	deleted  atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
+	kept     atomic.Int64
 	failures atomic.Int64
-	dryRun   atomic.Bool // set by a --dry-run event
+	dryRun   atomic.Bool // set by a --dry-run event, or up front (markDryRun)
 }
 
 func (t *tally) begin() { t.started = time.Now() }
@@ -148,6 +150,8 @@ func (t *tally) add(ev objectEvent) {
 		return
 	case opDelete:
 		t.deleted.Add(1)
+	case opKept:
+		t.kept.Add(1)
 		return
 	}
 	t.objects.Add(1)
@@ -156,7 +160,8 @@ func (t *tally) add(ev objectEvent) {
 
 // summary is the closing line: objects and bytes done, the time taken and the average speed, then what was deleted,
 // up to date and failed, where there were any. Deletes alone (rm) are "N objects deleted". A --dry-run says "Dry run"
-// for "Done" and "to delete" for "deleted", and gives no speed: nothing moved. failed is coloured red and Done green when color is set.
+// for "Done" and "to delete" for "deleted", and gives no speed: nothing moved. failed is coloured red and Done green
+// when color is set.
 func (t *tally) summary(elapsed time.Duration, color bool) string {
 	done := "Done"
 	if t.dryRun.Load() {
@@ -189,6 +194,9 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	}
 	if n := t.skipped.Load(); n > 0 {
 		s += fmt.Sprintf(", %d up to date", n)
+	}
+	if n := t.kept.Load(); n > 0 {
+		s += fmt.Sprintf(", %d not overwritten", n)
 	}
 	if n := t.failures.Load(); n > 0 {
 		f := fmt.Sprintf("%d failed", n)
@@ -237,7 +245,7 @@ func (c *chattyReporter) failed(error)       { c.t.failures.Add(1) }
 
 func (c *chattyReporter) done(ev objectEvent) {
 	c.t.add(ev)
-	if ev.op == opSkip || c.summaryOnly {
+	if ev.op == opSkip || ev.op == opKept || c.summaryOnly {
 		return
 	}
 	line := string(ev.op) + ": " + ev.src
@@ -330,8 +338,8 @@ func (p *prettyReporter) progress(bytes int64) {
 func (p *prettyReporter) done(ev objectEvent) {
 	p.t.add(ev)
 	p.count.IncrInt64(1)
-	// A skipped object moved no bytes. (sync's skips are the only ones, and sync has no size bar, but say so here.)
-	if p.size != nil && ev.op != opSkip && ev.bytes > ev.reported {
+	// A skipped or kept object moved no bytes.
+	if p.size != nil && ev.op != opSkip && ev.op != opKept && ev.bytes > ev.reported {
 		p.size.IncrInt64(ev.bytes - ev.reported)
 	}
 }

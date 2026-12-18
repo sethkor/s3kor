@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
@@ -150,7 +151,21 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 			Bucket:          bucket,
 			Key:             key,
 			UploadId:        uploadID,
+			IfNoneMatch:     rp.ifNoneMatch(), // --no-clobber: no fallback here for an endpoint without it
 		})
+		if err != nil {
+			// A failed Complete leaves the upload and its parts: abort it, or they're stored (and billed) for good.
+			_, _ = rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
+				Bucket: bucket, Key: key, UploadId: uploadID})
+		}
+		if rp.overwrite.noClobber && isPreconditionFailed(err) {
+			if exists, headErr := rp.keepObject(aws.ToString(key), 0, time.Time{}); headErr == nil && exists {
+				size := aws.ToInt64(object.Size)
+				rp.rep.done(objectEvent{op: opKept, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
+					dst: s3URI(rp.dest.Host, aws.ToString(key)), bytes: size, reported: size})
+				return
+			}
+		}
 
 	} else {
 		_, err = rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
@@ -202,13 +217,21 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 		input.StorageClass = tmtypes.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
 	input.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
-	input.Body = bytes.NewReader(buf.Bytes())
-	_, err = rp.uploadManager.UploadObject(context.Background(), &input)
+	kept, err := rp.writeOnce(aws.ToString(input.Key), func(ifNoneMatch *string) error {
+		input.Body = bytes.NewReader(buf.Bytes())
+		input.IfNoneMatch = ifNoneMatch
+		_, err := rp.uploadManager.UploadObject(context.Background(), &input)
+		return err
+	})
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
 	}
-	rp.rep.done(objectEvent{op: opCopy, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
+	op := opCopy
+	if kept {
+		op = opKept
+	}
+	rp.rep.done(objectEvent{op: op, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
 		dst: s3URI(rp.dest.Host, aws.ToString(input.Key)), bytes: aws.ToInt64(object.Size)})
 }
 
@@ -226,9 +249,20 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 
 	defer rp.threads.release(1)
 
+	destKey := rp.s3DestKey(aws.ToString(object.Key))
+	kept, err := rp.keepObject(destKey, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
+	if err != nil {
+		rp.errors <- copyError{error: err}
+		return
+	}
+	if kept {
+		rp.rep.done(objectEvent{op: opKept, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
+			dst: s3URI(rp.dest.Host, destKey), bytes: aws.ToInt64(object.Size)})
+		return
+	}
 	if rp.dryRun {
 		key := aws.ToString(object.Key)
-		rp.wouldDo(objectEvent{op: opCopy, src: s3URI(rp.source.Host, key), dst: s3URI(rp.dest.Host, rp.s3DestKey(key)),
+		rp.wouldDo(objectEvent{op: opCopy, src: s3URI(rp.source.Host, key), dst: s3URI(rp.dest.Host, destKey),
 			bytes: aws.ToInt64(object.Size)})
 		return
 	}
@@ -272,7 +306,7 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 		params.ChecksumAlgorithm = types.ChecksumAlgorithmCrc32
 	}
 	params.Bucket = aws.String(rp.dest.Host)
-	params.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
+	params.Key = aws.String(destKey)
 
 	// Create the multipart
 	resp, err := rp.destSvc.CreateMultipartUpload(context.Background(), params)
