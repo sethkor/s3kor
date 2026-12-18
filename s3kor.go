@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"time"
 
@@ -107,13 +108,14 @@ func setUpLogger() (*zap.Logger, string, func()) {
 	return logger, path, closer
 }
 
-// retryMaxAttempts is every client's attempts per request that S3 throttles (SlowDown): 30 retries, as with
-// aws-sdk-go v1's MaxRetries 30, backing off up to v1's 300 s.
+// retryMaxAttempts is every client's attempts per request that the server throttles (retryThrottles): 30 retries, as
+// with aws-sdk-go v1's MaxRetries 30, backing off up to v1's 300 s.
 const retryMaxAttempts = 31
 
 // retryMaxAttemptsOther is the attempts per request for any other retryable error: a 500 InternalError, a 502 or 504,
-// a dropped connection. The SDK backs these off from 50 ms, doubling each retry, so 10 attempts wait at most 25.6 s in
-// all (about 13 s on average) before the error is reported. With retryMaxAttempts for these too, a request backed off
+// a dropped connection. The SDK backs these off from 50 ms, doubling each retry, so 10 attempts back off at most 25.6 s
+// in all (about 13 s on average; the attempts' own time comes on top) before the error is reported. The count is the
+// request's, throttled attempts included: a request throttled 10 times or more ends at its first other error. With retryMaxAttempts for these too, a request backed off
 // up to 300 s before each of its last 17 retries, about 46 minutes in all on average, so a server that failed every
 // write (out of space: 500 InternalError) left cp and sync running silently for what looked like ever
 // (sethkor/s3kor#161).
@@ -135,9 +137,22 @@ func newRetryer() aws.Retryer {
 			o.MaxBackoff = 300 * time.Second
 			o.RateLimiter = ratelimit.None
 		}),
-		throttle: retry.IsErrorThrottles(retry.DefaultThrottles),
+		throttle: retryThrottles,
 	}
 }
+
+// retryThrottles is what gets retryMaxAttempts: the SDK's throttle errors (SlowDown among them), any 503, which is how
+// S3 says slow down, and MinIO's SlowDownWrite and SlowDownRead.
+var retryThrottles = retry.IsErrorThrottles(append([]retry.IsErrorThrottle{
+	retry.ThrottleErrorCode{Codes: map[string]struct{}{"SlowDownWrite": {}, "SlowDownRead": {}}},
+	retry.IsErrorThrottleFunc(func(err error) aws.Ternary {
+		var status interface{ HTTPStatusCode() int }
+		if errors.As(err, &status) && status.HTTPStatusCode() == http.StatusServiceUnavailable {
+			return aws.TrueTernary
+		}
+		return aws.UnknownTernary
+	}),
+}, retry.DefaultThrottles...))
 
 // boundedRetryer is retry.Standard that stops retrying an error that isn't throttling after retryMaxAttemptsOther
 // attempts. The SDK asks RetryDelay before every retry, with the attempt that failed, and an error from it ends the

@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // sethkor/s3kor#161: an error that isn't throttling gets retryMaxAttemptsOther attempts, each backoff no more than the
@@ -52,9 +53,14 @@ func TestRetryerBoundsOtherErrors(t *testing.T) {
 		t.Errorf("InternalError, attempt %d: RetryDelay error %v, want a MaxAttemptsError wrapping it", retryMaxAttemptsOther, err)
 	}
 
-	for _, attempt := range []int{retryMaxAttemptsOther, retryMaxAttempts - 1} {
-		if _, err := r.RetryDelay(attempt, slowDown); err != nil {
-			t.Errorf("SlowDown, attempt %d: RetryDelay error %v, want a delay", attempt, err)
+	unavailable := &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 503}},
+		Err: &smithy.GenericAPIError{Code: "ServiceUnavailable"}}
+	minio := &smithy.GenericAPIError{Code: "SlowDownWrite"}
+	for _, throttled := range []error{slowDown, unavailable, minio} {
+		for _, attempt := range []int{retryMaxAttemptsOther, retryMaxAttempts - 1} {
+			if _, err := r.RetryDelay(attempt, throttled); err != nil {
+				t.Errorf("%v, attempt %d: RetryDelay error %v, want a delay", throttled, attempt, err)
+			}
 		}
 	}
 }
@@ -119,9 +125,12 @@ func internalError() *http.Response {
 }
 
 // sethkor/s3kor#161: sync and cp -r to a server that fails every write end with each file's error once its retries
-// are spent (seconds, not the hour 31 attempts backing off to 300 s took), and every upload has ended: each holds a
+// are spent (seconds, not the 46 minutes on average that 31 attempts backing off to 300 s took), and every upload has ended: each holds a
 // --concurrent thread and a memory reservation until it does, so all of them free means none is left running.
 func TestUploadToFailingServerEnds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out the retry budget, up to about 26 s")
+	}
 	big := strings.Repeat("x", 6<<20) // over the multipart threshold: two parts
 	files := map[string]string{"a.txt": "a", "sub/b.txt": "b", "sub/c.txt": "c", "big.bin": big}
 	small := []string{"prefix/a.txt", "prefix/sub/b.txt", "prefix/sub/c.txt"}
