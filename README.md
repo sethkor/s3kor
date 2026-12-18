@@ -873,7 +873,7 @@ object's, so the times never match.
 ### Comparing with --checksum
 
 `--checksum` reads both sides of each same-sized pair only: a HeadObject (with checksums) for each object, and the
-local file, at most 16 pairs at once. What it compares, in order, using the first that both sides have:
+local file, at most 16 pairs at once (fewer if `--concurrent` is lower), with `--dry-run` too. What it compares, in order, using the first that both sides have:
 
 | What the object has | Compared with | How |
 |---|---|---|
@@ -883,7 +883,7 @@ local file, at most 16 pairs at once. What it compares, in order, using the firs
 | A multipart ETag (`…-N`), unencrypted or SSE-S3 | a local file; an object with one | the MD5 of the file's part MD5s, in the object's part size; the two ETags, which can show a difference only when both have the same part size |
 | SSE-KMS (or DSSE-KMS) or SSE-C, with no additional checksum: its ETag isn't an MD5 | nothing | falls back to the default rule |
 
-Current AWS SDKs and CLIs (s3kor included), and AWS S3 itself since early 2025, give new objects an additional
+Current AWS SDKs and CLIs (s3kor included), and AWS S3 itself since December 2024, give new objects an additional
 checksum by default, so most recent objects on AWS S3 compare by one. The part size is read with a HeadObject for part 1 (`PartNumber=1`), one more request per such
 object; a file whose part count doesn't match is not compared that way. An object uploaded in parts of different sizes
 (the first part's size is assumed for all but the last) compares as different and is copied again; it never compares

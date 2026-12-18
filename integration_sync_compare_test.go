@@ -13,14 +13,24 @@ import (
 
 // https://github.com/sethkor/s3kor/issues/116: sync --size-only and --checksum, against a real S3 API.
 
-// skipIfFellBack skips the test if --checksum said it couldn't compare by content on this server (SeaweedFS in CI):
-// what it then compares is the default rule's, which the other sync tests cover. Its stderr says why.
-func skipIfFellBack(t *testing.T, res result) {
+// noFallBack fails the test if --checksum fell back to the default rule: a single PutObject's MD5 ETag (and any
+// checksum) can always be compared, so a fallback there is a bug, not the server.
+func noFallBack(t *testing.T, res result) {
 	t.Helper()
 	if strings.Contains(res.stderr, "--checksum:") {
-		t.Skipf("this server (SeaweedFS in CI) gives nothing --checksum can compare here, so it fell back to the default rule: %s",
-			strings.TrimSpace(res.stderr))
+		t.Fatalf("--checksum fell back to the default rule: %s", strings.TrimSpace(res.stderr))
 	}
+}
+
+// skipIfNoPartSize skips a multipart test where the server can't give an object's part size (a HeadObject with
+// PartNumber, whose support in SeaweedFS, the CI server, varies), and fails it on any other fallback.
+func skipIfNoPartSize(t *testing.T, res result) {
+	t.Helper()
+	if strings.Contains(res.stderr, "part size can't be read") {
+		t.Skipf("this server (SeaweedFS in CI) gives no part size for a HeadObject with PartNumber, so --checksum "+
+			"fell back to the default rule: %s", strings.TrimSpace(res.stderr))
+	}
+	noFallBack(t, res)
 }
 
 // checkSummary checks a --output=json run's summary: copied objects and skipped (up to date) ones.
@@ -82,7 +92,7 @@ func TestIntegrationSyncCompareUpload(t *testing.T) {
 	})
 	t.Run("--checksum uploads it, alone", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
-		skipIfFellBack(t, res)
+		noFallBack(t, res)
 		onlyKeys(t, "wrote", writes(res.reqs), "a.txt", 1)
 		checkSummary(t, res, 1, 2)
 		if got := string(getObject(t, bucket, "a.txt")); got != edited {
@@ -94,7 +104,7 @@ func TestIntegrationSyncCompareUpload(t *testing.T) {
 	setTimes(t, src, time.Now().Add(time.Hour))
 	t.Run("--checksum doesn't upload a touched file", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
-		skipIfFellBack(t, res)
+		noFallBack(t, res)
 		checkNoTransfers(t, res)
 		checkSummary(t, res, 0, 3)
 	})
@@ -123,7 +133,7 @@ func TestIntegrationSyncCompareMultipart(t *testing.T) {
 	setTimes(t, src, time.Now().Add(time.Hour)) // a touch
 	t.Run("--checksum doesn't upload a touched file", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
-		skipIfFellBack(t, res)
+		skipIfNoPartSize(t, res)
 		checkNoTransfers(t, res)
 		checkSummary(t, res, 0, 1)
 	})
@@ -136,7 +146,7 @@ func TestIntegrationSyncCompareMultipart(t *testing.T) {
 	setTimes(t, src, time.Now().Add(-time.Hour))
 	t.Run("--checksum uploads a same-sized edit", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
-		skipIfFellBack(t, res)
+		skipIfNoPartSize(t, res)
 		onlyKeys(t, "wrote", writes(res.reqs), "big.bin", 1)
 		checkSummary(t, res, 1, 0)
 		if got := getObject(t, bucket, "big.bin"); !bytes.Equal(got, edited) {
@@ -164,7 +174,7 @@ func TestIntegrationSyncCompareDownload(t *testing.T) {
 	})
 	t.Run("--checksum downloads it again, alone", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "sync", "--checksum", "s3://"+bucket+"/d/", out)
-		skipIfFellBack(t, res)
+		noFallBack(t, res)
 		onlyKeys(t, "read", reads(res.reqs), "d/a.txt", 1)
 		checkSummary(t, res, 1, 2)
 		checkFiles(t, local)
@@ -174,7 +184,7 @@ func TestIntegrationSyncCompareDownload(t *testing.T) {
 	setTimes(t, local, time.Now().Add(-time.Hour))
 	t.Run("--checksum doesn't download what it has", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "sync", "--checksum", "s3://"+bucket+"/d/", out)
-		skipIfFellBack(t, res)
+		noFallBack(t, res)
 		checkNoTransfers(t, res)
 		checkSummary(t, res, 0, 3)
 	})
@@ -196,7 +206,7 @@ func TestIntegrationSyncCompareS3ToS3(t *testing.T) {
 	})
 	t.Run("--checksum copies it again, alone", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "sync", "--checksum", "s3://"+src+"/o/", "s3://"+dest)
-		skipIfFellBack(t, res)
+		noFallBack(t, res)
 		onlyKeys(t, "wrote", writes(res.reqs), "a.txt", 1)
 		checkSummary(t, res, 1, 2)
 		checkObjects(t, dest, "")
@@ -207,7 +217,7 @@ func TestIntegrationSyncCompareS3ToS3(t *testing.T) {
 	putObject(t, src, "o/sub/b.txt", []byte(fixture["sub/b.txt"]))
 	t.Run("--checksum doesn't copy a touched object", func(t *testing.T) {
 		res := s3kor(t, "--output", "json", "sync", "--checksum", "s3://"+src+"/o/", "s3://"+dest)
-		skipIfFellBack(t, res)
+		noFallBack(t, res)
 		checkNoTransfers(t, res)
 		checkSummary(t, res, 0, 3)
 	})

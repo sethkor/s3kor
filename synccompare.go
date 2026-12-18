@@ -220,6 +220,8 @@ func headRemote(ctx context.Context, svc objectHeader, bucket, key string) (*rem
 	}
 	r := &remoteObject{size: aws.ToInt64(h.ContentLength), etag: strings.Trim(aws.ToString(h.ETag), `"`),
 		sums: map[string]string{}}
+	// On AWS, a HeadObject of an SSE-C object without its key fails (400), so that object falls back with the
+	// HeadObject error instead; this covers a server that answers.
 	switch {
 	case aws.ToString(h.SSECustomerAlgorithm) != "":
 		r.why = "an SSE-C object's ETag isn't its MD5"
@@ -361,6 +363,8 @@ func fileVsObject(path string, size int64, r *remoteObject) (sameContent, string
 		return sameIf(got == want), ""
 	}
 	switch {
+	case r.why != "" && len(r.sums) > 0:
+		return contentUnknown, why + "; " + r.why
 	case r.why != "":
 		return contentUnknown, r.why
 	case !isMD5ETag(r.etag):
