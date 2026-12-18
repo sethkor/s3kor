@@ -68,9 +68,8 @@ func init() {
 	mvProps = objectPropsFlagsFor(mvCmd)
 }
 
-// newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate, --tar,
-// --no-clobber, --if-size-differ and --if-source-newer (opts are cp's, such as
-// withTransferSizes), whose reporter
+// newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate, --tar, --version-id,
+// --no-clobber, --if-size-differ and --if-source-newer (opts are cp's, such as withTransferSizes), whose reporter
 // deletes each source once its copy is checked (moveReporter). Without -r an S3 source moves that one key, not the
 // keys it prefixes as cp's listing would: mv deletes what it lists. A recursive move within one bucket whose source
 // and destination prefixes overlap is refused: the listing could find the objects it has just written, and one

@@ -708,7 +708,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   own size, so it fails the check and is kept.)
 - The delete isn't conditional: an object overwritten between its copy and the delete loses the newer data, as with
   `aws s3 mv`. In a versioned bucket it stays as an older version.
-- No `--dest-profile`, `--accelerate`, `--tar`, `--no-clobber`, `--if-size-differ` or `--if-source-newer`.
+- No `--dest-profile`, `--accelerate`, `--tar`, `--version-id`, `--no-clobber`, `--if-size-differ` or
+  `--if-source-newer`.
 - With `--no-sign-request`, each delete is unsigned too: from a bucket that doesn't allow anonymous deletes, every
   object is copied and then kept, and mv exits 1.
 
