@@ -67,7 +67,8 @@ func init() {
 	mvProps = objectPropsFlagsFor(mvCmd)
 }
 
-// newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate and --tar (opts are cp's, such as
+// newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate, --tar,
+// --no-clobber, --if-size-differ and --if-source-newer (opts are cp's, such as
 // withTransferSizes), whose reporter
 // deletes each source once its copy is checked (moveReporter). Without -r an S3 source moves that one key, not the
 // keys it prefixes as cp's listing would: mv deletes what it lists. A recursive move within one bucket whose source
@@ -155,8 +156,8 @@ type moveReporter struct {
 }
 
 func (m *moveReporter) done(ev objectEvent) {
-	if ev.op == opKept || ev.op == opSkip { // not copied (mv's flags never ask for either): the source stays
-		m.reporter.done(ev)
+	if ev.op == opKept || ev.op == opSkip { // not copied (mv's flags never ask for either): a failure, source kept
+		m.cp.errors <- copyError{error: fmt.Errorf("%s: not moved: it wasn't copied (%s), so the source is kept", ev.src, ev.op)}
 		return
 	}
 	if err := m.removeSource(context.Background(), ev); err != nil {
