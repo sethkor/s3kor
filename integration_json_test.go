@@ -71,7 +71,7 @@ func TestIntegrationJSONOutput(t *testing.T) {
 
 	t.Run("sync up to date", func(t *testing.T) {
 		src := localTree(t)
-		s3kor(t, "-q", "cp", "-r", src, "s3://"+bucket+"/up/")
+		s3kor(t, "cp", "-q", "-r", src, "s3://"+bucket+"/up/")
 		res := s3kor(t, "--output", "json", "sync", src, "s3://"+bucket+"/up/")
 		records, summary := jsonLines(t, res.stdout)
 		if len(records) != 3 || *summary.Skipped != 3 || *summary.Objects != 0 {

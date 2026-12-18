@@ -800,7 +800,7 @@ func TestDeleteErrorWithoutVersion(t *testing.T) {
 	go bd.collectErrors()
 	bd.deleteAllObjects(true)
 	bd.ewg.Wait()
-	if len(rec.events) != 1 || rec.events[0].src != "s3://bucket/other (version v1)" {
+	if len(rec.events) != 1 || rec.events[0] != (objectEvent{op: opDelete, src: "s3://bucket/other", versionID: "v1"}) {
 		t.Errorf("events %+v, want only other's version deleted", rec.events)
 	}
 	if len(bd.errorList.errorList) != 1 {
