@@ -10,6 +10,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+// objectPropsFlagNames is objectPropsFlagsFor's flags, for TestFlagsUnchanged.
+var objectPropsFlagNames = []string{"content-type  ", "no-guess-mime-type  ", "cache-control  ", "content-encoding  ",
+	"content-disposition  ", "expires  ", "metadata  ", "metadata-directive  ", "tags  "}
+
 // props is the object property flags as given on the command line: empty strings and nil maps are unset.
 type props struct {
 	contentType, cacheControl, contentEncoding, contentDisposition, expires, directive string
