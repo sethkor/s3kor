@@ -105,7 +105,7 @@ winget:
     # WINGET_FORK_OWNER is the release environment's variable naming the account that owns the fork.
     skip_upload: true
     repository:
-      owner: '{{ envOrDefault "WINGET_FORK_OWNER" "sethkor" }}'
+      owner: '{{ envOrDefault "WINGET_FORK_OWNER" "WINGET_FORK_OWNER-not-set" }}'
       name: winget-pkgs
       branch: "s3kor-{{ .Version }}"
       pull_request:

@@ -64,11 +64,14 @@ then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homebrew-tap) updated. Wh
 `Formula/s3kor.rb`, that step then adds `"s3kor": "s3kor"` to the tap's `tap_migrations.json` (which moves formula
 installs to the cask on their next `brew update`, where the user trusts the cask) and deletes the formula, once.
 Then the Scoop manifest goes to the same repository as `bucket/s3kor.json`. Last, the winget manifest GoReleaser
-wrote (`dist/winget/manifests/s/sethkor/s3kor/<version>/`, three files) is pushed as one commit on a branch
-`s3kor-<version>` of the fork of microsoft/winget-pkgs that the account named in the `release` environment's variable
-`WINGET_FORK_OWNER` owns, and a pull request to microsoft/winget-pkgs is opened from it ("New package" the first time,
-then "New version"). Microsoft's checks take hours to days; `winget install sethkor.s3kor` gets the version once it
-merges. Until the variable and the secret `WINGET_GITHUB_TOKEN` are both set, that step is skipped with a notice.
+wrote (`dist/winget/manifests/s/sethkor/s3kor/<version>/`, three files) is pushed as one commit, on microsoft's
+`master`, to a branch `s3kor-<version>` of the fork of microsoft/winget-pkgs that the account named in the `release`
+environment's variable `WINGET_FORK_OWNER` owns (the fork's own `master` is never used), and a pull request to
+microsoft/winget-pkgs is opened from it ("New package" the first time, then "New version"). Microsoft's checks take
+hours to days; `winget install sethkor.s3kor` gets the version once it merges. Until then, a release whose "New
+package" pull request would sit beside another version's still-open one opens none (a notice says so): the first
+release after Microsoft accepts the package brings winget up to date. Until the variable and the secret
+`WINGET_GITHUB_TOKEN` are both set, that step is skipped with a notice.
 Once only, on that account's first pull request: Microsoft's CLA bot asks it to agree to Microsoft's Contributor
 License Agreement in a comment, and the pull request waits until it has.
 
@@ -80,10 +83,11 @@ that didn't happen is done by the next release. If the Scoop step failed, copy t
 first. Two failures leave no manifest in the log: GoReleaser wrote none (the step says so), or the Homebrew step
 failed, so the Scoop step didn't run. Then the tap keeps the previous version's manifest, and the next release
 replaces it (or write it by hand from the previous one, with this version, its URLs and the hashes from
-`checksums.txt`). The winget step runs last, so it didn't run if an earlier step failed. If it failed or didn't run,
-copy its three manifests from the step's log (or the GoReleaser step's `dist/winget/` paths, written from the same
-release) into `manifests/s/sethkor/s3kor/<version>/` on a branch of the fork, and open the pull request to
-microsoft/winget-pkgs from it; or leave it, and the next release's pull request brings winget up to date.
+`checksums.txt`). The winget step runs last, so it didn't run if an earlier step failed. If it failed after
+logging the manifests, copy its three manifests from the step's log into `manifests/s/sethkor/s3kor/<version>/` on a
+branch of the fork, and open the pull request to microsoft/winget-pkgs from it. If it didn't run, its log has none:
+write them by hand from the previous version's (in microsoft/winget-pkgs, or the last log), with this version, its
+URLs and the hashes from `checksums.txt`, or leave it, and the next release's pull request brings winget up to date.
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it

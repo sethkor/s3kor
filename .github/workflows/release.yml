@@ -202,7 +202,8 @@ jobs:
       - name: Open the winget pull request
         # Last, as it is the one that waits on Microsoft: pushes the manifest GoReleaser wrote to the fork of
         # microsoft/winget-pkgs owned by the account named in WINGET_FORK_OWNER (a variable of the release
-        # environment), as one commit on a branch s3kor-<version>, and opens its pull request to microsoft/winget-pkgs.
+        # environment), as one commit on microsoft's master on a branch s3kor-<version>, and opens its pull request
+        # to microsoft/winget-pkgs.
         # Skipped, with a notice, until both WINGET_FORK_OWNER and WINGET_GITHUB_TOKEN are set.
         env:
           GH_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
@@ -232,20 +233,32 @@ jobs:
           upstream=repos/microsoft/winget-pkgs
           fork=repos/$FORK_OWNER/winget-pkgs
           branch=s3kor-$version
+          out=$(gh api "$fork" --jq '.parent.full_name // ""' 2>&1) || fail "reading $FORK_OWNER/winget-pkgs (is it there?): $out"
+          [ "$out" = microsoft/winget-pkgs ] || fail "$FORK_OWNER/winget-pkgs isn't a fork of microsoft/winget-pkgs"
           # "New package" until microsoft/winget-pkgs has s3kor, then "New version": the titles winget-pkgs uses.
           if out=$(gh api "$upstream/contents/$pkg?ref=master" --jq length 2>&1); then kind="New version"
           elif grep -q 'HTTP 404' <<<"$out"; then kind="New package"
           else fail "reading $pkg from microsoft/winget-pkgs: $out"
           fi
           title="$kind: sethkor.s3kor version $version"
-          out=$(gh api "$fork" --jq .fork 2>&1) || fail "reading $FORK_OWNER/winget-pkgs (is it there?): $out"
-          [ "$out" = true ] || fail "$FORK_OWNER/winget-pkgs isn't a fork"
-          # The fork's master brought up to microsoft's, so the branch starts from its head (the account never
-          # commits to its master, so this only fast-forwards).
-          gh api -X POST "$fork/merge-upstream" -f branch=master --jq .message
-          base=$(gh api "$fork/git/ref/heads/master" --jq .object.sha)
-          base_tree=$(gh api "$fork/git/commits/$base" --jq .tree.sha)
-          # One commit with the three files, made through the API: no clone of the very large winget-pkgs.
+          # Until Microsoft accepts the package, one "New package" pull request at a time: if another version's is
+          # still open, this version waits (a release after acceptance brings winget up to date). The account opens
+          # only s3kor's pull requests, so its open ones on branches s3kor-* are all there is to check.
+          if [ "$kind" = "New package" ]; then
+            nums=$(gh api -X GET search/issues -f per_page=100 -f q="repo:microsoft/winget-pkgs is:pr is:open author:$FORK_OWNER" \
+              --jq '.items[].number')
+            for n in $nums; do
+              ref=$(gh api "$upstream/pulls/$n" --jq .head.ref)
+              if [[ $ref == s3kor-* && $ref != "$branch" ]]; then
+                echo "::notice::winget: not opening a second New package pull request while https://github.com/microsoft/winget-pkgs/pull/$n ($ref) is open; a release after Microsoft accepts it adds $version"
+                exit 0
+              fi
+            done
+          fi
+          # One commit with the three files on microsoft's master, made through the API (no clone of the very large
+          # winget-pkgs): a fork shares its parent's objects, so the fork's own master is never read or moved.
+          base=$(gh api "$upstream/git/ref/heads/master" --jq .object.sha)
+          base_tree=$(gh api "$upstream/git/commits/$base" --jq .tree.sha)
           for f in "${files[@]}"; do
             jq -n --arg path "$pkg/$version/$f" --rawfile content "$dir/$f" \
               '{path: $path, mode: "100644", type: "blob", content: $content}'
