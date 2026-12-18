@@ -180,10 +180,12 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 	return cp, nil
 }
 
-// openTarOutputs opens the archive (stdout for -), the --tar-manifest file if any, and the manifest's spool. Every
-// step that can fail comes before the archive's file is created, so a failed start never empties an archive already
-// at that path: the sidecar is opened without truncating and checked against the archive by os.SameFile (./a.tar or a
-// link to it would be overwritten by the sidecar's copy), and the spool is made first.
+// openTarOutputs opens the archive (stdout for -), the --tar-manifest file if any, and the manifest's spool. The steps
+// that can be refused come before the archive's file is created, so a refused start (a missing folder, the manifest
+// being the archive by another name) leaves an archive already at that path as it was: the sidecar is opened without
+// truncating and checked against the archive by os.SameFile (./a.tar or a link to it would be overwritten by the
+// sidecar's copy), and the spool is made first. Only truncating a regular sidecar comes after; should that fail, an
+// archive this run made is removed, but one it replaced is already empty.
 func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err error) {
 	tarIsFile := tarPath != "-"
 	var existing os.FileInfo

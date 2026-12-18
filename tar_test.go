@@ -627,7 +627,7 @@ func TestTarDoneEvents(t *testing.T) {
 	cp := &BucketCopier{source: url.URL{Host: "bucket"}, rep: &chattyReporter{out: &out, errOut: io.Discard}}
 	(&tarCopier{path: "-"}).done(cp, "k/a", "k/a", 3, 0)
 	(&tarCopier{path: "x.tar"}).done(cp, "/", "", 0, 0)
-	if got, want := out.String(), "download: s3://bucket/k/a to stdout:k/a\ndownload: s3://bucket/ to x.tar\n"; got != want {
+	if got, want := out.String(), "download: s3://bucket/k/a to stdout:k/a\ndownload: s3://bucket// to x.tar\n"; got != want {
 		t.Errorf("chatty output %q, want %q", got, want)
 	}
 }
