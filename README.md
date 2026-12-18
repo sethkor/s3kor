@@ -463,7 +463,7 @@ or an HTTP date. `--tags` needs `s3:PutObjectTagging` on the destination. Downlo
 
 An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,
 Content-Disposition, Content-Encoding, Content-Language and Expires, and its tags, with or without `--dest-profile`.
-Tags need `s3:GetObjectTagging` on the source: without it S3 doesn't say an object has tags, so they're skipped
+Tags need `s3:GetObjectTagging` on the source (`s3:GetObjectVersionTagging` with `--version-id`): without it S3 doesn't say an object has tags, so they're skipped
 silently. Setting them needs `s3:PutObjectTagging` on the destination. Each object is copied from the version that was
 listed: if it is overwritten during the copy, that object fails (412 Precondition Failed) rather than mixing two
 versions or copying a newer one; copy it again.
