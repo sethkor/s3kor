@@ -13,7 +13,19 @@ import (
 )
 
 // --version-id on cp and rm: act on one version of one object (https://github.com/sethkor/s3kor/issues/122). The
-// flags are cp.go's and rm.go's, last in each.
+// flags are added in init, after the commands' own, so --help lists them last.
+var (
+	cpVersionID *string
+	rmVersionID *string
+)
+
+func init() {
+	cpVersionID = cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
+		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID").String()
+	rmVersionID = rm.Flag("version-id", "Delete this version of the object for good (or this delete marker, which "+
+		"restores the version before it), rather than adding a delete marker; without -r or --all-versions").
+		PlaceHolder("ID").String()
+}
 
 // versionedObject checks a --version-id's S3 URI and returns its bucket and key. One version of one object only:
 // many is set when the command was also asked for many objects (-r, --all-versions, --tar), which is refused.

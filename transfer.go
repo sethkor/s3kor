@@ -158,11 +158,6 @@ func (v *sizeValue) Set(s string) error {
 
 func (v *sizeValue) String() string { return strconv.FormatInt(int64(*v), 10) }
 
-// transferSizeFlagsFor adds --part-size and --multipart-threshold to cmd.
-func transferSizeFlagsFor(cmd *kingpin.CmdClause) (part, threshold *int64) {
-	return sizeFlag(cmd, "part-size", partSizeHelp), sizeFlag(cmd, "multipart-threshold", multipartThresholdHelp)
-}
-
 // sizeFlag adds a size flag to cmd, with no default (0).
 func sizeFlag(cmd *kingpin.CmdClause, name, help string) *int64 {
 	v := new(sizeValue)

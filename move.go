@@ -9,10 +9,64 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
+
+// mv: cp, then each source deleted once its copy is checked (https://github.com/sethkor/s3kor/issues/119). Declared
+// in init, after s3kor.go's commands, so --help lists it after them.
+var (
+	mvCmd          *kingpin.CmdClause
+	mvSource       *string
+	mvDestination  *string
+	mvQuiet        *bool
+	mvRecursive    *bool
+	mvConcurrent   *int
+	mvSSE          *string
+	mvSSEKMSKeyID  *string
+	mvACL          *string
+	mvStorageClass *string
+	mvPartSize     *int64
+	mvThreshold    *int64
+	mvProps        objectPropsFlags
+)
+
+func init() {
+	mvCmd = app.Command("mv", "move: copy, then delete each source once its copy is checked")
+	mvSource = mvCmd.Arg("source", "file or s3 location").Required().String()
+	mvDestination = mvCmd.Arg("destination", "file or s3 location").Required().String()
+	mvQuiet = mvCmd.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
+	mvRecursive = mvCmd.Flag("recursive", "Recursively move").Short('r').Default("false").Bool()
+	mvConcurrent = concurrentFlag(mvCmd, DefaultTransferConcurrent, transferConcurrentHelp)
+	mvSSE = mvCmd.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").
+		Default("AES256").Enum("AES256", "aws:kms")
+	mvSSEKMSKeyID = mvCmd.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
+	mvACL = mvCmd.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(
+		string(types.ObjectCannedACLAuthenticatedRead),
+		string(types.ObjectCannedACLAwsExecRead),
+		string(types.ObjectCannedACLBucketOwnerFullControl),
+		string(types.ObjectCannedACLBucketOwnerRead),
+		string(types.ObjectCannedACLPrivate),
+		string(types.ObjectCannedACLPublicRead),
+		string(types.ObjectCannedACLPublicReadWrite))
+	mvStorageClass = mvCmd.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(
+		string(types.StorageClassStandard),
+		string(types.StorageClassStandardIa),
+		string(types.StorageClassDeepArchive),
+		string(types.StorageClassGlacier),
+		string(types.StorageClassOnezoneIa),
+		string(types.StorageClassReducedRedundancy),
+		string(types.StorageClassIntelligentTiering),
+		StorageClassOptimizeIA,
+		StorageClassOptimizeGlacier,
+		StorageClassOptimizeDeepArchive)
+	mvPartSize = sizeFlag(mvCmd, "part-size", partSizeHelp)
+	mvThreshold = sizeFlag(mvCmd, "multipart-threshold", multipartThresholdHelp)
+	mvProps = objectPropsFlagsFor(mvCmd)
+}
 
 // newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate, --tar, --version-id,
 // --no-clobber, --if-size-differ and --if-source-newer (opts are cp's, such as withTransferSizes), whose reporter
