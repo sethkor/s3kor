@@ -1053,8 +1053,11 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	// A stream (- or cat) is one object: a pattern or a filter would choose among several. A - is never an S3 URI,
 	// so it is never read as a pattern itself.
 	if cp.streams && (source == stdio || dest == stdio) && cp.sel != nil {
-		return nil, errors.New("- is one stream, of one object: it takes no wildcards, --include or --exclude " +
-			"(give --raw if * or ? are part of the key)")
+		if cp.sel.hasPattern() {
+			return nil, errors.New("- is one stream, of one object: it takes no wildcards (give --raw if * or ? " +
+				"are part of the key)")
+		}
+		return nil, errors.New("- is one stream, of one object: --include and --exclude have no use with it")
 	}
 
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later

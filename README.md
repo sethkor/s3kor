@@ -679,7 +679,8 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
   source, stdout carries the report as for any upload.
 
 `-` names one object on the other side, `s3://bucket/key` (not a prefix ending in `/`), and is refused (exit `2`) with
-`-r`, `--tar`, `--dry-run` (a stream can't be shown without reading or writing it), and `-` on both sides;
+`-r`, `--tar`, `--dry-run` (a stream can't be shown without reading or writing it), wildcards, `--include` and
+`--exclude` (give `--raw` for a key with `*` or `?`), and `-` on both sides;
 `--version-id` is refused with stdin as the source, and `--expected-size` with anything else; with `-` as
 the destination, `--no-clobber`, `--if-size-differ`, `--if-source-newer`, `--dest-profile` and `--multipart-threshold`
 (the object is always read in ranges of `--part-size`) are refused too. An empty argument (an unset variable, say)
@@ -886,7 +887,7 @@ version is a delete marker) still counts its old versions.
 [Streaming stdin and stdout](#streaming-stdin-and-stdout--)): in ranges of `--part-size` fetched `-c` at once (20 by
 default, no more than 100 MiB of them), written in order. Unlike `cp`, it prints nothing but errors unless
 `--output` asks; `--output=json` and `--dry-run` are refused (exit `2`), and so is a terminal as stdout without
-`--force`.
+`--force`. Its key is taken as typed, `*` and `?` included ([Wildcards and filters](#wildcards-and-filters)).
 
 ```
 s3kor cat s3://bucket/logs/app.log.gz | gunzip | grep ERROR
