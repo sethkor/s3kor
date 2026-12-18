@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -122,6 +123,13 @@ func TestTarName(t *testing.T) {
 		if err != nil || got != tt.want {
 			t.Errorf("tarName(%q) = %q, %v; want %q", tt.key, got, err, tt.want)
 		}
+	}
+	// https://github.com/sethkor/s3kor/issues/113: a refused key is named once in its error, by reportObject.
+	_, err := tarName("data/../evil", false)
+	cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b"}, errors: make(chan copyError, 1)}
+	cp.reportObject("data/../evil", err)
+	if got := (<-cp.errors).Error(); strings.Count(got, "data/../evil") != 1 {
+		t.Errorf("refused key's error %q, want the key named once", got)
 	}
 }
 
@@ -478,24 +486,47 @@ func TestTarFlagEmptyRefused(t *testing.T) {
 	}
 }
 
-// The manifest is spooled where the output goes, not in a temporary folder that may be memory.
-func TestSpoolDir(t *testing.T) {
+// The manifest is spooled where the output goes, not in a temporary folder that may be memory; each folder that
+// can't take it falls through to the next, and TMPDIR ("") is always last.
+func TestSpoolDirs(t *testing.T) {
 	sep := string(filepath.Separator)
 	for _, tt := range []struct {
 		tarPath   string
 		tarIsFile bool
 		manifest  string
-		want      string
+		want      []string
 	}{
-		{"out" + sep + "a.tar", true, "", "out"},
-		{"a.tar", true, "m" + sep + "a.jsonl", "."},
-		{"-", false, "m" + sep + "a.jsonl", "m"},
-		{"-", false, "", ""},
-		{sep + "dev" + sep + "nst0", false, "", ""}, // a tape: not beside it
+		{"out" + sep + "a.tar", true, "", []string{"out", ""}},
+		{"a.tar", true, "m" + sep + "a.jsonl", []string{".", "m", ""}},
+		{"-", false, "m" + sep + "a.jsonl", []string{"m", ""}},
+		{"-", false, "", []string{""}},
+		{sep + "dev" + sep + "nst0", false, "", []string{""}}, // a tape: not beside it
 	} {
-		if got := spoolDir(tt.tarPath, tt.tarIsFile, tt.manifest); got != tt.want {
-			t.Errorf("spoolDir(%q, %v, %q) = %q, want %q", tt.tarPath, tt.tarIsFile, tt.manifest, got, tt.want)
+		if got := spoolDirs(tt.tarPath, tt.tarIsFile, tt.manifest); !slices.Equal(got, tt.want) {
+			t.Errorf("spoolDirs(%q, %v, %q) = %q, want %q", tt.tarPath, tt.tarIsFile, tt.manifest, got, tt.want)
 		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/113: a folder the spool can't be made in (missing here; read-only in the
+// issue's case) falls through to the next, and only when none takes it does the archive fail to start.
+func TestSpoolFallsThrough(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	next := t.TempDir()
+	a, err := newTarArchive(io.Discard, nil, nil, []string{missing, next})
+	if err != nil {
+		t.Fatalf("with a folder to fall back to: %v", err)
+	}
+	if got := filepath.Dir(a.spool.Name()); got != next {
+		t.Errorf("spooled in %s, want %s", got, next)
+	}
+	_ = a.spool.Close()
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(a.spool.Name())
+	}
+	if _, err := newTarArchive(io.Discard, nil, nil, []string{missing}); err == nil ||
+		!strings.Contains(err.Error(), "the manifest's temporary file") {
+		t.Errorf("with no folder that takes it: %v, want the temporary file's error", err)
 	}
 }
 
@@ -647,7 +678,7 @@ func replaceArchive(t *testing.T, cp *BucketCopier, w io.Writer) {
 	_ = cp.tar.archive.closeFiles()
 	_ = os.Remove(cp.tar.archive.spool.Name())
 	var err error
-	if cp.tar.archive, err = newTarArchive(w, nil, nil, ""); err != nil {
+	if cp.tar.archive, err = newTarArchive(w, nil, nil, []string{""}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -769,7 +800,7 @@ func TestCopyS3ToTarLargeUnreadable(t *testing.T) {
 // A header tar can't encode fails that object only: the archive goes on.
 func TestTarArchiveBadHeader(t *testing.T) {
 	var buf bytes.Buffer
-	a, err := newTarArchive(&buf, nil, nil, t.TempDir())
+	a, err := newTarArchive(&buf, nil, nil, []string{t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

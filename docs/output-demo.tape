@@ -5,6 +5,8 @@
 # It needs s3kor on PATH and an S3 server with a bucket named demo: a local SeaweedFS (`weed mini -ip=127.0.0.1
 # -ip.bind=127.0.0.1`, keys from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY) with AWS_ENDPOINT_URL pointing at it.
 # DEMO_DIR is a folder holding photos/2026/ (60 small files and four 600 MB ones, so the size bar moves).
+# Its last step deletes s3://demo/photos (rm -r), so its shell exits at once unless AWS_ENDPOINT_URL is set: it never
+# runs against a bucket named demo that the credentials reach on AWS itself.
 
 Output docs/output-demo.gif
 Set Shell "bash"
@@ -17,7 +19,7 @@ Set TypingSpeed 35ms
 Set Theme "Dracula"
 
 Hide
-Type "export PS1='$ '; cd \"$DEMO_DIR\"; clear"
+Type `[ -n "$AWS_ENDPOINT_URL" ] || exit 1; export PS1='$ '; cd "$DEMO_DIR"; clear`
 Enter
 Sleep 500ms
 Show
