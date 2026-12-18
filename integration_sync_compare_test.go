@@ -1,0 +1,214 @@
+//go:build integration
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// https://github.com/sethkor/s3kor/issues/116: sync --size-only and --checksum, against a real S3 API.
+
+// skipIfFellBack skips the test if --checksum said it couldn't compare by content on this server (SeaweedFS in CI):
+// what it then compares is the default rule's, which the other sync tests cover. Its stderr says why.
+func skipIfFellBack(t *testing.T, res result) {
+	t.Helper()
+	if strings.Contains(res.stderr, "--checksum:") {
+		t.Skipf("this server (SeaweedFS in CI) gives nothing --checksum can compare here, so it fell back to the default rule: %s",
+			strings.TrimSpace(res.stderr))
+	}
+}
+
+// checkSummary checks a --output=json run's summary: copied objects and skipped (up to date) ones.
+func checkSummary(t *testing.T, res result, copied, skipped int64) {
+	t.Helper()
+	_, summary := jsonLines(t, res.stdout)
+	if *summary.Objects != copied || *summary.Skipped != skipped || *summary.Failed != 0 {
+		t.Errorf("summary %d copied, %d skipped, %d failed; want %d copied, %d skipped, none failed",
+			*summary.Objects, *summary.Skipped, *summary.Failed, copied, skipped)
+	}
+}
+
+// onlyKeys fails the test unless every request in reqs is for key.
+func onlyKeys(t *testing.T, what string, reqs []s3Request, key string, want int) {
+	t.Helper()
+	n := 0
+	for _, r := range reqs {
+		if !strings.HasSuffix(r.key, key) {
+			t.Errorf("%s %s, want only %s", what, r, key)
+		}
+		n++
+	}
+	if n < want {
+		t.Errorf("%s %d requests, want at least %d for %s", what, n, want, key)
+	}
+}
+
+func setTimes(t *testing.T, dir string, when time.Time) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		return os.Chtimes(path, when, when)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIntegrationSyncCompareUpload(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	src := localTree(t) // modified an hour ago
+	s3kor(t, "sync", src, "s3://"+bucket)
+
+	// A same-sized edit, still dated before the upload: the default rule and --size-only miss it.
+	edited := "ALPHA\n"
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setTimes(t, src, time.Now().Add(-time.Hour))
+
+	t.Run("default misses a same-sized edit", func(t *testing.T) {
+		checkNoTransfers(t, s3kor(t, "sync", src, "s3://"+bucket))
+	})
+	t.Run("--size-only misses it too", func(t *testing.T) {
+		checkNoTransfers(t, s3kor(t, "sync", "--size-only", src, "s3://"+bucket))
+	})
+	t.Run("--checksum uploads it, alone", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
+		skipIfFellBack(t, res)
+		onlyKeys(t, "wrote", writes(res.reqs), "a.txt", 1)
+		checkSummary(t, res, 1, 2)
+		if got := string(getObject(t, bucket, "a.txt")); got != edited {
+			t.Errorf("a.txt: %q, want %q", got, edited)
+		}
+	})
+
+	// A touch: the same content, newer than the objects. The default rule would upload every file again.
+	setTimes(t, src, time.Now().Add(time.Hour))
+	t.Run("--checksum doesn't upload a touched file", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
+		skipIfFellBack(t, res)
+		checkNoTransfers(t, res)
+		checkSummary(t, res, 0, 3)
+	})
+	t.Run("--size-only doesn't either", func(t *testing.T) {
+		checkNoTransfers(t, s3kor(t, "sync", "--size-only", src, "s3://"+bucket))
+	})
+	t.Run("default uploads every touched file", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", src, "s3://"+bucket)
+		checkSummary(t, res, 3, 0)
+	})
+}
+
+// A file uploaded in parts has a multipart ETag (or a composite checksum): --checksum hashes the file in the
+// object's part size, which it reads with a HeadObject for part 1.
+func TestIntegrationSyncCompareMultipart(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	src := t.TempDir()
+	big := bigBody() // 12 MiB: 3 parts at the default 5 MiB
+	file := filepath.Join(src, "big.bin")
+	if err := os.WriteFile(file, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s3kor(t, "sync", src, "s3://"+bucket)
+
+	setTimes(t, src, time.Now().Add(time.Hour)) // a touch
+	t.Run("--checksum doesn't upload a touched file", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
+		skipIfFellBack(t, res)
+		checkNoTransfers(t, res)
+		checkSummary(t, res, 0, 1)
+	})
+
+	edited := bytes.Clone(big)
+	edited[len(edited)/2] ^= 0xff // in the second part
+	if err := os.WriteFile(file, edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setTimes(t, src, time.Now().Add(-time.Hour))
+	t.Run("--checksum uploads a same-sized edit", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", "--checksum", src, "s3://"+bucket)
+		skipIfFellBack(t, res)
+		onlyKeys(t, "wrote", writes(res.reqs), "big.bin", 1)
+		checkSummary(t, res, 1, 0)
+		if got := getObject(t, bucket, "big.bin"); !bytes.Equal(got, edited) {
+			t.Errorf("big.bin: sha256 %s, want %s", sum(got), sum(edited))
+		}
+	})
+}
+
+func TestIntegrationSyncCompareDownload(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	putFixture(t, bucket, "d/")
+	out := t.TempDir()
+	s3kor(t, "sync", "s3://"+bucket+"/d/", out)
+	local := filepath.Join(out, "d")
+	checkFiles(t, local)
+
+	// A same-sized local edit, newer than the objects: the default rule keeps it.
+	if err := os.WriteFile(filepath.Join(local, "a.txt"), []byte("ALPHA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setTimes(t, local, time.Now().Add(time.Hour))
+	t.Run("default misses a same-sized edit", func(t *testing.T) {
+		checkNoTransfers(t, s3kor(t, "sync", "s3://"+bucket+"/d/", out))
+	})
+	t.Run("--checksum downloads it again, alone", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", "--checksum", "s3://"+bucket+"/d/", out)
+		skipIfFellBack(t, res)
+		onlyKeys(t, "read", reads(res.reqs), "d/a.txt", 1)
+		checkSummary(t, res, 1, 2)
+		checkFiles(t, local)
+	})
+
+	// A touch back in time: the same content, older than the objects. The default rule would download it all again.
+	setTimes(t, local, time.Now().Add(-time.Hour))
+	t.Run("--checksum doesn't download what it has", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", "--checksum", "s3://"+bucket+"/d/", out)
+		skipIfFellBack(t, res)
+		checkNoTransfers(t, res)
+		checkSummary(t, res, 0, 3)
+	})
+}
+
+func TestIntegrationSyncCompareS3ToS3(t *testing.T) {
+	needServer(t)
+	src := newBucket(t, false)
+	dest := newBucket(t, false)
+	putFixture(t, src, "o/")
+	time.Sleep(1100 * time.Millisecond) // Last-Modified is in whole seconds: the copies must be newer
+	s3kor(t, "sync", "s3://"+src+"/o/", "s3://"+dest)
+	checkObjects(t, dest, "")
+
+	// A same-sized edit at the destination, newer than the source: the default rule keeps it.
+	putObject(t, dest, "a.txt", []byte("ALPHA\n"))
+	t.Run("default misses a same-sized edit", func(t *testing.T) {
+		checkNoTransfers(t, s3kor(t, "sync", "s3://"+src+"/o/", "s3://"+dest))
+	})
+	t.Run("--checksum copies it again, alone", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", "--checksum", "s3://"+src+"/o/", "s3://"+dest)
+		skipIfFellBack(t, res)
+		onlyKeys(t, "wrote", writes(res.reqs), "a.txt", 1)
+		checkSummary(t, res, 1, 2)
+		checkObjects(t, dest, "")
+	})
+
+	// A touch: the source written again with the same content, so it is newer than its copy.
+	time.Sleep(1100 * time.Millisecond)
+	putObject(t, src, "o/sub/b.txt", []byte(fixture["sub/b.txt"]))
+	t.Run("--checksum doesn't copy a touched object", func(t *testing.T) {
+		res := s3kor(t, "--output", "json", "sync", "--checksum", "s3://"+src+"/o/", "s3://"+dest)
+		skipIfFellBack(t, res)
+		checkNoTransfers(t, res)
+		checkSummary(t, res, 0, 3)
+	})
+}
