@@ -308,10 +308,10 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 |---|---|---|
 | `schema` | every object | The schema's version, `1`. It goes up only if a field changes meaning or is removed; new fields and new `op` values can be added without it, so ignore what you don't know. |
 | `op` | every object | `upload`, `download`, `copy`, `skip` (`sync`: already up to date), `delete`, `list` (`ls`), `error` or `summary` |
-| `src` | objects | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` |
-| `dst` | `upload`, `download`, `copy` | Where it went |
+| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download read or a delete refused, where the failure is one object's |
+| `dst` | `upload`, `download`, `copy`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes. Not in a `delete` (rm doesn't know it) or a delete marker |
-| `version_id` | `delete`, `list` | The version deleted (`rm --all-versions`) or listed (`ls --all-versions`) |
+| `version_id` | `delete`, `list`, `error` | The version deleted (`rm --all-versions`), listed (`ls --all-versions`) or refused |
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
 | `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
@@ -324,7 +324,8 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `seconds` | `summary` | Time taken |
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
-on stdout. One found while reading the arguments (an unknown flag) gives only its message on stderr. `--output=json`
+on stdout. One found while reading the arguments (an unknown flag) or opening `--log-file` gives only its message on
+stderr. `--output=json`
 with `--tar -` is refused (exit `2`): stdout carries the archive there.
 
 ### Logging

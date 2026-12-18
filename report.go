@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/vbauerster/mpb/v8"
 	"github.com/vbauerster/mpb/v8/decor"
 )
@@ -56,7 +58,8 @@ const (
 
 // reporter is how cp, sync and rm say what they do: one interface, with an implementation per --output mode. Every
 // method but start and finish may be called from many goroutines at once. A command calls start once before any other
-// event and finish once after the last one.
+// event and finish once after the last one. ls reports only in json mode, through jsonReporter's listed, and its
+// stream is closed by jsonReporter.end, as is that of a command stopped by a setup error.
 type reporter interface {
 	start(l layout)
 	// found adds objects and bytes still to do, as the listing or walk finds them, to the totals.
@@ -395,7 +398,35 @@ func (j *jsonReporter) listed(rec jsonRecord) {
 
 func (j *jsonReporter) failed(err error) {
 	j.t.failures.Add(1)
-	j.write(jsonRecord{Op: "error", Error: err.Error()})
+	rec := jsonRecord{Op: "error", Error: err.Error()}
+	rec.Src, rec.Dst, rec.VersionID = failedObject(err)
+	j.write(rec)
+}
+
+// failedObject names the object an error is about, where it is one object's and s3kor knows which: the S3 object a
+// download read (src), the S3 object an upload or copy wrote (dst), or the object, and version, a delete refused (src,
+// version_id). A local path isn't kept with the error, so an upload's src and a download's dst stay empty.
+func failedObject(err error) (src, dst, versionID string) {
+	var kf keyFailed
+	if errors.As(err, &kf) {
+		return kf.uri, "", kf.versionID
+	}
+	var ce copyError
+	if !errors.As(err, &ce) {
+		return "", "", ""
+	}
+	switch {
+	case ce.download != nil:
+		return s3URI(aws.ToString(ce.download.Bucket), aws.ToString(ce.download.Key)), "", ""
+	case ce.upload != nil:
+		return "", s3URI(aws.ToString(ce.upload.Bucket), aws.ToString(ce.upload.Key)), ""
+	case ce.copy != nil:
+		return "", s3URI(aws.ToString(ce.copy.Bucket), aws.ToString(ce.copy.Key)), ""
+	case ce.multi != nil:
+		return s3URI(aws.ToString(ce.multi.Bucket), aws.ToString(ce.multi.Key)),
+			s3URI(aws.ToString(ce.multi.Input.Bucket), aws.ToString(ce.multi.Input.Key)), ""
+	}
+	return "", "", ""
 }
 
 func (j *jsonReporter) note(msg string) {

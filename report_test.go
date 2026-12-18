@@ -20,6 +20,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
@@ -358,6 +359,40 @@ func TestJSONReporterEnd(t *testing.T) {
 	j.end(nil)
 	if records, summary := parseJSONLines(t, out.String()); len(records) != 0 || *summary.Failed != 0 {
 		t.Errorf("records %+v, summary %+v: want the summary alone", records, summary)
+	}
+}
+
+// An error about one object names it: src for the S3 object read or the object a delete refused (with its version),
+// dst for the S3 object written. Any other error has the message alone.
+func TestJSONErrorNamesObject(t *testing.T) {
+	cause := errors.New("AccessDenied")
+	tests := []struct {
+		err                 error
+		src, dst, versionID string
+	}{
+		{copyError{error: cause, download: &transfermanager.DownloadObjectInput{Bucket: aws.String("b"), Key: aws.String("k")}},
+			"s3://b/k", "", ""},
+		{copyError{error: cause, upload: &transfermanager.UploadObjectInput{Bucket: aws.String("b"), Key: aws.String("k")}},
+			"", "s3://b/k", ""},
+		{copyError{error: cause, multi: &MultiCopyInput{Bucket: aws.String("a"), Key: aws.String("x"),
+			Input: &s3.CopyObjectInput{Bucket: aws.String("b"), Key: aws.String("y")}}}, "s3://a/x", "s3://b/y", ""},
+		{deleteError{error: keyFailed{uri: "s3://b/k", versionID: "v1", code: "AccessDenied", message: "no"}},
+			"s3://b/k", "", "v1"},
+		{copyError{error: cause}, "", "", ""},
+		{cause, "", "", ""},
+	}
+	for _, tt := range tests {
+		var out bytes.Buffer
+		j := newReporter(outputJSON, &out, io.Discard, false)
+		j.start(layoutCount)
+		j.failed(tt.err)
+		j.finish()
+		records, _ := parseJSONLines(t, out.String())
+		want := jsonRecord{Schema: jsonSchema, Op: "error", Error: tt.err.Error(), Src: tt.src, Dst: tt.dst,
+			VersionID: tt.versionID}
+		if len(records) != 1 || records[0] != want {
+			t.Errorf("%v: records %+v, want %+v", tt.err, records, want)
+		}
 	}
 }
 

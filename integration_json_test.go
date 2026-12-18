@@ -28,7 +28,8 @@ func jsonLines(t *testing.T, stdout string) (records []jsonRecord, summary jsonR
 	}
 	summary = records[len(records)-1]
 	records = records[:len(records)-1]
-	if summary.Op != "summary" || summary.Objects == nil || summary.Failed == nil {
+	if summary.Op != "summary" || summary.Objects == nil || summary.Bytes == nil || summary.Skipped == nil ||
+		summary.Failed == nil || summary.Seconds == nil {
 		t.Fatalf("last line %+v, want the summary", summary)
 	}
 	slices.SortFunc(records, func(a, b jsonRecord) int { return strings.Compare(a.Src, b.Src) })
@@ -174,6 +175,7 @@ func TestIntegrationJSONOutput(t *testing.T) {
 	})
 
 	t.Run("rm", func(t *testing.T) {
+		putFixture(t, bucket, "up/") // whether or not the sync subtest ran
 		res := s3kor(t, "--output", "json", "rm", "-r", "s3://"+bucket+"/up/")
 		records, _ := jsonLines(t, res.stdout)
 		var got []string
