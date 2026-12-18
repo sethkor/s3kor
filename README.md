@@ -414,6 +414,9 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   jq -r 'select(.sha256) | "\(.sha256)  \(.name)"' s3kor-manifest.jsonl | shasum -a 256 -c --quiet
   ```
 
+  Where two keys share a name (see Names), extraction keeps the later one, so the earlier one's line reports FAILED
+  although the archive holds both.
+
 - **Memory:** an object of up to 5 MiB is downloaded whole into memory and written in one go; together they hold at
   most 256 MiB, whatever `--concurrent` is. A larger object is streamed straight into the archive, one at a time, its
   5 MiB parts fetched up to 20 at once (100 MiB) ahead of the archive; other downloads wait for the archive meanwhile.
