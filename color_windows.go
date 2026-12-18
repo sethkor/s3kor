@@ -15,7 +15,7 @@ func ansiCapable(f *os.File) bool {
 	h := windows.Handle(f.Fd())
 	var mode uint32
 	if windows.GetConsoleMode(h, &mode) != nil {
-		return false // not a console: a terminal emulator's pipe, such as mintty's, gets no colour
+		return false // a character device that isn't a console, such as NUL
 	}
 	if mode&windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 {
 		return true

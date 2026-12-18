@@ -319,8 +319,10 @@ func switchCommand(command string) error {
 	logger.Debug("func switchCommand(command string) error")
 	terminal := isTerminal(os.Stdout)
 	quiet := map[string]bool{rm.FullCommand(): *rmQuiet, cp.FullCommand(): *cpQuiet, syncOp.FullCommand(): *syncQuiet}
-	rep := newReporter(outputMode(*pOutput, quiet[command], *pVerbose, terminal), os.Stdout, os.Stderr,
-		useColor(terminal && ansiCapable(os.Stdout), os.Getenv))
+	mode := outputMode(*pOutput, quiet[command], *pVerbose, terminal)
+	// ansiCapable last: on Windows it changes the console's mode, so only where pretty would colour.
+	color := mode == outputPretty && useColor(terminal, os.Getenv) && ansiCapable(os.Stdout)
+	rep := newReporter(mode, os.Stdout, os.Stderr, color)
 	sess, err := getAwsSession(rep)
 	if err != nil {
 		return asSetupError(err)
