@@ -195,7 +195,9 @@ func TestRemoveBucket(t *testing.T) {
 			if strings.HasPrefix(c, "POST ") && strings.Contains(c, "delete") {
 				deletes++
 			}
-			if c == "DELETE /?" {
+			// The bucket itself: "DELETE /?" virtual-hosted, "DELETE /b?" path-style (the SDK's choice for a
+			// bucket name as short as b).
+			if c == "DELETE /?" || c == "DELETE /b?" {
 				bucketDeletes++
 			}
 		}

@@ -216,13 +216,23 @@ func TestIntegrationDu(t *testing.T) {
 	putObject(t, bucket, "old.txt", []byte("22\n"))
 	awsCLI(t, "s3api", "delete-object", "--bucket", bucket, "--key", "old.txt") // a delete marker is its current version
 
+	// Every version, as the aws CLI lists them: the fixture's 3 and old.txt's 2 on S3 (5 objects, 47 bytes).
+	var listed struct{ Versions []struct{ Size int64 } }
+	awsJSON(t, &listed, "s3api", "list-object-versions", "--bucket", bucket)
+	var versionBytes int64
+	for _, v := range listed.Versions {
+		versionBytes += v.Size
+	}
+	allVersions := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(listed.Versions), versionBytes)
+	t.Logf("the server lists %d versions, %d bytes (S3: 5, 47)", len(listed.Versions), versionBytes)
+
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"s3://" + bucket}, "Total Objects: 3\n   Total Size: 42\n"},
 		{[]string{"s3://" + bucket + "/sub"}, "Total Objects: 2\n   Total Size: 36\n"},
-		{[]string{"--all-versions", "s3://" + bucket}, "Total Objects: 5\n   Total Size: 47\n"},
+		{[]string{"--all-versions", "s3://" + bucket}, allVersions},
 		{[]string{"--group-by-storage-class", "s3://" + bucket + "/sub/"},
 			"STANDARD: Objects: 2, Size: 36\nTotal Objects: 2\n   Total Size: 36\n"},
 		{[]string{"--humanize", "s3://" + bucket + "/nothing-here"}, "Total Objects: 0\n   Total Size: 0 B\n"},
