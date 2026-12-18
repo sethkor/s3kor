@@ -46,7 +46,7 @@ requires both of. `S3KOR_TEST_BACKEND` (`seaweedfs` or `moto`) names the server,
 by name with the reason (`skipOn`); unset, every test runs, and those skipped on your server may fail. Every test
 runs on both but these:
 - `TestIntegrationComboNoGuessMimeType` is skipped on every server until https://github.com/sethkor/s3kor/issues/160
-  is fixed; then on SeaweedFS only, which guesses a Content-Type itself.
+  is fixed; then on moto only, since SeaweedFS guesses a Content-Type itself.
 - `TestIntegrationComboRequestPayer` is skipped on moto to save time: it checks only the headers s3kor sends.
 - `TestIntegrationSyncCompareMultipart`'s "--checksum doesn't upload a touched file" is skipped on moto, which gives
   an object uploaded in parts its composite CRC32 without the `-N` part count.
