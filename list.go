@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -36,6 +37,10 @@ type BucketLister struct {
 
 	ctx    context.Context    // the object listing's; stop cancels it
 	cancel context.CancelFunc //
+
+	// onlyKey, when set (mv without -r), keeps only the object with this key from listObjects' pages, rather than
+	// every key the source prefixes.
+	onlyKey string
 }
 
 // stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
@@ -223,9 +228,13 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 			break
 		}
 
-		if len(result.Contents) > 0 {
+		contents := result.Contents
+		if bl.onlyKey != "" {
+			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
+		}
+		if len(contents) > 0 {
 			bl.wg.Add(1)
-			go processListObjectsOutputFunc(result.Contents)
+			go processListObjectsOutputFunc(contents)
 		}
 	}
 

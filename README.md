@@ -133,6 +133,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Remove - rm
 - [X] List - ls
 - [X] Syncronize - sync
+- [X] Move - mv
 
 Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above.
 
@@ -149,10 +150,10 @@ Flags:
       --profile=PROFILE     AWS credentials/config file profile to use
       --region=REGION       AWS region
       --[no-]detect-region  Auto detect region for the buckets
-  -v, --[no-]verbose        For cp, sync and rm, a line per object (chatty), unless --output or -q is given
+  -v, --[no-]verbose        For cp, mv, sync and rm, a line per object (chatty), unless --output or -q is given
       --[no-]debug          Write a debug-level log: to --log-file if given, otherwise to stderr
       --log-file=PATH       Write a log to this file (appended to; debug level with --debug, info level without)
-      --output=MODE         What cp, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.
+      --output=MODE         What cp, mv, sync and rm print: silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal) or chatty (a line per object and a summary). -q is silent, -v chatty.
       --[no-]version        Show application version.
 
 Commands:
@@ -170,6 +171,9 @@ cp [<flags>] <source> <destination>
 
 sync [<flags>] <source> <destination>
     sync
+
+mv [<flags>] <source> <destination>
+    move: copy, then delete each source once its copy is checked
 ```
 
 `--profile` will always look in the usual place for your aws `credentials` or `config` file. SSO (IAM Identity Center)
@@ -194,7 +198,7 @@ from a bucket also counts errors walking the local destination folder as failure
 
 ### Output
 
-`--output` chooses what `cp`, `sync` and `rm` print on stdout (`ls` always prints its listing):
+`--output` chooses what `cp`, `mv`, `sync` and `rm` print on stdout (`ls` always prints its listing):
 
 ![pretty, chatty, summary and silent output, recorded against a local S3 server](docs/output-demo.gif)
 
@@ -502,6 +506,40 @@ Defaults to `private`
 The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`.
 
 Defaults to `STANDARD`
+
+## Move - mv
+
+`mv` is `cp` (in every direction: up, down, and S3 to S3 server-side), and then, object by object, it checks the copy
+and deletes the source: the copy must have the source's size (a HeadObject of an S3 destination, the file's size on
+disk for a download). In a versioned bucket the delete adds a delete marker, as `aws s3 mv` does, so older versions
+stay. A recursive move from a folder deletes its files but leaves its folders.
+
+```
+  -q, --[no-]quiet              Print nothing but errors: --output=silent.
+  -r, --[no-]recursive          Recursively move
+  -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). Downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
+      --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
+      --sse-kms-key-id=SSE-KMS-KEY-ID
+                                The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
+      --acl=private             Object ACL
+      --storage-class=STANDARD  Storage Class
+
+Args:
+  <source>       file or s3 location
+  <destination>  file or s3 location
+```
+
+Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
+
+- Without `-r`, an S3 source moves that one key only. (`cp` copies every key the source prefixes:
+  `s3://bucket/x.txt` would also copy `x.txt.bak`.)
+- An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1).
+- A recursive move within one bucket whose source and destination prefixes overlap (`s3://bucket/a/` into
+  `s3://bucket/a/sub/`, or into the bucket's root) is refused (exit 2) before anything is copied.
+- A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure.
+- No `--dest-profile`, `--accelerate` or `--tar`.
+
+`-v` (or `--output=chatty`) prints `move: <source> to <destination>` for each object moved.
 
 ## Remove - rm
 ```

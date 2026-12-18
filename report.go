@@ -28,6 +28,7 @@ const (
 	opDownload op = "download"
 	opCopy     op = "copy"
 	opDelete   op = "delete"
+	opMove     op = "move" // mv: copied, checked and the source deleted
 	opSkip     op = "skip" // sync: the destination is already up to date
 )
 
