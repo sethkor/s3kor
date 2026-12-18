@@ -681,7 +681,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   in case (one file on macOS's and Windows' default file systems; compared that way on Linux too).
 - An S3 URI's key is taken as typed: `#` and `%` are part of it, and `?` and `*` are wildcards unless `--raw`, so
   `mv 's3://bucket/report?.csv' .` moves every key that matches. A bucket that isn't a bucket name is refused (exit 2).
-- Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`.
+- Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`; a wildcard pattern that matches
+  nothing moves nothing and exits `0`.
 - An object that would be copied onto itself isn't deleted: it's reported as a failure (exit 1). The copy still runs
   first, so flags that change the object (`--metadata-directive REPLACE`, `--metadata`, `--tags`, `--storage-class`,
   `--sse`) have already rewritten it, as `cp` would.
@@ -1123,6 +1124,12 @@ note), to `--multi-part`'s uploads, and to `sync --delete`'s deletes ([Deleting 
 **`?`, `#` and `%` in keys.** An `s3://` URI's key is everything after the bucket's `/`, as typed: `#` and `%` are
 plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket
 name with a character a bucket can't have is refused (exit 2).
+
+**Upgrading: a `*` in a key.** Before wildcards, s3kor took a `*` in an S3 key as part of the key (and refused `?`).
+Now it is a wildcard: `rm s3://bucket/a*b`, which deleted the one key `a*b`, deletes every key the pattern matches,
+and `du s3://bucket/k*` counts the keys that match, not those the prefix `k*` starts. A script naming keys that
+contain `*` or `?` needs `--raw`. A pattern that matches nothing is not an error: the command does nothing and exits
+`0` (`mv` and `rm` included).
 
 ## Not supported yet
 
