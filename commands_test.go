@@ -420,3 +420,14 @@ func TestCountObjects(t *testing.T) {
 		}
 	})
 }
+
+func TestPresignSigns(t *testing.T) {
+	if err := presignSigns(false); err != nil {
+		t.Fatalf("presignSigns(false) = %v, want nil", err)
+	}
+	err := presignSigns(true)
+	var se setupError
+	if !errors.As(err, &se) {
+		t.Fatalf("presignSigns(true) = %v, want a setupError", err)
+	}
+}
