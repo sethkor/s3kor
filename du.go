@@ -1,0 +1,136 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+
+	"github.com/alecthomas/kingpin/v2"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// du: the total size and object count under a prefix. Declared in init, as mb and rb are (bucket.go).
+var (
+	duCmd         *kingpin.CmdClause
+	duHumanize    *bool
+	duByClass     *bool
+	duAllVersions *bool
+	duPath        *string
+)
+
+func init() {
+	duCmd = app.Command("du", "Print the total size and number of the objects under a prefix")
+	duHumanize = duCmd.Flag("humanize", "Sizes in binary units (KiB, MiB, GiB), rather than bytes").Default("false").Bool()
+	duByClass = duCmd.Flag("group-by-storage-class", "A line for each storage class, then the totals").
+		Default("false").Bool()
+	duAllVersions = duCmd.Flag("all-versions", "Count every version of each object, not only the current one "+
+		"(delete markers have no size and aren't counted)").Default("false").Bool()
+	duPath = duCmd.Arg("S3Uri", "s3://bucket or s3://bucket/prefix").Required().String()
+}
+
+// duCount is an object count and their total size.
+type duCount struct {
+	objects, bytes int64
+}
+
+// duTotals is what du adds up: the totals, and the same per storage class.
+type duTotals struct {
+	total   duCount
+	byClass map[string]duCount
+}
+
+// add counts one object (or object version) of the storage class. S3 may leave the class out for STANDARD.
+func (t *duTotals) add(size int64, class string) {
+	if class == "" {
+		class = string(types.StorageClassStandard)
+	}
+	if t.byClass == nil {
+		t.byClass = map[string]duCount{}
+	}
+	c := t.byClass[class]
+	c.objects++
+	c.bytes += size
+	t.byClass[class] = c
+	t.total.objects++
+	t.total.bytes += size
+}
+
+// duSize is a size as du prints it: bytes, or with humanize in binary units, as the progress summary gives them.
+func duSize(n int64, humanize bool) string {
+	if humanize {
+		return humanBytes(n)
+	}
+	return fmt.Sprint(n)
+}
+
+// write prints the totals as aws s3 ls --summarize does ("Total Objects: 3", "Total Size: 42"), after a line per
+// storage class, sorted by name, with byClass.
+func (t *duTotals) write(out io.Writer, humanize, byClass bool) {
+	if byClass {
+		classes := make([]string, 0, len(t.byClass))
+		for class := range t.byClass {
+			classes = append(classes, class)
+		}
+		slices.Sort(classes)
+		for _, class := range classes {
+			c := t.byClass[class]
+			_, _ = fmt.Fprintf(out, "%s: Objects: %d, Size: %s\n", class, c.objects, duSize(c.bytes, humanize))
+		}
+	}
+	_, _ = fmt.Fprintf(out, "Total Objects: %d\n   Total Size: %s\n", t.total.objects, duSize(t.total.bytes, humanize))
+}
+
+// countObjects adds up the objects under prefix: the current ones, or with allVersions every version.
+func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, allVersions bool) (*duTotals, error) {
+	t := &duTotals{}
+	var p *string
+	if prefix != "" {
+		p = aws.String(prefix)
+	}
+	if allVersions {
+		pages := s3.NewListObjectVersionsPaginator(svc, &s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: p})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("listing versions in s3://%s: %w", bucket, err)
+			}
+			for _, v := range page.Versions {
+				t.add(aws.ToInt64(v.Size), string(v.StorageClass))
+			}
+		}
+		return t, nil
+	}
+	pages := s3.NewListObjectsV2Paginator(svc, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: p})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("listing s3://%s: %w", bucket, err)
+		}
+		for _, o := range page.Contents {
+			t.add(aws.ToInt64(o.Size), string(o.StorageClass))
+		}
+	}
+	return t, nil
+}
+
+// diskUsage is du. The prefix is matched as ls matches it: s3://bucket/photos counts photos/ and photos.txt alike.
+// A listing that fails part way prints nothing.
+func diskUsage(sess *awsSession, detectRegion bool, uri string, humanize, byClass, allVersions bool, out io.Writer) error {
+	bucket, prefix, err := splitS3URI(uri)
+	if err != nil {
+		return asSetupError(err)
+	}
+	svc, err := checkBucket(sess, detectRegion, bucket)
+	if err != nil {
+		return asSetupError(err)
+	}
+	t, err := countObjects(context.Background(), svc, bucket, prefix, allVersions)
+	if err != nil {
+		return err
+	}
+	t.write(out, humanize, byClass)
+	return nil
+}
