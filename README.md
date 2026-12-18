@@ -30,9 +30,7 @@ more workers add little there.
 Against s5cmd: with the same number of workers, s3kor took a quarter less time on the small objects (4.1 s against
 5.5 s) and was level on the larger ones (5.0 s against 5.2 s, within the spread between runs). At their defaults s5cmd
 was faster on the small objects (6.3 s against 7.5 s), since it starts 256 workers to s3kor's 100; raise `-c` to close
-that gap. s3kor's default is now 256 as well: measured the same way, it took 4.8 s on the small objects, against 8.0 s
-at `-c 100`, but 6.8 s on the larger ones, against 5.7 s at `-c 100`, so for a bucket of mostly larger objects
-`-c 100` can still be the faster choice.
+that gap.
 
 At scale: a bucket of 3.7 million small objects (66 GB) took 1 hour 31 minutes to download at `-c 200` (v0.2.2, from
 us-east-1 to Australia), about 680 objects a second. Memory no longer grows with the number of objects (v0.3.0 used
