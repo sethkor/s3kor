@@ -109,6 +109,8 @@ type s3Request struct {
 	bucket string
 	key    string // "" for a bucket-level request, such as a listing
 	query  url.Values
+	payer  string // its x-amz-request-payer header
+	signed bool   // whether it has an Authorization header
 }
 
 func (s3r s3Request) String() string {
@@ -119,7 +121,8 @@ func (rc *recorder) add(r *http.Request) {
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/") // path-style, as --custom-endpoint-url uses
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	rc.reqs = append(rc.reqs, s3Request{method: r.Method, bucket: bucket, key: key, query: r.URL.Query()})
+	rc.reqs = append(rc.reqs, s3Request{method: r.Method, bucket: bucket, key: key, query: r.URL.Query(),
+		payer: r.Header.Get("X-Amz-Request-Payer"), signed: r.Header.Get("Authorization") != ""})
 }
 
 func (rc *recorder) take() []s3Request {
@@ -621,7 +624,7 @@ func TestIntegrationDestProfile(t *testing.T) {
 	putFixture(t, src, "orig/")
 	big := bigBody()
 	putObject(t, src, "orig/big.bin", big)
-	exact := big[:2*chunkSize] // a whole number of parts: the last range used to run past the end
+	exact := big[:2*transferPartSize] // a whole number of parts: the last range used to run past the end
 	putObject(t, src, "orig/exact.bin", exact)
 
 	config := filepath.Join(t.TempDir(), "config")
@@ -743,6 +746,29 @@ func TestIntegrationDestProfile(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/117: a --dest-profile copy, whole (a.txt) or in parts (big.bin), takes
+	// the flags' headers and tags with REPLACE.
+	t.Run("replace", func(t *testing.T) {
+		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "--metadata-directive", "REPLACE",
+			"--cache-control", "no-cache", "--metadata", "owner=flag", "--tags", "team=flag",
+			"s3://"+src+"/orig/", "s3://"+dest+"/replaced")
+		for _, key := range []string{"replaced/a.txt", "replaced/big.bin"} {
+			var h struct {
+				Metadata     map[string]string
+				CacheControl string
+			}
+			awsJSON(t, &h, "s3api", "head-object", "--bucket", dest, "--key", key)
+			if h.CacheControl != "no-cache" || h.Metadata["owner"] != "flag" {
+				t.Errorf("%s: %+v; want the flags' headers", key, h)
+			}
+			var tags struct{ TagSet []struct{ Key, Value string } }
+			awsJSON(t, &tags, "s3api", "get-object-tagging", "--bucket", dest, "--key", key)
+			if len(tags.TagSet) != 1 || tags.TagSet[0].Key != "team" || tags.TagSet[0].Value != "flag" {
+				t.Errorf("%s: tags %v, want team=flag", key, tags.TagSet)
+			}
+		}
+	})
+
 	t.Run("source without one keeps its prefix", func(t *testing.T) {
 		withProfile(t, "cp", "-r", "-q", "--dest-profile", "dest", "s3://"+src+"/orig", "s3://"+dest+"/whole")
 		checkBig(t, "whole/orig/")
@@ -834,6 +860,248 @@ func TestIntegrationMultipart(t *testing.T) {
 		s3kor(t, "cp", "-r", "s3://"+bucket+"/mp/", "s3://"+other+"/mp2")
 		if got := getObject(t, other, "mp2/big.bin"); !bytes.Equal(got, big) {
 			t.Errorf("mp2/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
+		}
+	})
+}
+
+// https://github.com/sethkor/s3kor/issues/121: --no-clobber, --if-size-differ and --if-source-newer keep a
+// destination that exists, for uploads, downloads and S3 to S3 copies, and the summary counts what they kept.
+func TestIntegrationOverwriteControl(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f.txt")
+	write := func(body string, mtime time.Time) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past, future := time.Now().Add(-48*time.Hour), time.Now().Add(48*time.Hour)
+	putObject(t, bucket, "up/f.txt", []byte("old"))
+	check := func(t *testing.T, key, want string) {
+		t.Helper()
+		if got := string(getObject(t, bucket, key)); got != want {
+			t.Errorf("%s: %q, want %q", key, got, want)
+		}
+	}
+	kept := func(t *testing.T, res result, n int) {
+		t.Helper()
+		if want := fmt.Sprintf("%d not overwritten", n); !strings.Contains(res.stdout, want) {
+			t.Errorf("summary %q, want %q", res.stdout, want)
+		}
+	}
+
+	t.Run("upload no-clobber", func(t *testing.T) {
+		write("new", future)
+		kept(t, s3kor(t, "cp", "--no-clobber", file, "s3://"+bucket+"/up/"), 1)
+		check(t, "up/f.txt", "old")
+		s3kor(t, "cp", "--no-clobber", file, "s3://"+bucket+"/fresh/")
+		check(t, "fresh/f.txt", "new")
+	})
+	t.Run("upload if-size-differ", func(t *testing.T) {
+		write("abc", future) // the same size as "old"
+		kept(t, s3kor(t, "cp", "--if-size-differ", file, "s3://"+bucket+"/up/"), 1)
+		check(t, "up/f.txt", "old")
+		write("longer", future)
+		s3kor(t, "cp", "--if-size-differ", file, "s3://"+bucket+"/up/")
+		check(t, "up/f.txt", "longer")
+	})
+	t.Run("upload if-source-newer", func(t *testing.T) {
+		write("older!", past)
+		kept(t, s3kor(t, "cp", "--if-source-newer", file, "s3://"+bucket+"/up/"), 1)
+		check(t, "up/f.txt", "longer")
+		write("newer!", future)
+		s3kor(t, "cp", "--if-source-newer", file, "s3://"+bucket+"/up/")
+		check(t, "up/f.txt", "newer!")
+	})
+	t.Run("download no-clobber", func(t *testing.T) {
+		out := t.TempDir()
+		local := filepath.Join(out, "up", "f.txt")
+		if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(local, []byte("mine"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		kept(t, s3kor(t, "cp", "-r", "--no-clobber", "s3://"+bucket+"/up/", out), 1)
+		if b, _ := os.ReadFile(local); string(b) != "mine" {
+			t.Errorf("local file now %q, want it kept", b)
+		}
+	})
+	t.Run("S3 to S3 no-clobber", func(t *testing.T) {
+		putObject(t, bucket, "dst/f.txt", []byte("there"))
+		kept(t, s3kor(t, "cp", "-r", "--no-clobber", "s3://"+bucket+"/up/", "s3://"+bucket+"/dst"), 1)
+		check(t, "dst/f.txt", "there")
+	})
+}
+
+// https://github.com/sethkor/s3kor/issues/117: uploads set the flags' headers, metadata and tags, in one PutObject or
+// a multipart upload alike; an S3 to S3 copy sets them with --metadata-directive REPLACE, and --tags replace the
+// source's even without it.
+func TestIntegrationObjectProps(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	dir := t.TempDir()
+	big := bigBody()
+	for name, body := range map[string][]byte{"small.html": []byte("<p>hi</p>"), "big.html": big} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type head struct {
+		Metadata                                                       map[string]string
+		ContentType, CacheControl, ContentDisposition, ContentEncoding string
+		Expires, ExpiresString                                         string
+	}
+	headOf := func(key string) head {
+		var h head
+		awsJSON(t, &h, "s3api", "head-object", "--bucket", bucket, "--key", key)
+		return h
+	}
+	tagsOf := func(key string) map[string]string {
+		var tags struct{ TagSet []struct{ Key, Value string } }
+		awsJSON(t, &tags, "s3api", "get-object-tagging", "--bucket", bucket, "--key", key)
+		got := map[string]string{}
+		for _, tag := range tags.TagSet {
+			got[tag.Key] = tag.Value
+		}
+		return got
+	}
+	const expires = "2030-01-02T03:04:05Z"
+
+	s3kor(t, "cp", "-r", "--content-type", "text/x-flag", "--cache-control", "max-age=60", "--content-encoding", "gzip",
+		"--content-disposition", "attachment", "--expires", expires, "--metadata", "owner=s3kor,stage=up",
+		"--tags", "team=s3kor", "--tags", "note=two words", dir, "s3://"+bucket+"/up")
+	for _, key := range []string{"up/small.html", "up/big.html"} {
+		h := headOf(key)
+		if h.ContentType != "text/x-flag" || h.CacheControl != "max-age=60" || h.ContentDisposition != "attachment" ||
+			h.Metadata["owner"] != "s3kor" || h.Metadata["stage"] != "up" || h.ContentEncoding != "gzip" {
+			t.Errorf("%s: %+v", key, h)
+		}
+		if got, ok := cliTime(h.ExpiresString, h.Expires); !ok || !got.Equal(mustParseTime(t, "Wed, 02 Jan 2030 03:04:05 GMT")) {
+			t.Errorf("%s: Expires %q%q, want %s", key, h.ExpiresString, h.Expires, expires)
+		}
+		if got, want := tagsOf(key), map[string]string{"team": "s3kor", "note": "two words"}; !maps.Equal(got, want) {
+			t.Errorf("%s: tags %v, want %v", key, got, want)
+		}
+	}
+
+	// --no-guess-mime-type isn't checked here: SeaweedFS guesses a Content-Type itself for an upload without one.
+	// TestNoGuessMimeType checks that s3kor sends none.
+
+	t.Run("S3 to S3", func(t *testing.T) {
+		res := runS3kor(t, nil, "cp", "-r", "--cache-control", "no-cache", "s3://"+bucket+"/up/", "s3://"+bucket+"/refused")
+		if res.code != exitUsage || !strings.Contains(res.stderr, "REPLACE") {
+			t.Errorf("without REPLACE: exit %d, stderr %q; want exit %d asking for REPLACE", res.code, res.stderr, exitUsage)
+		}
+		s3kor(t, "cp", "-r", "--metadata-directive", "REPLACE", "--cache-control", "no-cache",
+			"--metadata", "owner=copy", "--tags", "team=copy", "s3://"+bucket+"/up/", "s3://"+bucket+"/replaced")
+		s3kor(t, "cp", "-r", "--tags", "team=kept", "s3://"+bucket+"/up/", "s3://"+bucket+"/kept")
+		for _, name := range []string{"small.html", "big.html"} {
+			h := headOf("replaced/" + name)
+			if h.CacheControl != "no-cache" || h.Metadata["owner"] != "copy" || h.Metadata["stage"] != "" ||
+				!strings.HasPrefix(h.ContentType, "text/html") || h.ContentDisposition != "" {
+				t.Errorf("REPLACE %s: %+v; want only the flags' headers and a guessed type", name, h)
+			}
+			if got := tagsOf("replaced/" + name); !maps.Equal(got, map[string]string{"team": "copy"}) {
+				t.Errorf("REPLACE %s: tags %v", name, got)
+			}
+			h = headOf("kept/" + name)
+			if h.ContentType != "text/x-flag" || h.Metadata["owner"] != "s3kor" {
+				t.Errorf("COPY %s: %+v; want the source's headers", name, h)
+			}
+			if got := tagsOf("kept/" + name); !maps.Equal(got, map[string]string{"team": "kept"}) {
+				t.Errorf("COPY %s: tags %v, want --tags'", name, got)
+			}
+		}
+	})
+}
+
+// https://github.com/sethkor/s3kor/issues/123: --part-size and --multipart-threshold set the parts of uploads and
+// downloads; --request-payer goes with every request, --no-sign-request signs none, --no-verify-ssl warns.
+func TestIntegrationTransferFlags(t *testing.T) {
+	needServer(t)
+	bucket := newBucket(t, false)
+	big := bigBody() // 12 MiB
+	file := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(file, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partNumbers := func(reqs []s3Request) int {
+		n := 0
+		for _, r := range writes(reqs) {
+			if r.query.Has("partNumber") {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("part size", func(t *testing.T) {
+		res := s3kor(t, "cp", "--part-size", "6MiB", file, "s3://"+bucket+"/six/")
+		if n := partNumbers(res.reqs); n != 2 {
+			t.Errorf("12 MiB in parts of 6 MiB: %d parts, want 2", n)
+		}
+		if got := getObject(t, bucket, "six/big.bin"); !bytes.Equal(got, big) {
+			t.Fatalf("six/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
+		}
+		out := t.TempDir()
+		res = s3kor(t, "cp", "--part-size", "6MiB", "s3://"+bucket+"/six/big.bin", out)
+		if n := len(reads(res.reqs)); n != 2 {
+			t.Errorf("downloaded in %d requests, want 2 of 6 MiB: %v", n, reads(res.reqs))
+		}
+		if got, err := os.ReadFile(filepath.Join(out, "six", "big.bin")); err != nil || !bytes.Equal(got, big) {
+			t.Errorf("downloaded %d bytes (%v), want the 12 MiB uploaded", len(got), err)
+		}
+	})
+
+	t.Run("threshold", func(t *testing.T) {
+		res := s3kor(t, "sync", "--multipart-threshold", "16MiB", filepath.Dir(file), "s3://"+bucket+"/whole/")
+		if n := partNumbers(res.reqs); n != 0 {
+			t.Errorf("12 MiB under a 16 MiB threshold went in %d parts, want one PutObject", n)
+		}
+		if got := getObject(t, bucket, "whole/big.bin"); !bytes.Equal(got, big) {
+			t.Fatalf("whole/big.bin: %d bytes, want the 12 MiB uploaded", len(got))
+		}
+	})
+
+	t.Run("bad part size", func(t *testing.T) {
+		res := runS3kor(t, nil, "cp", "--part-size", "1MiB", file, "s3://"+bucket+"/bad/")
+		if res.code != exitUsage || !strings.Contains(res.stderr, "--part-size") || len(res.reqs) != 0 {
+			t.Errorf("exit %d, %d requests, stderr %q; want exit %d before any request", res.code, len(res.reqs), res.stderr, exitUsage)
+		}
+	})
+
+	t.Run("request payer", func(t *testing.T) {
+		res := s3kor(t, "cp", "--request-payer", "requester", file, "s3://"+bucket+"/payer/")
+		res.reqs = append(res.reqs, s3kor(t, "ls", "--request-payer", "requester", "s3://"+bucket+"/payer/").reqs...)
+		for _, r := range res.reqs {
+			if r.payer != "requester" {
+				t.Errorf("%s: x-amz-request-payer %q, want requester", r, r.payer)
+			}
+		}
+	})
+
+	t.Run("no sign request", func(t *testing.T) {
+		res := runS3kor(t, nil, "ls", "--no-sign-request", "s3://"+bucket+"/")
+		if len(res.reqs) == 0 {
+			t.Fatalf("no requests: %s", res.stderr)
+		}
+		for _, r := range res.reqs {
+			if r.signed {
+				t.Errorf("%s: signed with --no-sign-request", r)
+			}
+		}
+	})
+
+	t.Run("no verify ssl", func(t *testing.T) {
+		res := s3kor(t, "ls", "--no-verify-ssl", "s3://"+bucket+"/")
+		if !strings.Contains(res.stderr, "warning: --no-verify-ssl") {
+			t.Errorf("stderr %q, want the warning", res.stderr)
 		}
 	})
 }

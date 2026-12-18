@@ -81,6 +81,8 @@ type BucketCopier struct {
 	srcObjects chan []types.Object
 	sizeChan   chan objectCounter
 	threads    semaphore
+	// sizes are --part-size and --multipart-threshold (transfer.go); zero is the default.
+	sizes transferSizes
 	// downloadParts bounds the parts of large-object downloads in flight (downloadPartsFor).
 	downloadParts *partSemaphore
 	template      transfermanager.UploadObjectInput
@@ -90,6 +92,12 @@ type BucketCopier struct {
 	errors        chan copyError
 	errorList     copyErrorList
 	tar           *tarCopier // --tar (tar.go), or nil
+
+	// overwrite is --no-clobber, --if-size-differ and --if-source-newer (overwrite.go); zero overwrites.
+	overwrite overwritePolicy
+	// noGuessMimeType is --no-guess-mime-type, and replaceMetadata --metadata-directive REPLACE (objectprops.go).
+	noGuessMimeType bool
+	replaceMetadata bool
 
 	// largeUploads and smallUploads bound the memory of uploads in flight (uploader.go).
 	largeUploads semaphore
@@ -186,6 +194,15 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 	var logger = zap.S()
 
 	local, key := cp.uploadPaths(file)
+	kept, err := cp.keepObject(key, file.info.Size(), file.info.ModTime())
+	if err != nil {
+		cp.errors <- copyError{error: fmt.Errorf("%s: %w", s3URI(cp.dest.Host, key), err)}
+		return
+	}
+	if kept {
+		cp.rep.done(objectEvent{op: opKept, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size()})
+		return
+	}
 	f, err := os.Open(local)
 	if err != nil {
 		logger.Debugf("failed to open file %q, %v", file.path, err)
@@ -202,11 +219,20 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 			input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(file.info.Size()))
 		}
 		parts := &partProgress{rep: cp.rep}
-		_, err = cp.uploadManager.UploadObject(context.Background(), &input, parts.listen)
+		kept, err = cp.writeOnce(key, func(ifNoneMatch *string) error {
+			if _, err := f.Seek(0, io.SeekStart); err != nil { // a write again without the condition starts over
+				return err
+			}
+			input.IfNoneMatch = ifNoneMatch // on the PutObject, or the CompleteMultipartUpload of a file in parts
+			_, err := cp.uploadManager.UploadObject(context.Background(), &input, parts.listen)
+			return err
+		})
 		closeErr := f.Close()
 
 		// One failure per object: a failed upload's Close error adds nothing, and a failed Close isn't done.
 		switch {
+		case kept:
+			cp.rep.done(objectEvent{op: opKept, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size()})
 		case err != nil:
 			cp.errors <- copyError{
 				error:  err,
@@ -269,9 +295,9 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 
 	return func(object types.Object) {
 		defer cp.threads.release(1) // deferred first, so given back last
-		large := isLargeDownload(object)
+		large := cp.sizes.isLargeDownload(object.Size)
 		if large {
-			defer cp.downloadParts.release(downloadPartSlots(aws.ToInt64(object.Size)))
+			defer cp.downloadParts.release(cp.sizes.downloadPartSlots(aws.ToInt64(object.Size)))
 		}
 		theFilePath, err := localPath(cp.dest.Path, aws.ToString(object.Key))
 		if err != nil {
@@ -323,7 +349,17 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			}
 		}
 
-		theFile, err := os.Create(theFilePath)
+		kept, err := cp.keepFile(theFilePath, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
+		var theFile *os.File
+		if err == nil && !kept {
+			theFile, err = cp.createFile(theFilePath)
+			kept = errors.Is(err, os.ErrExist) // --no-clobber: one made since keepFile looked
+		}
+		if kept {
+			cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, key), dst: theFilePath,
+				bytes: aws.ToInt64(object.Size)})
+			return
+		}
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
@@ -343,6 +379,10 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 		if err != nil {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
+			if cp.overwrite.noClobber {
+				// The file was made for this download (O_EXCL): left partial, a re-run with --no-clobber would keep it.
+				_ = os.Remove(theFilePath)
+			}
 			cp.errors <- copyError{
 				error:    err,
 				download: &downloadInput,
@@ -379,32 +419,14 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// maxDownloadParts is the ceiling on the parts that large-object downloads (over transferPartSize, through the
-// transfer manager) hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer
+// maxDownloadParts is the ceiling, at the default part size (transferSizes.maxDownloadParts), on the parts that
+// large-object downloads (over the multipart threshold, through the transfer manager) hold in flight at once, across all of them: each part in flight takes a part-sized (5 MiB) buffer
 // from the transfer manager's pool, about 12 MiB per object in an offline test, so --concurrent 200 on a bucket of
 // large objects held about 2.5 GB (https://github.com/sethkor/s3kor/issues/87). 200 parts is 1,000 MiB of part
 // buffers in use at most (plus the pool's idle ones), and about 300 to 500 MiB of heap in practice: the figures above
 // TestCopyS3ToFileLargeObjectsMemoryBounded (memory_test.go), 182 to 308 MiB for 120 parts in flight, are about 1.5
 // to 2.5 MiB per part.
 const maxDownloadParts = 200
-
-// downloadPartsFor is how many parts large-object downloads may hold in flight at once with threads objects in
-// flight: as many as threads large objects would use, transferConcurrency each, up to maxDownloadParts. So -c 8 gives
-// 40, and -c 40 or more, the default 256 included, gives 200: 40 objects of five or more parts at once (over 20 MiB),
-// more of smaller ones. Never below transferConcurrency, so one download's downloadPartSlots always fit. A download takes its
-// slots before it creates its file. --concurrent still bounds the objects in flight, small ones included.
-func downloadPartsFor(threads int) int {
-	return max(transferConcurrency, min(transferConcurrency*threads, maxDownloadParts))
-}
-
-// downloadPartSlots is how many of cp.downloadParts' slots a download of a size-byte object takes: its parts, at most the
-// transfer manager's transferConcurrency. An unknown size (0: the listing gave none) takes the most.
-func downloadPartSlots(size int64) int {
-	if size <= 0 {
-		return transferConcurrency
-	}
-	return int(min((size+transferPartSize-1)/transferPartSize, transferConcurrency))
-}
 
 // downloadLarge downloads an object over one part through the transfer manager and returns its size and how many of
 // its bytes it reported to cp.rep as progress, part by part. The caller holds the object's downloadPartSlots of
@@ -517,12 +539,6 @@ func (cp *BucketCopier) downloadAllObjects() {
 	close(cp.errors)
 }
 
-// isLargeDownload reports whether object downloads through the transfer manager in parts (over transferPartSize, or
-// of unknown size), holding part slots, rather than with one GetObject.
-func isLargeDownload(object types.Object) bool {
-	return object.Size == nil || *object.Size > transferPartSize
-}
-
 // largeQueueSize is how many large objects can wait for part slots before start waits too: a fixed number, not
 // scaled by --concurrent, so the queue stays well under 1 MB.
 const largeQueueSize = 1000
@@ -550,7 +566,7 @@ func (cp *BucketCopier) newDownloader() *downloader {
 	go func() {
 		defer close(d.dispatched)
 		for object := range d.large {
-			cp.downloadParts.acquire(downloadPartSlots(aws.ToInt64(object.Size)))
+			cp.downloadParts.acquire(cp.sizes.downloadPartSlots(aws.ToInt64(object.Size)))
 			cp.threads.acquire(1)
 			go d.download(object)
 		}
@@ -561,7 +577,7 @@ func (cp *BucketCopier) newDownloader() *downloader {
 // start starts object's download. It waits for a thread (a small object) or for room in the queue (a large one), not
 // for the download. Safe to call from several goroutines, but not after wait.
 func (d *downloader) start(object types.Object) {
-	if isLargeDownload(object) {
+	if d.cp.sizes.isLargeDownload(object.Size) {
 		d.large <- object
 		return
 	}
@@ -577,15 +593,32 @@ func (d *downloader) wait() {
 }
 
 // copyObjectTemplate is the server-side copy input for the upload template's flags: ACL, storage class and
-// encryption, the KMS key included. An s3kor optimize class is set per object instead (copyObjects).
+// encryption, the KMS key included, and --tags (TaggingDirective REPLACE). An s3kor optimize class is set per object instead (copyObjects).
 func copyObjectTemplate(template transfermanager.UploadObjectInput, destBucket string) s3.CopyObjectInput {
-	return s3.CopyObjectInput{
+	in := s3.CopyObjectInput{
 		ACL:                  types.ObjectCannedACL(template.ACL),
 		Bucket:               aws.String(destBucket),
 		ServerSideEncryption: types.ServerSideEncryption(template.ServerSideEncryption),
 		SSEKMSKeyId:          template.SSEKMSKeyID,
 		StorageClass:         types.StorageClass(template.StorageClass),
 	}
+	if template.Tagging != nil { // --tags: the copy has these instead of the source's
+		in.TaggingDirective = types.TaggingDirectiveReplace
+		in.Tagging = template.Tagging
+	}
+	return in
+}
+
+// replaceHeaders sets h on a CopyObject with MetadataDirective REPLACE, so the copy has these instead of the source's.
+func replaceHeaders(in *s3.CopyObjectInput, h objectHeaders) {
+	in.MetadataDirective = types.MetadataDirectiveReplace
+	in.Metadata = h.Metadata
+	in.CacheControl = h.CacheControl
+	in.ContentDisposition = h.ContentDisposition
+	in.ContentEncoding = h.ContentEncoding
+	in.ContentLanguage = h.ContentLanguage
+	in.ContentType = h.ContentType
+	in.Expires = h.Expires
 }
 
 func (cp *BucketCopier) copyObjects() func(object types.Object) {
@@ -599,19 +632,37 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		key := aws.ToString(object.Key)
 		size := aws.ToInt64(object.Size)
 
-		copyInput.CopySource = aws.String(url.QueryEscape(cp.source.Host + "/" + key))
+		copyInput.CopySource = aws.String(copySource(cp.source.Host, key))
 		copyInput.CopySourceIfMatch = object.ETag // the listed version, whose size chose CopyObject or multipart
 		copyInput.Key = aws.String(cp.s3DestKey(key))
+		if cp.replaceMetadata { // --metadata-directive REPLACE; a multipart copy creates its upload with these too
+			replaceHeaders(&copyInput, cp.copyHeaders(objectHeaders{}, key))
+		}
 
 		if cp.optimize != nil {
 			copyInput.StorageClass = types.StorageClass(cp.optimizeStorageClass(size))
+		}
+
+		kept, err := cp.keepObject(aws.ToString(copyInput.Key), size, aws.ToTime(object.LastModified))
+		if err != nil {
+			cp.errors <- copyError{error: err, copy: &copyInput}
+			return
+		}
+		if kept {
+			cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, key),
+				dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)), bytes: size})
+			return
 		}
 
 		var reported atomic.Int64 // a multipart copy's parts, as they are copied
 		if size <= MaxCopyPartSize {
 
 			// The uploader's client: the destination's, which is the source's for a server-side copy.
-			_, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
+			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), func(ifNoneMatch *string) error {
+				copyInput.IfNoneMatch = ifNoneMatch
+				_, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
+				return err
+			})
 
 			if err != nil {
 				cp.errors <- copyError{
@@ -629,11 +680,15 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				Key:    aws.String(key),
 			}
 
-			_, err := cm.Copy(&cmi, func(c *Copyer) {
-				c.PartCopied = func(bytes int64) {
-					reported.Add(bytes)
-					cp.rep.progress(bytes)
-				}
+			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), func(ifNoneMatch *string) error {
+				copyInput.IfNoneMatch = ifNoneMatch // on the CompleteMultipartUpload
+				_, err := cm.Copy(&cmi, func(c *Copyer) {
+					c.PartCopied = func(bytes int64) {
+						reported.Add(bytes)
+						cp.rep.progress(bytes)
+					}
+				})
+				return err
 			})
 
 			if err != nil {
@@ -645,7 +700,11 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			}
 		}
 
-		cp.rep.done(objectEvent{op: opCopy, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
+		op := opCopy
+		if kept {
+			op = opKept
+		}
+		cp.rep.done(objectEvent{op: op, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
 			bytes: size, reported: reported.Load()})
 	}
 }
@@ -824,17 +883,18 @@ func (cp *BucketCopier) finish(listers ...*BucketLister) error {
 // also left off when sourceIsS3 and there is no destProfile: that copy runs server-side through the source's client,
 // so the destination's client is only used to check the bucket. A destProfile session takes neither
 // --custom-endpoint-url nor --region: its endpoint, if any, is the profile's own (endpoint_url, or its services
-// section), used path-style, and its region the profile's, else customEndpointRegion when it has an endpoint.
+// section), used path-style, and its region the profile's, else customEndpointRegion when it has an endpoint. It
+// takes --request-payer and --no-verify-ssl from sess, but not --no-sign-request: it signs with destProfile's
+// credentials, so a public bucket can be copied into one of your own.
 func destinationSession(sess *awsSession, destProfile string, accelerate bool, sourceIsS3 bool) (*awsSession, error) {
 	if destProfile != "" {
-		cfg, err := config.LoadDefaultConfig(context.Background(),
-			withRetries(),
-			config.WithSharedConfigProfile(destProfile),
-		)
+		opts := append([]func(*config.LoadOptions) error{withRetries(), config.WithSharedConfigProfile(destProfile)},
+			accessLoadOptions(sess.insecure, false)...)
+		cfg, err := config.LoadDefaultConfig(context.Background(), opts...)
 		if err != nil {
 			return nil, err
 		}
-		destSess := &awsSession{cfg: cfg, accelerate: accelerate}
+		destSess := &awsSession{cfg: cfg, accelerate: accelerate, requestPayer: sess.requestPayer, insecure: sess.insecure}
 		withEndpointRegion(destSess)
 		return destSess, checkAccelerate(destSess)
 	}
@@ -863,7 +923,7 @@ func checkAccelerate(sess *awsSession) error {
 
 // NewBucketCopier creates a new BucketCopier struct initialized with all variables needed to copy srcObjects in and out of
 // a bucket
-func NewBucketCopier(detectRegion bool, source string, dest string, threads int, rep reporter, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, recursive bool, accelerate bool) (*BucketCopier, error) {
+func NewBucketCopier(detectRegion bool, source string, dest string, threads int, rep reporter, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, recursive bool, accelerate bool, opts ...copierOption) (*BucketCopier, error) {
 
 	sourceURL, err := parseLocation(source)
 	if err != nil {
@@ -901,6 +961,11 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		wg:        sync.WaitGroup{},
 		template:  template,
 		errors:    make(chan copyError, threads),
+	}
+	for _, opt := range opts {
+		if err := opt(cp); err != nil {
+			return nil, err
+		}
 	}
 
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later
@@ -980,17 +1045,17 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 
 	if cp.dest.Scheme == "s3" {
 		if destProfile != "" {
-			cp.uploadManager = newTransferManager(destSvc)
+			cp.uploadManager = newTransferManager(destSvc, cp.sizes)
 			cp.destSvc = destSvc
 		} else {
-			cp.uploadManager = newTransferManager(cp.svc)
+			cp.uploadManager = newTransferManager(cp.svc, cp.sizes)
 			cp.destSvc = cp.svc
 		}
 	}
 
 	if cp.source.Scheme == "s3" {
-		cp.downloadManager = newTransferManager(cp.svc)
-		cp.downloadParts = newPartSemaphore(downloadPartsFor(threads))
+		cp.downloadManager = newTransferManager(cp.svc, cp.sizes)
+		cp.downloadParts = newPartSemaphore(cp.sizes.downloadPartsFor(threads))
 		cp.srcLister, err = NewBucketListerWithSvc(source, false, threads, cp.svc)
 		if err != nil {
 			return nil, err
@@ -1000,7 +1065,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.srcLister.threads = threads
 		cp.srcLister.sizeChan = cp.sizeChan
 	} else {
-		cp.largeUploads = make(semaphore, largeUploadsFor(threads))
+		cp.largeUploads = make(semaphore, cp.sizes.largeUploadsFor(threads))
 		cp.smallUploads = newPartSemaphore(smallUploadSlotsTotal)
 		cp.files = make(chan fileJob, bigChanSize)
 		cp.fileCounter = make(chan int64, threads*2)

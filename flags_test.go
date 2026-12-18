@@ -224,15 +224,22 @@ func TestMultipartCopyRefusesTooManyParts(t *testing.T) {
 // ones) and --version (added in main) aren't listed.
 func TestFlagsUnchanged(t *testing.T) {
 	upload := []string{"quiet q false", "concurrent c 256", "sse  AES256", "sse-kms-key-id  ", "acl  private",
-		"storage-class  STANDARD", "dest-profile  ", "accelerate  false"}
+		"storage-class  STANDARD", "dest-profile  ", "accelerate  false", "part-size  ", "multipart-threshold  "}
 	want := map[string][]string{
 		"": {"help h ", "custom-endpoint-url  ", "profile  ", "region  ", "detect-region  false", "verbose v false",
-			"debug  false", "log-file  ", "output  "},
-		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30"},
+			"debug  false", "log-file  ", "request-payer  ", "no-sign-request  ", "no-verify-ssl  ", "output  "},
+		"rm":   {"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30", "version-id  "},
 		"ls":   {"all-versions  false", "concurrent c 30"},
-		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  "}, upload...),
+		"cp":   append([]string{"recursive r False", "tar  ", "tar-manifest  ", "version-id  "}, upload...),
 		"sync": upload,
 	}
+	// The object property flags (objectprops.go), on cp and sync alike.
+	for _, cmd := range []string{"cp", "sync"} {
+		want[cmd] = append(want[cmd], "content-type  ", "no-guess-mime-type  ", "cache-control  ", "content-encoding  ",
+			"content-disposition  ", "expires  ", "metadata  ", "metadata-directive  ", "tags  ")
+	}
+	// cp's overwrite flags (overwrite.go).
+	want["cp"] = append(want["cp"], "no-clobber  ", "if-size-differ  ", "if-source-newer  ")
 	flags := func(fs []*kingpin.FlagModel) map[string]bool {
 		got := map[string]bool{}
 		for _, f := range fs {

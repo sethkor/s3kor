@@ -66,6 +66,12 @@ func init() {
 				return fmt.Errorf("--%s needs a file name (- for stdout with --tar): it was given empty", flag)
 			}
 		}
+		if o := cpOverwrite; *cpTar != "" && (*o.noClobber || *o.ifSizeDiffer || *o.ifSourceNewer) {
+			return errors.New("--tar writes one new archive, so --no-clobber, --if-size-differ and --if-source-newer have no use with it")
+		}
+		if *cpTar != "" && (*cpPartSize != 0 || *cpThreshold != 0) {
+			return errors.New("--tar keeps its own 5 MiB parts: --part-size and --multipart-threshold don't apply to it")
+		}
 		return validateCpArgs(*cpSource, *cpDestination, *cpTar, *cpTarManifest, *cpRecursive, *cpDestProfile)
 	})
 }
@@ -339,7 +345,7 @@ func (cp *BucketCopier) archiveAllObjects() {
 			continue
 		}
 		for _, object := range item {
-			if !isFolderMarker(object) && isLargeDownload(object) {
+			if !isFolderMarker(object) && cp.sizes.isLargeDownload(object.Size) { // --tar takes no --part-size: the default
 				large <- object
 				continue
 			}

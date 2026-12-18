@@ -29,7 +29,7 @@ func jsonLines(t *testing.T, stdout string) (records []jsonRecord, summary jsonR
 	summary = records[len(records)-1]
 	records = records[:len(records)-1]
 	if summary.Op != "summary" || summary.Objects == nil || summary.Bytes == nil || summary.Skipped == nil ||
-		summary.Failed == nil || summary.Seconds == nil {
+		summary.Kept == nil || summary.Failed == nil || summary.Seconds == nil {
 		t.Fatalf("last line %+v, want the summary", summary)
 	}
 	slices.SortFunc(records, func(a, b jsonRecord) int { return strings.Compare(a.Src, b.Src) })
@@ -217,6 +217,16 @@ func TestIntegrationJSONOutput(t *testing.T) {
 		records, summary := jsonLines(t, res.stdout)
 		if len(records) != 1 || records[0].Op != "error" || *summary.Failed != 1 || *summary.Objects != 0 {
 			t.Errorf("records %+v, summary %+v; want one error", records, summary)
+		}
+	})
+
+	t.Run("commands that print their own result refuse it", func(t *testing.T) {
+		for _, args := range [][]string{{"du", "s3://" + bucket + "/out/"}, {"head", "s3://" + bucket + "/out/a.txt"}} {
+			res := runS3kor(t, nil, append([]string{"--output", "json"}, args...)...)
+			if res.code != exitUsage || res.stdout != "" || !strings.Contains(res.stderr, "--output=json") {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit %d, nothing on stdout and why on stderr", args,
+					res.code, res.stdout, res.stderr, exitUsage)
+			}
 		}
 	})
 

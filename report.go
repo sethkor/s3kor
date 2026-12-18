@@ -33,6 +33,7 @@ const (
 	opCopy     op = "copy"
 	opDelete   op = "delete"
 	opSkip     op = "skip" // sync: the destination is already up to date
+	opKept     op = "kept" // cp: the destination exists, and --no-clobber or --if-* kept it
 	opList     op = "list" // ls, in the json output only
 )
 
@@ -56,7 +57,7 @@ const (
 	layoutCountAndBytes
 )
 
-// reporter is how cp, sync and rm say what they do: one interface, with an implementation per --output mode. Every
+// reporter is how cp, sync, rm and rb --force say what they do: one interface, with an implementation per --output mode. Every
 // method but start and finish may be called from many goroutines at once. A command calls start once before any other
 // event and finish once after the last one. ls reports only in json mode, through jsonReporter's listed, and its
 // stream is closed by jsonReporter.end, as is that of a command stopped by a setup error.
@@ -141,14 +142,19 @@ type tally struct {
 	objects  atomic.Int64
 	bytes    atomic.Int64
 	skipped  atomic.Int64
+	kept     atomic.Int64
 	failures atomic.Int64
 }
 
 func (t *tally) begin() { t.started = time.Now() }
 
 func (t *tally) add(ev objectEvent) {
-	if ev.op == opSkip {
+	switch ev.op {
+	case opSkip:
 		t.skipped.Add(1)
+		return
+	case opKept:
+		t.kept.Add(1)
 		return
 	}
 	t.objects.Add(1)
@@ -173,6 +179,9 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	}
 	if n := t.skipped.Load(); n > 0 {
 		s += fmt.Sprintf(", %d up to date", n)
+	}
+	if n := t.kept.Load(); n > 0 {
+		s += fmt.Sprintf(", %d not overwritten", n)
 	}
 	if n := t.failures.Load(); n > 0 {
 		f := fmt.Sprintf("%d failed", n)
@@ -221,7 +230,7 @@ func (c *chattyReporter) failed(error)       { c.t.failures.Add(1) }
 
 func (c *chattyReporter) done(ev objectEvent) {
 	c.t.add(ev)
-	if ev.op == opSkip || c.summaryOnly {
+	if ev.op == opSkip || ev.op == opKept || c.summaryOnly {
 		return
 	}
 	line := string(ev.op) + ": " + ev.src
@@ -311,8 +320,8 @@ func (p *prettyReporter) progress(bytes int64) {
 func (p *prettyReporter) done(ev objectEvent) {
 	p.t.add(ev)
 	p.count.IncrInt64(1)
-	// A skipped object moved no bytes. (sync's skips are the only ones, and sync has no size bar, but say so here.)
-	if p.size != nil && ev.op != opSkip && ev.bytes > ev.reported {
+	// A skipped or kept object moved no bytes.
+	if p.size != nil && ev.op != opSkip && ev.op != opKept && ev.bytes > ev.reported {
 		p.size.IncrInt64(ev.bytes - ev.reported)
 	}
 }
@@ -357,6 +366,7 @@ type jsonRecord struct {
 	Objects *int64   `json:"objects,omitempty"`
 	Bytes   *int64   `json:"bytes,omitempty"`
 	Skipped *int64   `json:"skipped,omitempty"`
+	Kept    *int64   `json:"kept,omitempty"`
 	Failed  *int64   `json:"failed,omitempty"`
 	Seconds *float64 `json:"seconds,omitempty"`
 }
@@ -379,7 +389,7 @@ func (j *jsonReporter) progress(int64)     {}
 func (j *jsonReporter) done(ev objectEvent) {
 	j.t.add(ev)
 	rec := jsonRecord{Op: string(ev.op), Src: ev.src, Dst: ev.dst, VersionID: ev.versionID}
-	if ev.op != opDelete { // a delete doesn't know the size
+	if ev.op != opDelete { // a delete doesn't know the size (a kept object's is the source's)
 		rec.Size = &ev.bytes
 	}
 	j.write(rec)
@@ -442,13 +452,14 @@ func (j *jsonReporter) finish() {
 		return
 	}
 	j.finished = true
-	objects, bytes, skipped, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(), j.t.failures.Load()
+	objects, bytes, skipped, kept, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(), j.t.kept.Load(),
+		j.t.failures.Load()
 	var seconds float64
 	if !j.t.started.IsZero() {
 		seconds = time.Since(j.t.started).Round(time.Millisecond).Seconds()
 	}
 	_ = j.enc.Encode(jsonRecord{Schema: jsonSchema, Op: "summary", Objects: &objects, Bytes: &bytes, Skipped: &skipped,
-		Failed: &failed, Seconds: &seconds})
+		Kept: &kept, Failed: &failed, Seconds: &seconds})
 }
 
 // end closes the stream for a command that returned err, so it always ends with a summary: a command stopped before

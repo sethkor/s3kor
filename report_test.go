@@ -284,8 +284,8 @@ func parseJSONLines(t *testing.T, out string) ([]jsonRecord, jsonRecord) {
 		records = append(records, rec)
 	}
 	last := records[len(records)-1]
-	if last.Op != "summary" || last.Objects == nil || last.Bytes == nil || last.Skipped == nil || last.Failed == nil ||
-		last.Seconds == nil {
+	if last.Op != "summary" || last.Objects == nil || last.Bytes == nil || last.Skipped == nil || last.Kept == nil ||
+		last.Failed == nil || last.Seconds == nil {
 		t.Fatalf("last line %+v, want the summary with all its fields", last)
 	}
 	return records[:len(records)-1], last
@@ -359,6 +359,24 @@ func TestJSONReporterEnd(t *testing.T) {
 	j.end(nil)
 	if records, summary := parseJSONLines(t, out.String()); len(records) != 0 || *summary.Failed != 0 {
 		t.Errorf("records %+v, summary %+v: want the summary alone", records, summary)
+	}
+}
+
+// A kept object (cp --no-clobber, --if-*) is a kept record with its size, and counts under kept, not objects.
+func TestJSONReporterKept(t *testing.T) {
+	var out bytes.Buffer
+	r := newReporter(outputJSON, &out, io.Discard, false)
+	r.start(layoutCountAndBytes)
+	r.done(objectEvent{op: opKept, src: "s3://b/k", dst: "s3://d/k", bytes: 4})
+	r.finish()
+	records, summary := parseJSONLines(t, out.String())
+	four := int64(4)
+	if len(records) != 1 || records[0].Op != "kept" || records[0].Src != "s3://b/k" || records[0].Dst != "s3://d/k" ||
+		records[0].Size == nil || *records[0].Size != four {
+		t.Errorf("records %+v, want one kept record of 4 bytes", records)
+	}
+	if summary.Kept == nil || *summary.Kept != 1 || *summary.Objects != 0 || *summary.Bytes != 0 {
+		t.Errorf("summary %+v, want 1 kept, no objects", summary)
 	}
 }
 
@@ -884,7 +902,7 @@ func TestS3URI(t *testing.T) {
 // A --dest-profile multipart copy moves the bar part by part, and its done event says so, so the bytes are counted
 // once.
 func TestDestProfileMultipartReportsParts(t *testing.T) {
-	const size = 2*chunkSize + 7 // three parts
+	const size = 2*transferPartSize + 7 // three parts
 	gets := sizedObjectsStub(map[string]int64{"big": size})
 	var mu sync.Mutex
 	var errs []string

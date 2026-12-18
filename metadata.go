@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -100,6 +99,8 @@ type taggingAPI interface {
 // s3:GetObjectVersionTagging instead, and copies from a versioned bucket would fail for a caller without it. So the
 // tags are the current version's, which differ from the copied body's only if the object is overwritten between
 // the two reads (the body itself is pinned by IfMatch). Setting them needs s3:PutObjectTagging on the destination.
+// cp --version-id is the exception: pinVersion adds that version's ID to this read too, so it reads the copied
+// version's tags and, for a version with tags, needs s3:GetObjectVersionTagging.
 func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, tagCount *int32, opts ...func(*s3.Options)) (*string, error) {
 	if aws.ToInt32(tagCount) == 0 {
 		return nil, nil
@@ -111,12 +112,11 @@ func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, t
 	if err != nil {
 		return nil, err
 	}
-	pairs := make([]string, 0, len(out.TagSet))
+	tags := make(map[string]string, len(out.TagSet))
 	for _, t := range out.TagSet {
-		pairs = append(pairs, tagEscape(aws.ToString(t.Key))+"="+tagEscape(aws.ToString(t.Value)))
+		tags[aws.ToString(t.Key)] = aws.ToString(t.Value)
 	}
-	slices.Sort(pairs)
-	return aws.String(strings.Join(pairs, "&")), nil
+	return encodeTags(tags), nil
 }
 
 // tagEscape query-escapes a tag key or value with a space as %20. url.QueryEscape writes a literal + as %2B, so every

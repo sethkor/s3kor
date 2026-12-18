@@ -32,14 +32,15 @@ type multipartStub struct {
 	putsNow   atomic.Int32
 	mostPuts  atomic.Int32
 	mu        sync.Mutex
-	parts     map[string]int64  // bytes received per key, so far
-	done      map[string]int64  // size per key, once uploaded
-	types     map[string]string // Content-Type per key, from its PutObject or CreateMultipartUpload
+	parts     map[string]int64       // bytes received per key, so far
+	done      map[string]int64       // size per key, once uploaded
+	types     map[string]string      // Content-Type per key, from its PutObject or CreateMultipartUpload
+	headers   map[string]http.Header // all of that request's headers
 }
 
 func newMultipartStub(partDelay time.Duration) *multipartStub {
 	return &multipartStub{partDelay: partDelay, parts: map[string]int64{}, done: map[string]int64{},
-		types: map[string]string{}}
+		types: map[string]string{}, headers: map[string]http.Header{}}
 }
 
 // bodySize reads r's body to the end and returns its data's size, decoding aws-chunked (the SDK's trailing checksum).
@@ -132,6 +133,14 @@ func (s *multipartStub) setType(key string, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.types[key] = r.Header.Get("Content-Type")
+	s.headers[key] = r.Header.Clone()
+}
+
+// headersOf returns the headers of key's PutObject or CreateMultipartUpload, or nil.
+func (s *multipartStub) headersOf(key string) http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.headers[key]
 }
 
 // contentTypes returns a copy of the Content-Type each key was uploaded with.
@@ -376,7 +385,7 @@ func TestLargeUploadsFor(t *testing.T) {
 		{DefaultTransferConcurrent, maxLargeUploads},
 		{1000, maxLargeUploads},
 	} {
-		if got := largeUploadsFor(tt.threads); got != tt.want {
+		if got := (transferSizes{}).largeUploadsFor(tt.threads); got != tt.want {
 			t.Errorf("largeUploadsFor(%d) = %d, want %d", tt.threads, got, tt.want)
 		}
 	}
@@ -387,7 +396,7 @@ func TestIsLargeUpload(t *testing.T) {
 		size int64
 		want bool
 	}{{0, false}, {10, false}, {transferPartSize, false}, {transferPartSize + 1, true}} {
-		if got := isLargeUpload(tt.size); got != tt.want {
+		if got := (transferSizes{}).isLargeUpload(tt.size); got != tt.want {
 			t.Errorf("isLargeUpload(%d) = %v, want %v", tt.size, got, tt.want)
 		}
 	}
@@ -412,7 +421,7 @@ func TestUploadSmallFilesBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp.smallUploads = newPartSemaphore(2 * smallUploadSlots(size))
+	cp.smallUploads = newPartSemaphore(2 * (transferSizes{}).smallUploadSlots(size))
 	waitOrFail(t, func() { err = cp.copy() })
 	if err != nil {
 		t.Fatal(err)
@@ -473,11 +482,11 @@ func TestSmallUploadSlots(t *testing.T) {
 		size int64
 		want int
 	}{{0, 1}, {1, 1}, {smallUploadSlot, 1}, {smallUploadSlot + 1, 2}, {transferPartSize, 80}} {
-		if got := smallUploadSlots(tt.size); got != tt.want {
+		if got := (transferSizes{}).smallUploadSlots(tt.size); got != tt.want {
 			t.Errorf("smallUploadSlots(%d) = %d, want %d", tt.size, got, tt.want)
 		}
 	}
-	if smallUploadSlots(transferPartSize) > smallUploadSlotsTotal {
+	if (transferSizes{}).smallUploadSlots(transferPartSize) > smallUploadSlotsTotal {
 		t.Error("a 5 MiB file needs more slots than the budget has: it would never start")
 	}
 }
@@ -494,7 +503,7 @@ func TestCovers(t *testing.T) {
 		{transferPartSize + 1, 10, true},  // a large place covers anything
 		{transferPartSize + 1, 1 << 40, true},
 	} {
-		if got := covers(tt.reserved, tt.now); got != tt.want {
+		if got := (transferSizes{}).covers(tt.reserved, tt.now); got != tt.want {
 			t.Errorf("covers(%d, %d) = %v, want %v", tt.reserved, tt.now, got, tt.want)
 		}
 	}
