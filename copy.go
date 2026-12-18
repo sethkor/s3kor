@@ -298,8 +298,9 @@ func (pb copyPb) updateBarListObjects(fileSize <-chan objectCounter) {
 // downloadObjects returns the function that downloads one object. Its caller (downloader) holds a --concurrent thread
 // for it and, for a large object (isLargeDownload), its downloadPartSlots of cp.downloadParts; it gives back the slots,
 // then the thread, so once every thread is free every slot is too. Calling it for a large object without its slots is
-// a misuse that breaks the slot count: the release takes the tokens of slots other downloads hold, waiting until it has
-// taken them all (for good, if no more downloads come), so later downloads get more part slots than the cap allows.
+// a misuse that breaks the slot count: the release takes tokens of slots other downloads hold, waiting until it has
+// taken as many as it gives back (for good, if no more downloads come), so later downloads get more part slots than
+// the cap allows.
 func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 	var dirs sync.Map
 
