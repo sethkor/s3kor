@@ -1,0 +1,351 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// moveFake answers S3 requests for the mv tests: a HeadObject with size bytes, a listing of keys, and an empty 204
+// for anything else. It records each request as "METHOD /path": path-style, /bucket/key, which the SDK uses for a
+// bucket name as short as these tests'.
+type moveFake struct {
+	size string
+	keys []string
+	mu   sync.Mutex
+	reqs []string
+}
+
+func (f *moveFake) Do(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	f.reqs = append(f.reqs, r.Method+" "+r.URL.EscapedPath())
+	f.mu.Unlock()
+	h := http.Header{}
+	status, body := 204, ""
+	switch {
+	case r.Method == http.MethodHead:
+		status = 200
+		h.Set("Content-Length", f.size)
+	case r.URL.Query().Get("list-type") == "2":
+		status = 200
+		body = `<ListBucketResult><IsTruncated>false</IsTruncated>`
+		for _, k := range f.keys {
+			body += `<Contents><Key>` + k + `</Key><Size>1</Size></Contents>`
+		}
+		body += `</ListBucketResult>`
+	}
+	return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)), Request: r}, nil
+}
+
+func (f *moveFake) requests() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.reqs...)
+}
+
+// doneRecorder is a reporter that keeps the events it is given.
+type doneRecorder struct {
+	silentReporter
+	mu     sync.Mutex
+	events []objectEvent
+}
+
+func (d *doneRecorder) done(ev objectEvent) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.events = append(d.events, ev)
+}
+
+func TestOverlappingMove(t *testing.T) {
+	for _, tc := range []struct {
+		src, dst  string
+		recursive bool
+		refused   bool
+	}{
+		{"s3://b/a/", "s3://b/a/sub/", true, true},
+		{"s3://b/a", "s3://b/a", true, true},
+		{"s3://b/", "s3://b/x/", true, true},
+		{"s3://b/a/sub/", "s3://b/a/", true, true},
+		{"s3://b/a/", "s3://b/", true, true},
+		{"s3://b/a/", "s3://b/b/", true, false},
+		{"s3://b/a/", "s3://c/a/", true, false},
+		{"s3://b/a/", "s3://b/a/sub/", false, false}, // one key: removeSource refuses it onto itself
+		{"/tmp/a", "s3://b/a/", true, false},
+	} {
+		src, _ := parseLocation(tc.src)
+		dst, _ := parseLocation(tc.dst)
+		err := overlappingMove(src.Scheme, src.Host, src.Path, dst.Scheme, dst.Host, dst.Path, tc.recursive)
+		if (err != nil) != tc.refused {
+			t.Errorf("mv %v %s %s: %v, want refused %v", tc.recursive, tc.src, tc.dst, err, tc.refused)
+		}
+	}
+}
+
+func TestDestinationClaims(t *testing.T) {
+	claim := destinationClaims()
+	for _, tc := range []struct {
+		dst string
+		ok  bool
+	}{
+		{"s3://b/k", true},
+		{"s3://b/K", true}, // S3 keys are case-sensitive
+		{"s3://b/k", false},
+		{filepath.Join("d", "Foo.txt"), true},
+		{filepath.Join("d", "foo.txt"), false}, // one file on a case-insensitive file system
+	} {
+		if got := claim(tc.dst); got != tc.ok {
+			t.Errorf("claim(%q) = %v, want %v", tc.dst, got, tc.ok)
+		}
+	}
+}
+
+// Without -r, mv needs one object's key: a bucket or a prefix would move everything under it.
+func TestNewMoverNeedsAKey(t *testing.T) {
+	for _, src := range []string{"s3://b", "s3://b/", "s3://b/dir/"} {
+		_, err := newMover(false, src, t.TempDir(), 4, false, nil, offlineSession(t), uploadTemplate())
+		if err == nil || !strings.Contains(err.Error(), "without -r") {
+			t.Errorf("mv %s: %v, want a refusal", src, err)
+		}
+	}
+}
+
+// mv refuses an S3 URI it would read as other objects than the ones named (PR 133's bucket name check too).
+func TestNewMoverLiteralURI(t *testing.T) {
+	for uri, want := range map[string]string{
+		"s3://b/k?x":         "would be read as another key",
+		"s3://b/notes#old/":  "would be read as another key", // -r would list and delete under notes
+		"s3://b/report?.csv": "would be read as another key", // would move report
+		"s3://b/report?":     "would be read as another key", // url.Parse's ForceQuery
+		"s3://b/k#x":         "would be read as another key",
+		"s3://b/a%20b":       "would be read as another key",
+		"s3://user@b/k":      "isn't a bucket name",
+		"s3://b:1/k":         "isn't a bucket name",
+	} {
+		for _, args := range [][2]string{{uri, t.TempDir()}, {t.TempDir(), uri}} {
+			_, err := newMover(false, args[0], args[1], 4, true, nil, offlineSession(t), uploadTemplate())
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("mv -r %s %s: %v, want a refusal (%s)", args[0], args[1], err, want)
+			}
+		}
+	}
+	for _, uri := range []string{"s3://b/dir/k.txt", "S3://b/a b+ü", "s3://b", "s3://b/"} {
+		u, err := parseLocation(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := literalS3URI(uri, u); err != nil {
+			t.Errorf("%s: %v, want it passed", uri, err)
+		}
+	}
+}
+
+// mv takes cp's --part-size and --multipart-threshold, checked the same way.
+func TestNewMoverTransferSizes(t *testing.T) {
+	_, err := newMover(false, t.TempDir(), "s3://b/k", 4, true, nil, offlineSession(t), uploadTemplate(),
+		withTransferSizes(transferSizes{part: 1024}))
+	if err == nil || !strings.Contains(err.Error(), "--part-size") {
+		t.Errorf("mv --part-size 1KiB: %v, want a refusal", err)
+	}
+	cp, err := newMover(false, t.TempDir(), "s3://bucket/k", 4, true, nil, offlineSessionWith(t, newMultipartStub(0)),
+		uploadTemplate(), withTransferSizes(transferSizes{part: 64 << 20}))
+	if err != nil {
+		t.Fatalf("mv --part-size 64MiB: %v", err)
+	}
+	if cp.sizes.part != 64<<20 {
+		t.Errorf("mv --part-size 64MiB: sizes %+v, want part 64MiB", cp.sizes)
+	}
+}
+
+func TestSplitURI(t *testing.T) {
+	if b, k, ok := splitURI("s3://b/dir/k?x"); !ok || b != "b" || k != "dir/k?x" {
+		t.Errorf("got %q %q %v", b, k, ok)
+	}
+	if _, _, ok := splitURI("/tmp/s3://b/k"); ok {
+		t.Error("a local path read as an S3 URI")
+	}
+}
+
+// newTestMover is a copier with svc and destSvc sending to fake, and its moveReporter.
+func newTestMover(t *testing.T, fake *moveFake) (*BucketCopier, *moveReporter, *doneRecorder) {
+	t.Helper()
+	svc := offlineSessionWith(t, fake).s3Client()
+	rec := &doneRecorder{}
+	cp := &BucketCopier{svc: svc, destSvc: svc, errors: make(chan copyError, 10)}
+	m := &moveReporter{reporter: rec, cp: cp}
+	cp.rep = m
+	return cp, m, rec
+}
+
+func TestMoveReporter(t *testing.T) {
+	t.Run("S3 to S3: checked, then the source deleted", func(t *testing.T) {
+		fake := &moveFake{size: "7"}
+		cp, m, rec := newTestMover(t, fake)
+		m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7})
+		if got := fake.requests(); len(got) != 2 || got[0] != "HEAD /c/k" || got[1] != "DELETE /b/k" {
+			t.Errorf("requests %q, want a HEAD of the copy, then a DELETE of the source", got)
+		}
+		if len(rec.events) != 1 || rec.events[0].op != opMove {
+			t.Errorf("reported %+v, want one move", rec.events)
+		}
+		if len(cp.errors) != 0 {
+			t.Errorf("%d failures", len(cp.errors))
+		}
+	})
+
+	t.Run("a copy of the wrong size keeps the source", func(t *testing.T) {
+		fake := &moveFake{size: "6"}
+		cp, m, rec := newTestMover(t, fake)
+		m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7})
+		for _, r := range fake.requests() {
+			if strings.HasPrefix(r, "DELETE") {
+				t.Errorf("deleted the source: %q", fake.requests())
+			}
+		}
+		if len(rec.events) != 0 || len(cp.errors) != 1 {
+			t.Errorf("reported %+v and %d failures, want no move and one failure", rec.events, len(cp.errors))
+		}
+		if err := <-cp.errors; !strings.Contains(err.Error(), "source is kept") {
+			t.Errorf("failure %q", err)
+		}
+	})
+
+	t.Run("onto itself: nothing deleted", func(t *testing.T) {
+		fake := &moveFake{size: "7"}
+		cp, m, _ := newTestMover(t, fake)
+		m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://b/k", bytes: 7})
+		if len(fake.requests()) != 0 || len(cp.errors) != 1 {
+			t.Errorf("requests %q, %d failures; want none and one", fake.requests(), len(cp.errors))
+		}
+	})
+
+	t.Run("kept or skipped: nothing deleted", func(t *testing.T) {
+		fake := &moveFake{size: "7"}
+		cp, m, rec := newTestMover(t, fake)
+		for _, op := range []op{opKept, opSkip} {
+			m.done(objectEvent{op: op, src: "s3://b/k", dst: "s3://c/k", bytes: 7})
+		}
+		if len(fake.requests()) != 0 || len(cp.errors) != 2 || len(rec.events) != 0 {
+			t.Errorf("requests %q, %d failures, events %+v; want no request, two failures, no move",
+				fake.requests(), len(cp.errors), rec.events)
+		}
+	})
+
+	t.Run("upload: a file changed since is kept", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "a.txt")
+		if err := os.WriteFile(file, []byte("12345678"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cp, m, _ := newTestMover(t, &moveFake{size: "7"})
+		m.done(objectEvent{op: opUpload, src: file, dst: "s3://c/a.txt", bytes: 7})
+		if _, err := os.Stat(file); err != nil || len(cp.errors) != 1 {
+			t.Errorf("stat %v, %d failures; want the file kept and one failure", err, len(cp.errors))
+		}
+	})
+
+	t.Run("upload: the local file removed", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "a.txt")
+		if err := os.WriteFile(file, []byte("1234567"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fake := &moveFake{size: "7"}
+		cp, m, rec := newTestMover(t, fake)
+		m.done(objectEvent{op: opUpload, src: file, dst: "s3://c/a.txt", bytes: 7})
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Errorf("the source file is still there: %v", err)
+		}
+		if len(rec.events) != 1 || len(cp.errors) != 0 {
+			t.Errorf("reported %+v and %d failures", rec.events, len(cp.errors))
+		}
+	})
+
+	t.Run("download: checked on disk, then the object deleted", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "a.txt")
+		if err := os.WriteFile(file, []byte("1234567"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fake := &moveFake{}
+		_, m, rec := newTestMover(t, fake)
+		m.done(objectEvent{op: opDownload, src: "s3://b/a.txt", dst: file, bytes: 7})
+		if got := fake.requests(); len(got) != 1 || got[0] != "DELETE /b/a.txt" {
+			t.Errorf("requests %q, want the object deleted", got)
+		}
+		if len(rec.events) != 1 {
+			t.Errorf("reported %+v", rec.events)
+		}
+
+		fake = &moveFake{}
+		cp, m, _ := newTestMover(t, fake)
+		m.done(objectEvent{op: opDownload, src: "s3://b/a.txt", dst: file, bytes: 8})
+		if len(fake.requests()) != 0 || len(cp.errors) != 1 {
+			t.Errorf("a short download: requests %q, %d failures; want none and one", fake.requests(), len(cp.errors))
+		}
+	})
+}
+
+// mv without -r moves one key, not the keys it prefixes.
+func TestListOnlyKey(t *testing.T) {
+	fake := &moveFake{keys: []string{"x.txt", "x.txt.bak"}}
+	bl, err := NewBucketListerWithSvc("s3://b/x.txt", false, 4, offlineSessionWith(t, fake).s3Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl.onlyKey = "x.txt"
+	bl.objects = make(chan []types.Object, 4)
+	if err = bl.listObjects(false); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for page := range bl.objects {
+		for _, o := range page {
+			got = append(got, aws.ToString(o.Key))
+		}
+	}
+	if len(got) != 1 || got[0] != "x.txt" {
+		t.Errorf("listed %q, want x.txt alone", got)
+	}
+}
+
+// rm takes the same check: s3://b/k?x would otherwise delete s3://b/k.
+func TestNewBucketDeleterLiteralURI(t *testing.T) {
+	for _, uri := range []string{"s3://b/k?x", "s3://b/notes#old/", "s3://b/a%20b"} {
+		_, err := NewBucketDeleter(false, uri, nil, 4, false, true, false, offlineSession(t))
+		if err == nil || !strings.Contains(err.Error(), "would be read as another key") {
+			t.Errorf("rm -r %s: %v, want a refusal", uri, err)
+		}
+	}
+	for _, uri := range []string{"s3://b/", "s3://b", "S3://b/k", "s3://b/a b+é"} { // rb --force empties s3://b/
+		u, err := url.Parse(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := literalS3URI(uri, u); err != nil {
+			t.Errorf("rm %s: %v, want it passed", uri, err)
+		}
+	}
+}
+
+// A one-key mv whose key the listing didn't find fails, as aws s3 mv does.
+func TestMissingKey(t *testing.T) {
+	cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b", Path: "/k"}, srcLister: &BucketLister{onlyKey: "k"}}
+	if err := missingKey(cp); err == nil || !strings.Contains(err.Error(), "s3://b/k: no such object") {
+		t.Errorf("not found: %v, want an error", err)
+	}
+	cp.srcLister.onlyKeyFound.Store(true)
+	if err := missingKey(cp); err != nil {
+		t.Errorf("found: %v", err)
+	}
+	for _, other := range []*BucketCopier{{}, {srcLister: &BucketLister{}}} { // a local source; mv -r
+		if err := missingKey(other); err != nil {
+			t.Errorf("%+v: %v", other.srcLister, err)
+		}
+	}
+}
