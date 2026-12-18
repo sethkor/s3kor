@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +33,9 @@ func (f *versionFake) Do(r *http.Request) (*http.Response, error) {
 		body = `<Tagging><TagSet></TagSet></Tagging>`
 	} else if r.Method == http.MethodPut && r.Header.Get("x-amz-copy-source") != "" {
 		body = `<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`
+		if r.URL.Query().Has("partNumber") {
+			body = `<CopyPartResult><ETag>"e"</ETag></CopyPartResult>`
+		}
 	}
 	return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(body)),
 		ContentLength: int64(len(body)), Request: r}, nil
@@ -54,6 +56,7 @@ func TestVersionedObject(t *testing.T) {
 		{"s3://b/dir/k.txt", false, "dir/k.txt"},
 		{"s3://b/k", true, ""}, // -r, --all-versions or --tar
 		{"s3://b/", false, ""},
+		{"s3://b/dir/", false, ""}, // a folder marker's key: a copy's destination name would come out odd
 		{"s3://b", false, ""},
 		{"/tmp/k", false, ""},
 	} {
@@ -111,7 +114,7 @@ func TestPinVersion(t *testing.T) {
 	}
 
 	// A server-side copy over its own key, as a restore is: the source is pinned, the destination isn't touched.
-	source := url.QueryEscape("b/dir/k.txt")
+	source := copySource("b", "dir/k.txt") // as copyObjects writes it
 	copyIn := &s3.CopyObjectInput{Bucket: aws.String("b"), Key: aws.String("dir/k.txt"), CopySource: aws.String(source)}
 	if _, err := svc.CopyObject(ctx, copyIn); err != nil {
 		t.Fatal(err)

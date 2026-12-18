@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -37,8 +38,8 @@ func versionedObject(uri string, many bool) (bucket, key string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if u.Scheme != "s3" || u.Host == "" || len(u.Path) < 2 {
-		return "", "", fmt.Errorf("--version-id needs an S3 object, s3://bucket/key: %s isn't one", uri)
+	if u.Scheme != "s3" || u.Host == "" || len(u.Path) < 2 || strings.HasSuffix(u.Path, "/") {
+		return "", "", fmt.Errorf("--version-id needs an S3 object, s3://bucket/key (not ending in /): %s isn't one", uri)
 	}
 	return u.Host, u.Path[1:], nil
 }
@@ -68,11 +69,17 @@ func pinVersion(sess *awsSession, uri, id string, many bool) error {
 	return nil
 }
 
+// copySource is an object's CopySource as the copier writes it (copyObjects) and pinnedInput matches it, in one place:
+// if the two drifted apart, a --version-id copy would silently take the current version.
+func copySource(bucket, key string) string {
+	return url.QueryEscape(bucket + "/" + key)
+}
+
 // pinnedInput is params with the version set, if it reads bucket/key (pinVersion), else params itself. It sets the
 // version on a copy, so the caller's input is left as it was.
 func pinnedInput(params any, bucket, key, id string) any {
 	names := func(b, k *string) bool { return aws.ToString(b) == bucket && aws.ToString(k) == key }
-	source := url.QueryEscape(bucket + "/" + key)
+	source := copySource(bucket, key)
 	versioned := aws.String(source + "?versionId=" + url.QueryEscape(id))
 	switch in := params.(type) {
 	case *s3.GetObjectInput:

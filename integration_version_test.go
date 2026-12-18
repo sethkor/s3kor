@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,6 +87,34 @@ func TestIntegrationVersionID(t *testing.T) {
 		}
 		if sum(got) != sum(big) {
 			t.Errorf("downloaded %d bytes (sum %s), want the first version's %d (sum %s)", len(got), sum(got), len(big), sum(big))
+		}
+	})
+
+	// The --dest-profile copy downloads and uploads again (dest.go): a small version in one GetObject, a large one
+	// in ranged parts after a HeadObject.
+	t.Run("--dest-profile", func(t *testing.T) {
+		big := bigBody()
+		bigVersion := putVersion(t, bucket, "big2.bin", big)
+		putObject(t, bucket, "big2.bin", []byte("small now\n"))
+		other := newBucket(t, false)
+		config := filepath.Join(t.TempDir(), "config")
+		profile := fmt.Sprintf(
+			"[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\nendpoint_url = %s\n",
+			os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, itProxyURL)
+		if err := os.WriteFile(config, []byte(profile), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for version, key := range map[string]string{first: "x.txt", bigVersion: "big2.bin"} {
+			args := []string{"cp", "--dest-profile", "dest", "--version-id", version, "s3://" + bucket + "/" + key, "s3://" + other + "/"}
+			if res := runS3kor(t, []string{"AWS_CONFIG_FILE=" + config}, args...); res.code != 0 {
+				t.Fatalf("%v: exit %d\nstderr: %s", args, res.code, res.stderr)
+			}
+		}
+		if got := string(getObject(t, other, "x.txt")); got != "one\n" {
+			t.Errorf("x.txt: %q, want the first version", got)
+		}
+		if got := getObject(t, other, "big2.bin"); sum(got) != sum(big) {
+			t.Errorf("big2.bin: %d bytes (sum %s), want the first version's %d (sum %s)", len(got), sum(got), len(big), sum(big))
 		}
 	})
 
