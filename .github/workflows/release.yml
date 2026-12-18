@@ -242,15 +242,15 @@ jobs:
           fi
           title="$kind: sethkor.s3kor version $version"
           # Until Microsoft accepts the package, one "New package" pull request at a time: if another version's is
-          # still open, this version waits (a release after acceptance brings winget up to date). The account opens
-          # only s3kor's pull requests, so its open ones on branches s3kor-* are all there is to check.
+          # still open, this version waits (a release after acceptance brings winget up to date). Read from the
+          # fork's s3kor-* branches and each one's open pull request, not the search API, whose index lags.
           if [ "$kind" = "New package" ]; then
-            nums=$(gh api -X GET search/issues -f per_page=100 -f q="repo:microsoft/winget-pkgs is:pr is:open author:$FORK_OWNER" \
-              --jq '.items[].number')
-            for n in $nums; do
-              ref=$(gh api "$upstream/pulls/$n" --jq .head.ref)
-              if [[ $ref == s3kor-* && $ref != "$branch" ]]; then
-                echo "::notice::winget: not opening a second New package pull request while https://github.com/microsoft/winget-pkgs/pull/$n ($ref) is open; a release after Microsoft accepts it adds $version"
+            refs=$(gh api "$fork/git/matching-refs/heads/s3kor-" --jq '.[].ref | ltrimstr("refs/heads/")')
+            for ref in $refs; do
+              [ "$ref" != "$branch" ] || continue
+              open=$(gh api "$upstream/pulls?state=open&head=$FORK_OWNER:$ref" --jq '.[0].html_url // empty')
+              if [ -n "$open" ]; then
+                echo "::notice::winget: not opening a second New package pull request while $open ($ref) is open; a release after Microsoft accepts it adds $version"
                 exit 0
               fi
             done

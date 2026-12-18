@@ -132,7 +132,7 @@ scoop install sethkor/s3kor
 SmartScreen prompt, while a zip downloaded in a browser may get one.
 
 Or, once Microsoft has accepted the package into [winget](https://learn.microsoft.com/windows/package-manager/)'s
-repository (each release's manifest goes there as a pull request, and Microsoft's checks take hours to days), with
+repository (releases' manifests go there as pull requests, and Microsoft's checks take hours to days), with
 nothing to add first:
 
 ```
