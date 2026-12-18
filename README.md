@@ -14,23 +14,39 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 
 ## Performance
 
-Downloading whole buckets from S3 (us-east-1) to a Mac over a home connection in Australia: s3kor v0.4.1 against the
-aws CLI and [s5cmd](https://github.com/peak/s5cmd) v2.3.0, median of 3 runs each, the tools taking turns run by run
-(2026-12-18). Seconds, and in brackets how many times faster than the aws CLI:
+**Many small objects:** s3kor is fastest once `-c` is raised: 4.1 s, 13 times as fast as the aws CLI, where
+s5cmd's best was 5.5 s. At their default settings s5cmd is faster, 6.3 s against 7.5 s, because it starts 256 workers
+to s3kor's 100.
 
-| Bucket | aws CLI | s3kor, default (`-c 100`) | s3kor, more workers | s5cmd, default (256 workers) | s5cmd, as many workers as s3kor |
-|---|---|---|---|---|---|
-| 1,973 small objects, 37 MB | 53.2 s | 7.5 s (**7 times**) | 4.1 s at `-c 400` (**13 times**) | 6.3 s (8 times) | 5.5 s at `--numworkers 400` (10 times) |
-| 264 larger objects, 110 MB | 10.3 s | 5.5 s (**1.9 times**) | 5.0 s at `-c 200` (**2 times**) | 5.8 s (1.8 times) | 5.2 s at `--numworkers 200` (2 times) |
+**Larger objects:** s3kor and s5cmd are level, both about twice as fast as the aws CLI.
+
+1,973 small objects, 37 MB:
+
+| Tool | Setting | Time | vs aws CLI |
+|---|---|---|---|
+| s3kor | `-c 400` | **4.1 s, fastest** | 13x |
+| s5cmd | `--numworkers 400` | 5.5 s | 10x |
+| s5cmd | default, 256 workers | 6.3 s | 8x |
+| s3kor | default, `-c 100` | 7.5 s | 7x |
+| aws CLI | default | 53.2 s | 1x |
+
+264 larger objects, 110 MB:
+
+| Tool | Setting | Time | vs aws CLI |
+|---|---|---|---|
+| s3kor | `-c 200` | **5.0 s, fastest** | 2x |
+| s5cmd | `--numworkers 200` | 5.2 s | 2x |
+| s3kor | default, `-c 100` | 5.5 s | 1.9x |
+| s5cmd | default, 256 workers | 5.8 s | 1.8x |
+| aws CLI | default | 10.3 s | 1x |
+
+The top two here are within the spread between runs. How it was measured: whole-bucket downloads from S3 (us-east-1)
+to a Mac over a home connection in Australia, s3kor v0.4.1, s5cmd v2.3.0, median of 3 runs each, the tools taking turns
+run by run (2026-12-18).
 
 The more objects and the smaller they are, the bigger the gain: each one is mostly a round trip, and s3kor runs many at
 once. `-c` (`--concurrent`) is the knob to turn; see [Concurrency](#concurrency). Larger objects soon fill the link, so
 more workers add little there.
-
-Against s5cmd: with the same number of workers, s3kor took a quarter less time on the small objects (4.1 s against
-5.5 s) and was level on the larger ones (5.0 s against 5.2 s, within the spread between runs). At their defaults s5cmd
-was faster on the small objects (6.3 s against 7.5 s), since it starts 256 workers to s3kor's 100; raise `-c` to close
-that gap.
 
 At scale: a bucket of 3.7 million small objects (66 GB) took 1 hour 31 minutes to download at `-c 200` (v0.2.2, from
 us-east-1 to Australia), about 680 objects a second. Memory no longer grows with the number of objects (v0.3.0 used
