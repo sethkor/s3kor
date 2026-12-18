@@ -960,6 +960,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		}
 		threads = capped
 	}
+	sess = withConnectionPool(sess, transferConnections(threads))
 
 	cp := &BucketCopier{
 		source:    *sourceURL,
@@ -1029,6 +1030,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 			wg.Wait() // let the source bucket check finish before returning
 			return nil, fmt.Errorf("--dest-profile %s: %w", destProfile, err)
 		}
+		destSess = withConnectionPool(destSess, transferConnections(threads)) // --dest-profile's own client
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
