@@ -117,7 +117,9 @@ func TestIntegrationComboPartsNoClobber(t *testing.T) {
 			prefix := strings.NewReplacer(" ", "-", ",", "").Replace(tc.name) + "/"
 			args := append([]string{"cp", "--no-clobber"}, tc.flags...)
 			var env []string
+			key := prefix + "big.bin"
 			if tc.remote {
+				key = prefix + "orig/big.bin" // a single-object S3 source keeps its key under the destination
 				env = profile
 				args = append(args, "--dest-profile", "dest", "s3://"+src+"/orig/big.bin", "s3://"+dest+"/"+prefix)
 			} else {
@@ -128,8 +130,8 @@ func TestIntegrationComboPartsNoClobber(t *testing.T) {
 			if n := partsTo(res.reqs, dest); n != tc.parts {
 				t.Errorf("new object: %d parts, want %d: %v", n, tc.parts, writesTo(res.reqs, dest))
 			}
-			if got := getObject(t, dest, prefix+"big.bin"); !bytes.Equal(got, big) {
-				t.Fatalf("%sbig.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", prefix, len(got), sum(got), len(big), sum(big))
+			if got := getObject(t, dest, key); !bytes.Equal(got, big) {
+				t.Fatalf("%s: %d bytes, sha256 %s; want %d bytes, sha256 %s", key, len(got), sum(got), len(big), sum(big))
 			}
 
 			res = s3korEnv(t, env, args...)
@@ -265,7 +267,7 @@ func TestIntegrationComboMv(t *testing.T) {
 		if n := len(reads(res.reqs)); n != 2 {
 			t.Errorf("downloaded in %d requests, want 2 of 6 MiB", n)
 		}
-		if got, err := os.ReadFile(filepath.Join(out, "big.bin")); err != nil || !bytes.Equal(got, big) {
+		if got, err := os.ReadFile(filepath.Join(out, "down", "big.bin")); err != nil || !bytes.Equal(got, big) {
 			t.Errorf("downloaded %d bytes (%v), want the 12 MiB moved", len(got), err)
 		}
 		gone(t, bucket, "down/")
@@ -287,8 +289,8 @@ func TestIntegrationComboMv(t *testing.T) {
 		bucket := newBucket(t, false)
 		putObjectWithHeaders(t, bucket, "from/a.png", []byte("png"))
 		s3kor(t, "mv", "--tags", "team=mv", "s3://"+bucket+"/from/a.png", "s3://"+bucket+"/to/")
-		checkHeaders(t, bucket, "to/a.png")
-		if got := objectTags(t, bucket, "to/a.png"); !maps.Equal(got, map[string]string{"team": "mv"}) {
+		checkHeaders(t, bucket, "to/from/a.png") // a single-object source keeps its key under the destination
+		if got := objectTags(t, bucket, "to/from/a.png"); !maps.Equal(got, map[string]string{"team": "mv"}) {
 			t.Errorf("tags %v, want team=mv", got)
 		}
 		gone(t, bucket, "from/")

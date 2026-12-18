@@ -879,6 +879,8 @@ func TestIntegrationMultipart(t *testing.T) {
 
 	// One CopyObject: 12 MiB is far below MaxCopyPartSize (5 GiB), so multicopy.go's part copy isn't covered.
 	t.Run("server-side copy", func(t *testing.T) {
+		skipOn(t, backendMoto, "its copy of an object uploaded in parts returns a checksum that doesn't match the body, "+
+			"so the aws CLI refuses to read it back")
 		s3kor(t, "cp", "-r", "s3://"+bucket+"/mp/", "s3://"+other+"/mp2")
 		if got := getObject(t, other, "mp2/big.bin"); !bytes.Equal(got, big) {
 			t.Errorf("mp2/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
