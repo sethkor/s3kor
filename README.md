@@ -542,9 +542,11 @@ destination as `aws s3 cp` does:
   local folder named this way must exist. From S3, every key the source prefixes is copied (`x.txt.bak` too), each
   under its name after the source's folder (`p/x.txt.bak`).
 
-Before v0.7.0 the destination was always a folder and an S3 source kept its whole key under it: the first example
+Before v0.8.0 the destination was always a folder and an S3 source kept its whole key under it: the first example
 wrote `y.txt/x.txt`, and `s3://bucket/dir/x.txt` into `s3://bucket/p/` wrote `p/dir/x.txt`. With `-r`, or a wildcard,
-nothing changed: the destination is a folder.
+nothing changed: the destination is a folder. A version restore written for v0.7.0 or earlier, which named the bucket
+(`s3kor cp --version-id ID s3://bucket/reports/q1.csv s3://bucket/`), now writes `q1.csv` at the bucket's top and
+still exits 0, leaving `reports/q1.csv` as it was: name the key itself or its folder, as below.
 
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
 A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
