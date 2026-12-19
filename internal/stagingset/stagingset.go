@@ -1,0 +1,244 @@
+// Package stagingset is the golden set of objects in the staging bucket of s3kor's real-S3 integration tests
+// (awsintegration_test.go): what each object is called, how big it is, its headers, tags and storage class, and its
+// content, which is generated, not stored. The same key always gives the same bytes, so the tests can check a copy
+// against the committed manifest (manifest.json) without the objects ever being in the repo.
+//
+// tools/stagingset seeds the staging bucket from it, checks the bucket against it, and writes the manifest.
+package stagingset
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	mathrand "math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The staging bucket's prefixes.
+const (
+	// GoldenPrefix holds the objects each run copies into its own prefix of the main bucket, and into scratch, by
+	// server-side copy. It has neither the big object nor the archived one.
+	GoldenPrefix = "golden/"
+	// BigKey is the object over 5 GiB, for a server-side copy that must go in parts (UploadPartCopy): S3's CopyObject
+	// stops at 5 GiB. A run's reset doesn't copy it: only TestAWSBigCopy does, deleting its copy after.
+	BigKey = "big/5.5GiB.bin"
+	// ArchiveKey is the one tiny DEEP_ARCHIVE object, under its own prefix so the reset never tries to copy it (S3
+	// refuses a copy of an archived object): https://github.com/sethkor/s3kor/issues/187.
+	ArchiveKey = "archive/deep-archive.txt"
+)
+
+// The big object is BigParts copies of one generated BigBlockSize block, joined by UploadPartCopy, so seeding it
+// uploads 64 MiB rather than 5.5 GiB. BigBlockKey is the block's key while the seed composes it; seed deletes it after.
+const (
+	BigBlockSize = 64 << 20
+	BigParts     = 88 // 88 × 64 MiB = 5.5 GiB
+	BigBlockKey  = "big/block-64MiB.bin"
+)
+
+// Object is one object of the golden set.
+type Object struct {
+	Key                string            `json:"key"`
+	Size               int64             `json:"size"`
+	SHA256             string            `json:"sha256"` // hex, of the content; filled in by Manifest
+	ContentType        string            `json:"content_type"`
+	CacheControl       string            `json:"cache_control,omitempty"`
+	ContentDisposition string            `json:"content_disposition,omitempty"`
+	Metadata           map[string]string `json:"metadata,omitempty"`
+	Tags               map[string]string `json:"tags,omitempty"`
+	StorageClass       string            `json:"storage_class"` // as S3 lists it
+	// ChecksumAlgorithm is the checksum the seed asks S3 for. On an object uploaded in parts it's a composite one
+	// (the checksum of the parts' checksums, with -N), which sync --checksum has to compare.
+	ChecksumAlgorithm string `json:"checksum_algorithm,omitempty"`
+	// Parts is how many parts the seed uploads the object in: 0 for a single PUT.
+	Parts int  `json:"parts"`
+	text  bool // printable lines rather than random bytes
+}
+
+// SeedPartSize is the part size the seed uploads with (the aws CLI's default chunk size, given explicitly), so an
+// object's part count, and so its ETag and composite checksum, doesn't depend on the CLI's defaults.
+const SeedPartSize = 8 << 20
+
+const (
+	mib = 1 << 20
+	gib = 1 << 30
+)
+
+// Objects is the golden set, sorted by key.
+func Objects() []Object {
+	objs := []Object{
+		// A small tree, as a recursive copy or sync must keep it.
+		textObject("golden/tree/a.txt", 120),
+		textObject("golden/tree/nested/b.txt", 1500),
+		textObject("golden/tree/nested/deeper/c.txt", 4096),
+		{Key: "golden/tree/nested/deeper/d.log", Size: 300, ContentType: "text/plain", text: true}, // not .txt, for filters
+		textObject("golden/tree/empty.txt", 0),
+
+		// Keys that need escaping in a URL, or that s3kor might take as a wildcard (? needs --raw).
+		textObject("golden/names/with space.txt", 64),
+		textObject("golden/names/ünïcödé 日本語.txt", 64),
+		textObject("golden/names/question?mark.txt", 64),
+		textObject("golden/names/hash#sign.txt", 64),
+		textObject("golden/names/percent%2Fsign.txt", 64), // a literal %2F: decoding it twice would make a /
+		textObject("golden/names/plus+sign.txt", 64),      // a + read as a space would name another key
+
+		// Headers, user metadata and tags, which a copy keeps (COPY) or replaces (REPLACE).
+		{
+			Key: "golden/headers/logo.png", Size: 2048, ContentType: "image/png",
+			CacheControl: "max-age=60", ContentDisposition: `attachment; filename="logo.png"`,
+			Metadata: map[string]string{"owner": "s3kor", "set": "golden"},
+			Tags:     map[string]string{"team": "s3kor", "kind": "golden"},
+		},
+
+		// Exactly one 5 MiB part (s3kor's default part size and threshold: not over it), and one in parts with a
+		// composite CRC32.
+		{Key: "golden/multipart/5MiB.bin", Size: 5 * mib, ContentType: "application/octet-stream"},
+		{Key: "golden/multipart/12MiB.bin", Size: 12 * mib, ContentType: "application/octet-stream", ChecksumAlgorithm: "CRC32"},
+
+		{Key: BigKey, Size: BigParts * BigBlockSize, ContentType: "application/octet-stream", Parts: BigParts},
+
+		{Key: ArchiveKey, Size: 64, ContentType: "text/plain", StorageClass: "DEEP_ARCHIVE", text: true},
+	}
+	for i := range objs {
+		o := &objs[i]
+		if o.StorageClass == "" {
+			o.StorageClass = "STANDARD"
+		}
+		if o.Parts == 0 && o.Size > SeedPartSize {
+			o.Parts = int((o.Size + SeedPartSize - 1) / SeedPartSize)
+		}
+	}
+	slices.SortFunc(objs, func(a, b Object) int { return strings.Compare(a.Key, b.Key) })
+	return objs
+}
+
+func textObject(key string, size int64) Object {
+	return Object{Key: key, Size: size, ContentType: "text/plain", text: true}
+}
+
+// Golden is the objects under GoldenPrefix: what a run's reset copies.
+func Golden() []Object {
+	var out []Object
+	for _, o := range Objects() {
+		if strings.HasPrefix(o.Key, GoldenPrefix) {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// Lookup is the object with this key.
+func Lookup(key string) (Object, bool) {
+	for _, o := range Objects() {
+		if o.Key == key {
+			return o, true
+		}
+	}
+	return Object{}, false
+}
+
+// Content is the object's bytes: Size of them, the same every time. o must come from Objects, Golden or Lookup, not
+// from the manifest, which doesn't say whether an object is text.
+func Content(o Object) io.Reader {
+	if o.Key == BigKey {
+		block, err := io.ReadAll(Content(BigBlock())) // generated once, not BigParts times
+		if err != nil {
+			panic(err) // a ChaCha8 stream doesn't fail
+		}
+		readers := make([]io.Reader, BigParts)
+		for i := range readers {
+			readers[i] = bytes.NewReader(block)
+		}
+		return io.MultiReader(readers...)
+	}
+	if o.text {
+		return io.LimitReader(&lines{key: o.Key}, o.Size)
+	}
+	seed := sha256.Sum256([]byte("s3kor-stagingset/v1\x00" + o.Key))
+	return io.LimitReader(mathrand.NewChaCha8(seed), o.Size)
+}
+
+// BigBlock is the block the big object repeats.
+func BigBlock() Object {
+	return Object{Key: BigBlockKey, Size: BigBlockSize, ContentType: "application/octet-stream",
+		StorageClass: "STANDARD", Parts: BigBlockSize / SeedPartSize}
+}
+
+// lines is an endless run of numbered text lines naming the key.
+type lines struct {
+	key string
+	n   int
+	buf []byte
+}
+
+func (l *lines) Read(p []byte) (int, error) {
+	for len(l.buf) < len(p) {
+		l.n++
+		l.buf = append(l.buf, "s3kor staging object "+strconv.Quote(l.key)+" line "+strconv.Itoa(l.n)+"\n"...)
+	}
+	n := copy(p, l.buf)
+	l.buf = l.buf[n:]
+	return n, nil
+}
+
+// Sum is the hex SHA-256 of the object's content.
+func Sum(o Object) (string, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, bufio.NewReaderSize(Content(o), 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if n != o.Size {
+		return "", fmt.Errorf("%s: generated %d bytes, want %d", o.Key, n, o.Size)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Manifest is the golden set with each object's SHA-256, as manifest.json holds it.
+func Manifest() ([]Object, error) {
+	objs := Objects()
+	for i := range objs {
+		sum, err := Sum(objs[i])
+		if err != nil {
+			return nil, err
+		}
+		objs[i].SHA256 = sum
+	}
+	return objs, nil
+}
+
+// WriteManifest writes objs as manifest.json's indented JSON.
+func WriteManifest(w io.Writer, objs []Object) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(objs)
+}
+
+//go:embed manifest.json
+var manifestJSON []byte
+
+// Committed is manifest.json as committed: what the staging bucket was seeded with.
+func Committed() ([]Object, error) {
+	var objs []Object
+	if err := json.Unmarshal(manifestJSON, &objs); err != nil {
+		return nil, fmt.Errorf("manifest.json: %w", err)
+	}
+	return objs, nil
+}
+
+// SortedTags is the object's tags as Key=Value pairs in key order.
+func SortedTags(o Object) []string {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(o.Tags)) {
+		out = append(out, k+"="+o.Tags[k])
+	}
+	return out
+}

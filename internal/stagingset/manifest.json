@@ -1,0 +1,141 @@
+[
+  {
+    "key": "archive/deep-archive.txt",
+    "size": 64,
+    "sha256": "8d966500e7b51b000732fabb9da4b2b94babb41b066ecddb717e951461aa590d",
+    "content_type": "text/plain",
+    "storage_class": "DEEP_ARCHIVE",
+    "parts": 0
+  },
+  {
+    "key": "big/5.5GiB.bin",
+    "size": 5905580032,
+    "sha256": "9219287ad4f3998c74d563b23b2624182c28ccf9a7e8e367f208961aac678c1a",
+    "content_type": "application/octet-stream",
+    "storage_class": "STANDARD",
+    "parts": 88
+  },
+  {
+    "key": "golden/headers/logo.png",
+    "size": 2048,
+    "sha256": "3949869337a3a6c3057638cd4f6bbe42ca9ac4b8f0b7710724ed1010cffdc30a",
+    "content_type": "image/png",
+    "cache_control": "max-age=60",
+    "content_disposition": "attachment; filename=\"logo.png\"",
+    "metadata": {
+      "owner": "s3kor",
+      "set": "golden"
+    },
+    "tags": {
+      "kind": "golden",
+      "team": "s3kor"
+    },
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/multipart/12MiB.bin",
+    "size": 12582912,
+    "sha256": "535b763e947f19142e3dd76df7b6206c90b2fc6329c188cae66d1f3ba039ec70",
+    "content_type": "application/octet-stream",
+    "storage_class": "STANDARD",
+    "checksum_algorithm": "CRC32",
+    "parts": 2
+  },
+  {
+    "key": "golden/multipart/5MiB.bin",
+    "size": 5242880,
+    "sha256": "794bc29c1d961e544aad6891752e1755084586060b65e8e76fe0ccfe2be2ab4e",
+    "content_type": "application/octet-stream",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/names/hash#sign.txt",
+    "size": 64,
+    "sha256": "998ce6aad6953631205561d0f0d924d908c8dcf63812377d0439b064f615a581",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/names/percent%2Fsign.txt",
+    "size": 64,
+    "sha256": "8082cc92bece168fb767eaa1227bf828b97f3eb5e2ea732aa4171f55edddde1b",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/names/plus+sign.txt",
+    "size": 64,
+    "sha256": "10be2db2ac665cecdfe5c730f4a637c32f2681a9d227beb981c667dbe0f1aac6",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/names/question?mark.txt",
+    "size": 64,
+    "sha256": "f589e10123a3e855edfd0ae95d93aa95b509af12afc1431ffd0143a88de4e70f",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/names/with space.txt",
+    "size": 64,
+    "sha256": "ddfa9fb5cc70c65d1ee8d86558b15102afd1b47f390af90de3099c68b3292c59",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/names/ünïcödé 日本語.txt",
+    "size": 64,
+    "sha256": "ecf5db357ef4535d45867c57fe3a200211ced5df6524bdef2d91f18737a59469",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/tree/a.txt",
+    "size": 120,
+    "sha256": "c1a94945d6e43a57344a33db5e4bf171185964e00e694b97e141830cd9b35ea7",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/tree/empty.txt",
+    "size": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/tree/nested/b.txt",
+    "size": 1500,
+    "sha256": "721a659351d95e1099d145be57d9ffad3ad22a92b6eede21df1a4c82bca04907",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/tree/nested/deeper/c.txt",
+    "size": 4096,
+    "sha256": "56af2ff1d17b120da864282a7b513583978eb70690ad4a14b97e03826a3f035a",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  },
+  {
+    "key": "golden/tree/nested/deeper/d.log",
+    "size": 300,
+    "sha256": "440edb33e85a373bd481ba3f92188b5f006215a081da49d0c9c5a55c4b450bd6",
+    "content_type": "text/plain",
+    "storage_class": "STANDARD",
+    "parts": 0
+  }
+]
