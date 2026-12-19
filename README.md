@@ -1129,8 +1129,10 @@ The safety rules:
   match its key by name, and `--delete` asks the file system whether the two names reach one file before deleting it.
   The comparison still misses, so each sync downloads such a file again.
 - To a local folder, a source key that a download writes under a cleaner path (`a//b` and `a/./b` both go to `a/b`)
-  and that the wildcards or filters leave out keeps the file at that path: `sync --delete --exclude 'a//b'` never
-  deletes `a/b`.
+  and that `--include`/`--exclude` or a wildcard leaves out of the listing keeps the file at that path:
+  `sync --delete --exclude 'a//b'` never deletes `a/b`. A key outside the prefix a wildcard source lists isn't seen
+  at all, so it keeps nothing: with `s3://b/a/b*`, the key `a//bx` (listed from `a/b`, so never listed) doesn't keep
+  a local `a/bx`, which is deleted.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 

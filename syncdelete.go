@@ -109,8 +109,9 @@ func (sy *BucketSyncer) deleteScope() string {
 // source key (or local file) that would be copied to k is worked out and matched as the source listing or walk
 // matches it. At an S3 destination, a key whose source name can't be worked out exactly (the copy's name for it
 // isn't k) counts as not selected, and is kept. At a local destination the file's path is taken as the key; a source
-// key that a download cleans (a//b, a/./b) and the selection leaves out is recorded by excludedSource, and
-// deleteCandidates keeps the file it maps to.
+// key that a download cleans (a//b, a/./b), that the listing returns and the selection leaves out, is recorded by
+// excludedSource, and deleteCandidates keeps the file it maps to. A key outside the listed prefix (a//bx for the
+// source a/b*, listed from a/b) is never seen, so the file it would map to is still selected: a gap, documented.
 func (sy *BucketSyncer) selectedAtDest(k string) bool {
 	if sy.sel == nil {
 		return true
@@ -228,6 +229,15 @@ func (sy *BucketSyncer) keepSameFiles(candidates []string) []string {
 	if len(candidates) == 0 {
 		return candidates
 	}
+	var lookups []string // the source's paths to compare: non-ASCII, and not found by the walk under that name
+	for rel := range sy.seen {
+		if _, found := sy.destMap[rel]; !found && nonASCII(rel) {
+			lookups = append(lookups, rel)
+		}
+	}
+	if len(lookups) == 0 {
+		return candidates
+	}
 	bySize := make(map[int64][]os.FileInfo)
 	infos := make(map[string]os.FileInfo, len(candidates))
 	for _, k := range candidates {
@@ -242,10 +252,7 @@ func (sy *BucketSyncer) keepSameFiles(candidates []string) []string {
 		return candidates
 	}
 	var same []os.FileInfo
-	for rel := range sy.seen {
-		if _, found := sy.destMap[rel]; found || !nonASCII(rel) {
-			continue
-		}
+	for _, rel := range lookups {
 		info, err := os.Lstat(filepath.Join(sy.dest.Path, filepath.FromSlash(rel)))
 		if err != nil {
 			continue
