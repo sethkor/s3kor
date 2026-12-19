@@ -769,7 +769,8 @@ func spoolDirs(tarPath string, tarIsFile bool, manifestPath string) []string {
 	if tarIsFile {
 		dirs = append(dirs, filepath.Dir(tarPath))
 	}
-	if manifestPath != "" {
+	// The archive and the manifest usually share a folder: list it once, so it is tried, and named, once.
+	if manifestPath != "" && (len(dirs) == 0 || dirs[0] != filepath.Dir(manifestPath)) {
 		dirs = append(dirs, filepath.Dir(manifestPath))
 	}
 	return append(dirs, "")
@@ -778,17 +779,20 @@ func spoolDirs(tarPath string, tarIsFile bool, manifestPath string) []string {
 // newTarArchive makes the archive, with its manifest spooled in the first of dirs where a file can be made.
 func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dirs []string) (*tarArchive, error) {
 	var spool *os.File
-	var errs []string
+	var errs []any
 	for _, dir := range dirs {
 		f, err := os.CreateTemp(dir, ".s3kor-manifest-*.jsonl")
 		if err == nil {
 			spool = f
 			break
 		}
-		errs = append(errs, err.Error())
+		errs = append(errs, err)
 	}
-	if spool == nil { // one line, as every error on stderr and in --output=json is
-		return nil, fmt.Errorf("the manifest's temporary file: %s", strings.Join(errs, "; "))
+	if spool == nil {
+		// One line, as every error on stderr and in --output=json is (errors.Join's has one per error), with each
+		// folder's error wrapped, so errors.Is sees fs.ErrPermission and the like.
+		return nil, fmt.Errorf("the manifest's temporary file: "+
+			strings.TrimSuffix(strings.Repeat("%w; ", len(errs)), "; "), errs...)
 	}
 	if runtime.GOOS != "windows" {
 		// Unlinked at once, so it goes when s3kor does, however it ends (a closed pipe's SIGPIPE, Ctrl-C). Windows

@@ -270,14 +270,22 @@ func TestGetAwsSessionNoVerifySSL(t *testing.T) {
 // memory bounds hold only for the version it was read from. This fails when go.mod moves to another version or
 // replaces it: read maxWriteSize in the new one, update maxDownloadWriteBuffer if it changed, then this test.
 func TestTransferManagerWriteBufferVersion(t *testing.T) {
-	const checked = "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.7"
+	const module, checked = "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager", "v0.6.7"
 	mod, err := os.ReadFile("go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(mod), checked) {
-		t.Errorf("go.mod no longer requires %s: check that version's maxWriteSize against maxDownloadWriteBuffer (%d), "+
-			"then update this test", checked, maxDownloadWriteBuffer)
+	// Compare the version exactly: a substring match would pass v0.6.70 or v0.6.7-something.
+	required := false
+	for _, line := range strings.Split(string(mod), "\n") {
+		f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))
+		if len(f) >= 2 && f[0] == module && f[1] == checked {
+			required = true
+		}
+	}
+	if !required {
+		t.Errorf("go.mod no longer requires %s %s: check that version's maxWriteSize against maxDownloadWriteBuffer "+
+			"(%d), then update this test", module, checked, maxDownloadWriteBuffer)
 	}
 	for _, line := range strings.Split(string(mod), "\n") {
 		if strings.Contains(line, "feature/s3/transfermanager") && strings.Contains(line, "=>") {

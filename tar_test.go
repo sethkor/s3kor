@@ -498,6 +498,7 @@ func TestSpoolDirs(t *testing.T) {
 	}{
 		{"out" + sep + "a.tar", true, "", []string{"out", ""}},
 		{"a.tar", true, "m" + sep + "a.jsonl", []string{".", "m", ""}},
+		{"out" + sep + "a.tar", true, "out" + sep + "a.jsonl", []string{"out", ""}}, // one shared folder, listed once
 		{"-", false, "m" + sep + "a.jsonl", []string{"m", ""}},
 		{"-", false, "", []string{""}},
 		{sep + "dev" + sep + "nst0", false, "", []string{""}}, // a tape: not beside it
@@ -527,6 +528,11 @@ func TestSpoolFallsThrough(t *testing.T) {
 	if _, err := newTarArchive(io.Discard, nil, nil, []string{missing}); err == nil ||
 		!strings.Contains(err.Error(), "the manifest's temporary file") {
 		t.Errorf("with no folder that takes it: %v, want the temporary file's error", err)
+	}
+	// Each folder's error stays wrapped, on one line.
+	_, err = newTarArchive(io.Discard, nil, nil, []string{missing, filepath.Join(missing, "too")})
+	if !errors.Is(err, fs.ErrNotExist) || strings.Count(err.Error(), "; ") != 1 || strings.Contains(err.Error(), "\n") {
+		t.Errorf("with two folders that don't take it: %v, want both errors wrapped (fs.ErrNotExist), on one line", err)
 	}
 }
 

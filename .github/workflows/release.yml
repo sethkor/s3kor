@@ -278,6 +278,8 @@ jobs:
           else
             # winget-pkgs' pull request template (.github/PULL_REQUEST_TEMPLATE.md there), with only the boxes that are
             # true ticked: this step checks only its own fork's pull requests, and runs no winget (it is Linux).
+            # The checklist's text, its "1.28 schema" box included, is the template's verbatim; it isn't derived from
+            # $schema (GoReleaser's ManifestVersion), so keep it in step when winget-pkgs' template changes.
             schema=$(sed -n 's/^ManifestVersion: *//p' "$dir/sethkor.s3kor.yaml")
             schema=${schema:-unknown}
             cat >winget-body.md <<EOF

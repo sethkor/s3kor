@@ -1649,17 +1649,29 @@ func TestIntegrationDryRun(t *testing.T) {
 	versioned := newBucket(t, true)
 	putObject(t, versioned, "v.txt", []byte("1\n"))
 	putObject(t, versioned, "v.txt", []byte("2\n"))
-	res = s3kor(t, "--dry-run", "rm", "-r", "--all-versions", "s3://"+versioned+"/")
+	res = s3kor(t, "--dry-run", "rm", "-r", "-v", "--all-versions", "s3://"+versioned+"/")
 	if w, d := writes(res.reqs), deleteCalls(res.reqs); len(w) != 0 || len(d) != 0 {
 		t.Errorf("rm --all-versions --dry-run sent %v and %v", w, d)
+	}
+	for _, id := range versionIDs(t, versioned, "v.txt") { // and says what it would delete: both versions
+		line := "(dryrun) delete: s3://" + versioned + "/v.txt (version " + id + ")\n"
+		if !strings.Contains(res.stdout, line) {
+			t.Errorf("rm --all-versions --dry-run stdout has no %q:\n%s", line, res.stdout)
+		}
 	}
 	if v := versions(t, versioned); len(v.Versions) != 2 || len(v.DeleteMarkers) != 0 {
 		t.Errorf("after rm --all-versions --dry-run: %+v, want both versions and no delete marker", v)
 	}
 	awsCLI(t, "s3api", "create-multipart-upload", "--bucket", bucket, "--key", "pending.bin")
-	res = s3kor(t, "--dry-run", "rm", "-r", "--multi-part", "s3://"+bucket+"/")
+	res = s3kor(t, "--dry-run", "rm", "-r", "-v", "--multi-part", "s3://"+bucket+"/")
 	if w, d := writes(res.reqs), deleteCalls(res.reqs); len(w) != 0 || len(d) != 0 {
 		t.Errorf("rm --multi-part --dry-run sent %v and %v", w, d)
+	}
+	// The upload it would abort is a note, on stderr.
+	would := "would abort the multipart upload of s3://" + bucket + "/pending.bin"
+	if strings.Count(res.stderr, would) != 1 {
+		t.Errorf("rm --multi-part --dry-run stderr has %q %d times, want once:\n%s", would,
+			strings.Count(res.stderr, would), res.stderr)
 	}
 	var uploads struct{ Uploads []struct{ Key string } }
 	awsJSON(t, &uploads, "s3api", "list-multipart-uploads", "--bucket", bucket)

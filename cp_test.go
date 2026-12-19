@@ -54,6 +54,20 @@ func TestCpFiltersNeedFolder(t *testing.T) {
 				tc.source, tc.versionID, err, len(fake.calls), tc.refused)
 		}
 	}
+	// A stream destination gets the stream's own refusal, not this one, whose advice (a folder or a wildcard) the
+	// stream would refuse in turn.
+	savedTerminal := stdoutTerminal
+	defer func() { stdoutTerminal = savedTerminal }()
+	stdoutTerminal = func() bool { return false }
+	*cpSource, *cpVersionID, *cpDestination = "s3://b/logs", "", stdio
+	fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 403, nil, s3Error("AccessDenied") }}
+	var err error
+	waitOrFail(t, func() { err = runCp(offlineSessionWith(t, fake), nil) })
+	if err == nil || !strings.Contains(err.Error(), "--include and --exclude have no use with it") ||
+		exitCode(err) != exitUsage || len(fake.calls) != 0 {
+		t.Errorf("cp s3://b/logs - with a filter: %v, %d requests; want the stream's refusal before any request", err,
+			len(fake.calls))
+	}
 	if err := cpFiltersNeedFolder("s3://b/logs", nil, false); err != nil {
 		t.Errorf("no filters: %v", err)
 	}

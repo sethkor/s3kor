@@ -52,6 +52,7 @@ func TestOverwritePolicyKeep(t *testing.T) {
 type condStub struct {
 	exists    bool
 	forbidden bool // HEAD answers 403, as S3 does without s3:ListBucket
+	headFails int  // when set, HEAD answers this status (a failure other than 403 or 404)
 	put       int
 
 	mu          sync.Mutex
@@ -67,6 +68,8 @@ func (s *condStub) Do(r *http.Request) (*http.Response, error) {
 	switch r.Method {
 	case http.MethodHead:
 		switch {
+		case s.headFails != 0:
+			status = s.headFails
 		case s.forbidden:
 			status = http.StatusForbidden
 		case !s.exists:
@@ -211,6 +214,22 @@ func TestWriteOnce(t *testing.T) {
 		kept, err := cp.writeOnce("k", true, put(cp))
 		if kept || err == nil || !strings.Contains(err.Error(), "whether it exists is unknown") {
 			t.Errorf("kept %v, err %v; want a failure saying the destination is unknown", kept, err)
+		}
+		if len(stub.ifNoneMatch) != 1 || stub.ifNoneMatch[0] != "*" {
+			t.Errorf("If-None-Match per PUT %q, want only the one with *", stub.ifNoneMatch)
+		}
+	})
+	// https://github.com/sethkor/s3kor/issues/140: any other HEAD failure is wrapped with the 501's context too. A 400,
+	// which the SDK doesn't retry.
+	t.Run("501 with HEAD failing otherwise (400): a failure, saying so", func(t *testing.T) {
+		stub := &condStub{put: http.StatusNotImplemented, headFails: http.StatusBadRequest}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		kept, err := cp.writeOnce("k", true, put(cp))
+		var status interface{ HTTPStatusCode() int }
+		if kept || err == nil || !strings.Contains(err.Error(), "doesn't implement If-None-Match (501)") ||
+			!strings.Contains(err.Error(), "HeadObject of the destination failed") || !errors.As(err, &status) ||
+			status.HTTPStatusCode() != http.StatusBadRequest {
+			t.Errorf("kept %v, err %v; want a failure naming the 501 and wrapping the HEAD's 400", kept, err)
 		}
 		if len(stub.ifNoneMatch) != 1 || stub.ifNoneMatch[0] != "*" {
 			t.Errorf("If-None-Match per PUT %q, want only the one with *", stub.ifNoneMatch)
