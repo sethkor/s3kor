@@ -42,11 +42,12 @@ func Layouts() []Layout {
 	return []Layout{
 		// The first page is all in one folder, so du lists the 16 folders at once.
 		{Name: "big", Expect: "du several times faster than ls", Folders: folders("f", 16, 6250)},
-		// The first page spreads over 500 folders (more than 4), so du lists serially.
+		// No folders to fan out to, so du lists serially.
 		{Name: "flat", Expect: "the same: serial", Flat: 20000},
 		// The first page is all in the big folder, so du fans out; after 32 small folders it lists the rest serially.
 		{Name: "mixed", Expect: "about the same: fans out, then serial after 32 small folders",
 			Folders: append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 3000, 1)...)},
+		// The first page spreads over 500 folders (more than 4), so du lists serially.
 		{Name: "tiny", Expect: "about the same: serial", Folders: folders("f", 5000, 2)},
 	}
 }

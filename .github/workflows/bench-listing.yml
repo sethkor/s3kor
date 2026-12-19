@@ -81,6 +81,9 @@ jobs:
           aws-region: ap-southeast-2
           mask-aws-account-id: true # the bucket's name holds it
       - name: Benchmark
+        # bash, not the default: GitHub sets pipefail only when the shell is named, and without it the script's
+        # failure would be tee's success.
+        shell: bash
         run: |
           account=$(aws sts get-caller-identity --query Account --output text)
           {

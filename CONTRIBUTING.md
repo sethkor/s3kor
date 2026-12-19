@@ -152,7 +152,7 @@ object is joined in the bucket from 88 copies of a 64 MiB block, which it then d
 object, and `seed -listing` only the listing set. After the golden set, `seed` syncs the listing set with
 `aws s3 sync --size-only --delete` from a local folder of the 135,000 1-byte files: the first time that's 135,000 PUTs
 (at US$0.0055 per 1,000 PUT or LIST requests in ap-southeast-2, AWS's price list of 2026-12-14, checked 2026-12-19:
-about US$0.75, A$1.30 incl. GST, and 10 to 20 minutes), and after that only
+about US$0.75, A$1.26 incl. GST, and 10 to 20 minutes), and after that only
 the keys missing or no longer in the set. `verify` checks that the bucket holds the set and nothing else, each object's size, headers, metadata, tags,
 storage class, part count and whether it has a CRC32 checksum, and downloads every object up to 64 MiB to check its SHA-256; it says which key is
 wrong. Under `listing/` it checks the key count and checksum against the manifest, and that each object is 1 byte. A key dropped from the golden set has to be deleted by hand (`verify` lists it); under `listing/`, `seed` deletes it. `DEEP_ARCHIVE` is billed for at
