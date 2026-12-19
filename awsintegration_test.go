@@ -17,7 +17,8 @@
 //
 // Each run removes what it made, every version, in TestMain once the tests end; integration-aws.yml's cleanup step
 // does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
-// may overlap: only sethkor-s3kor-mb-* buckets over a day old, which no live run can own, are removed as leftovers.
+// may overlap: only sethkor-s3kor-mb-* buckets over a day old, which no live run can own, are removed as leftovers,
+// and only by a run in GitHub Actions whose staging check passed.
 // The tests check results with the aws CLI, not s3kor.
 package main
 
@@ -34,6 +35,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,8 +113,17 @@ func runAWS(m *testing.M) (code int, err error) {
 
 	// integration-aws.yml's cleanup step: only remove what the run named S3KOR_AWS_RUN made, in case the tests died
 	// before their own cleanup (a -timeout panic skips TestMain's deferred functions).
+	// The leftover sweep only in CI, and only in the test account: an account whose staging bucket holds the golden set.
 	if os.Getenv("S3KOR_AWS_CLEANUP_ONLY") == "1" {
-		return 0, awsCleanup()
+		sweep := false
+		if awsInCI() {
+			if err := awsCheckStaging(); err != nil {
+				fmt.Fprintf(os.Stderr, "aws integration: warning: no leftover sweep: %v\n", err)
+			} else {
+				sweep = true
+			}
+		}
+		return 0, awsCleanup(sweep)
 	}
 
 	dir, err := os.MkdirTemp("", "s3kor-aws-*")
@@ -127,9 +138,12 @@ func runAWS(m *testing.M) (code int, err error) {
 		return 0, fmt.Errorf("go build: %w", err)
 	}
 
-	// Whatever happens, remove what this run made; a failure to is an error, so the job goes red.
+	// Whatever happens, remove what this run made; a failure to is an error, so the job goes red. Sweep other runs'
+	// leftovers only in CI, once the staging check has shown these are the test account's credentials: a laptop's
+	// S3KOR_AWS_SCRATCH run could otherwise remove a live CI run's mb bucket, or sweep another account.
+	staged := false
 	defer func() {
-		if cerr := awsCleanup(); cerr != nil {
+		if cerr := awsCleanup(staged && awsInCI()); cerr != nil {
 			err = errors.Join(err, fmt.Errorf("cleanup: %w", cerr))
 		}
 	}()
@@ -139,6 +153,7 @@ func runAWS(m *testing.M) (code int, err error) {
 	if err = awsCheckStaging(); err != nil {
 		return 0, err
 	}
+	staged = true
 	if _, err = awsOut(nil, "s3", "cp", "--recursive", "--no-progress", "--only-show-errors", "--region", awsRegion,
 		"s3://"+awsStaging+"/"+stagingset.GoldenPrefix, "s3://"+awsMain+"/"+awsRun+"/"+stagingset.GoldenPrefix); err != nil {
 		return 0, fmt.Errorf("copying the golden set: %w", err)
@@ -146,9 +161,12 @@ func runAWS(m *testing.M) (code int, err error) {
 	return m.Run(), nil
 }
 
+// awsInCI reports whether the tests run in GitHub Actions.
+func awsInCI() bool { return os.Getenv("GITHUB_ACTIONS") == "true" }
+
 // awsCleanup removes everything this run made: its prefix in main, scratch, payer and xregion, every version and
-// multipart upload, and its mb buckets; and any mb bucket over awsMbMaxAge old, left by a run that died.
-func awsCleanup() error {
+// multipart upload, and its mb buckets; and, with sweep, any mb bucket over awsMbMaxAge old, left by a run that died.
+func awsCleanup(sweep bool) error {
 	errs := []error{
 		awsEmpty(awsMain, awsRun+"/", awsRegion),
 		awsEmpty(awsScratch, awsRun+"/", awsRegion),
@@ -159,6 +177,9 @@ func awsCleanup() error {
 	// error, so a run that never made them, or removed them itself, finds nothing to do.
 	for _, b := range []struct{ name, region string }{{awsMbName, awsXRegion}, {awsMbAll, awsRegion}} {
 		errs = append(errs, awsRemoveBucket(b.name, b.region))
+	}
+	if !sweep {
+		return errors.Join(errs...)
 	}
 	// Leftovers of runs that died, over awsMbMaxAge old. A failure to remove one is only a warning: it isn't this
 	// run's, and a run that went red over it would block every run, a release's included, until someone removed it.
@@ -217,10 +238,40 @@ func awsRemoveBucket(bucket, region string) error {
 
 // awsGone is err, or nil if it says the bucket doesn't exist.
 func awsGone(err error) error {
-	if err != nil && strings.Contains(err.Error(), "NoSuchBucket") {
+	if awsErrorCode(err) == "NoSuchBucket" {
 		return nil
 	}
 	return err
+}
+
+// awsCLIError is a failed aws CLI command: its arguments, how it ended and its stderr.
+type awsCLIError struct {
+	args   []string
+	err    error
+	stderr string
+}
+
+func (e *awsCLIError) Error() string {
+	return fmt.Sprintf("aws %s: %v\n%s", strings.Join(e.args, " "), e.err, e.stderr)
+}
+
+func (e *awsCLIError) Unwrap() error { return e.err }
+
+// awsErrorPattern finds the error code in the aws CLI's stderr: "An error occurred (NoSuchBucket) when calling ...",
+// or "(404)" for an operation with no body, such as HeadBucket.
+var awsErrorPattern = regexp.MustCompile(`An error occurred \(([^)]+)\) when calling`)
+
+// awsErrorCode is the error code of a failed aws CLI command, read from its stderr only (never its arguments, which
+// hold bucket names and the run ID), or "" if there's none.
+func awsErrorCode(err error) string {
+	var e *awsCLIError
+	if !errors.As(err, &e) {
+		return ""
+	}
+	if m := awsErrorPattern.FindStringSubmatch(e.stderr); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // awsCheckStaging fails unless the staging bucket's golden/ holds the golden set's keys and sizes: a bucket not yet
@@ -277,36 +328,15 @@ func awsEmpty(bucket, prefix, region string) error {
 				return err
 			}
 		}
-		type obj struct{ Key, VersionId string }
-		var del struct {
-			Objects []obj
-			Quiet   bool
-		}
-		del.Quiet = true
-		for _, v := range append(list.Versions, list.DeleteMarkers...) {
-			del.Objects = append(del.Objects, obj(v))
-		}
-		if len(del.Objects) == 0 {
+		objs := append(list.Versions, list.DeleteMarkers...)
+		if len(objs) == 0 {
 			break
 		}
-		arg, err := json.Marshal(del)
-		if err != nil {
-			return err
-		}
-		out, err = awsOut(nil, "s3api", "delete-objects", "--region", region, "--bucket", bucket, "--delete", string(arg))
-		if err != nil {
-			return err
-		}
-		var res struct {
-			Errors []struct{ Key, Code, Message string }
-		}
-		if len(bytes.TrimSpace(out)) > 0 {
-			if err = json.Unmarshal(out, &res); err != nil {
+		// --max-items doesn't cap DeleteMarkers, and delete-objects takes at most 1000 keys.
+		for batch := range slices.Chunk(objs, 1000) {
+			if err = awsDeleteObjects(bucket, region, batch); err != nil {
 				return err
 			}
-		}
-		if len(res.Errors) > 0 {
-			return fmt.Errorf("deleting from %s: %v", bucket, res.Errors)
 		}
 	}
 	out, err := awsOut(nil, append([]string{"s3api", "list-multipart-uploads"}, filter...)...)
@@ -330,6 +360,33 @@ func awsEmpty(bucket, prefix, region string) error {
 	return nil
 }
 
+// awsDeleteObjects deletes objs, at most 1000, with one delete-objects call.
+func awsDeleteObjects(bucket, region string, objs []struct{ Key, VersionId string }) error {
+	arg, err := json.Marshal(struct {
+		Objects []struct{ Key, VersionId string }
+		Quiet   bool
+	}{objs, true})
+	if err != nil {
+		return err
+	}
+	out, err := awsOut(nil, "s3api", "delete-objects", "--region", region, "--bucket", bucket, "--delete", string(arg))
+	if err != nil {
+		return err
+	}
+	var res struct {
+		Errors []struct{ Key, Code, Message string }
+	}
+	if len(bytes.TrimSpace(out)) > 0 {
+		if err = json.Unmarshal(out, &res); err != nil {
+			return err
+		}
+	}
+	if len(res.Errors) > 0 {
+		return fmt.Errorf("deleting from %s: %v", bucket, res.Errors)
+	}
+	return nil
+}
+
 // awsOut runs the aws CLI and returns its stdout.
 func awsOut(stdin io.Reader, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), awsTimeout)
@@ -340,7 +397,7 @@ func awsOut(stdin io.Reader, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("aws %s: %w\n%s", strings.Join(args, " "), err, stderr.String())
+		return nil, &awsCLIError{args: args, err: err, stderr: stderr.String()}
 	}
 	return stdout.Bytes(), nil
 }
@@ -968,6 +1025,17 @@ func runOK(t *testing.T, res awsResult) awsResult {
 	return res
 }
 
+// withoutQuery is err with the query cut from a *url.Error's URL: a presigned URL's query holds its credential,
+// security token and signature, and the run logs are public.
+func withoutQuery(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		u, _, _ := strings.Cut(ue.URL, "?")
+		return &url.Error{Op: ue.Op, URL: u, Err: ue.Err}
+	}
+	return err
+}
+
 // TestAWSFilters: include and exclude, --tar, stdin and stdout, presign and head, on the golden set.
 func TestAWSFilters(t *testing.T) {
 	needAWS(t)
@@ -1037,7 +1105,7 @@ func TestAWSFilters(t *testing.T) {
 		get := strings.TrimSpace(s3korAWS(t, "presign", "--expires-in", "300", s3uri(awsMain, golden(o.Key))).stdout)
 		resp, err := http.Get(get)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(withoutQuery(err))
 		}
 		b, err := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
@@ -1050,10 +1118,10 @@ func TestAWSFilters(t *testing.T) {
 		put := strings.TrimSpace(s3korAWS(t, "presign", "--put", "--expires-in", "300", s3uri(awsMain, p+"presigned.txt")).stdout)
 		req, err := http.NewRequest(http.MethodPut, put, strings.NewReader("put\n"))
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(withoutQuery(err))
 		}
 		if resp, err = http.DefaultClient.Do(req); err != nil {
-			t.Fatal(err)
+			t.Fatal(withoutQuery(err))
 		}
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
@@ -1278,15 +1346,17 @@ func TestAWSRegions(t *testing.T) {
 			t.Errorf("rb of a bucket that isn't empty succeeded")
 		}
 		s3korAWS(t, "--region", awsXRegion, "rb", "--force", bucket)
-		gone := false
+		var last error
 		for range 10 { // a deleted bucket can take a moment to stop answering
-			if _, err := awsOut(nil, "s3api", "head-bucket", "--region", awsXRegion, "--bucket", awsMbName); err != nil {
-				gone = true
-				break
+			_, last = awsOut(nil, "s3api", "head-bucket", "--region", awsXRegion, "--bucket", awsMbName)
+			if code := awsErrorCode(last); code == "404" || code == "NoSuchBucket" {
+				return // gone: only a not-found answer counts, not a 403 or a network error
 			}
 			time.Sleep(2 * time.Second)
 		}
-		if !gone {
+		if last != nil {
+			t.Errorf("rb --force: the bucket still answers HeadBucket with an error other than not found: %v", last)
+		} else {
 			t.Errorf("rb --force left the bucket")
 		}
 	})

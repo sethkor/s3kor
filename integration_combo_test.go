@@ -462,6 +462,10 @@ func TestIntegrationComboNoGuessMimeType(t *testing.T) {
 	if strings.HasPrefix(want, "text/html") {
 		t.Fatalf("the server guessed %q for an object put without a Content-Type", want)
 	}
+	// The multipart control: up/big.html goes up in parts, and a server's default could differ for those.
+	if got := multipartControl(t, bucket, "control-parts.html"); got != want {
+		t.Fatalf("an object put in parts without a Content-Type got %q, one put whole %q", got, want)
+	}
 	dir := t.TempDir()
 	for name, body := range map[string][]byte{"small.html": []byte("<p>hi</p>"), "big.html": bigBody()} {
 		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
@@ -474,6 +478,25 @@ func TestIntegrationComboNoGuessMimeType(t *testing.T) {
 			t.Errorf("%s: Content-Type %q, want %q, as an object put without one", key, got, want)
 		}
 	}
+}
+
+// multipartControl puts key in one part through the aws CLI's create-multipart-upload, which sends no Content-Type,
+// and returns the Content-Type the server gave it.
+func multipartControl(t *testing.T, bucket, key string) string {
+	t.Helper()
+	var up struct{ UploadId string }
+	awsJSON(t, &up, "s3api", "create-multipart-upload", "--bucket", bucket, "--key", key)
+	file := filepath.Join(t.TempDir(), "part")
+	if err := os.WriteFile(file, []byte("<p>control in parts</p>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var part struct{ ETag string }
+	awsJSON(t, &part, "s3api", "upload-part", "--bucket", bucket, "--key", key, "--upload-id", up.UploadId,
+		"--part-number", "1", "--body", file)
+	parts := fmt.Sprintf(`{"Parts":[{"ETag":%q,"PartNumber":1}]}`, part.ETag)
+	awsCLI(t, "s3api", "complete-multipart-upload", "--bucket", bucket, "--key", key, "--upload-id", up.UploadId,
+		"--multipart-upload", parts)
+	return itHead(t, bucket, key).ContentType
 }
 
 // onResponse has hook see each response before s3kor does, until the test ends.
