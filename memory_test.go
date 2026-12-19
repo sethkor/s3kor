@@ -168,7 +168,7 @@ func TestDownloadWholeRetriesBrokenBody(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	n, err := downloadWhole(context.Background(), svc, "bucket", "obj", f)
+	n, _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f)
 	if err != nil || n != 10 {
 		t.Fatalf("downloadWhole: %d, %v; want 10, nil", n, err)
 	}
@@ -193,7 +193,7 @@ func TestDownloadWholeShortBody(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f); err == nil {
+	if _, _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f); err == nil {
 		t.Error("downloadWhole of a short body: want an error, got nil")
 	}
 	if requests != downloadWholeAttempts {
@@ -218,7 +218,7 @@ func TestDownloadWholeWriteErrorNotRetried(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f); err == nil {
+	if _, _, err := downloadWhole(context.Background(), svc, "bucket", "obj", f); err == nil {
 		t.Error("downloadWhole into a read-only file: want an error, got nil")
 	}
 	if requests != 1 {

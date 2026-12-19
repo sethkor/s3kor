@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -128,6 +131,8 @@ func overlappingMove(srcScheme, srcBucket, srcPath, dstScheme, dstBucket, dstPat
 type moveReporter struct {
 	reporter
 	cp *BucketCopier
+	// unconditional is set once the endpoint has answered 501 to a delete's If-Match: deleteObject sends no more.
+	unconditional atomic.Bool
 }
 
 func (m *moveReporter) done(ev objectEvent) {
@@ -154,9 +159,10 @@ func splitURI(uri string) (bucket, key string, ok bool) {
 }
 
 // removeSource checks that ev's destination has the source's size (a HeadObject of an S3 destination, a stat of a
-// local one; a folder marker's folder only has to exist), then deletes the source: a DeleteObject, which in a
-// versioned bucket adds a delete marker as aws s3 mv does, or removing the local file, which is kept if its size or
-// modification time changed since it was opened. An object copied onto itself is never deleted.
+// local one; a folder marker's folder only has to exist), then deletes the source: a DeleteObject conditional on the
+// version copied (deleteObject), which in a versioned bucket adds a delete marker as aws s3 mv does, or removing the
+// local file, which is kept if its size or modification time changed since it was opened. An object copied onto
+// itself is never deleted.
 func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	if ev.src == ev.dst {
 		return fmt.Errorf("%s: not moved, as it would be copied onto itself", ev.src)
@@ -190,15 +196,50 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	}
 
 	if bucket, key, ok := splitURI(ev.src); ok {
-		if _, err := m.cp.svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
-			return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
-		}
-		return nil
+		return m.deleteObject(ctx, bucket, key, ev)
 	}
 	if err := os.Remove(ev.src); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
 	}
 	return nil
+}
+
+// deleteObject deletes the S3 source bucket/key of ev with If-Match: ev.etag, the version that was copied, so an
+// object overwritten (or deleted) since its copy is kept and fails instead: S3 answers 412 Precondition Failed, or
+// 404 when the key is gone (AWS's answer when nothing is there; a versioned bucket whose current version is a delete
+// marker answers 412). AWS evaluates the condition against the current version only, which is the one a DeleteObject
+// without a version ID marks deleted. An endpoint that doesn't implement the condition (501) gets the delete again
+// without it, as writeOnce does for --no-clobber, and every later delete of the run goes without it too
+// (m.unconditional). A 409 (a write of the key in flight at once) fails the object too. Without an ETag (a source
+// listed without one), the delete is plain.
+func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev objectEvent) error {
+	in := &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}
+	if ev.etag != "" && !m.unconditional.Load() {
+		in.IfMatch = aws.String(ev.etag)
+	}
+	_, err := m.cp.svc.DeleteObject(ctx, in)
+	if err != nil && in.IfMatch != nil && conditionalUnsupported(err) {
+		m.unconditional.Store(true)
+		in.IfMatch = nil
+		_, err = m.cp.svc.DeleteObject(ctx, in)
+	}
+	switch {
+	case err == nil:
+		return nil
+	case in.IfMatch != nil && (isPreconditionFailed(err) || isNotFound(err) || httpStatus(err) == http.StatusConflict):
+		return fmt.Errorf("%s: copied to %s, but not deleted: the source changed after its copy (overwritten or "+
+			"deleted), so it is left as it is now: %w", ev.src, ev.dst, err)
+	}
+	return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
+}
+
+// httpStatus is err's HTTP status code, or 0 when it has none.
+func httpStatus(err error) int {
+	var re *awshttp.ResponseError
+	if errors.As(err, &re) {
+		return re.HTTPStatusCode()
+	}
+	return 0
 }
 
 // missingKey is the error for a one-key mv (no -r) whose key the listing didn't find: aws s3 mv fails there too, and

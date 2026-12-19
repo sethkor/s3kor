@@ -124,6 +124,10 @@ type CopyOutput struct {
 	// The ID for a multipart copy to S3. In the case of an error the error
 	// can be cast to the MultiCopyFailure interface to extract the copy ID.
 	CopyID string
+
+	// SourceETag is the ETag of the source version copied: every part is pinned to it (mv's delete of the source is
+	// conditional on it).
+	SourceETag *string
 }
 
 // WithCopyerRequestOptions appends to the Copyer's API request options.
@@ -543,8 +547,9 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 	}
 
 	return &CopyOutput{
-		VersionID: complete.VersionId,
-		CopyID:    u.uploadID,
+		VersionID:  complete.VersionId,
+		CopyID:     u.uploadID,
+		SourceETag: u.head.ETag,
 	}, nil
 }
 

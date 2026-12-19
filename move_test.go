@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,17 +23,31 @@ import (
 type moveFake struct {
 	size string
 	keys []string
-	mu   sync.Mutex
-	reqs []string
+	// ifMatch, when set, is how a DELETE with If-Match is answered (a DELETE without one gets 204), with the error
+	// code S3 gives that status.
+	ifMatch   int
+	mu        sync.Mutex
+	reqs      []string
+	ifMatches []string // each DELETE's If-Match header, "" for none
 }
+
+// deleteCodes are S3's error codes for the statuses moveFake answers a conditional DELETE with.
+var deleteCodes = map[int]string{http.StatusPreconditionFailed: "PreconditionFailed",
+	http.StatusNotImplemented: "NotImplemented", http.StatusNotFound: "NoSuchKey", http.StatusConflict: "ConditionalRequestConflict"}
 
 func (f *moveFake) Do(r *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	f.reqs = append(f.reqs, r.Method+" "+r.URL.EscapedPath())
+	if r.Method == http.MethodDelete {
+		f.ifMatches = append(f.ifMatches, r.Header.Get("If-Match"))
+	}
 	f.mu.Unlock()
 	h := http.Header{}
 	status, body := 204, ""
 	switch {
+	case r.Method == http.MethodDelete && r.Header.Get("If-Match") != "" && f.ifMatch != 0:
+		status = f.ifMatch
+		body = "<Error><Code>" + deleteCodes[status] + "</Code></Error>"
 	case r.Method == http.MethodHead:
 		status = 200
 		h.Set("Content-Length", f.size)
@@ -51,6 +67,12 @@ func (f *moveFake) requests() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.reqs...)
+}
+
+func (f *moveFake) deleteIfMatches() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ifMatches...)
 }
 
 // doneRecorder is a reporter that keeps the events it is given.
@@ -367,6 +389,98 @@ func TestMoveReporter(t *testing.T) {
 			t.Errorf("a short download: requests %q, %d failures; want none and one", fake.requests(), len(cp.errors))
 		}
 	})
+}
+
+// https://github.com/sethkor/s3kor/issues/142: the source's delete is conditional on the ETag copied (If-Match). A 412
+// (or 404, or 409) keeps the source as it is and fails the object; a 501 sends the delete again without the
+// condition, and every later one goes without it; no ETag, no condition.
+func TestMoveConditionalDelete(t *testing.T) {
+	const etag = `"0123456789abcdef0123456789abcdef"`
+	for _, tc := range []struct {
+		name      string
+		ev        objectEvent
+		answer    int      // the status of a conditional DELETE
+		ifMatches []string // each DELETE's If-Match
+		failure   string   // in the object's failure, "" for a move
+	}{
+		{"S3 to S3, unchanged: deleted", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
+			0, []string{etag}, ""},
+		{"download, unchanged: deleted", objectEvent{op: opDownload, src: "s3://b/k", bytes: 7, etag: etag},
+			0, []string{etag}, ""},
+		{"overwritten since its copy: 412 keeps it", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7,
+			etag: etag}, http.StatusPreconditionFailed, []string{etag}, "the source changed after its copy"},
+		{"deleted since its copy: 404", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
+			http.StatusNotFound, []string{etag}, "the source changed after its copy"},
+		{"a write in flight at once: 409", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
+			http.StatusConflict, []string{etag}, "the source changed after its copy"},
+		{"not implemented: 501, then deleted without it", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k",
+			bytes: 7, etag: etag}, http.StatusNotImplemented, []string{etag, ""}, ""},
+		{"no ETag: a plain delete", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7},
+			http.StatusPreconditionFailed, []string{""}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.ev.op == opDownload {
+				tc.ev.dst = filepath.Join(t.TempDir(), "k")
+				if err := os.WriteFile(tc.ev.dst, []byte("1234567"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fake := &moveFake{size: "7", ifMatch: tc.answer}
+			cp, m, rec := newTestMover(t, fake)
+			m.done(tc.ev)
+			if got := fake.deleteIfMatches(); !slices.Equal(got, tc.ifMatches) {
+				t.Errorf("DELETEs with If-Match %q, want %q", got, tc.ifMatches)
+			}
+			if tc.failure == "" {
+				if len(rec.events) != 1 || rec.events[0].op != opMove || len(cp.errors) != 0 {
+					t.Errorf("reported %+v and %d failures, want one move", rec.events, len(cp.errors))
+				}
+				return
+			}
+			if len(rec.events) != 0 || len(cp.errors) != 1 {
+				t.Fatalf("reported %+v and %d failures, want one failure", rec.events, len(cp.errors))
+			}
+			if err := <-cp.errors; !strings.Contains(err.Error(), tc.failure) {
+				t.Errorf("failure %q, want %q", err, tc.failure)
+			}
+		})
+	}
+
+	t.Run("after a 501, later deletes go without the condition", func(t *testing.T) {
+		fake := &moveFake{size: "7", ifMatch: http.StatusNotImplemented}
+		cp, m, rec := newTestMover(t, fake)
+		m.done(objectEvent{op: opCopy, src: "s3://b/k1", dst: "s3://c/k1", bytes: 7, etag: etag})
+		m.done(objectEvent{op: opCopy, src: "s3://b/k2", dst: "s3://c/k2", bytes: 7, etag: etag})
+		if got, want := fake.deleteIfMatches(), []string{etag, "", ""}; !slices.Equal(got, want) {
+			t.Errorf("DELETEs with If-Match %q, want %q", got, want)
+		}
+		if len(rec.events) != 2 || len(cp.errors) != 0 {
+			t.Errorf("reported %+v and %d failures, want two moves", rec.events, len(cp.errors))
+		}
+	})
+}
+
+// https://github.com/sethkor/s3kor/issues/142: mv refuses --version-id, given at all, as it parses (exit 2), pointing
+// at cp --version-id and rm --version-id.
+func TestMvRefusesVersionID(t *testing.T) {
+	for _, args := range [][]string{
+		{"mv", "--version-id", "abc", "s3://b/k", "s3://b/j"},
+		{"mv", "s3://b/k", "s3://b/j", "--version-id", ""},
+	} {
+		_, err := app.Parse(args)
+		if !errors.Is(err, errMvVersionID) {
+			t.Errorf("%q: %v, want the refusal", args, err)
+			continue
+		}
+		for _, want := range []string{"cp --version-id", "rm --version-id"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%q: %q doesn't say %s", args, err, want)
+			}
+		}
+	}
+	if _, err := app.Parse([]string{"mv", "s3://b/k", "s3://b/j"}); err != nil {
+		t.Errorf("mv without --version-id: %v", err)
+	}
 }
 
 // mv without -r moves one key, not the keys it prefixes.

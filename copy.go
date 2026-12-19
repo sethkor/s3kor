@@ -379,7 +379,8 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 				cp.errors <- copyError{error: err}
 				return
 			}
-			cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath})
+			cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath,
+				etag: aws.ToString(object.ETag)})
 			return
 		}
 
@@ -437,10 +438,11 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 
 		var size, reported int64
+		var etag *string // the version read, which mv's delete of the source is conditional on
 		if large {
-			size, reported, err = cp.downloadLarge(&downloadInput)
+			size, reported, etag, err = cp.downloadLarge(&downloadInput)
 		} else {
-			size, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
+			size, etag, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
 		if err != nil {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
@@ -461,7 +463,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 		cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath, bytes: size,
-			reported: reported})
+			reported: reported, etag: aws.ToString(etag)})
 	}
 }
 
@@ -493,16 +495,17 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 // to 2.5 MiB per part.
 const maxDownloadParts = 200
 
-// downloadLarge downloads an object over one part through the transfer manager and returns its size and how many of
-// its bytes it reported to cp.rep as progress, part by part. The caller holds the object's downloadPartSlots of
-// cp.downloadParts while it runs.
-func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput) (size, reported int64, err error) {
+// downloadLarge downloads an object over one part through the transfer manager and returns its size, how many of
+// its bytes it reported to cp.rep as progress, part by part, and the ETag of the version read (the transfer manager
+// pins every part to the first one's). The caller holds the object's downloadPartSlots of cp.downloadParts while it
+// runs.
+func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput) (size, reported int64, etag *string, err error) {
 	parts := &partProgress{rep: cp.rep}
 	out, err := cp.downloadManager.DownloadObject(context.Background(), in, parts.listen)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
-	return aws.ToInt64(out.ContentLength), parts.reported.Load(), nil
+	return aws.ToInt64(out.ContentLength), parts.reported.Load(), out.ETag, nil
 }
 
 // partProgress is a transfer manager progress listener for one object's download or upload: it reports the bytes to
@@ -541,15 +544,18 @@ func (p *partProgress) listen(o *transfermanager.Options) {
 }
 
 // downloadWhole downloads a whole object into f with getWhole, streamed through io.Copy's 32 KiB buffer, and returns
-// its size. A retried read starts the file again.
-func downloadWhole(ctx context.Context, svc *s3.Client, bucket, key string, f *os.File) (int64, error) {
-	n, _, err := getWhole(ctx, svc, bucket, key, nil, f, func() error {
+// its size and the ETag of the version read. A retried read starts the file again.
+func downloadWhole(ctx context.Context, svc *s3.Client, bucket, key string, f *os.File) (int64, *string, error) {
+	n, out, err := getWhole(ctx, svc, bucket, key, nil, f, func() error {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
 		return f.Truncate(0)
 	})
-	return n, err
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, out.ETag, nil
 }
 
 // getWhole downloads a whole object into w with one GetObject, and returns its size and the response (its body
@@ -734,6 +740,9 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		}
 
 		parts := &partProgress{rep: cp.rep} // a multipart copy's parts, as they are copied
+		// The source version copied, which mv's delete of the source is conditional on: CopySourceIfMatch pins the copy
+		// to the listed one. A source listed without an ETag is copied unpinned, and then deleted without a condition.
+		etag := aws.ToString(object.ETag)
 		if size <= MaxCopyPartSize {
 
 			// The uploader's client: the destination's, which is the source's for a server-side copy.
@@ -763,9 +772,12 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				copyInput.IfNoneMatch = ifNoneMatch // on the CompleteMultipartUpload
 				// This attempt's parts: a retry without the condition copies them all again.
 				var attempt atomic.Int64
-				_, err := cm.Copy(&cmi, func(c *Copyer) {
+				out, err := cm.Copy(&cmi, func(c *Copyer) {
 					c.PartCopied = func(bytes int64) { parts.advance(attempt.Add(bytes)) }
 				})
+				if err == nil {
+					etag = aws.ToString(out.SourceETag) // the listed one, or without one, the version the parts read
+				}
 				return err
 			})
 
@@ -783,7 +795,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			op = opKept
 		}
 		cp.rep.done(objectEvent{op: op, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
-			bytes: size, reported: parts.reported.Load()})
+			bytes: size, reported: parts.reported.Load(), etag: etag})
 	}
 }
 
