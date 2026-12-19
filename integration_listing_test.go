@@ -45,8 +45,9 @@ func TestIntegrationParallelListing(t *testing.T) {
 	}
 
 	t.Run("many small folders after a big one", func(t *testing.T) {
-		// big/ of 1,100 keys, then 60 one-key folders with keys at the level between them: past 32 folders listed,
-		// mostly small, the rest of the level is listed a page at a time from start-after, on this server's key order.
+		// d/big/ of 1,100 keys, then 60 one-key folders with keys at the level between them: the listing goes down
+		// into d/, and past 32 folders listed, mostly small, lists the rest of d/ a page at a time from start-after,
+		// on this server's key order.
 		bucket := newBucket(t, false)
 		src := t.TempDir()
 		write := func(name string) {
@@ -59,14 +60,15 @@ func TestIntegrationParallelListing(t *testing.T) {
 			}
 		}
 		for i := range 1100 {
-			write(fmt.Sprintf("big/%04d", i))
+			write(fmt.Sprintf("d/big/%04d", i))
 		}
 		for i := range 60 {
-			write(fmt.Sprintf("t%03d/x", i))
+			write(fmt.Sprintf("d/t%03d/x", i))
 			if i%10 == 5 {
-				write(fmt.Sprintf("t%03dk", i))
+				write(fmt.Sprintf("d/t%03dk", i))
 			}
 		}
+		write("zz-readme") // beside d/, after every key under it: the switch must resume inside d/, not after this
 		s3kor(t, "cp", "-r", "-q", src, "s3://"+bucket+"/")
 		want := keys(t, bucket, "")
 

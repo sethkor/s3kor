@@ -11,10 +11,10 @@ import (
 	"testing"
 )
 
-// TestAWSParallelListing: listing by folder (https://github.com/sethkor/s3kor/issues/188) on real S3's key order. A
-// folder of 1,100 keys, so the first page is truncated within one folder and the listing fans out, then 60 one-key
-// folders with keys at the level between them, so past 32 folders listed, mostly small, the rest of the level is
-// listed from StartAfter. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
+// TestAWSParallelListing: listing by folder (https://github.com/sethkor/s3kor/issues/188) on real S3's key order. Under
+// d/, beside a key after it (zz-readme), a folder of 1,100 keys, so the first page is truncated within one folder and
+// the listing goes down into d/ and fans out, then 60 one-key folders with keys at the level between them, so past 32
+// folders listed, mostly small, the rest of d/ is listed from StartAfter. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
 func TestAWSParallelListing(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
@@ -29,18 +29,19 @@ func TestAWSParallelListing(t *testing.T) {
 		}
 	}
 	for i := range 1100 {
-		write(fmt.Sprintf("big/%04d", i))
+		write(fmt.Sprintf("d/big/%04d", i))
 	}
 	for i := range 60 {
-		write(fmt.Sprintf("t%03d/x", i))
+		write(fmt.Sprintf("d/t%03d/x", i))
 		if i%10 == 5 {
-			write(fmt.Sprintf("t%03dk", i))
+			write(fmt.Sprintf("d/t%03dk", i))
 		}
 	}
+	write("zz-readme") // beside d/, after every key under it: the switch must resume inside d/, not after this
 	s3korAWS(t, "cp", "-r", "-q", src, s3uri(awsMain, p))
 	want := listKeys(t, awsMain, p) // as the aws CLI lists them, relative to p
-	if len(want) != 1100+60+6 {
-		t.Fatalf("uploaded %d keys, want %d", len(want), 1100+60+6)
+	if len(want) != 1100+60+6+1 {
+		t.Fatalf("uploaded %d keys, want %d", len(want), 1100+60+6+1)
 	}
 
 	t.Run("du", func(t *testing.T) {

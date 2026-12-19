@@ -163,6 +163,50 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("a switch in a level gone down into, beside keys of the level above", func(t *testing.T) {
+		// data/big/ of 150 keys, then 100 one-key folders, all under data/; beside data/, keys that sort before and
+		// after it (readme.txt and datax after every key under data/).
+		under := folderKeys("data/", []string{"big"}, 150)
+		for i := range 100 {
+			under = append(under, fmt.Sprintf("data/s%03d/x", i))
+		}
+		for _, c := range []struct {
+			prefix string
+			beside []string
+		}{
+			{"", []string{"a.txt", "readme.txt"}},
+			{"data", []string{"data.txt", "datax"}},
+		} {
+			b := &fakeBucket{keys: append(slices.Clone(under), c.beside...), pageSize: 10}
+			slices.Sort(b.keys)
+			for _, workers := range []int{2, 16} {
+				b.lists = nil
+				got, err := collect(t, b, "bkt", c.prefix, workers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := wantUnder(b, c.prefix); !slices.Equal(got, want) {
+					t.Errorf("prefix %q, %d workers: listed %d keys, want %d, each once", c.prefix, workers, len(got),
+						len(want))
+				}
+				if !b.resumed() || b.listed("data/s099/") {
+					t.Errorf("prefix %q, %d workers: listings %v; want a switch inside data/", c.prefix, workers, b.lists)
+				}
+			}
+		}
+	})
+
+	t.Run("a resume key outside the level is an error, never a listing", func(t *testing.T) {
+		p := &folderPool{lastSent: "data/s031/", lastLevelKey: "readme.txt"}
+		if after, err := p.resumeAfter("data/"); err == nil {
+			t.Errorf("resumeAfter gave %q; want an error for a key outside data/", after)
+		}
+		p.lastLevelKey = "data/s031"
+		if after, err := p.resumeAfter("data/"); err != nil || after != "data/s031/" {
+			t.Errorf("resumeAfter gave %q, %v; want data/s031/", after, err)
+		}
+	})
+
 	t.Run("a level's own keys go out a page at a time", func(t *testing.T) {
 		// Two big folders, then 300 keys at the level and no folder after them: none may wait for the level's end.
 		b := &fakeBucket{keys: folderKeys("", []string{"a", "b"}, 30), pageSize: 10}

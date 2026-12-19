@@ -575,13 +575,29 @@ func (p *folderPool) mostlySmall() bool {
 	return p.done >= minFoldersToJudge && p.small*4 >= p.done*3
 }
 
-// resumeAfter is where a serial listing of the rest of the level starts (StartAfter), once every folder sent has been
-// listed: the greatest of the keys they gave, the last folder sent (a folder emptied since the level was listed gave
-// no key) and the level's own keys given. Every key given is at most this; every key not given is greater.
-func (p *folderPool) resumeAfter() string {
+// startLevel forgets what an earlier level noted, before a level is listed: its counts and keys say nothing of this
+// one, and a key of a parent level (readme.txt beside data/) would sort past every key of this one. Only a level of a
+// single folder is gone down from, and it sends no folder, so none is being listed.
+func (p *folderPool) startLevel() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return max(p.lastKey, p.lastSent, p.lastLevelKey)
+	p.done, p.small, p.lastKey = 0, 0, ""
+	p.lastSent, p.lastLevelKey = "", ""
+}
+
+// resumeAfter is where a serial listing of the rest of the level of prefix starts (StartAfter), once every folder sent
+// has been listed: the greatest of the keys they gave, the last folder sent (a folder emptied since the level was
+// listed gave no key) and the level's own keys given. Every key given is at most this; every key not given is
+// greater. Each of these is under prefix, so the result must be too: one that isn't would skip keys, so it is an
+// error, never a listing.
+func (p *folderPool) resumeAfter(prefix string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	after := max(p.lastKey, p.lastSent, p.lastLevelKey)
+	if after == "" || !strings.HasPrefix(after, prefix) {
+		return "", fmt.Errorf("listing %q by folder: can't go on after %q, which isn't in it", prefix, after)
+	}
+	return after, nil
 }
 
 // listFolder lists folder in full, giving its pages to emit and noting its size and last key.
@@ -684,10 +700,14 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 	if rest && firstErr == nil {
 		// Every key given so far is at most resumeAfter; every key of the level not yet given (its own keys from the
 		// folder it stopped at on, and its folders from there) is greater: no key is missed or given twice.
-		in := input
-		in.Prefix = aws.String(prefix)
-		in.StartAfter = aws.String(pool.resumeAfter())
-		if err := listPages(ctx, api, in, emit); err != nil {
+		after, err := pool.resumeAfter(prefix)
+		if err == nil {
+			in := input
+			in.Prefix = aws.String(prefix)
+			in.StartAfter = aws.String(after)
+			err = listPages(ctx, api, in, emit)
+		}
+		if err != nil {
 			fail(err)
 		}
 	}
@@ -707,6 +727,7 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 // prefix (none should be) is skipped: listing it would give keys twice, or keys outside the listing.
 func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, prefix string,
 	descend bool, pool *folderPool, emit func([]types.Object)) (only string, switched bool, err error) {
+	pool.startLevel()
 	send := func(folder string) error {
 		select {
 		case pool.folders <- folder:
