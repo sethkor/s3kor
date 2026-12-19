@@ -509,8 +509,14 @@ type fakeBucket struct {
 	keys       []string
 	pageSize   int
 	failPrefix string
-	mu         sync.Mutex
-	lists      []string
+	// serialDelay slows the serial listing: each of its pages after the first (a listing without a delimiter, from a
+	// token or a start, of the prefix the first listing without one asked for) waits this long first, so the folders a
+	// parallel listing lists alongside it are taken before it reaches them. 0 is 20 ms; below 0, none.
+	serialDelay time.Duration
+	mu          sync.Mutex
+	lists       []string
+	serial      string // the prefix of the first listing without a delimiter
+	serialSet   bool
 }
 
 // page is the listing of prefix with delimiter ("" for none) of the keys after startAfter ("" for all), from token (""
@@ -522,7 +528,18 @@ func (b *fakeBucket) page(prefix, delimiter, startAfter, token string) (*s3.List
 	}
 	b.mu.Lock()
 	b.lists = append(b.lists, l)
+	if !b.serialSet && delimiter == "" {
+		b.serial, b.serialSet = prefix, true
+	}
+	slow := delimiter == "" && prefix == b.serial && (token != "" || startAfter != "")
 	b.mu.Unlock()
+	if slow && b.serialDelay >= 0 {
+		d := b.serialDelay
+		if d == 0 {
+			d = 20 * time.Millisecond
+		}
+		time.Sleep(d)
+	}
 	if b.failPrefix != "" && prefix == b.failPrefix {
 		return nil, errors.New("AccessDenied")
 	}
@@ -605,7 +622,27 @@ func (b *fakeBucket) listed(prefix string) bool {
 	return false
 }
 
-// resumed says whether a listing with a start-after was made: the serial rest of a level of mostly small folders.
+// serialPages counts the serial listing's requests (prefix, no delimiter, any page), and says how many a listing of
+// it one page after another would make: the parallel listing must never make more.
+func (b *fakeBucket) serialPages(prefix string) (made, plain int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, l := range b.lists {
+		if f := strings.Split(l, "|"); f[0] == prefix && f[1] == "" {
+			made++
+		}
+	}
+	n := 0
+	for _, k := range b.keys {
+		if strings.HasPrefix(k, prefix) {
+			n++
+		}
+	}
+	return made, max(1, (n+b.pageSize-1)/b.pageSize)
+}
+
+// resumed says whether a listing with a start-after was made: the serial listing jumping past folders listed on their
+// own.
 func (b *fakeBucket) resumed() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -46,8 +46,8 @@ func TestIntegrationParallelListing(t *testing.T) {
 
 	t.Run("many small folders after a big one", func(t *testing.T) {
 		// d/big/ of 1,100 keys, then 60 one-key folders with keys at the level between them: the listing goes down
-		// into d/, and past 8 folders listed, mostly small, lists the rest of d/ a page at a time from the next
-		// folder (start-after), while the folders in flight finish, on this server's key order.
+		// into d/ and lists folders alongside the serial listing, on this server's key order. The serial listing,
+		// which never waits for them, makes no more requests than a plain one would.
 		bucket := newBucket(t, false)
 		src := t.TempDir()
 		write := func(name string) {
@@ -68,7 +68,7 @@ func TestIntegrationParallelListing(t *testing.T) {
 				write(fmt.Sprintf("d/t%03dk", i))
 			}
 		}
-		write("zz-readme") // beside d/, after every key under it: the switch must resume inside d/, not after this
+		write("zz-readme") // beside d/, after every key under it: the serial listing must never jump past it
 		s3kor(t, "cp", "-r", "-q", src, "s3://"+bucket+"/")
 		want := keys(t, bucket, "")
 
@@ -76,14 +76,14 @@ func TestIntegrationParallelListing(t *testing.T) {
 		if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
 			t.Errorf("du:\n%s\nwant\n%s", res.stdout, w)
 		}
-		resumed := false
+		serial := 0 // the serial listing's requests: the bucket's top, no delimiter
 		for _, r := range res.reqs {
-			if r.query.Get("list-type") == "2" && r.query.Get("start-after") != "" {
-				resumed = true
+			if r.query.Get("list-type") == "2" && r.query.Get("delimiter") == "" && r.query.Get("prefix") == "" {
+				serial++
 			}
 		}
-		if !resumed {
-			t.Errorf("du made no listing from start-after: the small folders were each listed on their own")
+		if plain := (len(want) + 999) / 1000; serial > plain {
+			t.Errorf("du's serial listing made %d requests, more than the %d of a plain one", serial, plain)
 		}
 
 		dst := t.TempDir()

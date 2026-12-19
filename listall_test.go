@@ -64,8 +64,15 @@ func TestListAllObjects(t *testing.T) {
 		slices.Sort(keys)
 		return keys
 	}
+	// never slower: the serial listing made no more requests than listing prefix one page after another would.
+	neverSlower := func(t *testing.T, b *fakeBucket, prefix string) {
+		t.Helper()
+		if made, plain := b.serialPages(prefix); made > plain {
+			t.Errorf("the serial listing made %d requests, more than the %d of a plain one: %v", made, plain, b.lists)
+		}
+	}
 
-	t.Run("folders in parallel: every key once", func(t *testing.T) {
+	t.Run("folders alongside the serial listing: every key once, past them in a jump", func(t *testing.T) {
 		b := &fakeBucket{keys: bucketKeys(), pageSize: 10}
 		got, err := collect(t, b, "bkt", "", 4)
 		if err != nil {
@@ -74,14 +81,15 @@ func TestListAllObjects(t *testing.T) {
 		if !slices.Equal(got, b.keys) {
 			t.Errorf("listed %d keys, want the bucket's %d, each once", len(got), len(b.keys))
 		}
-		if b.delimited() != 1 {
-			t.Errorf("listings %v; want one with a delimiter, then the folders", b.lists)
+		// a/ holds the first page: the serial listing has it. b/ and c/ are listed on their own before it gets there,
+		// and it jumps past both at once: no key between them.
+		if b.delimited() != 1 || b.listed("a/") || !b.listed("b/") || !b.listed("c/") || !b.resumed() {
+			t.Errorf("listings %v; want one delimited, b/ and c/ on their own, a jump past them", b.lists)
 		}
-		for _, f := range []string{"a/", "b/", "c/"} {
-			if !slices.Contains(b.lists, f+"||") {
-				t.Errorf("listings %v; want folder %s listed on its own", b.lists, f)
-			}
+		if made, _ := b.serialPages(""); made > 4 {
+			t.Errorf("the serial listing made %d requests; want at most 4 (3 pages of a/, 1 after c/): %v", made, b.lists)
 		}
+		neverSlower(t, b, "")
 	})
 
 	t.Run("a prefix ending mid-name", func(t *testing.T) {
@@ -93,9 +101,10 @@ func TestListAllObjects(t *testing.T) {
 		if want := wantUnder(b, "logs/2024-"); !slices.Equal(got, want) {
 			t.Errorf("listed %d keys, want %d", len(got), len(want))
 		}
-		if b.delimited() != 1 {
-			t.Errorf("listings %v; want the folders listed in parallel", b.lists)
+		if b.delimited() != 1 || !b.listed("logs/2024-02/") {
+			t.Errorf("listings %v; want logs/2024-02/ listed on its own", b.lists)
 		}
+		neverSlower(t, b, "logs/2024-")
 	})
 
 	t.Run("a level of one folder is gone down into", func(t *testing.T) {
@@ -112,36 +121,19 @@ func TestListAllObjects(t *testing.T) {
 			if !slices.Equal(got, b.keys) {
 				t.Errorf("%s: listed %d keys, want %d", c.name, len(got), len(b.keys))
 			}
-			for _, f := range []string{"data/a/", "data/b/", "data/c/"} {
+			for _, f := range []string{"data/b/", "data/c/"} {
 				if !b.listed(f) {
 					t.Errorf("%s: listings %v; want %s listed on its own", c.name, b.lists, f)
 				}
 			}
+			neverSlower(t, b, c.prefix)
 		}
 	})
 
-	t.Run("a level gone down into with many small folders lists serially", func(t *testing.T) {
-		b := &fakeBucket{pageSize: 10}
-		for i := range 200 { // data/000/x to data/199/x: one key a folder
-			b.keys = append(b.keys, fmt.Sprintf("data/%03d/x", i))
-		}
-		got, err := collect(t, b, "bkt", "", 4)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(got, b.keys) {
-			t.Errorf("listed %d keys, want %d", len(got), len(b.keys))
-		}
-		if b.listed("data/000/") || b.delimited() != 1 || len(b.lists) > 25 {
-			t.Errorf("%d listings %v; want data/ sampled and then listed a page at a time, not a request a folder",
-				len(b.lists), b.lists)
-		}
-	})
-
-	t.Run("many small folders after a big one: the rest of the level serially", func(t *testing.T) {
-		// a/ of 150 keys, then 100 one-key folders, with keys at the level between them and at the end.
-		b := &fakeBucket{keys: folderKeys("", []string{"a"}, 150), pageSize: 10}
-		for i := range 100 {
+	t.Run("many small folders: no more listed on their own, the serial listing goes on", func(t *testing.T) {
+		// a/ of 150 keys, then 300 one-key folders, with keys at the level between them and at the end.
+		b := &fakeBucket{keys: folderKeys("", []string{"a"}, 150), pageSize: 10, serialDelay: 2 * time.Millisecond}
+		for i := range 300 {
 			b.keys = append(b.keys, fmt.Sprintf("b%03d/x", i))
 			if i%15 == 5 {
 				b.keys = append(b.keys, fmt.Sprintf("b%03dk", i)) // sorts after b%03d/x, before the next folder
@@ -158,14 +150,21 @@ func TestListAllObjects(t *testing.T) {
 			if !slices.Equal(got, b.keys) {
 				t.Errorf("%d workers: listed %d keys, want %d, each once", workers, len(got), len(b.keys))
 			}
-			if !b.resumed() || b.listed("b099/") {
-				t.Errorf("%d workers: listings %v; want a switch to a serial listing before the last folder", workers,
-					b.lists)
+			folders := 0
+			for _, l := range b.lists {
+				if strings.HasPrefix(l, "b") {
+					folders++
+				}
 			}
+			if folders > minFoldersToJudge+workers {
+				t.Errorf("%d workers: %d folders listed on their own; want them to stop at about %d", workers, folders,
+					minFoldersToJudge)
+			}
+			neverSlower(t, b, "")
 		}
 	})
 
-	t.Run("a switch in a level gone down into, beside keys of the level above", func(t *testing.T) {
+	t.Run("keys beside a level gone down into", func(t *testing.T) {
 		// data/big/ of 150 keys, then 100 one-key folders, all under data/; beside data/, keys that sort before and
 		// after it (readme.txt and datax after every key under data/).
 		under := folderKeys("data/", []string{"big"}, 150)
@@ -179,7 +178,8 @@ func TestListAllObjects(t *testing.T) {
 			{"", []string{"a.txt", "readme.txt"}},
 			{"data", []string{"data.txt", "datax"}},
 		} {
-			b := &fakeBucket{keys: append(slices.Clone(under), c.beside...), pageSize: 10}
+			b := &fakeBucket{keys: append(slices.Clone(under), c.beside...), pageSize: 10,
+				serialDelay: 2 * time.Millisecond}
 			slices.Sort(b.keys)
 			for _, workers := range []int{2, 16} {
 				b.lists = nil
@@ -191,87 +191,30 @@ func TestListAllObjects(t *testing.T) {
 					t.Errorf("prefix %q, %d workers: listed %d keys, want %d, each once", c.prefix, workers, len(got),
 						len(want))
 				}
-				if !b.resumed() || b.listed("data/s099/") {
-					t.Errorf("prefix %q, %d workers: listings %v; want a switch inside data/", c.prefix, workers, b.lists)
-				}
+				neverSlower(t, b, c.prefix)
 			}
 		}
 	})
 
-	t.Run("a folder outside the level is an error, never skipped", func(t *testing.T) {
+	t.Run("a folder outside the level is an error, never taken", func(t *testing.T) {
 		b := strayFolder{&fakeBucket{keys: folderKeys("x/", []string{"a", "b"}, 30), pageSize: 10}}
 		err := listAllObjects(context.Background(), b, "bkt", "x/", 4, func([]types.Object) {})
-		if err == nil || !strings.Contains(err.Error(), "isn't below it") {
+		if err == nil || !strings.Contains(err.Error(), "isn't one level below it") {
 			t.Errorf("error %v; want the stray folder refused", err)
 		}
 	})
 
-	t.Run("a resume key outside the level is an error, never a listing", func(t *testing.T) {
-		p := &folderPool{lastSent: "data/s031/", lastLevelKey: "readme.txt"}
-		if after, err := p.restAfter("data/", "data/s032/"); err == nil {
-			t.Errorf("restAfter gave %q; want an error for a key outside data/", after)
-		}
-		p.lastLevelKey = "data/s031"
-		if after, err := p.restAfter("data/", "data/s032/"); err != nil || after != "data/s031/" {
-			t.Errorf("restAfter gave %q, %v; want data/s031/", after, err)
-		}
-		if after, err := p.restAfter("data/", "data/s030/"); err == nil {
-			t.Errorf("restAfter gave %q; want an error for a start past the folder stopped at", after)
-		}
-		if after, err := (&folderPool{}).restAfter("data/", "data/s032/"); err == nil {
-			t.Errorf("restAfter gave %q; want an error with nothing sent or given", after)
+	t.Run("keys out of order are an error, never a listing", func(t *testing.T) {
+		b := unordered{&fakeBucket{keys: folderKeys("", []string{"a", "b", "c"}, 30), pageSize: 10}}
+		err := listAllObjects(context.Background(), b, "bkt", "", 4, func([]types.Object) {})
+		if !errors.Is(err, errKeyOrder) {
+			t.Errorf("error %v; want errKeyOrder", err)
 		}
 	})
 
-	t.Run("mixed: one big folder, then thousands of one-key folders", func(t *testing.T) {
-		// The benchmark's listing/mixed/ shape (s3kor issue 199): big/ of 2,000 keys, then 3,000 one-key folders,
-		// pages of 1,000. Serially that is 5 pages; by folder it must stay close to that, and the serial listing of the
-		// rest must start without waiting for the folders still being listed.
-		const workers = 16
-		keys := folderKeys("mixed/", []string{"big"}, 2000)
-		for i := range 3000 {
-			keys = append(keys, fmt.Sprintf("mixed/s%04d/x", i))
-		}
-		b := &tailFirst{fakeBucket: &fakeBucket{keys: keys, pageSize: 1000}, free: minFoldersToJudge,
-			tail: make(chan struct{})}
-		var (
-			mu  sync.Mutex
-			got []string
-		)
-		err := listAllObjects(context.Background(), b, "bkt", "mixed/", workers, func(objects []types.Object) {
-			mu.Lock()
-			defer mu.Unlock()
-			for _, o := range objects {
-				got = append(got, aws.ToString(o.Key))
-			}
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		slices.Sort(got)
-		if !slices.Equal(got, keys) {
-			t.Fatalf("listed %d keys, want %d, each once", len(got), len(keys))
-		}
-		folders, tail := 0, 0
-		for _, l := range b.lists {
-			switch {
-			case strings.Contains(l, "|after="):
-				tail++
-			case strings.HasPrefix(l, "mixed/s"):
-				folders++
-			}
-		}
-		// 1 first page, 1 delimited page, big/'s 2 pages, the one-key folders judged and those in flight, and the
-		// rest (under 3,000 keys) in 3 pages.
-		if b.delimited() != 1 || tail > 3 || folders > minFoldersToJudge+workers || len(b.lists) > 4+folders+tail {
-			t.Errorf("%d listings (%d one-key folders, %d pages of the rest); want 1 delimited page, at most %d "+
-				"folders and 3 pages of the rest", len(b.lists), folders, tail, minFoldersToJudge+workers)
-		}
-	})
-
-	t.Run("a level's own keys go out a page at a time", func(t *testing.T) {
+	t.Run("the level's own keys go out a page at a time", func(t *testing.T) {
 		// Two big folders, then 300 keys at the level and no folder after them: none may wait for the level's end.
-		b := &fakeBucket{keys: folderKeys("", []string{"a", "b"}, 30), pageSize: 10}
+		b := &fakeBucket{keys: folderKeys("", []string{"a", "b"}, 30), pageSize: 10, serialDelay: time.Millisecond}
 		for i := range 300 {
 			b.keys = append(b.keys, fmt.Sprintf("k%03d", i))
 		}
@@ -285,14 +228,14 @@ func TestListAllObjects(t *testing.T) {
 			n += len(objects)
 			most = max(most, len(objects))
 		})
-		if err != nil || n != len(b.keys) || most > b.pageSize || b.delimited() == 0 {
-			t.Errorf("error %v, %d keys given, at most %d at once, listings %v; want all %d, by folder, a page at a time",
+		if err != nil || n != len(b.keys) || most > b.pageSize {
+			t.Errorf("error %v, %d keys given, at most %d at once, listings %v; want all %d, a page at a time",
 				err, n, most, b.lists, len(b.keys))
 		}
 	})
 
-	t.Run("big folders keep fanning out", func(t *testing.T) {
-		var folders []string // 40 folders of 2 pages each: more than minFoldersToJudge, none small
+	t.Run("big folders: listed on their own, the serial listing jumps past them", func(t *testing.T) {
+		var folders []string // 40 folders of 2 pages each, none small
 		for i := range 40 {
 			folders = append(folders, fmt.Sprintf("f%02d", i))
 		}
@@ -301,9 +244,13 @@ func TestListAllObjects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(got, b.keys) || b.resumed() || !b.listed("f39/") {
-			t.Errorf("listed %d keys in listings %v; want all %d, every folder on its own", len(got), b.lists,
+		if !slices.Equal(got, b.keys) || !b.listed("f39/") || !b.resumed() {
+			t.Errorf("listed %d keys in listings %v; want all %d, f39/ on its own, a jump", len(got), b.lists,
 				len(b.keys))
+		}
+		if made, plain := b.serialPages(""); made*4 > plain {
+			t.Errorf("the serial listing made %d requests of a plain one's %d; want it to jump past the folders", made,
+				plain)
 		}
 	})
 
@@ -315,6 +262,35 @@ func TestListAllObjects(t *testing.T) {
 		}
 		if !slices.Equal(got, b.keys) || b.delimited() != 1 {
 			t.Errorf("listed %d keys in listings %v; want all %d, by folder", len(got), b.lists, len(b.keys))
+		}
+	})
+
+	t.Run("mixed: one big folder, then thousands of one-key folders", func(t *testing.T) {
+		// The benchmark's listing/mixed/ shape (s3kor issue 199): mixed/big/ of 2,000 keys, then 3,000 one-key
+		// folders, pages of 1,000. The serial listing must make no more than its 5 pages, and the folders listed on
+		// their own stop once they turn out mostly small.
+		const workers = 16
+		keys := folderKeys("mixed/", []string{"big"}, 2000)
+		for i := range 3000 {
+			keys = append(keys, fmt.Sprintf("mixed/s%04d/x", i))
+		}
+		b := &fakeBucket{keys: keys, pageSize: 1000}
+		got, err := collect(t, b, "bkt", "mixed/", workers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, keys) {
+			t.Fatalf("listed %d keys, want %d, each once", len(got), len(keys))
+		}
+		neverSlower(t, b, "mixed/")
+		folders := 0
+		for _, l := range b.lists {
+			if strings.HasPrefix(l, "mixed/s") {
+				folders++
+			}
+		}
+		if folders > minFoldersToJudge+workers {
+			t.Errorf("%d one-key folders listed on their own; want them to stop at about %d", folders, minFoldersToJudge)
 		}
 	})
 
@@ -365,9 +341,7 @@ func TestListAllObjects(t *testing.T) {
 		b := &fakeBucket{keys: bucketKeys(), pageSize: 10}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		// Many folders and 2 workers: a cancel on the level's first key stops the folders not yet listed.
-		// "0top" sorts first, so it is on the level's first page, which is given once that page's two folders (a/, b/)
-		// are sent: the cancel then comes before the later pages, and their folders, are listed.
+		// "0top" sorts first, so it is on the first page, which the serial listing gives before anything else.
 		b.keys = append([]string{"0top"}, folderKeys("", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}, 3)...)
 		b.pageSize = 3
 		err := listAllObjects(ctx, b, "bkt", "", 2, func(objects []types.Object) {
@@ -503,8 +477,9 @@ func TestCountObjectsParallel(t *testing.T) {
 }
 
 // TestListAllObjectsRandomLayouts lists random layouts, with a fixed seed, and checks each gives every key under its
-// prefix exactly once: going down levels, fanning out, and switching to a serial listing part way through a level,
-// with keys of awkward shapes (markers ending in /, //, multi-byte UTF-8, keys between folders and beside them).
+// prefix exactly once, with a serial listing that never makes more requests than a plain one: going down levels,
+// listing folders alongside the serial listing and jumping past them, with keys of awkward shapes (markers ending in
+// /, //, multi-byte UTF-8, keys between folders and beside them), and the serial listing slowed by a random amount.
 func TestListAllObjectsRandomLayouts(t *testing.T) {
 	rng := rand.New(rand.NewPCG(188, 1))
 	segs := []string{"a", "b", "d", "x", "0", "z", ".", "é", "日", "-"}
@@ -540,7 +515,7 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 		for range rng.IntN(4) { // keys beside base, before and after it
 			set[seg()] = true
 		}
-		b := &fakeBucket{pageSize: 2 + rng.IntN(9)}
+		b := &fakeBucket{pageSize: 2 + rng.IntN(9), serialDelay: time.Duration(1+rng.IntN(500)) * time.Microsecond}
 		for k := range set {
 			b.keys = append(b.keys, k)
 		}
@@ -570,6 +545,10 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 			t.Fatalf("run %d, prefix %q, %d workers, pages of %d: listed %d keys, want %d, each once\nkeys %q",
 				run, prefix, workers, b.pageSize, len(got), len(want), b.keys)
 		}
+		if made, plain := b.serialPages(prefix); made > plain {
+			t.Fatalf("run %d, prefix %q: the serial listing made %d requests, more than a plain one's %d", run, prefix,
+				made, plain)
+		}
 		if b.delimited() > 0 {
 			fanned++
 		}
@@ -578,42 +557,22 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 		}
 	}
 	if fanned < 30 || resumed < 5 {
-		t.Errorf("%d layouts listed by folder, %d switched part way: want the layouts to reach both", fanned, resumed)
+		t.Errorf("%d layouts listed by folder, %d with a jump past folders: want the layouts to reach both", fanned,
+			resumed)
 	}
 }
 
-// tailFirst is a bucket whose one-key folder listings (prefixes containing "/s") after the first free wait for a
-// StartAfter listing, the serial listing of the rest of a level, to start: a listing that waits for the folders in
-// flight before listing the rest fails after 5 s instead of hanging.
-type tailFirst struct {
-	*fakeBucket
-	free  int // one-key folder listings that don't wait
-	smu   sync.Mutex
-	small int
-	tail  chan struct{}
-	once  sync.Once
-}
+// unordered is a bucket whose listings without a delimiter give their first two keys the wrong way round, as no S3
+// does.
+type unordered struct{ *fakeBucket }
 
-func (b *tailFirst) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+func (b unordered) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
 	*s3.ListObjectsV2Output, error) {
-	if aws.ToString(in.StartAfter) != "" {
-		b.once.Do(func() { close(b.tail) })
-	} else if in.Delimiter == nil && strings.Contains(aws.ToString(in.Prefix), "/s") {
-		b.smu.Lock()
-		b.small++
-		wait := b.small > b.free
-		b.smu.Unlock()
-		if wait {
-			select {
-			case <-b.tail:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(5 * time.Second):
-				return nil, errors.New("a folder listing waited 5 s for the serial listing of the rest to start")
-			}
-		}
+	out, err := b.fakeBucket.ListObjectsV2(ctx, in, opts...)
+	if err == nil && in.Delimiter == nil && len(out.Contents) > 1 {
+		out.Contents[0], out.Contents[1] = out.Contents[1], out.Contents[0]
 	}
-	return b.fakeBucket.ListObjectsV2(ctx, in, opts...)
+	return out, err
 }
 
 // brokenTokens is a bucket whose listing of prefix breaks its pages' tokens: a truncated page with none, or with the

@@ -13,8 +13,8 @@ import (
 
 // TestAWSParallelListing: listing by folder (https://github.com/sethkor/s3kor/issues/188) on real S3's key order. Under
 // d/, beside a key after it (zz-readme), a folder of 1,100 keys, so the first page is truncated within one folder and
-// the listing goes down into d/ and fans out, then 60 one-key folders with keys at the level between them, so past 8
-// folders listed, mostly small, the rest of d/ is listed from StartAfter. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
+// the listing goes down into d/ and lists folders alongside the serial listing, then 60 one-key folders with keys at
+// the level between them. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
 func TestAWSParallelListing(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
@@ -37,7 +37,7 @@ func TestAWSParallelListing(t *testing.T) {
 			write(fmt.Sprintf("d/t%03dk", i))
 		}
 	}
-	write("zz-readme") // beside d/, after every key under it: the switch must resume inside d/, not after this
+	write("zz-readme") // beside d/, after every key under it: the serial listing must never jump past it
 	s3korAWS(t, "cp", "-r", "-q", src, s3uri(awsMain, p))
 	want := listKeys(t, awsMain, p) // as the aws CLI lists them, relative to p
 	if len(want) != 1100+60+6+1 {

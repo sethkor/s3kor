@@ -481,14 +481,18 @@ already finish in none. How s3kor decides:
 - It lists the first page of 1,000 keys. If that is the whole listing, or its keys fall in more than 4 folders one
   level down (many small folders, where a request per folder would cost more than it saves), or in none, it carries on
   one page at a time, as before.
-- Otherwise it lists that level once with `/` as the delimiter, gives the level's own keys, and lists each folder in
-  full. The level's keys and its folders together are every key under the prefix, so nothing is missed or listed
-  twice. The first page is listed again: one extra request.
+- Otherwise it carries on one page at a time all the same, never waiting for anything else, and alongside that lists
+  the level's folders it hasn't reached yet, each in full, found by listing the level once with `/` as the delimiter.
+  It drops the keys of the folders taken that way (their own listings give them), and once a run of them has been
+  listed it jumps past them (`start-after`) instead of paging through them. So it is never slower than listing one
+  page at a time, and faster where folders listed alongside save it pages. A folder it has already reached is never
+  taken, so nothing is missed or listed twice.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
-  gone down into, up to 4 levels, each checked with its own first page as above.
-- Once at least 8 of a level's folders have been listed and 3 in 4 of them were small (one page of under 100 keys),
-  it lists no more of them one by one: it lists the rest of the level one page at a time from the next folder, while
-  the folders already started finish.
+  gone down into, up to 4 levels, to find folders to list alongside.
+- Once at least 32 of the folders listed alongside have been listed and 3 in 4 of them were small (one page of under
+  100 keys), no more are: a small folder listed on its own costs a request and saves nothing.
+- Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
+  twice.
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`) and S3 Express One Zone
 directory buckets (`--x-s3`) always list one page at a time, and so does `ls`, to keep its output in key order

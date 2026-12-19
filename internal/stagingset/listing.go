@@ -44,8 +44,9 @@ func Layouts() []Layout {
 		{Name: "big", Expect: "du several times faster than ls", Folders: folders("f", 16, 6250)},
 		// No folders to fan out to, so du lists serially.
 		{Name: "flat", Expect: "the same: serial", Flat: 20000},
-		// The first page is all in the big folder, so du fans out; after 8 small folders it lists the rest serially.
-		{Name: "mixed", Expect: "about the same: fans out, then serial after 8 small folders",
+		// The first page is all in the big folder, so du lists folders alongside its serial listing, until they
+		// turn out small.
+		{Name: "mixed", Expect: "about the same: serial, folders alongside it until they turn out small",
 			Folders: append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 3000, 1)...)},
 		// The first page spreads over 500 folders (more than 4), so du lists serially.
 		{Name: "tiny", Expect: "about the same: serial", Folders: folders("f", 5000, 2)},
