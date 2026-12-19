@@ -164,28 +164,28 @@ func TestWriteOnce(t *testing.T) {
 	t.Run("without --no-clobber, no condition", func(t *testing.T) {
 		stub := &condStub{put: http.StatusOK}
 		cp := condCopier(t, stub, overwritePolicy{ifSizeDiffer: true})
-		if kept, err := cp.writeOnce("k", put(cp)); kept || err != nil || stub.ifNoneMatch[0] != "" {
+		if kept, err := cp.writeOnce("k", true, put(cp)); kept || err != nil || stub.ifNoneMatch[0] != "" {
 			t.Errorf("kept %v, err %v, If-None-Match %q", kept, err, stub.ifNoneMatch)
 		}
 	})
 	t.Run("412 for an object made meanwhile: kept", func(t *testing.T) {
 		stub := &condStub{put: http.StatusPreconditionFailed, exists: true}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		if kept, err := cp.writeOnce("k", put(cp)); !kept || err != nil || stub.ifNoneMatch[0] != "*" {
+		if kept, err := cp.writeOnce("k", true, put(cp)); !kept || err != nil || stub.ifNoneMatch[0] != "*" {
 			t.Errorf("kept %v, err %v, If-None-Match %q", kept, err, stub.ifNoneMatch)
 		}
 	})
 	t.Run("412 with no object there: a failure", func(t *testing.T) {
 		stub := &condStub{put: http.StatusPreconditionFailed}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		if kept, err := cp.writeOnce("k", put(cp)); kept || err == nil {
+		if kept, err := cp.writeOnce("k", true, put(cp)); kept || err == nil {
 			t.Errorf("kept %v, err %v; want the 412", kept, err)
 		}
 	})
 	t.Run("501: written again without the condition", func(t *testing.T) {
 		stub := &condStub{put: http.StatusNotImplemented}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		if kept, err := cp.writeOnce("k", put(cp)); kept || err != nil {
+		if kept, err := cp.writeOnce("k", true, put(cp)); kept || err != nil {
 			t.Errorf("kept %v, err %v; want written", kept, err)
 		}
 		if len(stub.ifNoneMatch) != 2 || stub.ifNoneMatch[0] != "*" || stub.ifNoneMatch[1] != "" {
@@ -195,14 +195,14 @@ func TestWriteOnce(t *testing.T) {
 	t.Run("501 with the destination there now: kept, not written again", func(t *testing.T) {
 		stub := &condStub{put: http.StatusNotImplemented, exists: true}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		if kept, err := cp.writeOnce("k", put(cp)); !kept || err != nil || len(stub.ifNoneMatch) != 1 {
+		if kept, err := cp.writeOnce("k", true, put(cp)); !kept || err != nil || len(stub.ifNoneMatch) != 1 {
 			t.Errorf("kept %v, err %v, If-None-Match per PUT %q; want kept after the one PUT", kept, err, stub.ifNoneMatch)
 		}
 	})
 	t.Run("501 with HEAD refused (403): a failure, not written without the condition", func(t *testing.T) {
 		stub := &condStub{put: http.StatusNotImplemented, forbidden: true}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		kept, err := cp.writeOnce("k", put(cp))
+		kept, err := cp.writeOnce("k", true, put(cp))
 		if kept || err == nil || !strings.Contains(err.Error(), "whether it exists is unknown") {
 			t.Errorf("kept %v, err %v; want a failure saying the destination is unknown", kept, err)
 		}
@@ -210,17 +210,31 @@ func TestWriteOnce(t *testing.T) {
 			t.Errorf("If-None-Match per PUT %q, want only the one with *", stub.ifNoneMatch)
 		}
 	})
-	t.Run("412 with HEAD refused (403): a failure, not kept", func(t *testing.T) {
+	t.Run("412 with HEAD refused (403), with a source condition: a failure, not kept", func(t *testing.T) {
 		stub := &condStub{put: http.StatusPreconditionFailed, forbidden: true}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		if kept, err := cp.writeOnce("k", put(cp)); kept || !isPreconditionFailed(err) || len(stub.ifNoneMatch) != 1 {
+		if kept, err := cp.writeOnce("k", true, put(cp)); kept || !isPreconditionFailed(err) || len(stub.ifNoneMatch) != 1 {
 			t.Errorf("kept %v, err %v, If-None-Match per PUT %q; want the 412 after the one PUT", kept, err, stub.ifNoneMatch)
+		}
+	})
+	t.Run("412 with HEAD refused (403), no source condition: kept", func(t *testing.T) {
+		stub := &condStub{put: http.StatusPreconditionFailed, forbidden: true}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		if kept, err := cp.writeOnce("k", false, put(cp)); !kept || err != nil || len(stub.ifNoneMatch) != 1 {
+			t.Errorf("kept %v, err %v, If-None-Match per PUT %q; want kept after the one PUT", kept, err, stub.ifNoneMatch)
+		}
+	})
+	t.Run("412 with no object there, no source condition: still a failure", func(t *testing.T) {
+		stub := &condStub{put: http.StatusPreconditionFailed}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		if kept, err := cp.writeOnce("k", false, put(cp)); kept || !isPreconditionFailed(err) {
+			t.Errorf("kept %v, err %v; want the 412", kept, err)
 		}
 	})
 	t.Run("409 ConditionalRequestConflict: a failure that says so", func(t *testing.T) {
 		stub := &condStub{put: http.StatusConflict}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		kept, err := cp.writeOnce("k", put(cp))
+		kept, err := cp.writeOnce("k", true, put(cp))
 		if kept || err == nil || !strings.Contains(err.Error(), "in flight at the same time") ||
 			!strings.Contains(err.Error(), "ConditionalRequestConflict") {
 			t.Errorf("kept %v, err %v; want a failure naming the conflict", kept, err)
@@ -313,9 +327,10 @@ func (s *completeStub) Do(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// A --dest-profile multipart copy under --no-clobber sends If-None-Match: * on its CompleteMultipartUpload, sends it
-// again without the condition to an endpoint that answers 501, counts a 412 with the destination there as kept, and
-// aborts the upload of a Complete that failed or was refused.
+// A --dest-profile multipart copy under --no-clobber sends If-None-Match: * on its CompleteMultipartUpload; to an
+// endpoint that answers 501 it sends it again without the condition only when the extra HEAD answers 404. It counts a
+// 412 with the destination there, or with its HEAD refused (403), as kept, and aborts the upload of a Complete that
+// failed or was refused.
 func TestDestProfileCompleteNoClobber(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -331,6 +346,7 @@ func TestDestProfileCompleteNoClobber(t *testing.T) {
 		{"501: sent again without the condition", &completeStub{complete: []int{501}}, []string{"*", ""}, 0, opCopy},
 		{"501 with the destination there now: kept", &completeStub{complete: []int{501}, exists: true}, []string{"*"}, 1, opKept},
 		{"501 with HEAD refused (403): a failure", &completeStub{complete: []int{501}, forbidden: true}, []string{"*"}, 1, ""},
+		{"412 with HEAD refused (403): kept", &completeStub{complete: []int{412}, forbidden: true}, []string{"*"}, 1, opKept},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			src, err := parseLocation("s3://src/")

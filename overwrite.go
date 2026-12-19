@@ -152,13 +152,16 @@ func (cp *BucketCopier) keepFile(path string, srcSize int64, srcTime time.Time) 
 
 // writeOnce runs write, a write of the destination object key, with If-None-Match: * under --no-clobber (nil
 // otherwise), so that an object created since keepObject's check is never overwritten: S3 refuses the write with 412,
-// and the object is kept. A 412 can also be a source precondition (the listed version is gone), so the destination is
-// headed again, and only a destination that exists now means kept. An endpoint that doesn't implement the condition
-// (501) gets the destination headed again and, if it isn't there, the write again without the condition: that check
-// is then all there is. A destination found there then is kept; a HEAD refused with 403, which keepObject let through
-// as unknown, fails the object rather than write without knowing. A 409
+// and the object is kept. sourceCondition says whether write also carries a source precondition (CopySourceIfMatch on
+// a copy), so that a 412 may be the source's (the listed version is gone): the destination is then headed again, and
+// only a destination that exists now means kept. Without one (an upload, or a --dest-profile Complete), a 412 can only
+// be the destination's, so a HEAD refused with 403 (what keepObject lets through as unknown on AWS S3) counts as kept
+// too. An endpoint that doesn't implement the condition (501) gets the destination headed again and, only if it isn't
+// there, the write again without the condition: that HEAD keeps an object made since keepObject's check, and it is
+// then all the protection there is, so a 403 there fails the object rather than write without knowing. A 409
 // ConditionalRequestConflict (another write of the key in flight at once) fails the object, with a message saying so.
-func (cp *BucketCopier) writeOnce(key string, write func(ifNoneMatch *string) error) (kept bool, err error) {
+func (cp *BucketCopier) writeOnce(key string, sourceCondition bool, write func(ifNoneMatch *string) error) (kept bool,
+	err error) {
 	if !cp.overwrite.noClobber {
 		return false, write(nil)
 	}
@@ -167,7 +170,8 @@ func (cp *BucketCopier) writeOnce(key string, write func(ifNoneMatch *string) er
 	case err == nil:
 		return false, nil
 	case isPreconditionFailed(err):
-		if exists, headErr := cp.keepObject(key, 0, time.Time{}); headErr == nil && exists {
+		head, headErr := cp.headDest(key)
+		if (headErr == nil && head != nil) || (!sourceCondition && isForbidden(headErr)) {
 			return true, nil
 		}
 		return false, err

@@ -147,9 +147,9 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 	if ok {
 		// Under --no-clobber, writeOnce sends If-None-Match: * on the Complete; to an endpoint that answers 501 it heads
 		// the destination and sends it again without the condition only if it isn't there. A 412 with the destination
-		// there counts as kept.
+		// there, or its HEAD refused (403), counts as kept: the Complete carries no source condition.
 		var kept bool
-		kept, err = rp.writeOnce(aws.ToString(key), func(ifNoneMatch *string) error {
+		kept, err = rp.writeOnce(aws.ToString(key), false, func(ifNoneMatch *string) error {
 			_, err := rp.destSvc.CompleteMultipartUpload(context.Background(), &s3.CompleteMultipartUploadInput{
 				MultipartUpload: &cmu,
 				Bucket:          bucket,
@@ -222,7 +222,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 		input.StorageClass = tmtypes.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
 	input.Key = aws.String(rp.s3DestKey(aws.ToString(object.Key)))
-	kept, err := rp.writeOnce(aws.ToString(input.Key), func(ifNoneMatch *string) error {
+	kept, err := rp.writeOnce(aws.ToString(input.Key), false, func(ifNoneMatch *string) error {
 		input.Body = bytes.NewReader(buf.Bytes())
 		input.IfNoneMatch = ifNoneMatch
 		_, err := rp.uploadManager.UploadObject(context.Background(), &input)
