@@ -51,6 +51,8 @@ type BucketLister struct {
 	// filteredOut is set when the one key of a single-key listing (onlyKey, versionID) is there but --include/--exclude
 	// leave it out, so the copier can say why nothing was copied (filteredOutNote).
 	filteredOut atomic.Bool
+	// attrOut is set with filteredOut when the key filters kept the key and the size and date filters left it out.
+	attrOut atomic.Bool
 	// versionID, when set (cp --version-id), makes listObjects give the one version of the source's object instead of
 	// listing its prefix: see listVersion.
 	versionID string
@@ -187,10 +189,13 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
-				return !bl.sel.matchKey(aws.ToString(v.Key))
+				key := aws.ToString(v.Key)
+				return !bl.sel.matchKey(key) || !bl.sel.keepAttrs(key, aws.ToInt64(v.Size), aws.ToTime(v.LastModified))
 			})
+			// A delete marker has no content: its size is 0.
 			result.DeleteMarkers = slices.DeleteFunc(result.DeleteMarkers, func(m types.DeleteMarkerEntry) bool {
-				return !bl.sel.matchKey(aws.ToString(m.Key))
+				key := aws.ToString(m.Key)
+				return !bl.sel.matchKey(key) || !bl.sel.keepAttrs(key, 0, aws.ToTime(m.LastModified))
 			})
 		}
 		if bl.json != nil {
@@ -312,17 +317,21 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		}
 		if bl.sel != nil {
 			listed := len(contents)
+			keyKept := 0
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool {
-				if bl.sel.matchKey(aws.ToString(o.Key)) {
-					return false
+				key := aws.ToString(o.Key)
+				if !bl.sel.matchKey(key) {
+					if bl.onExcluded != nil {
+						bl.onExcluded(key)
+					}
+					return true
 				}
-				if bl.onExcluded != nil {
-					bl.onExcluded(aws.ToString(o.Key))
-				}
-				return true
+				keyKept++
+				return !bl.sel.keepAttrs(key, aws.ToInt64(o.Size), aws.ToTime(o.LastModified))
 			})
 			if bl.onlyKey != "" && listed > 0 && len(contents) == 0 {
 				bl.filteredOut.Store(true)
+				bl.attrOut.Store(keyKept > 0)
 			}
 		}
 		if len(contents) > 0 {
@@ -353,6 +362,9 @@ func (bl *BucketLister) filteredOutNote() string {
 	if key == "" {
 		key = strings.TrimPrefix(bl.source.Path, "/")
 	}
+	if bl.attrOut.Load() {
+		return attrOutNote(s3URI(bl.source.Host, key), "copied or moved")
+	}
 	return s3URI(bl.source.Host, key) + ": left out by --include/--exclude, so nothing is copied or moved"
 }
 
@@ -373,6 +385,11 @@ func (bl *BucketLister) listVersion(withSize bool) error {
 		err = fmt.Errorf("%s version %s: %w", s3URI(bl.source.Host, key), bl.versionID, err)
 		bl.setListError(err)
 		return err
+	}
+	if !bl.sel.keepAttrs(key, aws.ToInt64(h.ContentLength), aws.ToTime(h.LastModified)) {
+		bl.filteredOut.Store(true)
+		bl.attrOut.Store(true)
+		return nil
 	}
 	bl.objects <- []types.Object{{
 		Key:          aws.String(key),

@@ -63,7 +63,7 @@ func TestCpFiltersNeedFolder(t *testing.T) {
 	fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 403, nil, s3Error("AccessDenied") }}
 	var err error
 	waitOrFail(t, func() { err = runCp(offlineSessionWith(t, fake), nil) })
-	if err == nil || !strings.Contains(err.Error(), "--include and --exclude have no use with it") ||
+	if err == nil || !strings.Contains(err.Error(), "the size and date filters have no use with it") ||
 		exitCode(err) != exitUsage || len(fake.calls) != 0 {
 		t.Errorf("cp s3://b/logs - with a filter: %v, %d requests; want the stream's refusal before any request", err,
 			len(fake.calls))
