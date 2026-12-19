@@ -1,11 +1,14 @@
 # Release: only by the repository owner, only from master: Actions → Release → Run workflow on master, with a version
 # such as v0.1.0 (works from the GitHub mobile app too). Never on a pushed tag: the README's verify pins
 # --source-ref refs/heads/master, which a tag-push release's provenance (refs/tags/…) wouldn't match.
-# The CI checks run again on that commit, then the real-S3 integration tests (integration-aws.yml); only if both pass
-# does the workflow tag it, and GoReleaser build the binaries, archives and checksums, and make a draft release with
+# The CI checks run again on that commit, then the real-S3 integration tests and benchmarks (integration-aws.yml);
+# only if both pass, and (once tools/benchgate/gate.json enforces) no benchmark is slower than the last release's
+# unless accept-slower gives a reason, does the workflow tag it, and GoReleaser build the binaries, archives and
+# checksums, and make a draft release with
 # notes generated from the merged pull requests (.github/release.yml). A signed build provenance attestation of
-# every archive goes to GitHub's attestation store and is attached as s3kor.sigstore.json (OpenSSF
-# Scorecard's Signed-Releases looks for it); then the draft is published, after which immutable releases keep it as it
+# every archive goes to GitHub's attestation store and is attached as s3kor.sigstore.json (OpenSSF Scorecard's
+# Signed-Releases looks for it), with the release run's benchmarks.json, and their table goes into the notes; then the
+# draft is published, after which immutable releases keep it as it
 # is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
 # (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the
 # Scoop manifest as bucket/s3kor.json in the same repository, and last the winget manifest, pushed to a fork of
@@ -25,6 +28,11 @@ on:
         description: "Version to release from master, e.g. v0.1.0"
         required: true
         type: string
+      accept-slower:
+        description: "Only if a benchmark is slower on purpose: why (it goes in the release notes)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -80,6 +88,8 @@ jobs:
     uses: $/.github/workflows/integration-aws.yml
     with:
       release: true
+      version: ${{ needs.version.outputs.tag }}
+      accept-slower: ${{ inputs.accept-slower }}
 
   release:
     needs: [version, checks, integration-aws]
@@ -99,6 +109,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false     # a release is built from a clean module cache
+      # The release run's benchmarks (integration-aws.yml), for the release: before the tag, so a missing artifact
+      # stops the release before anything can't be undone, and outside the checkout, which GoReleaser needs clean.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmarks
+          path: ${{ runner.temp }}/bench
+      - name: Check the benchmarks are there
+        env:
+          BENCH: ${{ runner.temp }}/bench
+        run: |
+          for f in benchmarks.json benchmarks.md; do
+            [ -s "$BENCH/$f" ] || { echo "::error::the benchmarks artifact has no $f"; exit 1; }
+          done
       - name: Tag the commit the checks ran on
         # On GitHub too, before GoReleaser: its github-native notes need a tag GitHub knows. A run that fails after
         # this leaves the tag, so release again with the next version (the release tags ruleset keeps tags in place).
@@ -132,9 +155,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          BENCH: ${{ runner.temp }}/bench
         run: |
           cp "$BUNDLE" s3kor.sigstore.json
-          gh release upload "$TAG" s3kor.sigstore.json --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" s3kor.sigstore.json "$BENCH/benchmarks.json" --repo "$GITHUB_REPOSITORY"
+          # The benchmarks' table after GoReleaser's notes, while the release is still a draft.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body >"$RUNNER_TEMP/notes.md"
+          { echo; cat "$BENCH/benchmarks.md"; } >>"$RUNNER_TEMP/notes.md"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
       - name: Update the Homebrew cask
         env:

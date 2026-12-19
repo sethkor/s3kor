@@ -24,6 +24,14 @@ on:
         description: "Called by release.yml: run in the release's own concurrency group"
         type: boolean
         default: false
+      version:
+        description: "The release's version, recorded with its benchmarks"
+        type: string
+        default: ""
+      accept-slower:
+        description: "Why a release may be slower than the last one (the benchmark gate lets it through)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -41,9 +49,10 @@ jobs:
     permissions:
       contents: read
       id-token: write # the OIDC token the role trusts
-    # The tests' -timeout is 40m, under the job's 50 minutes, so a hang prints its goroutines and the cleanup step
-    # still runs.
-    timeout-minutes: 50
+    # Each step's timeout ends it before the job's, so the cleanup step still gets its turn; the tests' own -timeout
+    # ends them a little earlier still, so a hang prints its goroutines. The steps' timeouts add up to under the role's
+    # one-hour session (a normal run takes about 15 minutes; 15 + 25 + 15 here), and the cleanup takes the role again in any case.
+    timeout-minutes: 70
     env:
       S3KOR_AWS_TEST: "1"
       # The run's prefix in the buckets, and its mb bucket's name: unique to the run and its attempt.
@@ -76,8 +85,101 @@ jobs:
           mask-aws-account-id: true
       - run: aws --version
       - name: Tests
-        timeout-minutes: 43 # fails before the job's 50, so the cleanup step below still gets its turn
-        run: go test -tags awsintegration -count=1 -parallel 8 -timeout 40m -v -run '^TestAWS' .
+        # About 3.5 minutes normally. Go's -timeout stays over awsTimeout (10 minutes a command), so one slow command
+        # fails its own test rather than the whole binary.
+        timeout-minutes: 15
+        run: go test -tags awsintegration -count=1 -parallel 8 -timeout 13m -v -run '^TestAWS' -skip '^TestAWSBench$' .
+      # The benchmarks (awsbench_test.go; CONTRIBUTING.md, "Benchmarks"): alone, after the tests, so nothing else
+      # shares the runner's network while they're timed. Each one's median of 5, as JSON lines.
+      - name: Benchmarks
+        timeout-minutes: 25 # about 9.5 minutes normally
+        env:
+          S3KOR_AWS_BENCH_FILE: ${{ github.workspace }}/bench/run.jsonl
+          S3KOR_AWS_BENCH_VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p bench
+          go test -tags awsintegration -count=1 -timeout 23m -v -run '^TestAWSBench$' .
+      # The last release's benchmarks.json, to compare with. Releases are where the history is kept: none before the
+      # first release that has one, which is then the baseline. A release's run fails if it can't read the latest
+      # release; any other run only warns.
+      - name: The last release's benchmarks
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          problem() {
+            if [ "$RELEASE" = true ]; then echo "::error::$*"; exit 1; fi
+            echo "::warning::$*"; exit 0
+          }
+          if ! out=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets \
+              --jq '.tagName + " " + (.assets | map(.name) | index("benchmarks.json") != null | tostring)' \
+              2>"$RUNNER_TEMP/gh.err"); then
+            grep -q 'release not found' "$RUNNER_TEMP/gh.err" &&
+              { echo "::notice::no release yet: nothing to compare with"; exit 0; }
+            problem "reading the latest release: $(cat "$RUNNER_TEMP/gh.err")"
+          fi
+          read -r tag has <<<"$out"
+          if [ "$has" != true ]; then
+            echo "::notice::$tag has no benchmarks.json: nothing to compare with"
+            exit 0
+          fi
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern benchmarks.json --dir bench/base ||
+            problem "downloading $tag's benchmarks.json"
+          go run ./tools/benchgate -check bench/base/benchmarks.json || problem "$tag's benchmarks.json is unreadable"
+          echo "file=bench/base/benchmarks.json" >>"$GITHUB_OUTPUT"
+      - name: Over the line?
+        id: over
+        env:
+          BASE: ${{ steps.base.outputs.file }}
+        run: |
+          go run ./tools/benchgate -run bench/run.jsonl ${BASE:+-base "$BASE"} -over bench/over.txt >/dev/null
+          echo "ops=$(paste -sd, bench/over.txt)" >>"$GITHUB_OUTPUT"
+      # A release's benchmarks over the line run again: only slow twice counts (tools/benchgate).
+      - name: A second look
+        if: inputs.release && steps.over.outputs.ops != ''
+        timeout-minutes: 15 # only the benchmarks over the line
+        env:
+          S3KOR_AWS_BENCH_FILE: ${{ github.workspace }}/bench/confirm.jsonl
+          S3KOR_AWS_BENCH_OPS: ${{ steps.over.outputs.ops }}
+          S3KOR_AWS_BENCH_VERSION: ${{ inputs.version }}
+        run: go test -tags awsintegration -count=1 -timeout 13m -v -run '^TestAWSBench$' .
+      # Blocks only a release (and only once tools/benchgate/gate.json enforces), unless accept-slower gives a reason.
+      - name: Benchmark gate
+        env:
+          BASE: ${{ steps.base.outputs.file }}
+          RELEASE: ${{ inputs.release }}
+          ACCEPT_SLOWER: ${{ inputs.accept-slower }}
+        run: |
+          args=(-run bench/run.jsonl -out bench/benchmarks.json -md bench/benchmarks.md)
+          [ -z "$BASE" ] || args+=(-base "$BASE")
+          [ ! -s bench/confirm.jsonl ] || args+=(-confirm bench/confirm.jsonl)
+          [ "$RELEASE" != true ] || args+=(-enforce -accept-slower "$ACCEPT_SLOWER")
+          code=0
+          go run ./tools/benchgate "${args[@]}" || code=$?
+          cat bench/benchmarks.md >>"$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Keep the benchmarks
+        if: ${{ !cancelled() && hashFiles('bench/benchmarks.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmarks
+          path: |
+            bench/*.jsonl
+            bench/benchmarks.json
+            bench/benchmarks.md
+          retention-days: 90
+          overwrite: true # a re-run's attempt replaces the last attempt's
+      # Again, in case the steps above outlasted the first session.
+      - name: Take the role again for the cleanup
+        if: always() && steps.creds.outcome == 'success'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
+          role-session-name: s3kor-integration-${{ github.run_id }}-cleanup
+          role-duration-seconds: 3600
+          aws-region: ap-southeast-2
+          mask-aws-account-id: true
       - name: Clean up after a run that died
         # The tests remove what they made themselves; this does it again (every version, the 5.5 GiB copy included)
         # if they were killed first. It finds nothing to do after a run that ended normally, and doesn't run without

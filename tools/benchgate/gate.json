@@ -1,0 +1,13 @@
+{
+  "enforce": false,
+  "ratio": 1.5,
+  "benchmarks": {
+    "copy-5.5GiB-server-side": {"floor_seconds": 20},
+    "upload-12MiB": {"floor_seconds": 3},
+    "download-12MiB": {"floor_seconds": 3},
+    "download-golden-recursive": {"floor_seconds": 3},
+    "copy-golden-s3-to-s3": {"floor_seconds": 3},
+    "sync-up": {"floor_seconds": 3},
+    "sync-down": {"floor_seconds": 3}
+  }
+}
