@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -208,7 +206,8 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 // object overwritten (or deleted) since its copy is kept and fails instead: S3 answers 412 Precondition Failed, or for
 // a key that has gone 404 or 412 (AWS answers 404 when nothing is there; SeaweedFS answers 412). AWS evaluates the
 // condition against the current version only, which is the one a DeleteObject without a version ID marks deleted. A
-// 409 (a write of the key in flight at once) fails the object too. This fails closed: a delete the SDK retried after
+// 409 ConditionalRequestConflict (a write of the key in flight at once) fails the object too; any other error,
+// another kind of 409 included, is reported as it is. This fails closed: a delete the SDK retried after
 // a first attempt that did delete the object is answered 404 or 412 too, and reported as a failure though the move
 // worked. An endpoint that doesn't implement the condition (501) gets the delete again without it, as writeOnce does
 // for --no-clobber; unlike writeOnce, mv then stops sending the condition for the rest of the run (m.unconditional),
@@ -230,20 +229,11 @@ func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev 
 	switch {
 	case err == nil:
 		return nil
-	case in.IfMatch != nil && (isPreconditionFailed(err) || isNotFound(err) || httpStatus(err) == http.StatusConflict):
+	case in.IfMatch != nil && (isPreconditionFailed(err) || isNotFound(err) || conditionalConflict(err)):
 		return fmt.Errorf("%s: copied to %s, but not deleted: the source changed or was deleted after its copy, "+
 			"so it is left as it is now: %w", ev.src, ev.dst, err)
 	}
 	return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
-}
-
-// httpStatus is err's HTTP status code, or 0 when it has none.
-func httpStatus(err error) int {
-	var re *awshttp.ResponseError
-	if errors.As(err, &re) {
-		return re.HTTPStatusCode()
-	}
-	return 0
 }
 
 // missingKey is the error for a one-key mv (no -r) whose key the listing didn't find: aws s3 mv fails there too, and

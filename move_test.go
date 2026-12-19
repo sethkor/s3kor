@@ -26,6 +26,7 @@ type moveFake struct {
 	// ifMatch, when set, is how a DELETE with If-Match is answered (a DELETE without one gets 204), with the error
 	// code S3 gives that status.
 	ifMatch   int
+	code      string // the error code for ifMatch, when not deleteCodes
 	mu        sync.Mutex
 	reqs      []string
 	ifMatches []string // each DELETE's If-Match header, "" for none
@@ -47,7 +48,11 @@ func (f *moveFake) Do(r *http.Request) (*http.Response, error) {
 	switch {
 	case r.Method == http.MethodDelete && r.Header.Get("If-Match") != "" && f.ifMatch != 0:
 		status = f.ifMatch
-		body = "<Error><Code>" + deleteCodes[status] + "</Code></Error>"
+		code := deleteCodes[status]
+		if f.code != "" {
+			code = f.code
+		}
+		body = "<Error><Code>" + code + "</Code></Error>"
 	case r.Method == http.MethodHead:
 		status = 200
 		h.Set("Content-Length", f.size)
@@ -407,23 +412,27 @@ func TestMoveConditionalDelete(t *testing.T) {
 		name      string
 		ev        objectEvent
 		answer    int      // the status of a conditional DELETE
+		code      string   // its error code, when not deleteCodes
 		ifMatches []string // each DELETE's If-Match
 		failure   string   // in the object's failure, "" for a move
 	}{
 		{"S3 to S3, unchanged: deleted", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
-			0, []string{etag}, ""},
+			0, "", []string{etag}, ""},
 		{"download, unchanged: deleted", objectEvent{op: opDownload, src: "s3://b/k", bytes: 7, etag: etag},
-			0, []string{etag}, ""},
+			0, "", []string{etag}, ""},
 		{"overwritten since its copy: 412 keeps it", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7,
-			etag: etag}, http.StatusPreconditionFailed, []string{etag}, "the source changed or was deleted after its copy"},
+			etag: etag}, http.StatusPreconditionFailed, "", []string{etag}, "the source changed or was deleted after its copy"},
 		{"deleted since its copy: 404", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
-			http.StatusNotFound, []string{etag}, "the source changed or was deleted after its copy"},
+			http.StatusNotFound, "", []string{etag}, "the source changed or was deleted after its copy"},
 		{"a write in flight at once: 409", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
-			http.StatusConflict, []string{etag}, "the source changed or was deleted after its copy"},
+			http.StatusConflict, "", []string{etag}, "the source changed or was deleted after its copy"},
+		{"another kind of 409: reported as it is", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7,
+			etag: etag}, http.StatusConflict, "OperationAborted", []string{etag},
+			"copied to s3://c/k, but not deleted: operation error"},
 		{"not implemented: 501, then deleted without it", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k",
-			bytes: 7, etag: etag}, http.StatusNotImplemented, []string{etag, ""}, ""},
+			bytes: 7, etag: etag}, http.StatusNotImplemented, "", []string{etag, ""}, ""},
 		{"no ETag: a plain delete", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7},
-			http.StatusPreconditionFailed, []string{""}, ""},
+			http.StatusPreconditionFailed, "", []string{""}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.ev.op == opDownload {
@@ -432,7 +441,7 @@ func TestMoveConditionalDelete(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fake := &moveFake{size: "7", ifMatch: tc.answer}
+			fake := &moveFake{size: "7", ifMatch: tc.answer, code: tc.code}
 			cp, m, rec := newTestMover(t, fake)
 			m.done(tc.ev)
 			if got := fake.deleteIfMatches(); !slices.Equal(got, tc.ifMatches) {
