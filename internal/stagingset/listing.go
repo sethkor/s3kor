@@ -58,8 +58,8 @@ func Layouts() []Layout {
 		{Name: "smallfirst", Expect: "faster: the folders of 1,000 still fan out", Faster: 0.6,
 			Folders: append(append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 12, 1)...),
 				folders("g", 24, 1000)...)},
-		// 200 folders of 150 keys, each one page but over 100 keys: not small, so they fan out, 16 at a time. More
-		// folders than a page of 100 entries holds, so a small first page of the delimited listing costs a request.
+		// 200 folders of 150 keys, each one page but over 100 keys: not small, so they fan out, 16 at a time, and a
+		// level of more folders than a short delimited page holds.
 		{Name: "medium", Expect: "faster: folders of 150 fan out", Faster: 0.6,
 			Folders: append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 200, 150)...)},
 	}

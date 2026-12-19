@@ -182,9 +182,12 @@ by more than 10% and more than half a second on any layout (the floor keeps jitt
 a run), or if any listing gives the wrong number of keys. A layout the parallel listing must speed up has a bound too
 (Faster in [listing.go](internal/stagingset/listing.go), "at most" in the table's Expected column): once the branch
 traces its listing (below), the job fails if its `du` takes more than that fraction of `master`'s time, so a level
-judged mostly small too early fails the run instead of passing as no slower than `master`.
+judged mostly small too early fails the run instead of passing as no slower than `master`. A Faster layout the
+branch leaves no trace of, when it traces others, fails too; the bounds are off only when no layout is traced (a
+build without the trace, or one that renamed its log line: every row of the second table then says "no trace").
 
-Then each layout is listed once more with `du --debug` on the branch, untimed. A build with the listing trace logs each
+Then each layout is listed once more with `du --debug` on the branch, untimed. A build with the listing trace (it
+comes with [PR 194](https://github.com/sethkor/s3kor/pull/194)'s parallel listing) logs each
 listing request (`list request`: its prefix, delimiter and start, what came back, when it started and how long it
 took), and a second table in the summary gives them by kind (the first page, the delimited listings, folders, the rest
 of a level from start-after, serial pages), each as a count and a median latency, and when the last request ended:
