@@ -90,7 +90,7 @@ jobs:
         run: |
           code=true
           if [ "$EVENT" = pull_request ]; then
-            files=$(git diff --name-only "$BASE...$HEAD")
+            files=$(git diff --no-renames --name-only "$BASE...$HEAD") # a rename to .md lists its old path too
             printf 'changed:\n%s\n' "$files"
             if [ -n "$files" ] && ! grep -qvE '\.md$' <<<"$files"; then code=false; fi
           fi
@@ -119,7 +119,10 @@ jobs:
             image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
             port: 5000
     runs-on: ubuntu-latest
-    timeout-minutes: 20   # go test's -timeout below is 18m, under it, so a hang prints its goroutines
+    # go test's -timeout below is 18m, under the job's 22 minutes with room for checkout, setup-go, the server wait
+    # (up to 2 minutes), compiling the tests and TestMain's go build -race, so a hang prints its goroutines before the
+    # job is killed. A whole run takes about 3 to 4 minutes, the tests running in parallel.
+    timeout-minutes: 22
     services:
       s3:
         image: ${{ matrix.image }}

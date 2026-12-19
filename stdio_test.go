@@ -479,12 +479,14 @@ func uploadStdin(t *testing.T, stub *streamStub, stdin io.Reader, rep reporter, 
 }
 
 // cp - uploads stdin: in one PutObject when it ends within the threshold, else in parts of --part-size, with the
-// upload flags' headers, metadata and tags, and application/octet-stream without --content-type.
+// upload flags' headers, metadata and tags, and application/octet-stream without --content-type: with
+// --no-guess-mime-type no Content-Type at all, in one PutObject or in parts, as a file's upload sends.
 func TestCopyStdinToS3(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		body      []byte
 		props     objectPropsFlags
+		noGuess   bool // --no-guess-mime-type, and wantType "" means none is sent
 		wantType  string
 		wantParts int
 	}{
@@ -493,6 +495,8 @@ func TestCopyStdinToS3(t *testing.T) {
 		{name: "in parts", body: pattern(12<<20 + 7), wantType: stdinContentType, wantParts: 3},
 		{name: "content type and metadata", body: pattern(6 << 20), wantParts: 2, wantType: "text/csv",
 			props: testProps("text/csv", map[string]string{"owner": "s3kor"}, map[string]string{"t": "v"})},
+		{name: "no guess", body: pattern(1000), noGuess: true},
+		{name: "no guess in parts", body: pattern(12<<20 + 7), noGuess: true, wantParts: 3},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			stub := newStreamStub()
@@ -501,6 +505,9 @@ func TestCopyStdinToS3(t *testing.T) {
 			if tt.props.contentType != nil {
 				opts = append(opts, withObjectProps(tt.props))
 			}
+			if tt.noGuess {
+				opts = append(opts, withObjectProps(props{noGuess: true}.flags()))
+			}
 			if err := uploadStdin(t, stub, bytes.NewReader(tt.body), rep, opts...); err != nil {
 				t.Fatal(err)
 			}
@@ -508,8 +515,13 @@ func TestCopyStdinToS3(t *testing.T) {
 				t.Errorf("uploaded %d bytes, want stdin's %d", len(stub.objects["key"]), len(tt.body))
 			}
 			h := stub.headers["key"]
-			if got := h.Get("Content-Type"); got != tt.wantType {
-				t.Errorf("Content-Type %q, want %q", got, tt.wantType)
+			if got, sent := h["Content-Type"]; h.Get("Content-Type") != tt.wantType || (tt.wantType == "" && sent) {
+				t.Errorf("Content-Type %q (sent: %v), want %q", got, sent, tt.wantType)
+			}
+			// Removed before signing, as for a file's upload: SigV4 doesn't sign a header that isn't sent.
+			if auth := h.Get("Authorization"); tt.wantType == "" && (!strings.Contains(auth, "SignedHeaders=") ||
+				strings.Contains(strings.ToLower(auth), "content-type")) {
+				t.Errorf("Authorization %q, want SignedHeaders without content-type", auth)
 			}
 			if tt.props.contentType != nil && (h.Get("X-Amz-Meta-Owner") != "s3kor" || h.Get("X-Amz-Tagging") != "t=v") {
 				t.Errorf("headers %v, want the metadata and tags", h)
