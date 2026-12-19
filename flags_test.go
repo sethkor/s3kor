@@ -137,6 +137,31 @@ func (s *stubCopyClient) GetObjectTagging(_ context.Context, in *s3.GetObjectTag
 	return &s3.GetObjectTaggingOutput{TagSet: []types.Tag{{Key: aws.String("team"), Value: aws.String("a")}}}, nil
 }
 
+// sethkor/s3kor#196: across Regions, a multipart copy reads the source object (HEAD, tags) through the source
+// bucket's client and sends the copy itself (create, parts, complete) through the destination's.
+func TestMultipartCopySourceAndDestinationClients(t *testing.T) {
+	const part = MinCopyPartSize + 1
+	src, dst := &stubCopyClient{size: 2 * part}, &stubCopyClient{size: 2 * part}
+	in := copyObjectTemplate(kmsTemplate(), "dest")
+	in.Key = aws.String("copy/big.bin")
+	c := NewCopyerWithClient(dst, func(c *Copyer) { c.PartSize = part; c.SourceS3 = src })
+	if _, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/big.bin")}); err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	if src.head == nil || src.tagged == nil {
+		t.Errorf("source client: HEAD %v, tagging %v; want both", src.head != nil, src.tagged != nil)
+	}
+	if dst.head != nil || dst.tagged != nil {
+		t.Error("the destination client was asked about the source object")
+	}
+	if dst.create == nil || len(dst.ranges) != 2 {
+		t.Errorf("destination client: create %v, %d parts; want the upload and 2 parts", dst.create != nil, len(dst.ranges))
+	}
+	if src.create != nil || len(src.ranges) != 0 {
+		t.Error("the source client was sent the copy")
+	}
+}
+
 // sethkor/s3kor#59: the multipart server-side copy once headed the destination key in the source bucket, asked for
 // one part too many when the size was a whole number of parts, and made its first part one byte too long.
 func TestMultipartCopyHeadsSourceAndCountsParts(t *testing.T) {

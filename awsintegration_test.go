@@ -1185,6 +1185,25 @@ func TestAWSRegions(t *testing.T) {
 			t.Errorf("SHA-256 %s, want %s", sum, o.SHA256)
 		}
 	})
+	// sync lists and compares the destination in its own Region; mv heads the copy there and deletes the source in
+	// the source's (sethkor/s3kor#196).
+	t.Run("sync and mv across Regions", func(t *testing.T) {
+		tree := stagingset.GoldenPrefix + "tree/"
+		src, dst := s3uri(awsMain, golden(tree)), s3uri(awsXReg, p+"sync/")
+		s3korAWS(t, "--detect-region", "sync", src, dst)
+		want := goldenUnder(tree)
+		if got := listKeys(t, awsXReg, p+"sync/", "--region", awsXRegion); !slices.Equal(got, want) {
+			t.Fatalf("sync: keys %q, want %q", got, want)
+		}
+		if s := summary(t, s3korAWS(t, "--detect-region", "sync", "--output", "json", src, dst)); count(s.Objects) != 0 {
+			t.Errorf("a repeat sync across Regions copied %d objects, want 0", count(s.Objects))
+		}
+		s3korAWS(t, "--detect-region", "mv", "-r", dst, s3uri(awsMain, p+"back/"))
+		if left := listKeys(t, awsXReg, p+"sync/", "--region", awsXRegion); len(left) != 0 {
+			t.Errorf("mv left %q in the source", left)
+		}
+		checkCopies(t, awsMain, p+"back/", tree)
+	})
 	t.Run("mb and rb", func(t *testing.T) {
 		bucket := s3uri(awsMbName, "")
 		s3korAWS(t, "--region", awsXRegion, "mb", bucket)

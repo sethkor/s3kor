@@ -781,7 +781,9 @@ func replaceHeaders(in *s3.CopyObjectInput, h objectHeaders) {
 func (cp *BucketCopier) copyObjects() func(object types.Object) {
 
 	copyTemplate := copyObjectTemplate(cp.template, cp.dest.Host)
-	cm := NewCopyerWithClient(cp.destSvc) // a multipart copy's requests go to the destination's Region
+	// A multipart copy's requests go to the destination's Region; its HEAD and tagging read of the source, to the
+	// source's.
+	cm := NewCopyerWithClient(cp.destSvc, func(c *Copyer) { c.SourceS3 = cp.svc })
 
 	return func(object types.Object) {
 		defer cp.threads.release(1)
@@ -824,7 +826,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		etag := aws.ToString(object.ETag)
 		if size <= MaxCopyPartSize {
 
-			// The uploader's client: the destination's, which is the source's for a server-side copy.
+			// The destination bucket's client, in its Region.
 			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), true, func(ifNoneMatch *string) error {
 				copyInput.IfNoneMatch = ifNoneMatch
 				_, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
