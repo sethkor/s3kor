@@ -270,12 +270,12 @@ func TestGetAwsSessionNoVerifySSL(t *testing.T) {
 // memory bounds hold only for the version it was read from. This fails when go.mod moves to another version or
 // replaces it: read maxWriteSize in the new one, update maxDownloadWriteBuffer if it changed, then this test.
 func TestTransferManagerWriteBufferVersion(t *testing.T) {
-	const module, checked = "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager", "v0.6.7"
+	const module, checked = "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager", "v0.6.9"
 	mod, err := os.ReadFile("go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Compare the version exactly: a substring match would pass v0.6.70 or v0.6.7-something.
+	// Compare the version exactly: a substring match would pass v0.6.90 or v0.6.9-something.
 	required := false
 	for _, line := range strings.Split(string(mod), "\n") {
 		f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))

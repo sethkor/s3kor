@@ -58,6 +58,9 @@ type BucketLister struct {
 	sel *selection
 	// keyOrder keeps the listing in key order (ls): one request at a time, never folders in parallel.
 	keyOrder bool
+	// onExcluded, when set (sync --delete to a local folder), is called with each listed key sel leaves out, from any
+	// of the listing's goroutines, several at once: it must be safe for that (excludedSource locks).
+	onExcluded func(key string)
 }
 
 // stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
@@ -285,7 +288,7 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if bl.onlyKey != "" || bl.keyOrder {
 		workers = 1
 	}
-	// emit is called from several listing goroutines at once: it touches only atomics and the channels.
+	// emit is called from several listing goroutines at once: it touches only atomics, the channels and onExcluded.
 	prefix := bl.sel.listPrefix(bl.source)
 	err := listAllObjects(bl.ctx, bl.svc, bl.source.Host, prefix, workers, func(contents []types.Object) {
 		if bl.onlyKey != "" {
@@ -296,7 +299,15 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		}
 		if bl.sel != nil {
 			listed := len(contents)
-			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return !bl.sel.matchKey(aws.ToString(o.Key)) })
+			contents = slices.DeleteFunc(contents, func(o types.Object) bool {
+				if bl.sel.matchKey(aws.ToString(o.Key)) {
+					return false
+				}
+				if bl.onExcluded != nil {
+					bl.onExcluded(aws.ToString(o.Key))
+				}
+				return true
+			})
 			if bl.onlyKey != "" && listed > 0 && len(contents) == 0 {
 				bl.filteredOut.Store(true)
 			}
