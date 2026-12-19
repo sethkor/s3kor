@@ -1891,7 +1891,7 @@ func TestIntegrationOutput(t *testing.T) {
 		}
 	})
 
-	t.Run("--debug logs to stderr, once per error", func(t *testing.T) {
+	t.Run("--debug logs to stderr", func(t *testing.T) {
 		res := s3kor(t, "--debug", "cp", "-r", "-q", "s3://"+bucket+"/out/", t.TempDir())
 		if res.stdout != "" || !strings.Contains(res.stderr, "DEBUG") || strings.Contains(res.stderr, "logging to") {
 			t.Errorf("stdout %q, stderr %q: want nothing on stdout and the debug log on stderr", res.stdout, res.stderr)

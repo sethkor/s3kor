@@ -526,27 +526,28 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 		refused  string // the write that gets 412: PUT (PutObject, CopyObject) or POST (CompleteMultipartUpload)
 		skipMoto string // why moto can't run the case, if it can't
 		args     func(prefix string) []string
+		stdin    []byte // the body on stdin, for a source of -
 	}{
-		{"upload, one PutObject", false, "small.txt", http.MethodPut, "", func(p string) []string { return []string{small, p} }},
-		{"upload in parts", false, "big.bin", http.MethodPost, "", func(p string) []string { return []string{"--part-size", "6MiB", bigFile, p} }},
+		{"upload, one PutObject", false, "small.txt", http.MethodPut, "", func(p string) []string { return []string{small, p} }, nil},
+		{"upload in parts", false, "big.bin", http.MethodPost, "", func(p string) []string { return []string{"--part-size", "6MiB", bigFile, p} }, nil},
 		{"S3 to S3, CopyObject", false, "small.txt", http.MethodPut,
 			"it ignores If-None-Match on CopyObject and overwrites the object", func(p string) []string {
 				return []string{"s3://" + src + "/orig/small.txt", p}
-			}},
+			}, nil},
 		{"dest-profile, one PutObject", true, "small.txt", http.MethodPut, "", func(p string) []string {
 			return []string{"--dest-profile", "dest", "s3://" + src + "/orig/small.txt", p}
-		}},
+		}, nil},
 		{"dest-profile in parts", true, "big.bin", http.MethodPost, "", func(p string) []string {
 			return []string{"--dest-profile", "dest", "--part-size", "6MiB", "s3://" + src + "/orig/big.bin", p}
-		}},
-		// From stdin (a source of -, whose body is small or big as the key says). The object flags only show that they
+		}, nil},
+		// From stdin (a source of -, its body in the case's stdin). The object flags only show that they
 		// don't change the path: the object kept is the racer's.
 		{"stdin, one PutObject", false, "in/small.txt", http.MethodPut, "", func(p string) []string {
 			return []string{"--metadata", "owner=stdin", "-", p + "in/small.txt"}
-		}},
+		}, []byte("small\n")},
 		{"stdin in parts, --expected-size", false, "in/big.bin", http.MethodPost, "", func(p string) []string {
 			return []string{"--part-size", "6MiB", "--expected-size", "12MiB", "--tags", "team=stdin", "-", p + "in/big.bin"}
-		}},
+		}, big},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.skipMoto != "" {
@@ -587,14 +588,7 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 				env = itDestProfileEnv(t)
 			}
 			args := append([]string{"cp", "--no-clobber"}, tc.args("s3://"+dest+"/")...)
-			var stdin []byte
-			if slices.Contains(args, "-") {
-				stdin = []byte("small\n")
-				if strings.HasSuffix(tc.key, "big.bin") {
-					stdin = big
-				}
-			}
-			res := runS3korIn(t, env, stdin, args...)
+			res := runS3korIn(t, env, tc.stdin, args...)
 			itProxy(t).onResponse.Store(nil)
 
 			mu.Lock()
