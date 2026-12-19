@@ -839,6 +839,12 @@ Flags:
                                  that matches decides.
       --[no-]raw                 Take * and ? in an S3 key as part of the key,
                                  not as wildcards.
+      --[no-]no-clobber          Never overwrite: a destination that exists is
+                                 kept (an atomic conditional write to S3).
+      --[no-]if-size-differ      Overwrite a destination that exists only if its
+                                 size differs from the source's.
+      --[no-]if-source-newer     Overwrite a destination that exists only if the
+                                 source was modified after it.
       --version-id=VERSION-ID    Refused (exit 2): a move of one version would
                                  delete it for good. Run cp --version-id,
                                  then rm --version-id.
