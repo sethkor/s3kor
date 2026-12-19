@@ -82,7 +82,8 @@ removes the skip.
 ## Real-S3 integration tests
 
 The emulators above can't show some of what real S3 does (composite checksums on multipart objects, a conditional
-CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions), so `awsintegration_test.go` runs every command
+CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions, the key order a parallel listing relies on),
+so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command
 against real S3 buckets in a test account. CI runs it in
 [integration-aws.yml](.github/workflows/integration-aws.yml) on every push to a branch (Markdown-only pushes and
 Dependabot's excepted), nightly on `master`, by hand, and in every release (below), never on a pull request: it
@@ -188,7 +189,7 @@ What `du` should do with each, in a build with the parallel listing
 |---|---|---|
 | `listing/big/` | 16 folders of 6,250 | list the folders at once: several times as fast as `ls` |
 | `listing/flat/` | 20,000, no folders | list serially: the same |
-| `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | fan out, then switch to serial after 32 small folders: about the same |
+| `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | list serially, with folders alongside it until they turn out small: about the same |
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
 
 A run makes about 1,500 LIST requests, under US$0.01.

@@ -435,7 +435,7 @@ elsewhere answers with a redirect (301). With no region configured at all, each 
 Every command (`cp`, `mv`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
 `sync` and 30 for `rm` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
 requests (each of up to 1,000 objects) at once. `ls` reads the listing one page at a time, so for it the value only sets
-how many pages are buffered.
+how many pages are buffered. The other commands list a large prefix by folder in parallel (below).
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
 faster well past 100. Measured from S3 in us-east-1 to a Mac over a home connection (2026-12-18), each figure the
@@ -473,6 +473,33 @@ and `--concurrent`, so keep `--concurrent` at least 20% below it: `cp`, `mv` and
 limit, and say so; raising the limit itself differs between operating systems and is not described
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
+
+**Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides) and `du` list a large prefix by folder,
+up to 16 folders at once (fewer if `-c` is lower). Their objects then arrive in no particular order, as transfers
+already finish in none. How s3kor decides:
+
+- It lists the first page of 1,000 keys. If that is the whole listing, or its keys fall in more than 4 folders one
+  level down (many small folders, where a request per folder would cost more than it saves), or in none, it carries on
+  one page at a time, as before.
+- Otherwise it carries on one page at a time all the same, never waiting for anything else, and alongside that lists
+  the level's folders it hasn't reached yet, each in full, found by listing the level once with `/` as the delimiter.
+  It drops the keys of the folders taken that way (their own listings give them), and once a run of them has been
+  listed it jumps past them (`start-after`) instead of paging through them. So it never makes more requests one after
+  another than listing one page at a time would, and makes fewer where folders listed alongside save it pages. A folder it has already reached is never
+  taken, so nothing is missed or listed twice.
+- A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
+  gone down into, up to 4 levels, to find folders to list alongside.
+- Once at least 32 of the folders listed alongside have been listed and 3 in 4 of them were small (one page of under
+  100 keys), no more are: a small folder listed on its own costs a request and saves nothing.
+- Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
+  twice.
+
+`-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`) and S3 Express One Zone
+directory buckets (`--x-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
+([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
+one page for each folder being listed, up to 16, and one for the serial listing), so a bucket of millions of keys
+isn't held in memory while they catch up. Splitting a flat key space by key range comes later
+(https://github.com/sethkor/s3kor/issues/188).
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
 holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, but no more
@@ -878,7 +905,9 @@ When deleting a large number of objects, the final outcome may not be reflected 
 
 ## List - ls
 `ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
-folders, and prints no sizes or dates. `--output=json` gives each object's size, date, ETag, storage class and, with
+folders, and prints no sizes or dates. Its output is in key order (S3's UTF-8 binary order; a directory bucket's
+listing has none): `ls` lists one page of 1,000 keys at a time, never folders in parallel as the other commands do
+([Concurrency](#concurrency)). `--output=json` gives each object's size, date, ETag, storage class and, with
 `--all-versions`, version ID ([JSON output](#json-output)). Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
 `a/b` and `ab` alike. `ls 's3://bucket/logs/*.gz'` lists only the keys that match
 ([Wildcards and filters](#wildcards-and-filters)).
@@ -922,7 +951,8 @@ too, so it empties a versioned bucket. A bucket that has never had versioning is
 ## Disk usage - du
 
 `s3kor du s3://bucket/prefix` adds up the objects under the prefix, matched as `ls` matches it (`s3://bucket/photos`
-counts `photos/` and `photos.txt` alike), and prints the totals as `aws s3 ls --summarize` does:
+counts `photos/` and `photos.txt` alike), and prints the totals as `aws s3 ls --summarize` does. It lists a large
+prefix by folder, 16 at once ([Concurrency](#concurrency)), and every version (`--all-versions`) one page at a time:
 
 ```
 Total Objects: 3

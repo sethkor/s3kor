@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -88,7 +89,8 @@ func (t *duTotals) write(out io.Writer, humanize, byClass bool) {
 }
 
 // countObjects adds up the objects under prefix that sel selects (nil: all): the current ones, or with allVersions
-// every version.
+// every version. The current ones are listed by folder in parallel where that pays (listAllObjects); versions one page
+// at a time.
 func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, sel *selection, allVersions bool) (
 	*duTotals, error) {
 	t := &duTotals{}
@@ -112,18 +114,18 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 		}
 		return t, nil
 	}
-	pages := s3.NewListObjectsV2Paginator(svc, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: p})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("listing s3://%s: %w", bucket, err)
-		}
-		for _, o := range page.Contents {
-			if !sel.matchKey(aws.ToString(o.Key)) {
-				continue
+	var mu sync.Mutex // listAllObjects gives pages from several goroutines at once
+	err := listAllObjects(ctx, svc, bucket, prefix, listWorkers, func(contents []types.Object) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, o := range contents {
+			if sel.matchKey(aws.ToString(o.Key)) {
+				t.add(aws.ToInt64(o.Size), string(o.StorageClass))
 			}
-			t.add(aws.ToInt64(o.Size), string(o.StorageClass))
 		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing s3://%s: %w", bucket, err)
 	}
 	return t, nil
 }
