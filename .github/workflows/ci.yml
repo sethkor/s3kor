@@ -90,7 +90,7 @@ jobs:
         run: |
           code=true
           if [ "$EVENT" = pull_request ]; then
-            files=$(git diff --name-only "$BASE...$HEAD")
+            files=$(git diff --no-renames --name-only "$BASE...$HEAD") # a rename to .md lists its old path too
             printf 'changed:\n%s\n' "$files"
             if [ -n "$files" ] && ! grep -qvE '\.md$' <<<"$files"; then code=false; fi
           fi
