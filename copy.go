@@ -1186,7 +1186,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	// object's download makes the file it names (toName).
 	if cp.streams && dest == stdio {
 		cp.stdout = os.Stdout
-	} else if cp.dest.Scheme != "s3" && (!recursive || cp.source.Scheme != "s3") && !(cp.toName && cp.source.Scheme == "s3") {
+	} else if cp.dest.Scheme != "s3" && (!recursive || cp.source.Scheme != "s3") && (!cp.toName || cp.source.Scheme != "s3") {
 		_, err = cp.checkPath(cp.dest.Path)
 
 		if err != nil {
