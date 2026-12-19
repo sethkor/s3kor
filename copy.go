@@ -338,7 +338,7 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 			input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(file.info.Size()))
 		}
 		parts := &partProgress{rep: cp.rep}
-		kept, err = cp.writeOnce(key, func(ifNoneMatch *string) error {
+		kept, err = cp.writeOnce(key, false, func(ifNoneMatch *string) error {
 			if _, err := f.Seek(0, io.SeekStart); err != nil { // a write again without the condition starts over
 				return err
 			}
@@ -812,7 +812,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		if size <= MaxCopyPartSize {
 
 			// The uploader's client: the destination's, which is the source's for a server-side copy.
-			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), func(ifNoneMatch *string) error {
+			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), true, func(ifNoneMatch *string) error {
 				copyInput.IfNoneMatch = ifNoneMatch
 				_, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
 				return err
@@ -834,7 +834,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				Key:    aws.String(key),
 			}
 
-			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), func(ifNoneMatch *string) error {
+			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), true, func(ifNoneMatch *string) error {
 				copyInput.IfNoneMatch = ifNoneMatch // on the CompleteMultipartUpload
 				// This attempt's parts: a retry without the condition copies them all again.
 				var attempt atomic.Int64
