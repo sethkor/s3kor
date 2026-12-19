@@ -57,7 +57,8 @@ type BucketLister struct {
 	// sel, when set, is the source's wildcards and filters: the listing asks for its prefix and gives only the keys it
 	// selects (match.go).
 	sel *selection
-	// keyOrder keeps listObjects' pages in key order (ls): one request at a time, never folders in parallel.
+	// keyOrder keeps the listing's pages in key order (ls): one request at a time, never folders in parallel, each page
+	// handed on before the next.
 	keyOrder bool
 }
 
@@ -197,7 +198,11 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		}
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			bl.wg.Add(1)
-			go processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
+			if bl.keyOrder {
+				processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers) // in order, as listObjects
+			} else {
+				go processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
+			}
 		}
 	}
 
@@ -452,6 +457,10 @@ func NewBucketListerWithSvc(source url.URL, sel *selection, versions bool, threa
 // listWorkers is how many folders a listing lists at once, at most: the -c of the command caps it (issue 188, step 1).
 const listWorkers = 16
 
+// maxDescend is how many levels a listing goes down to find more than one folder to list in parallel: the prefix
+// "data" (no "/"), or a bucket whose keys are all under one folder, has a single folder at its first level.
+const maxDescend = 4
+
 // maxFanOutFolders is the most first-level folders a listing's first page may hold for it to list its folders in
 // parallel. A first page of 1,000 keys spread over more folders means many small ones, where a request per folder
 // would cost more requests than the one listing saves.
@@ -470,7 +479,8 @@ func isDirectoryBucket(bucket string) bool {
 // or more than maxFanOutFolders of them lists serially, one page after another from that first page, as before. Any
 // other listing lists prefix once with Delimiter "/", which gives the keys at that level and its folders, and lists
 // up to workers of those folders at once, each in full. The keys at the level and its folders don't overlap and
-// together are every key under prefix, so no key is missed or given twice; the first page is thrown away. Pages then
+// together are every key under prefix, so no key is missed or given twice; the first page is thrown away. A level of
+// a single folder is gone down into, up to maxDescend levels, so that there are folders to list in parallel. Pages then
 // arrive in no particular order, and emit is called from several goroutines at once.
 //
 // On the first failure the rest of the listing is cancelled. A cancel of ctx ends the listing with ctx's error.
@@ -571,26 +581,17 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 		})
 	}
 
-	level := input
-	level.Delimiter = aws.String("/")
-	pages := s3.NewListObjectsV2Paginator(api, &level)
-queue:
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+	prefix := aws.ToString(input.Prefix)
+	for depth := 0; ; depth++ {
+		only, err := listLevel(ctx, api, input, prefix, depth < maxDescend, folders, emit)
 		if err != nil {
 			fail(err)
 			break
 		}
-		if len(page.Contents) > 0 {
-			emit(page.Contents)
+		if only == "" {
+			break
 		}
-		for _, cp := range page.CommonPrefixes {
-			select {
-			case folders <- aws.ToString(cp.Prefix):
-			case <-ctx.Done():
-				break queue
-			}
-		}
+		prefix = only // a level of one folder: list the level below it
 	}
 	close(folders)
 	wg.Wait()
@@ -599,4 +600,57 @@ queue:
 		return ctx.Err() // the caller's cancel; nil when the listing finished
 	}
 	return firstErr
+}
+
+// listLevel lists prefix with Delimiter "/", giving the keys at that level to emit and sending each of its folders to
+// folders. With descend, a level of a single folder sends none and returns that folder, for the caller to list a level
+// further down; otherwise it returns "". A folder that isn't below prefix (none should be) is skipped: listing it
+// would give keys twice, or keys outside the listing.
+func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, prefix string,
+	descend bool, folders chan<- string, emit func([]types.Object)) (string, error) {
+	send := func(folder string) error {
+		select {
+		case folders <- folder:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	level := input
+	level.Prefix = aws.String(prefix)
+	level.Delimiter = aws.String("/")
+	var held string // with descend, the level's first folder, sent once a second one shows there are several
+	sent := 0
+	pages := s3.NewListObjectsV2Paginator(api, &level)
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return "", err
+		}
+		if len(page.Contents) > 0 {
+			emit(page.Contents)
+		}
+		for _, cp := range page.CommonPrefixes {
+			folder := aws.ToString(cp.Prefix)
+			if len(folder) <= len(prefix) || !strings.HasPrefix(folder, prefix) {
+				continue
+			}
+			if descend && held == "" && sent == 0 {
+				held = folder
+				continue
+			}
+			if held != "" {
+				if err := send(held); err != nil {
+					return "", err
+				}
+				held = ""
+				sent++
+			}
+			if err := send(folder); err != nil {
+				return "", err
+			}
+			sent++
+		}
+	}
+	return held, nil
 }

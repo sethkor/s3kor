@@ -469,9 +469,11 @@ limit, and say so; raising the limit itself differs between operating systems an
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
 
-**Listing in parallel.** `cp`, `mv`, `rm`, `sync` (both sides) and `du` list a large prefix by folder: when the first
+**Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides) and `du` list a large prefix by folder: when the first
 page of 1,000 keys is not the whole listing and its keys fall in 1 to 4 folders one level down, s3kor lists that level
-once with `/` as the delimiter, then lists up to 16 of its folders at once (fewer if `-c` is lower), each in full. The
+once with `/` as the delimiter, then lists up to 16 of its folders at once (fewer if `-c` is lower), each in full. A level of a single folder (the
+prefix `data` without its `/`, or a bucket whose keys are all under one folder) is gone down into, up to 4 levels, to
+find folders to list side by side. The
 level's own keys and its folders together are every key under the prefix, so nothing is missed or listed twice; that
 first page is listed again, one extra request. Their objects then arrive in no particular order, as transfers already
 finish in none. A listing of one page, a first page spread over more than 4 folders (many small ones, where a request

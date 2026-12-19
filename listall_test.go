@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"slices"
 	"strings"
@@ -91,6 +94,39 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("a level of one folder is gone down into", func(t *testing.T) {
+		for _, c := range []struct{ name, prefix string }{
+			{"a prefix without its /", "data"},
+			{"a bucket under one folder", ""},
+		} {
+			b := &fakeBucket{keys: append(folderKeys("data/", []string{"a", "b", "c"}, 15), "data.txt"), pageSize: 10}
+			slices.Sort(b.keys)
+			got, err := collect(t, b, "bkt", c.prefix, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, b.keys) {
+				t.Errorf("%s: listed %d keys, want %d", c.name, len(got), len(b.keys))
+			}
+			for _, f := range []string{"data/a/", "data/b/", "data/c/"} {
+				if !b.listed(f) {
+					t.Errorf("%s: listings %v; want %s listed on its own", c.name, b.lists, f)
+				}
+			}
+		}
+	})
+
+	t.Run("exactly 4 folders in the first page fan out", func(t *testing.T) {
+		b := &fakeBucket{keys: folderKeys("", []string{"a", "b", "c", "d", "e"}, 2), pageSize: 8}
+		got, err := collect(t, b, "bkt", "", 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, b.keys) || b.delimited() != 1 {
+			t.Errorf("listed %d keys in listings %v; want all %d, by folder", len(got), b.lists, len(b.keys))
+		}
+	})
+
 	serial := []struct {
 		name    string
 		b       *fakeBucket
@@ -138,9 +174,20 @@ func TestListAllObjects(t *testing.T) {
 		b := &fakeBucket{keys: bucketKeys(), pageSize: 10}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		err := listAllObjects(ctx, b, "bkt", "", 4, func([]types.Object) { cancel() })
+		// Many folders and 2 workers: a cancel on the level's first key stops the folders not yet listed.
+		// "0top" sorts first, so the level's first page gives it before any folder is queued.
+		b.keys = append([]string{"0top"}, folderKeys("", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}, 3)...)
+		b.pageSize = 3
+		err := listAllObjects(ctx, b, "bkt", "", 2, func(objects []types.Object) {
+			if aws.ToString(objects[0].Key) == "0top" {
+				cancel()
+			}
+		})
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("error %v, want context.Canceled", err)
+		}
+		if b.listed("j/") {
+			t.Errorf("listings %v; want the last folder never listed after the cancel", b.lists)
 		}
 	})
 }
@@ -184,10 +231,18 @@ func TestListObjectsParallel(t *testing.T) {
 	t.Run("ls keeps key order", func(t *testing.T) {
 		b := &fakeBucket{keys: keys, pageSize: 10}
 		bl := lister(t, b)
-		bl.keyOrder = true
-		got, err := list(t, bl, false)
-		if err != nil {
+		var out bytes.Buffer
+		bl.json = &jsonReporter{enc: json.NewEncoder(&out), errOut: io.Discard}
+		if err := bl.List(false); err != nil {
 			t.Fatal(err)
+		}
+		var got []string
+		for dec := json.NewDecoder(&out); dec.More(); {
+			var rec jsonRecord
+			if err := dec.Decode(&rec); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, rec.Key)
 		}
 		if !slices.Equal(got, keys) || b.delimited() != 0 {
 			t.Errorf("listed %d keys in listings %v; want all %d in key order, serially", len(got), b.lists, len(keys))

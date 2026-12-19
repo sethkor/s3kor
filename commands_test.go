@@ -554,8 +554,11 @@ func (b *fakeBucket) page(prefix, delimiter, token string) (*s3.ListObjectsV2Out
 	return out, nil
 }
 
-func (b *fakeBucket) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
+func (b *fakeBucket) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
 	*s3.ListObjectsV2Output, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // as a cancelled request fails
+	}
 	return b.page(aws.ToString(in.Prefix), aws.ToString(in.Delimiter), aws.ToString(in.ContinuationToken))
 }
 
@@ -581,6 +584,18 @@ func (b *fakeBucket) answer(r *http.Request) (int, http.Header, string) {
 	}
 	x.WriteString("</ListBucketResult>")
 	return 200, nil, x.String()
+}
+
+// listed says whether a listing of prefix (with any delimiter, from any page) was made.
+func (b *fakeBucket) listed(prefix string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, l := range b.lists {
+		if strings.Split(l, "|")[0] == prefix {
+			return true
+		}
+	}
+	return false
 }
 
 // delimited counts the listings with a delimiter, the ones a parallel listing makes.
