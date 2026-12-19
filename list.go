@@ -632,8 +632,8 @@ func (p *folderPool) startLevel() {
 // restAfter is where the serial listing of the rest of the level of prefix starts (StartAfter), the level's listing
 // having stopped at the folder stop: the greater of the last folder sent and the last of the level's own keys given.
 // Every key given or being given by the folders sent is below stop, and every key not given is at least stop; the
-// serial listing drops what it gives below stop (only the last folder sent, and any of the level's keys after it), so
-// it needn't wait for the folders still being listed. Both are under prefix and below stop, so the result must be:
+// serial listing drops what it gives below stop (only keys of the last folder sent: the level's keys after it are at
+// most lastLevelKey), so it needn't wait for the folders still being listed. Both are under prefix and below stop, so the result must be:
 // one that isn't would skip keys or give them twice, so it is an error, never a listing.
 func (p *folderPool) restAfter(prefix, stop string) (string, error) {
 	after := max(p.lastSent, p.lastLevelKey)

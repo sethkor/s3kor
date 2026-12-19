@@ -46,8 +46,8 @@ func TestIntegrationParallelListing(t *testing.T) {
 
 	t.Run("many small folders after a big one", func(t *testing.T) {
 		// d/big/ of 1,100 keys, then 60 one-key folders with keys at the level between them: the listing goes down
-		// into d/, and past 32 folders listed, mostly small, lists the rest of d/ a page at a time from start-after,
-		// on this server's key order.
+		// into d/, and past 8 folders listed, mostly small, lists the rest of d/ a page at a time from the next
+		// folder (start-after), while the folders in flight finish, on this server's key order.
 		bucket := newBucket(t, false)
 		src := t.TempDir()
 		write := func(name string) {

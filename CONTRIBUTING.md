@@ -181,7 +181,7 @@ What `du` should do with each, in a build with the parallel listing
 |---|---|---|
 | `listing/big/` | 16 folders of 6,250 | list the folders at once: several times as fast as `ls` |
 | `listing/flat/` | 20,000, no folders | list serially: the same |
-| `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | fan out, then switch to serial after 32 small folders: about the same |
+| `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | fan out, then switch to serial after 8 small folders: about the same |
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
 
 A run makes about 1,500 LIST requests, under US$0.01.
