@@ -1,13 +1,16 @@
 package main
 
 import (
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/alecthomas/kingpin/v2"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // selectFlagNames are selectFlagsFor's flags, for TestFlagsUnchanged's inventory.
@@ -385,5 +388,57 @@ func TestStreamSelection(t *testing.T) {
 	if _, err := NewBucketCopier(false, "s3://b/k", stdio, 4, nil, sess, uploadTemplate(), "", false, false,
 		withStreams(), withSelection(&selectFlags{})); err != nil {
 		t.Errorf("cp s3://b/k -: %v", err)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/159: a single-key S3 source (mv without -r, cp --version-id) whose key a
+// filter leaves out gets the note a local single-file cp and rm give, rather than exiting 0 with nothing said. A key
+// that is there and kept, or one that isn't there at all, gets none.
+func TestFilteredOutNote(t *testing.T) {
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		return 200, nil, `<ListBucketResult><IsTruncated>false</IsTruncated>` +
+			`<Contents><Key>k</Key><Size>1</Size></Contents><Contents><Key>k2</Key><Size>1</Size></Contents></ListBucketResult>`
+	}}
+	svc := offlineSessionWith(t, fake).s3Client()
+	exclude := func(pattern string) *selection {
+		return &selection{rules: []filterRule{{pattern: pattern, glob: mustGlob(t, pattern, true)}}}
+	}
+	want := "s3://b/k: left out by --include/--exclude, so nothing is copied or moved"
+	for _, tc := range []struct {
+		name, onlyKey string
+		sel           *selection
+		note          bool
+	}{
+		{"excluded", "k", exclude("k"), true},
+		{"kept", "k", exclude("k2"), false},
+		{"not there", "missing", exclude("k"), false},
+		{"no filters", "k", nil, false},
+	} {
+		bl := NewBucketListerWithSvc(url.URL{Scheme: "s3", Host: "b", Path: "/" + tc.onlyKey}, tc.sel, false, 2, svc)
+		bl.onlyKey = tc.onlyKey
+		bl.objects = make(chan []types.Object, 4)
+		if err := bl.listObjects(false); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		rec := &recordingReporter{}
+		cp := &BucketCopier{rep: rec}
+		if err := cp.finish(bl); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := slices.Contains(rec.notes, want); got != tc.note || (!tc.note && len(rec.notes) != 0) {
+			t.Errorf("%s: notes %q, want the note: %v", tc.name, rec.notes, tc.note)
+		}
+	}
+
+	// cp --version-id: the key is matched before its HeadObject, which isn't sent.
+	bl := NewBucketListerWithSvc(url.URL{Scheme: "s3", Host: "b", Path: "/k"}, exclude("k"), false, 2, svc)
+	bl.versionID = "v1"
+	bl.objects = make(chan []types.Object, 1)
+	calls := len(fake.calls)
+	if err := bl.listObjects(false); err != nil || len(fake.calls) != calls {
+		t.Fatalf("--version-id: %v, requests %q; want none", err, fake.calls[calls:])
+	}
+	if got := bl.filteredOutNote(); got != want {
+		t.Errorf("--version-id: note %q, want %q", got, want)
 	}
 }

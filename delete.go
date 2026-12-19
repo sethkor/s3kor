@@ -316,11 +316,23 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 		return nil, errors.New("must pass an object in the bucket to remove, not just the bucket name or use --recursive instead")
 	}
 
+	svc, err := checkBucket(sess, detectRegion, sourceURL.Host)
+	if err != nil {
+		return nil, err
+	}
+	return newBucketDeleterWithSvc(*sourceURL, sel, rep, threads, versions, recursive, multiPart, svc), nil
+}
+
+// newBucketDeleterWithSvc makes a BucketDeleter of source (a URL parseLocation and resolveSelection have made) with
+// sel, its selection, that works through svc, a client already in the bucket's region.
+func newBucketDeleterWithSvc(source url.URL, sel *selection, rep reporter, threads int, versions, recursive,
+	multiPart bool, svc *s3.Client) *BucketDeleter {
 	if rep == nil {
 		rep = silentReporter{}
 	}
 	bd := &BucketDeleter{
-		source:    *sourceURL,
+		svc:       svc,
+		source:    source,
 		sel:       sel,
 		rep:       rep,
 		wg:        sync.WaitGroup{},
@@ -330,11 +342,7 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 		threads:   make(semaphore, threads),
 	}
 
-	bd.svc, err = checkBucket(sess, detectRegion, sourceURL.Host)
-	if err != nil {
-		return nil, err
-	}
-	bd.lister = NewBucketListerWithSvc(*sourceURL, sel, versions, threads, bd.svc)
+	bd.lister = NewBucketListerWithSvc(source, sel, versions, threads, svc)
 
 	if versions {
 		bd.versions = make(chan []types.ObjectIdentifier, threads)
@@ -343,6 +351,5 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 		bd.objects = make(chan []types.Object, threads)
 		bd.lister.objects = bd.objects
 	}
-
-	return bd, nil
+	return bd
 }

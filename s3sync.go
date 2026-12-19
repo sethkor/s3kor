@@ -299,7 +299,8 @@ func (sy *BucketSyncer) sync() error {
 }
 
 // NewSync creates a new BucketSyncer struct initialized with all variables needed to sync files and objects in and out of
-// a bucket
+// a bucket. opts are cp's copierOptions (sync passes withTransferSizes, withObjectProps and others), passed on to
+// NewBucketCopier as they are.
 func NewSync(detectRegion bool, source string, dest string, threads int, rep reporter, sess *awsSession, template transfermanager.UploadObjectInput, destProfile string, accelerate bool, opts ...copierOption) (*BucketSyncer, error) {
 
 	sy := &BucketSyncer{

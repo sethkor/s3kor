@@ -201,4 +201,24 @@ func TestIntegrationWildcards(t *testing.T) {
 			t.Errorf("after mv: %q, want %q", got, want)
 		}
 	})
+
+	// https://github.com/sethkor/s3kor/issues/159: what a filter leaves out is neither copied nor deleted, and a
+	// one-key mv whose key it leaves out says so and moves nothing.
+	t.Run("mv with filters", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		putWildcardKeys(t, bucket)
+		s3kor(t, "mv", "-r", "--exclude", "*.txt", "s3://"+bucket+"/logs/", "s3://"+bucket+"/f/")
+		want := append(without("logs/a.gz", "logs/sub/c.gz", "logs/2024-01/x.gz"), "f/a.gz", "f/sub/c.gz", "f/2024-01/x.gz")
+		slices.Sort(want)
+		if got := keys(t, bucket, ""); !slices.Equal(got, want) {
+			t.Errorf("after mv -r --exclude '*.txt': %q, want %q", got, want)
+		}
+		res := s3kor(t, "mv", "--exclude", "*.txt", "s3://"+bucket+"/logs/b.txt", "s3://"+bucket+"/z/")
+		if !strings.Contains(res.stderr, "s3://"+bucket+"/logs/b.txt: left out by --include/--exclude") {
+			t.Errorf("one-key mv of an excluded key: stderr %q, want the note", res.stderr)
+		}
+		if got := keys(t, bucket, ""); !slices.Equal(got, want) {
+			t.Errorf("after a one-key mv of an excluded key: %q, want %q", got, want)
+		}
+	})
 }
