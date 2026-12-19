@@ -82,7 +82,8 @@ removes the skip.
 ## Real-S3 integration tests
 
 The emulators above can't show some of what real S3 does (composite checksums on multipart objects, a conditional
-CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions), so `awsintegration_test.go` runs every command
+CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions, the key order a parallel listing relies on),
+so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command
 against real S3 buckets in a test account. CI runs it in
 [integration-aws.yml](.github/workflows/integration-aws.yml) on every push to a branch (Markdown-only pushes and
 Dependabot's excepted), nightly on `master`, and by hand, never on a pull request: it assumes a role, through

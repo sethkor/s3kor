@@ -1,0 +1,76 @@
+//go:build awsintegration
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestAWSParallelListing: listing by folder (https://github.com/sethkor/s3kor/issues/188) on real S3's key order. A
+// folder of 1,100 keys, so the first page is truncated within one folder and the listing fans out, then 60 one-key
+// folders with keys at the level between them, so past 32 folders listed, mostly small, the rest of the level is
+// listed from StartAfter. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
+func TestAWSParallelListing(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	src := t.TempDir()
+	write := func(name string) {
+		path := filepath.Join(src, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 1100 {
+		write(fmt.Sprintf("big/%04d", i))
+	}
+	for i := range 60 {
+		write(fmt.Sprintf("t%03d/x", i))
+		if i%10 == 5 {
+			write(fmt.Sprintf("t%03dk", i))
+		}
+	}
+	s3korAWS(t, "cp", "-r", "-q", src, s3uri(awsMain, p))
+	want := listKeys(t, awsMain, p) // as the aws CLI lists them, relative to p
+	if len(want) != 1100+60+6 {
+		t.Fatalf("uploaded %d keys, want %d", len(want), 1100+60+6)
+	}
+
+	t.Run("du", func(t *testing.T) {
+		res := s3korAWS(t, "du", s3uri(awsMain, p))
+		if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+			t.Errorf("du:\n%s\nwant\n%s", res.stdout, w)
+		}
+	})
+	t.Run("cp -r: every key once", func(t *testing.T) {
+		dst := t.TempDir()
+		s3korAWS(t, "cp", "-r", "-q", s3uri(awsMain, p), dst)
+		if got := awsFiles(t, dst); !slices.Equal(got, want) {
+			t.Errorf("copied %d files, want the prefix's %d keys", len(got), len(want))
+		}
+	})
+	t.Run("ls in key order", func(t *testing.T) {
+		var got []string
+		for line := range strings.Lines(s3korAWS(t, "ls", s3uri(awsMain, p)).stdout) {
+			if f := strings.Fields(line); len(f) > 0 {
+				got = append(got, strings.TrimPrefix(f[len(f)-1], p))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("ls listed %d keys, want the prefix's %d in key order", len(got), len(want))
+		}
+	})
+	t.Run("rm -r: every key", func(t *testing.T) { // current objects, listed by folder; the run's cleanup takes the rest
+		s3korAWS(t, "rm", "-r", "-q", s3uri(awsMain, p))
+		if left := listKeys(t, awsMain, p); len(left) != 0 {
+			t.Errorf("rm -r left %d keys: %q", len(left), left[:min(len(left), 5)])
+		}
+	})
+}
