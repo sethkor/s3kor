@@ -163,6 +163,28 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("a level's own keys go out a page at a time", func(t *testing.T) {
+		// Two big folders, then 300 keys at the level and no folder after them: none may wait for the level's end.
+		b := &fakeBucket{keys: folderKeys("", []string{"a", "b"}, 30), pageSize: 10}
+		for i := range 300 {
+			b.keys = append(b.keys, fmt.Sprintf("k%03d", i))
+		}
+		var (
+			mu      sync.Mutex
+			n, most int
+		)
+		err := listAllObjects(context.Background(), b, "bkt", "", 4, func(objects []types.Object) {
+			mu.Lock()
+			defer mu.Unlock()
+			n += len(objects)
+			most = max(most, len(objects))
+		})
+		if err != nil || n != len(b.keys) || most > b.pageSize || b.delimited() == 0 {
+			t.Errorf("error %v, %d keys given, at most %d at once, listings %v; want all %d, by folder, a page at a time",
+				err, n, most, b.lists, len(b.keys))
+		}
+	})
+
 	t.Run("big folders keep fanning out", func(t *testing.T) {
 		var folders []string // 40 folders of 2 pages each: more than minFoldersToJudge, none small
 		for i := range 40 {

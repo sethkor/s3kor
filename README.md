@@ -487,8 +487,9 @@ already finish in none. How s3kor decides:
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`) and S3 Express One Zone
 directory buckets (`--x-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
-([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it, so a
-bucket of millions of keys isn't held in memory while they catch up. Splitting a flat key space by key range comes later
+([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
+one page for each folder being listed, up to 16), so a bucket of millions of keys isn't held in memory while they
+catch up. Splitting a flat key space by key range comes later
 (https://github.com/sethkor/s3kor/issues/188).
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
