@@ -80,12 +80,19 @@ type doneRecorder struct {
 	silentReporter
 	mu     sync.Mutex
 	events []objectEvent
+	notes  []string
 }
 
 func (d *doneRecorder) done(ev objectEvent) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.events = append(d.events, ev)
+}
+
+func (d *doneRecorder) note(msg string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.notes = append(d.notes, msg)
 }
 
 func TestOverlappingMove(t *testing.T) {
@@ -431,6 +438,9 @@ func TestMoveConditionalDelete(t *testing.T) {
 			if got := fake.deleteIfMatches(); !slices.Equal(got, tc.ifMatches) {
 				t.Errorf("DELETEs with If-Match %q, want %q", got, tc.ifMatches)
 			}
+			if wantNotes := len(tc.ifMatches) - 1; len(rec.notes) != wantNotes { // a note only after a 501
+				t.Errorf("notes %q, want %d", rec.notes, wantNotes)
+			}
 			if tc.failure == "" {
 				if len(rec.events) != 1 || rec.events[0].op != opMove || len(cp.errors) != 0 {
 					t.Errorf("reported %+v and %d failures, want one move", rec.events, len(cp.errors))
@@ -456,6 +466,9 @@ func TestMoveConditionalDelete(t *testing.T) {
 		}
 		if len(rec.events) != 2 || len(cp.errors) != 0 {
 			t.Errorf("reported %+v and %d failures, want two moves", rec.events, len(cp.errors))
+		}
+		if len(rec.notes) != 1 || !strings.Contains(rec.notes[0], "501") {
+			t.Errorf("notes %q, want one saying the deletes go without the condition", rec.notes)
 		}
 	})
 }
