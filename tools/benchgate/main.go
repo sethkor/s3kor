@@ -1,16 +1,19 @@
-// Command benchgate compares a real-S3 run's benchmarks (TestAWSBench's JSON lines) with the previous release's
+// Command benchgate compares a real-S3 run's benchmarks (TestAWSBench's JSON lines) with the last release's
 // benchmarks.json, and decides whether a release may go ahead (CONTRIBUTING.md, "Benchmarks").
 //
-//	go run ./tools/benchgate -run bench.jsonl [-confirm confirm.jsonl] [-base previous/benchmarks.json] \
+//	go run ./tools/benchgate -run bench.jsonl [-confirm confirm.jsonl] [-base last/benchmarks.json] \
 //	    [-enforce] [-accept-slower REASON] [-out benchmarks.json] [-md table.md] [-over over.txt]
+//	go run ./tools/benchgate -check benchmarks.json
 //
 // -over writes the benchmarks over the line in -run, one per line, for a second look (-confirm). -enforce is given
-// only by a release: then a regression, if gate.json enforces, blocks unless -accept-slower gives a reason. It exits
-// 0 when the run may go ahead (a warning or an accepted regression included), 3 when it is blocked, 1 on an error.
+// only by a release: then a regression, if gate.json enforces, blocks unless -accept-slower gives a reason. -check
+// only reads a release's benchmarks.json. It exits 0 when the run may go ahead (a warning or an accepted regression
+// included), 3 when it is blocked, 1 on an error.
 package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,7 +22,7 @@ import (
 )
 
 func main() {
-	code, err := run()
+	code, err := run(os.Args[1:], os.Stdout)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "benchgate:", err)
 		os.Exit(1)
@@ -27,22 +30,34 @@ func main() {
 	os.Exit(code)
 }
 
-func run() (int, error) {
+func run(args []string, stdout io.Writer) (int, error) {
+	fs := flag.NewFlagSet("benchgate", flag.ContinueOnError)
 	var (
-		runFile     = flag.String("run", "", "the run's JSON lines (required)")
-		confirmFile = flag.String("confirm", "", "a second look at the benchmarks over the line, JSON lines")
-		baseFile    = flag.String("base", "", "the previous release's benchmarks.json; none: nothing to compare with")
-		configFile  = flag.String("config", "tools/benchgate/gate.json", "the gate's settings")
-		enforce     = flag.Bool("enforce", false, "a release: a regression blocks, if the config enforces")
-		accept      = flag.String("accept-slower", "", "the reason a regression is accepted")
-		outFile     = flag.String("out", "", "write benchmarks.json here")
-		mdFile      = flag.String("md", "", "write the Markdown table here")
-		overFile    = flag.String("over", "", "write the benchmarks over the line here, one per line")
+		runFile     = fs.String("run", "", "the run's JSON lines")
+		checkFile   = fs.String("check", "", "only read this benchmarks.json, and fail if it can't be")
+		confirmFile = fs.String("confirm", "", "a second look at the benchmarks over the line, JSON lines")
+		baseFile    = fs.String("base", "", "the last release's benchmarks.json; none: nothing to compare with")
+		configFile  = fs.String("config", "tools/benchgate/gate.json", "the gate's settings")
+		enforce     = fs.Bool("enforce", false, "a release: a regression blocks, if the config enforces")
+		accept      = fs.String("accept-slower", "", "the reason a regression is accepted")
+		outFile     = fs.String("out", "", "write benchmarks.json here")
+		mdFile      = fs.String("md", "", "write the Markdown table here")
+		overFile    = fs.String("over", "", "write the benchmarks over the line here, one per line")
 	)
-	flag.Parse()
-	if *runFile == "" || flag.NArg() > 0 {
-		flag.Usage()
-		return 1, fmt.Errorf("-run is required, and there are no arguments")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if fs.NArg() > 0 {
+		return 1, errors.New("no arguments, only flags")
+	}
+	if *checkFile != "" {
+		if _, err := readWith(*checkFile, ReadDoc); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	}
+	if *runFile == "" {
+		return 1, errors.New("-run or -check is required")
 	}
 	cfg, err := readWith(*configFile, ReadConfig)
 	if err != nil {
@@ -70,7 +85,7 @@ func run() (int, error) {
 	res := Compare(cfg, runLines, confirm, base)
 	v := Decide(res, *enforce && cfg.Enforce, *accept)
 	md := Markdown(res, v, cfg, *accept)
-	fmt.Print(md)
+	fmt.Fprint(stdout, md)
 
 	if *outFile != "" {
 		doc, err := Bundle(runLines, confirm)
@@ -95,13 +110,17 @@ func run() (int, error) {
 			return 1, err
 		}
 	}
+	if len(res.Missing) > 0 {
+		fmt.Fprintf(stdout, "::warning::gate.json gates benchmarks this run didn't time: %s\n",
+			strings.Join(res.Missing, ", "))
+	}
 	switch v {
 	case Warn:
-		fmt.Printf("::warning::slower than the previous release: %s (warning only)\n", strings.Join(res.Regressed, ", "))
+		fmt.Fprintf(stdout, "::warning::slower than the last release: %s (warning only)\n", strings.Join(res.Regressed, ", "))
 	case Accepted:
-		fmt.Printf("::warning::slower than the previous release, accepted: %s\n", strings.Join(res.Regressed, ", "))
+		fmt.Fprintf(stdout, "::warning::slower than the last release, accepted: %s\n", strings.Join(res.Regressed, ", "))
 	case Block:
-		fmt.Printf("::error::slower than the previous release: %s; to release anyway, give accept-slower a reason\n",
+		fmt.Fprintf(stdout, "::error::slower than the last release: %s; to release anyway, give accept-slower a reason\n",
 			strings.Join(res.Regressed, ", "))
 		return 3, nil
 	}

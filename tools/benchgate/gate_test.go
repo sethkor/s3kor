@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +81,7 @@ func TestMarkdown(t *testing.T) {
 	res := Compare(testCfg, []Line{line("big", 100), line("listing", 1)}, nil, base(line("big", 40)))
 	md := Markdown(res, Accepted, testCfg, "intended:\n## not a heading")
 	for _, want := range []string{"| `big` | 100.00 |", "+150%", "not gated", "accepted:** `big`",
-		"Reason: intended: ## not a heading"} {
+		"Reason: `intended: ## not a heading`"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("no %q in\n%s", want, md)
 		}
@@ -140,5 +142,92 @@ func TestBundleRoundTrip(t *testing.T) {
 	defer func() { _ = f.Close() }()
 	if got, err := ReadDoc(f); err != nil || len(got.Benchmarks) != 1 {
 		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+func TestMissing(t *testing.T) {
+	res := Compare(testCfg, []Line{line("big", 40)}, nil, nil)
+	if !slices.Equal(res.Missing, []string{"small"}) {
+		t.Errorf("missing %q, want [small]", res.Missing)
+	}
+	if md := Markdown(res, Pass, testCfg, ""); !strings.Contains(md, "not timed in this run:** `small`") {
+		t.Errorf("no missing note in\n%s", md)
+	}
+}
+
+func TestWarnKeepsReason(t *testing.T) {
+	res := Compare(testCfg, []Line{line("big", 100)}, nil, base(line("big", 40)))
+	if md := Markdown(res, Warn, testCfg, "on purpose"); !strings.Contains(md, "Reason given: `on purpose`") {
+		t.Errorf("no reason in\n%s", md)
+	}
+}
+
+// TestRun: the command's exit codes and files, from a release's run to a nightly one.
+func TestRun(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cfg := func(enforce bool) string {
+		e := "false"
+		if enforce {
+			e = "true"
+		}
+		return write("gate-"+e+".json", `{"enforce":`+e+`,"ratio":1.5,"benchmarks":{"big":{"floor_seconds":20}}}`)
+	}
+	slow := write("slow.jsonl", `{"schema":1,"op":"big","seconds":[100],"median_seconds":100}`+"\n")
+	fast := write("fast.jsonl", `{"schema":1,"op":"big","seconds":[41],"median_seconds":41}`+"\n")
+	last := write("last.json", `{"schema":1,"version":"v1.0.0","benchmarks":[{"schema":1,"op":"big","seconds":[40],"median_seconds":40}]}`)
+	over := filepath.Join(dir, "over.txt")
+	out := filepath.Join(dir, "benchmarks.json")
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		over string
+	}{
+		{"enforced release, slow", []string{"-config", cfg(true), "-run", slow, "-base", last, "-enforce"}, 3, "big\n"},
+		{"enforced release, accepted", []string{"-config", cfg(true), "-run", slow, "-base", last, "-enforce",
+			"-accept-slower", "intended"}, 0, "big\n"},
+		{"enforced release, slow once", []string{"-config", cfg(true), "-run", slow, "-base", last, "-enforce",
+			"-confirm", fast}, 0, "big\n"},
+		{"not enforced yet", []string{"-config", cfg(false), "-run", slow, "-base", last, "-enforce"}, 0, "big\n"},
+		{"not a release", []string{"-config", cfg(true), "-run", slow, "-base", last}, 0, "big\n"},
+		{"fast", []string{"-config", cfg(true), "-run", fast, "-base", last, "-enforce"}, 0, ""},
+		{"no last release", []string{"-config", cfg(true), "-run", slow, "-enforce"}, 0, ""},
+		{"unreadable base", []string{"-config", cfg(true), "-run", slow, "-base", slow}, 1, ""},
+		{"no -run", []string{"-config", cfg(true)}, 1, ""},
+		{"check a good file", []string{"-check", last}, 0, ""},
+		{"check a bad one", []string{"-check", slow}, 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(over)
+			args := append(slices.Clone(tc.args), "-over", over, "-out", out)
+			var stdout bytes.Buffer
+			code, err := run(args, &stdout)
+			if code != tc.code {
+				t.Fatalf("exit %d (%v), want %d\n%s", code, err, tc.code, stdout.String())
+			}
+			if code == 1 {
+				if err == nil {
+					t.Error("exit 1 with no error")
+				}
+				return
+			}
+			if slices.Contains(tc.args, "-check") {
+				return
+			}
+			got, err := os.ReadFile(over)
+			if err != nil || string(got) != tc.over {
+				t.Errorf("-over: %q (%v), want %q", got, err, tc.over)
+			}
+			if _, err := os.Stat(out); err != nil {
+				t.Errorf("-out: %v", err)
+			}
+		})
 	}
 }

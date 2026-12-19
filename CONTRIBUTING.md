@@ -193,7 +193,8 @@ Releases come only from `master`, and only the repository owner makes one: **Act
 `master` with a version such as `v0.1.0`. A tag push on its own releases nothing, and the workflow refuses anyone
 else, any other branch, or a version that isn't above the last tag. It runs the CI checks again on that commit, then
 the real-S3 integration tests and benchmarks (above; `integration-aws.yml`, called from `release.yml`), and only if
-both pass, and no benchmark is slower than the last release's (the gate, above), does the workflow tag it. A release
+both pass, and (once `gate.json` enforces) no benchmark is slower than the last release's (the gate, above), does
+the workflow tag it. A release
 that is meant to be slower is run with `accept-slower` set to the reason. Its release notes then name the slower
 benchmarks and give that reason. Leave it empty otherwise. GoReleaser then builds the binaries, archives and `checksums.txt`, writes the release notes from the merged
 pull requests' titles (grouped by `.github/release.yml`). A signed build provenance attestation is attached as

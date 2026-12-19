@@ -2,8 +2,9 @@
 # such as v0.1.0 (works from the GitHub mobile app too). Never on a pushed tag: the README's verify pins
 # --source-ref refs/heads/master, which a tag-push release's provenance (refs/tags/…) wouldn't match.
 # The CI checks run again on that commit, then the real-S3 integration tests and benchmarks (integration-aws.yml);
-# only if both pass, and no benchmark is slower than the last release's (unless accept-slower gives a reason), does
-# the workflow tag it, and GoReleaser build the binaries, archives and checksums, and make a draft release with
+# only if both pass, and (once tools/benchgate/gate.json enforces) no benchmark is slower than the last release's
+# unless accept-slower gives a reason, does the workflow tag it, and GoReleaser build the binaries, archives and
+# checksums, and make a draft release with
 # notes generated from the merged pull requests (.github/release.yml). A signed build provenance attestation of
 # every archive goes to GitHub's attestation store and is attached as s3kor.sigstore.json (OpenSSF Scorecard's
 # Signed-Releases looks for it), with the release run's benchmarks.json, and their table goes into the notes; then the

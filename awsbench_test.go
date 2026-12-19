@@ -151,6 +151,14 @@ func benchOps(t *testing.T) []benchOp {
 		t.Fatal(err)
 	}
 	goldenSrc := s3uri(awsMain, golden(stagingset.GoldenPrefix))
+	// up is the 12 MiB object upload-12MiB writes, which download-12MiB and cat-12MiB read: uploaded here, untimed,
+	// when S3KOR_AWS_BENCH_OPS runs either without upload-12MiB.
+	up := func(t *testing.T) string {
+		if len(listKeys(t, awsMain, p+"up.bin")) == 0 {
+			s3korAWS(t, "cp", upFile, s3uri(awsMain, p+"up.bin"))
+		}
+		return s3uri(awsMain, p+"up.bin")
+	}
 	// empty removes, every version, what a sample made under the prefix prefix(i).
 	empty := func(bucket, region string, prefix func(i int) string) func(t *testing.T, i int) {
 		return func(t *testing.T, i int) {
@@ -174,12 +182,12 @@ func benchOps(t *testing.T) []benchOp {
 		{
 			name: "download-12MiB", bytes: awsMultiple, objects: 1, throughput: true,
 			prepare: func(t *testing.T, _ int) []string {
-				return []string{"cp", s3uri(awsMain, p+"up.bin"), filepath.Join(t.TempDir(), "down.bin")}
+				return []string{"cp", up(t), filepath.Join(t.TempDir(), "down.bin")}
 			},
 		},
 		{
 			name: "cat-12MiB", bytes: awsMultiple, objects: 1, throughput: true,
-			prepare: func(*testing.T, int) []string { return []string{"cat", s3uri(awsMain, p+"up.bin")} },
+			prepare: func(t *testing.T, _ int) []string { return []string{"cat", up(t)} },
 		},
 		{
 			name: "download-golden-recursive", bytes: goldenBytes, objects: goldenObjects, throughput: true,

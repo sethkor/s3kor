@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -40,7 +41,7 @@ type Config struct {
 	// Enforce: a regression blocks a release. False while the floors are still being learnt from nightly runs: a
 	// regression is then only a warning.
 	Enforce bool `json:"enforce"`
-	// Ratio: a median more than this times the previous release's is over the line, if it is FloorSeconds slower too.
+	// Ratio: a median more than this times the last release's is over the line, if it is FloorSeconds slower too.
 	Ratio      float64          `json:"ratio"`
 	Benchmarks map[string]Floor `json:"benchmarks"`
 }
@@ -105,17 +106,18 @@ func ReadConfig(r io.Reader) (Config, error) {
 type Row struct {
 	Line
 	Gated     bool
-	Base      float64 // the previous release's median; 0 if it has none
+	Base      float64 // the last release's median; 0 if it has none
 	Over      bool    // over the line in this run
 	Confirmed float64 // the second look's median; 0 if there was none
 	Regressed bool    // over the line, and again on the second look if there was one
 }
 
-// Result is the comparison of a run with the previous release.
+// Result is the comparison of a run with the last release.
 type Result struct {
-	Base      *Doc // nil: no previous release to compare with
+	Base      *Doc // nil: no last release to compare with
 	Rows      []Row
 	Regressed []string
+	Missing   []string // gated benchmarks the run didn't time: renamed, or a typo in gate.json
 }
 
 // Compare compares run (and confirm, a second look at those over the line, if not nil) with base, the previous
@@ -148,6 +150,16 @@ func Compare(cfg Config, run, confirm []Line, base *Doc) Result {
 		}
 		res.Rows = append(res.Rows, r)
 	}
+	timed := map[string]bool{}
+	for _, l := range run {
+		timed[l.Op] = true
+	}
+	for op := range cfg.Benchmarks {
+		if !timed[op] {
+			res.Missing = append(res.Missing, op)
+		}
+	}
+	slices.Sort(res.Missing)
 	return res
 }
 
@@ -191,7 +203,7 @@ func Markdown(res Result, v Verdict, cfg Config, acceptSlower string) string {
 	var b strings.Builder
 	b.WriteString("## Benchmarks\n\n")
 	if res.Base == nil {
-		b.WriteString("No previous release's benchmarks to compare with: this run's are the baseline.\n\n")
+		b.WriteString("No last release's benchmarks to compare with: this run's are the baseline.\n\n")
 	} else {
 		fmt.Fprintf(&b, "Compared with %s (median of each; over the line: more than %v× and more than the floor "+
 			"slower).\n\n", orDash(res.Base.Version), cfg.Ratio)
@@ -213,14 +225,20 @@ func Markdown(res Result, v Verdict, cfg Config, acceptSlower string) string {
 	switch v {
 	case Pass:
 	case Warn:
-		fmt.Fprintf(&b, "\n**Slower than the previous release:** %s. A warning only: the gate isn't enforced here.\n",
+		fmt.Fprintf(&b, "\n**Slower than the last release:** %s. A warning only: the gate isn't enforced here.\n",
 			list(res.Regressed))
+		if reason := oneLine(acceptSlower); reason != "" {
+			fmt.Fprintf(&b, "Reason given: %s\n", reason)
+		}
 	case Accepted:
-		fmt.Fprintf(&b, "\n**Slower than the previous release, accepted:** %s. Reason: %s\n", list(res.Regressed),
+		fmt.Fprintf(&b, "\n**Slower than the last release, accepted:** %s. Reason: %s\n", list(res.Regressed),
 			oneLine(acceptSlower))
 	case Block:
-		fmt.Fprintf(&b, "\n**Slower than the previous release:** %s. The release stops here; to release anyway, "+
+		fmt.Fprintf(&b, "\n**Slower than the last release:** %s. The release stops here; to release anyway, "+
 			"run it again with a reason in accept-slower.\n", list(res.Regressed))
+	}
+	if len(res.Missing) > 0 {
+		fmt.Fprintf(&b, "\n**Gated but not timed in this run:** %s.\n", list(res.Missing))
 	}
 	return b.String()
 }
@@ -254,9 +272,14 @@ func orDash(s string) string {
 	return s
 }
 
-// oneLine keeps a reason to one line of text, so it can't add headings or tables to the notes.
+// oneLine is a reason as one line in a code span, so it can't add headings, tables, links or mentions to the notes;
+// "" if it is blank.
 func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "'")), " ")
+	if s == "" {
+		return ""
+	}
+	return "`" + s + "`"
 }
 
 // Bundle is benchmarks.json for the run.
@@ -271,11 +294,16 @@ func Bundle(run, confirm []Line) (Doc, error) {
 // ReadDoc reads a release's benchmarks.json.
 func ReadDoc(r io.Reader) (Doc, error) {
 	var d Doc
-	if err := json.NewDecoder(r).Decode(&d); err != nil {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
 		return d, err
 	}
 	if d.Schema != 1 {
 		return d, fmt.Errorf("schema %d, want 1", d.Schema)
+	}
+	if len(d.Benchmarks) == 0 {
+		return d, errors.New("no benchmarks")
 	}
 	for _, l := range d.Benchmarks {
 		if l.Median <= 0 || math.IsNaN(l.Median) {
