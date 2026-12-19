@@ -25,8 +25,10 @@ type BucketSyncer struct {
 	deleteExtra bool
 	maxDelete   int
 	seen        map[string]struct{}
-	// excludedAt holds, S3 to local, the paths of source keys the selection leaves out whose download path isn't the
-	// key (excludedSource); the listing adds to it in its own goroutine, under excludedMu.
+	// excludedAt holds destination keys or paths --delete keeps: S3 to local, those of source keys the selection
+	// leaves out whose download path isn't the key (excludedSource), and in every direction those of source keys or
+	// files the size and date filters leave out (attrOutSource). The listing and walk add to it in their own
+	// goroutines, under excludedMu.
 	excludedAt map[string]struct{}
 	excludedMu sync.Mutex
 

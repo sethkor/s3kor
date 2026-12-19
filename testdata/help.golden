@@ -181,6 +181,15 @@ Flags:
                                  that matches decides.
       --[no-]raw                 Take * and ? in an S3 key as part of the key,
                                  not as wildcards.
+      --min-size=SIZE            Work only on objects or files of at least SIZE:
+                                 bytes, or with KB, MB, GB or TB (1024-based,
+                                 as --part-size: 100MB, 5GiB).
+      --max-size=SIZE            Work only on objects or files of at most SIZE.
+      --newer-than=WHEN          Work only on objects or files modified after
+                                 WHEN: a duration back from now (30d, 12h) or an
+                                 RFC 3339 time.
+      --older-than=WHEN          Work only on objects or files modified before
+                                 WHEN.
 
 Args:
   <S3Uri>  S3 URL
@@ -235,6 +244,15 @@ Flags:
                                  that matches decides.
       --[no-]raw                 Take * and ? in an S3 key as part of the key,
                                  not as wildcards.
+      --min-size=SIZE            Work only on objects or files of at least SIZE:
+                                 bytes, or with KB, MB, GB or TB (1024-based,
+                                 as --part-size: 100MB, 5GiB).
+      --max-size=SIZE            Work only on objects or files of at most SIZE.
+      --newer-than=WHEN          Work only on objects or files modified after
+                                 WHEN: a duration back from now (30d, 12h) or an
+                                 RFC 3339 time.
+      --older-than=WHEN          Work only on objects or files modified before
+                                 WHEN.
 
 Args:
   <S3Uri>  S3 URL
@@ -361,6 +379,15 @@ Flags:
                                  that matches decides.
       --[no-]raw                 Take * and ? in an S3 key as part of the key,
                                  not as wildcards.
+      --min-size=SIZE            Work only on objects or files of at least SIZE:
+                                 bytes, or with KB, MB, GB or TB (1024-based,
+                                 as --part-size: 100MB, 5GiB).
+      --max-size=SIZE            Work only on objects or files of at most SIZE.
+      --newer-than=WHEN          Work only on objects or files modified after
+                                 WHEN: a duration back from now (30d, 12h) or an
+                                 RFC 3339 time.
+      --older-than=WHEN          Work only on objects or files modified before
+                                 WHEN.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -534,6 +561,15 @@ Flags:
                                  that matches decides.
       --[no-]raw                 Take * and ? in an S3 key as part of the key,
                                  not as wildcards.
+      --min-size=SIZE            Work only on objects or files of at least SIZE:
+                                 bytes, or with KB, MB, GB or TB (1024-based,
+                                 as --part-size: 100MB, 5GiB).
+      --max-size=SIZE            Work only on objects or files of at most SIZE.
+      --newer-than=WHEN          Work only on objects or files modified after
+                                 WHEN: a duration back from now (30d, 12h) or an
+                                 RFC 3339 time.
+      --older-than=WHEN          Work only on objects or files modified before
+                                 WHEN.
       --max-delete=N             With --delete, delete nothing (and exit 1) if
                                  there are more than N to delete
 
@@ -691,6 +727,15 @@ Flags:
                                  that matches decides.
       --[no-]raw                 Take * and ? in an S3 key as part of the key,
                                  not as wildcards.
+      --min-size=SIZE            Work only on objects or files of at least SIZE:
+                                 bytes, or with KB, MB, GB or TB (1024-based,
+                                 as --part-size: 100MB, 5GiB).
+      --max-size=SIZE            Work only on objects or files of at most SIZE.
+      --newer-than=WHEN          Work only on objects or files modified after
+                                 WHEN: a duration back from now (30d, 12h) or an
+                                 RFC 3339 time.
+      --older-than=WHEN          Work only on objects or files modified before
+                                 WHEN.
 
 Args:
   <S3Uri>  s3://bucket or s3://bucket/prefix
@@ -839,6 +884,15 @@ Flags:
                                  that matches decides.
       --[no-]raw                 Take * and ? in an S3 key as part of the key,
                                  not as wildcards.
+      --min-size=SIZE            Work only on objects or files of at least SIZE:
+                                 bytes, or with KB, MB, GB or TB (1024-based,
+                                 as --part-size: 100MB, 5GiB).
+      --max-size=SIZE            Work only on objects or files of at most SIZE.
+      --newer-than=WHEN          Work only on objects or files modified after
+                                 WHEN: a duration back from now (30d, 12h) or an
+                                 RFC 3339 time.
+      --older-than=WHEN          Work only on objects or files modified before
+                                 WHEN.
       --[no-]no-clobber          Never overwrite: a destination that exists is
                                  kept (an atomic conditional write to S3).
       --[no-]if-size-differ      Overwrite a destination that exists only if its

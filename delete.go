@@ -192,6 +192,11 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 			if !bd.sel.matchKey(aws.ToString(upload.Key)) {
 				continue
 			}
+			// An upload has no size yet (NewBucketDeleter refuses the size filters with --multi-part); the date
+			// filters compare its start.
+			if bd.sel.hasAttrs() && !bd.sel.attrs.keep(0, aws.ToTime(upload.Initiated)) {
+				continue
+			}
 			// Without -r or a pattern, rm names one key (--all-versions deletes that exact key's versions).
 			if !bd.recursive && !bd.sel.hasPattern() && aws.ToString(upload.Key) != strings.TrimPrefix(bd.source.Path, "/") {
 				continue
@@ -216,6 +221,25 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 	}
 }
 
+// oneKeyAttrsKept reports whether the size and date filters keep the one object rm names (at bd.versionID, if given),
+// read with a HeadObject. found is false for an object that isn't there (or whose current version is a delete
+// marker): it has no size or date to match.
+func (bd *BucketDeleter) oneKeyAttrsKept(key string) (keep, found bool, err error) {
+	in := &s3.HeadObjectInput{Bucket: aws.String(bd.source.Host), Key: aws.String(key)}
+	if bd.versionID != "" {
+		in.VersionId = aws.String(bd.versionID)
+	}
+	h, err := bd.svc.HeadObject(context.Background(), in)
+	if err != nil {
+		var nf *types.NotFound
+		if errors.As(err, &nf) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	return bd.sel.keepAttrs(key, aws.ToInt64(h.ContentLength), aws.ToTime(h.LastModified)), true, nil
+}
+
 func (bd *BucketDeleter) delete() error {
 	bd.rep.start(layoutCount)
 	err := bd.deleteAll()
@@ -232,6 +256,22 @@ func (bd *BucketDeleter) deleteAll() error {
 		if !bd.sel.matchKey(key) {
 			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by --include/--exclude, so nothing is deleted")
 			return nil
+		}
+		if bd.sel.hasAttrs() {
+			keep, found, err := bd.oneKeyAttrsKept(key)
+			if err != nil {
+				bd.rep.failed(objectError{err: err, src: s3URI(bd.source.Host, key), versionID: bd.versionID})
+				return err
+			}
+			if !found {
+				bd.rep.note(s3URI(bd.source.Host, key) + ": not there (or a delete marker), so it has no size or " +
+					"date to match and nothing is deleted")
+				return nil
+			}
+			if !keep {
+				bd.rep.note(attrOutNote(s3URI(bd.source.Host, key), "deleted"))
+				return nil
+			}
 		}
 		bd.rep.found(1, 0)
 		if bd.dryRun {
@@ -309,6 +349,10 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 	sel, err := resolveSelection(sourceURL, sf, recursive)
 	if err != nil {
 		return nil, err
+	}
+	if multiPart && sel.hasAttrs() && sel.attrs.hasSize() {
+		return nil, errors.New("--multi-part: an upload in progress has no size yet, so --min-size and --max-size " +
+			"can't select one; give --newer-than or --older-than, which compare when it started")
 	}
 	// Without -r, one object's key: not the bucket, nor a key ending in / (a folder), unless wildcards say which keys.
 	// A key's last character is a /, whatever the OS's path separator.
