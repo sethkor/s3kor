@@ -110,7 +110,7 @@ whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
 (`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. Every run also removes any `sethkor-s3kor-mb-*` bucket more
-than a day old, which only a run that died can have left (no run lasts an hour); failing to remove one is only a
+than a day old, which only a run that died can have left (no run's job lasts more than 70 minutes); failing to remove one is only a
 warning in the log, so a stuck leftover never turns a run, or a release, red. `S3KOR_AWS_RUN`, when set, mustn't end in
 `-all`. The build tag `awsintegration` keeps the tests out of
 `go test ./...`; CI's test job only compiles them (`go vet -tags awsintegration`). To run them yourself, with

@@ -109,6 +109,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false     # a release is built from a clean module cache
+      # The release run's benchmarks (integration-aws.yml), for the release: before the tag, so a missing artifact
+      # stops the release before anything can't be undone, and outside the checkout, which GoReleaser needs clean.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmarks
+          path: ${{ runner.temp }}/bench
+      - name: Check the benchmarks are there
+        env:
+          BENCH: ${{ runner.temp }}/bench
+        run: |
+          for f in benchmarks.json benchmarks.md; do
+            [ -s "$BENCH/$f" ] || { echo "::error::the benchmarks artifact has no $f"; exit 1; }
+          done
       - name: Tag the commit the checks ran on
         # On GitHub too, before GoReleaser: its github-native notes need a tag GitHub knows. A run that fails after
         # this leaves the tag, so release again with the next version (the release tags ruleset keeps tags in place).
@@ -132,12 +145,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Names the winget fork's owner in .goreleaser.yml; a variable, not a secret (it is only an account name).
           WINGET_FORK_OWNER: ${{ vars.WINGET_FORK_OWNER }}
-      # The release run's benchmarks (integration-aws.yml), for the release: outside the checkout, which GoReleaser
-      # needs clean.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: benchmarks
-          path: ${{ runner.temp }}/bench
       - name: Build provenance
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

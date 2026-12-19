@@ -68,7 +68,7 @@ var (
 const (
 	awsMbPrefix = "sethkor-s3kor-mb-"
 	// awsMbMaxAge: an mb bucket older than this is a leftover of a run that died, never a live run's (a run's job
-	// ends within an hour), so any run removes it.
+	// ends within 70 minutes), so any run removes it.
 	awsMbMaxAge = 24 * time.Hour
 )
 
