@@ -115,6 +115,9 @@ func runCp(sess *awsSession, rep reporter) error {
 		if err == nil && copier.srcLister != nil {
 			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
 		}
+		if err == nil && *cpVersionID != "" {
+			copier.rep = versionReporter{reporter: copier.rep, versionID: *cpVersionID}
+		}
 	}
 	err = asSetupError(err)
 	if err == nil {

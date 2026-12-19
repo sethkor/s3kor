@@ -330,9 +330,13 @@ chatty's lines:
 upload: photos/a.jpg to s3://bucket/photos/a.jpg
 download: s3://bucket/photos/a.jpg to photos/a.jpg
 copy: s3://bucket/photos/a.jpg to s3://other/photos/a.jpg
+copy: s3://bucket/photos/a.jpg (version 3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY) to s3://other/photos/a.jpg
 delete: s3://bucket/photos/a.jpg
 delete: s3://bucket/photos/a.jpg (version 3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY)
 ```
+
+A line names the S3 source's version where one was given: the version `cp --version-id` copied or downloaded, or the
+one `rm --all-versions` or `--version-id` deleted.
 
 `sync` prints no line for an object already up to date, nor `cp` for one its `--no-clobber`, `--if-size-differ` or
 `--if-source-newer` kept. The summary, in summary, pretty and chatty alike, gives the objects copied, their size, the
@@ -393,7 +397,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
-| `version_id` | `delete`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), listed (`ls --all-versions`) or refused |
+| `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
 | `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
@@ -569,6 +573,8 @@ metadata and tags, a download's parts) asks for that version, so the credentials
 `s3:GetObjectVersion`, and `s3:GetObjectVersionTagging` too when the version has tags (with `--no-sign-request`, the
 bucket policy has to allow those to anonymous requests). A version that doesn't exist, or is a delete marker, fails
 the copy (exit 1). An empty ID (`--version-id ""`) is refused (exit 2). `--all-versions` for `cp` isn't there yet.
+`-v` names the version in each line (`copy: s3://bucket/k (version ID) to …`), and `--output=json` in each record's
+`version_id`.
 
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
@@ -780,6 +786,9 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
+      --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
+      --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
       --version-id=VERSION-ID   Refused (exit 2): a move of one version would delete it for good. Run cp --version-id, then rm --version-id.
 
 Args:
@@ -787,7 +796,7 @@ Args:
   <destination>  file or s3 location. Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder.
 ```
 
-`mv` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold) and [object property](#object-properties---content-type---metadata---tags-and-more) flags.
+`mv` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold), [object property](#object-properties---content-type---metadata---tags-and-more) and [overwrite](#not-overwriting---no-clobber---if-size-differ---if-source-newer) flags.
 
 Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 
@@ -807,11 +816,17 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   nothing moves nothing and exits `0`.
 - An object that would be copied onto itself (`mv s3://bucket/k s3://bucket/`) is neither copied nor deleted: it's
   reported as a failure (exit 1), so flags that change the object (`--metadata-directive REPLACE`, `--metadata`,
-  `--tags`, `--storage-class`, `--sse`) don't rewrite it. This compares bucket names as typed: an access point alias
-  for the source's bucket isn't recognised as the same bucket.
+  `--tags`, `--storage-class`, `--sse`) don't rewrite it. This compares bucket names as typed, so an access point alias
+  for the source's bucket gets past it, and the copy is made. Then, for a move between two bucket names, mv heads the
+  source before deleting it, and keeps it (a failure, exit 1) if its version is the one the copy made (a versioned
+  bucket) or it has been written since it was listed (to the second): the copy landed on the source itself, or
+  someone else replaced it. In a bucket without versioning, a copy within the same second as the source's own last
+  write isn't caught. That check costs one HeadObject of the source per object moved between two bucket names.
 - An S3 to S3 move copies headers and tags as `cp` does, and an object changed during its copy fails (412) and is kept.
-  Without `s3:GetObjectTagging` on the source, tags are skipped silently, so the source is deleted and its tags are
-  lost: give mv that permission, or `--tags`, when the tags matter.
+  An object over 5 GiB is copied in parts, which carry its tags only if they can be read: S3 gives the tag count only
+  to a caller with `s3:GetObjectTagging` on the source, so mv reads the tags of every such object (one
+  GetObjectTagging more for an untagged one), and if that read is refused the object isn't copied and its source is
+  kept (a failure, exit 1). Give mv that permission, or `--tags`. An endpoint without tagging (501) has none to lose.
 - A recursive move, or one with wildcards, within one bucket whose source and destination prefixes overlap
   (`s3://bucket/a/` into `s3://bucket/a/sub/`, or into the bucket's root; for a pattern, its folder) is refused
   (exit 2) before anything is copied.
@@ -833,7 +848,9 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   (in a versioned bucket it stays as an older version).
 - `--version-id` is refused (exit 2): a move of one version would copy it and then delete that version for good. Run
   `cp --version-id` to copy it, check the copy, then `rm --version-id` to delete it.
-- No `--dest-profile`, `--accelerate`, `--tar`, `--no-clobber`, `--if-size-differ` or `--if-source-newer`.
+- `--no-clobber`, `--if-size-differ` and `--if-source-newer` work as for `cp`, but an object they keep isn't moved:
+  it's reported as a failure (exit 1), naming the destination that was kept, and its source is kept too.
+- No `--dest-profile`, `--accelerate` or `--tar`.
 - With `--no-sign-request`, each delete is unsigned too: from a bucket that doesn't allow anonymous deletes, every
   object is copied and then kept, and mv exits 1.
 
@@ -1211,7 +1228,7 @@ Otherwise, without REPLACE (or with `COPY`, the default) the source's are kept, 
 ignore. `--tags` needs no directive: the copy gets those tags instead of the source's.
 
 ### Not overwriting (--no-clobber, --if-size-differ, --if-source-newer)
-`cp` only.
+`cp` and `mv` (where an object kept is a failure, its source kept: [Move](#move---mv)).
 
 ```
       --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
@@ -1245,6 +1262,11 @@ so it reports such an object as a failure whose message says so. With a custom e
 `--if-size-differ` and `--if-source-newer` need the answer, so the copy of it fails. Given together, each must allow
 the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
 costs one HeadObject more (two on an endpoint that answers 501 to `If-None-Match`).
+
+One miscount is accepted: if a conditional write succeeds but its response is lost, the SDK retries it, S3 answers the
+retry 412 (the object now exists), and s3kor counts the object as "not overwritten" although it wrote it. The object
+is right; only the summary's count (and, for `mv`, a failure whose source is kept) is off. s3kor can't tell that from
+another writer creating the object at the same moment.
 
 ## Wildcards and filters
 

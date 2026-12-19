@@ -25,11 +25,13 @@ type moveFake struct {
 	keys []string
 	// ifMatch, when set, is how a DELETE with If-Match is answered (a DELETE without one gets 204), with the error
 	// code S3 gives that status.
-	ifMatch   int
-	code      string // the error code for ifMatch, when not deleteCodes
-	mu        sync.Mutex
-	reqs      []string
-	ifMatches []string // each DELETE's If-Match header, "" for none
+	ifMatch int
+	code    string // the error code for ifMatch, when not deleteCodes
+	// lastModified and versionID, when set, are a HeadObject's Last-Modified and x-amz-version-id.
+	lastModified, versionID string
+	mu                      sync.Mutex
+	reqs                    []string
+	ifMatches               []string // each DELETE's If-Match header, "" for none
 }
 
 // deleteCodes are S3's error codes for the statuses moveFake answers a conditional DELETE with.
@@ -56,6 +58,12 @@ func (f *moveFake) Do(r *http.Request) (*http.Response, error) {
 	case r.Method == http.MethodHead:
 		status = 200
 		h.Set("Content-Length", f.size)
+		if f.lastModified != "" {
+			h.Set("Last-Modified", f.lastModified)
+		}
+		if f.versionID != "" {
+			h.Set("X-Amz-Version-Id", f.versionID)
+		}
 	case r.URL.Query().Get("list-type") == "2":
 		status = 200
 		body = `<ListBucketResult><IsTruncated>false</IsTruncated>`
@@ -329,6 +337,10 @@ func TestMoveReporter(t *testing.T) {
 			t.Errorf("requests %q, %d failures, events %+v; want no request, two failures, no move",
 				fake.requests(), len(cp.errors), rec.events)
 		}
+		// https://github.com/sethkor/s3kor/issues/142: a destination the overwrite flags kept says so.
+		if err := <-cp.errors; !strings.Contains(err.Error(), "s3://c/k exists and was kept") {
+			t.Errorf("failure %q, want the kept destination named", err)
+		}
 	})
 
 	t.Run("upload: a file changed since is kept", func(t *testing.T) {
@@ -578,5 +590,56 @@ func TestMissingKey(t *testing.T) {
 	cp.srcLister.versionID = "v1"
 	if err := missingKey(cp, "copied"); err != nil {
 		t.Errorf("cp --version-id: %v, want none (listVersion's to report)", err)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/142: an S3 to S3 move into another bucket name heads the source after the
+// copy, and keeps it when the copy turns out to be the source itself (an access point alias): its version is the one
+// the copy made, or it was written after it was listed. Within one bucket name there is no such check.
+func TestMoveCheckNotSource(t *testing.T) {
+	listed := time.Date(2026, 1, 2, 3, 4, 5, 678e6, time.UTC) // a listing's LastModified has milliseconds
+	const sameSecond, later = "Fri, 02 Jan 2026 03:04:05 GMT", "Fri, 02 Jan 2026 03:04:09 GMT"
+	for _, tc := range []struct {
+		name                    string
+		dst                     string
+		lastModified, versionID string // the HEAD's
+		destVersion             string // the copy's
+		requests                []string
+		failure                 string // "" for a move
+	}{
+		{"another bucket, unchanged: moved", "s3://c/k", sameSecond, "", "",
+			[]string{"HEAD /c/k", "HEAD /b/k", "DELETE /b/k"}, ""},
+		{"versioned, another version: moved", "s3://c/k", sameSecond, "v1", "v2",
+			[]string{"HEAD /c/k", "HEAD /b/k", "DELETE /b/k"}, ""},
+		{"the source's version is the copy's: kept", "s3://c/k", sameSecond, "v2", "v2",
+			[]string{"HEAD /c/k", "HEAD /b/k"}, "which is the source itself"},
+		{"written since it was listed: kept", "s3://c/k", later, "", "",
+			[]string{"HEAD /c/k", "HEAD /b/k"}, "has been written since it was listed"},
+		{"unversioned: a null version ID is no match", "s3://c/k", sameSecond, "null", "null",
+			[]string{"HEAD /c/k", "HEAD /b/k", "DELETE /b/k"}, ""},
+		{"one bucket name: no check", "s3://b/k2", later, "", "",
+			[]string{"HEAD /b/k2", "DELETE /b/k"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &moveFake{size: "7", lastModified: tc.lastModified, versionID: tc.versionID}
+			cp, m, rec := newTestMover(t, fake)
+			m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: tc.dst, bytes: 7, modTime: listed,
+				destVersion: tc.destVersion})
+			if got := fake.requests(); !slices.Equal(got, tc.requests) {
+				t.Errorf("requests %q, want %q", got, tc.requests)
+			}
+			if tc.failure == "" {
+				if len(rec.events) != 1 || len(cp.errors) != 0 {
+					t.Errorf("reported %+v and %d failures, want one move", rec.events, len(cp.errors))
+				}
+				return
+			}
+			if len(rec.events) != 0 || len(cp.errors) != 1 {
+				t.Fatalf("reported %+v and %d failures, want one failure", rec.events, len(cp.errors))
+			}
+			if err := <-cp.errors; !strings.Contains(err.Error(), tc.failure) {
+				t.Errorf("failure %q, want %q", err, tc.failure)
+			}
+		})
 	}
 }

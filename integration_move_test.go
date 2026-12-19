@@ -189,6 +189,28 @@ func TestIntegrationMv(t *testing.T) {
 		checkObjects(t, bucket, "")
 	})
 
+	// https://github.com/sethkor/s3kor/issues/142: mv takes cp's overwrite flags; a destination they keep is a failure
+	// (exit 1), and the source is kept too.
+	t.Run("--no-clobber: a destination that exists keeps both, exit 1", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		putObject(t, bucket, "src/k.txt", []byte("new\n"))
+		putObject(t, bucket, "dst/k.txt", []byte("old\n"))
+		putObject(t, bucket, "src/free.txt", []byte("free\n"))
+		res := runS3kor(t, nil, "mv", "-r", "--no-clobber", "s3://"+bucket+"/src/", "s3://"+bucket+"/dst/")
+		if res.code != exitFailed || !strings.Contains(res.stderr, "exists and was kept") {
+			t.Errorf("exit %d, want %d and the kept destination\nstderr: %s", res.code, exitFailed, res.stderr)
+		}
+		if got := string(getObject(t, bucket, "dst/k.txt")); got != "old\n" {
+			t.Errorf("dst/k.txt is %q, want it kept", got)
+		}
+		if got := string(getObject(t, bucket, "src/k.txt")); got != "new\n" {
+			t.Errorf("src/k.txt is %q, want it kept", got)
+		}
+		if got, want := keys(t, bucket, ""), []string{"dst/free.txt", "dst/k.txt", "src/k.txt"}; !slices.Equal(got, want) {
+			t.Errorf("keys %q, want %q: free.txt moved, k.txt kept on both sides", got, want)
+		}
+	})
+
 	t.Run("into its own prefix: refused, exit 2", func(t *testing.T) {
 		bucket := newBucket(t, false)
 		putFixture(t, bucket, "a/")
@@ -205,8 +227,9 @@ func TestIntegrationMv(t *testing.T) {
 
 // https://github.com/sethkor/s3kor/issues/142: mv's delete of the source is conditional on the ETag it copied
 // (If-Match), so a source overwritten between its copy and its delete is kept, and mv exits 1. The proxy overwrites
-// the source once it sees the response that comes between the two: the HeadObject checking an S3 copy, or for a
-// download the GetObject of the source (no request follows it before the delete; the body, a few bytes, has
+// the source once it sees the response that comes between the two: for an S3 copy into another bucket, the
+// HeadObject of the source (checkNotSource's, the last request before the delete, so the race reaches the delete's
+// condition rather than that check), or for a download the GetObject of the source (no request follows it before the delete; the body, a few bytes, has
 // reached the proxy by then). A server that answers 501 to If-Match on DeleteObject gets the delete again without it
 // (move.go, deleteObject), so the race isn't caught there: the case is skipped then, saying so.
 func TestIntegrationMvSourceOverwritten(t *testing.T) {
@@ -223,7 +246,7 @@ func TestIntegrationMvSourceOverwritten(t *testing.T) {
 		trigger string // the method of the response after which the source is overwritten
 		s3Dest  bool   // the destination is a bucket; otherwise a local folder
 	}{
-		{"S3 to S3", http.MethodHead, true},
+		{"S3 to S3", http.MethodHead, true}, // the source's HEAD (checkNotSource)
 		{"download", http.MethodGet, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,8 +255,7 @@ func TestIntegrationMvSourceOverwritten(t *testing.T) {
 			srcPath := "/" + src + "/k.txt"
 			dest, triggerPath := t.TempDir(), srcPath
 			if tc.s3Dest {
-				bucket := newBucket(t, false)
-				dest, triggerPath = "s3://"+bucket+"/", "/"+bucket+"/k.txt"
+				dest = "s3://" + newBucket(t, false) + "/"
 			}
 			racerEnv := isolatedEnv(t, "AWS_REQUEST_CHECKSUM_CALCULATION=when_required") // as awsCLIEnv's
 			var (

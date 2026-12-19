@@ -120,6 +120,9 @@ type BucketCopier struct {
 	// claim, when set (mv), is asked for each download's file and server-side copy's key before it is written, and
 	// refuses (false) one that another object of this run has claimed: see destinationClaims.
 	claim func(dst string) bool
+	// requireTags, when set (mv), makes a multipart S3 to S3 copy read the source's tags even when its HeadObject gave
+	// no tag count, and fail if they can't be read: see Copyer.TagsRequired.
+	requireTags bool
 
 	// selectFlags are the command's --include, --exclude and --raw (withSelection), nil for none; sel is the source's
 	// selection worked out from them (resolveSelection), nil for every key or file under the source.
@@ -783,7 +786,10 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 	copyTemplate := copyObjectTemplate(cp.template, cp.dest.Host)
 	// A multipart copy's requests go to the destination's Region; its HEAD and tagging read of the source, to the
 	// source's.
-	cm := NewCopyerWithClient(cp.destSvc, func(c *Copyer) { c.SourceS3 = cp.svc })
+	cm := NewCopyerWithClient(cp.destSvc, func(c *Copyer) {
+		c.SourceS3 = cp.svc
+		c.TagsRequired = cp.requireTags
+	})
 
 	return func(object types.Object) {
 		defer cp.threads.release(1)
@@ -824,12 +830,16 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		// The source version copied, which mv's delete of the source is conditional on: CopySourceIfMatch pins the copy
 		// to the listed one. A source listed without an ETag is copied unpinned, and then deleted without a condition.
 		etag := aws.ToString(object.ETag)
+		var destVersion string // the version the copy made, in a versioned bucket (mv's checkNotSource)
 		if size <= MaxCopyPartSize {
 
 			// The destination bucket's client, in its Region.
 			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), true, func(ifNoneMatch *string) error {
 				copyInput.IfNoneMatch = ifNoneMatch
-				_, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
+				out, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
+				if err == nil {
+					destVersion = aws.ToString(out.VersionId)
+				}
 				return err
 			})
 
@@ -858,6 +868,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				})
 				if err == nil {
 					etag = aws.ToString(out.SourceETag) // the listed one, or without one, the version the parts read
+					destVersion = aws.ToString(out.VersionID)
 				}
 				return err
 			})
@@ -876,7 +887,8 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			op = opKept
 		}
 		cp.rep.done(objectEvent{op: op, src: s3URI(cp.source.Host, key), dst: s3URI(cp.dest.Host, aws.ToString(copyInput.Key)),
-			bytes: size, reported: parts.reported.Load(), etag: etag})
+			bytes: size, reported: parts.reported.Load(), etag: etag, modTime: aws.ToTime(object.LastModified),
+			destVersion: destVersion})
 	}
 }
 
