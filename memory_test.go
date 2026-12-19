@@ -688,8 +688,8 @@ func TestPartSemaphoreNoPartialDeadlock(t *testing.T) {
 	}
 }
 
-// sdkPage is one ListObjectsV2 page of n objects from first, each field allocated on its own as the SDK's decoder
-// allocates it.
+// sdkPage is one ListObjectsV2 page of n objects from first, each field allocated on its own with new, as the SDK's
+// decoder (types.Object's Deserialize) allocates it.
 func sdkPage(first, n int, modified time.Time) []types.Object {
 	page := make([]types.Object, n)
 	for i := range page {
@@ -721,12 +721,13 @@ func retainedHeap(build func() any) uint64 {
 	return after.HeapAlloc - before.HeapAlloc
 }
 
-// https://github.com/sethkor/s3kor/issues/211: sync's destination map held pointers into each ListObjectsV2 page, so
-// every page's whole Contents stayed live as long as the map. It now holds values: at 1M destination objects the map
-// is all that's left, against a control that keeps the pages as the old code did.
+// https://github.com/sethkor/s3kor/issues/211: sync's destination map held, per object, pointers to the time and size
+// the SDK allocated, two more small allocations each. It now holds them as values. The SDK allocates every field on its
+// own, so the pointers never kept a whole page alive: the saving is those allocations, measured against a control
+// that keeps the old pointer entries (in CI, with -race: 73 to 84 B against 139 B an object).
 func TestSyncDestMapMemoryBounded(t *testing.T) {
 	const objects, pageSize = 1_000_000, 1000
-	const maxPerEntry = 128 // bytes: the key, its map slot and the value, with room for the map's growth
+	const maxPerEntry = 100 // bytes: the key, its map slot and the value (73 to 84 in CI), with room for the map's growth
 	modified := time.Now()
 
 	feed := func(pages chan<- []types.Object) {
@@ -746,7 +747,7 @@ func TestSyncDestMapMemoryBounded(t *testing.T) {
 		return sy.destMap
 	})
 
-	// The control: the old entry, two pointers into the page, which keeps the page alive.
+	// The control: the old entry, two pointers to the SDK's own allocations.
 	type oldEntry struct {
 		lastModified *time.Time
 		size         *int64
@@ -768,7 +769,7 @@ func TestSyncDestMapMemoryBounded(t *testing.T) {
 	if got/objects > maxPerEntry {
 		t.Errorf("destination map holds %d B per object (%d MiB), want at most %d", got/objects, got>>20, maxPerEntry)
 	}
-	if got*2 > control {
-		t.Errorf("destination map holds %d MiB, want under half the old layout's %d MiB", got>>20, control>>20)
+	if got*4 > control*3 {
+		t.Errorf("destination map holds %d MiB, want under three quarters of the old layout's %d MiB", got>>20, control>>20)
 	}
 }

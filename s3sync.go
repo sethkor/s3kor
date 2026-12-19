@@ -36,8 +36,8 @@ type BucketSyncer struct {
 }
 
 // objDateSize stores mod time and sizes to use when checking if a file or object should by synced. It holds values,
-// never pointers into the listing: a pointer kept each ListObjectsV2 page's whole Contents alive for as long as the
-// map, so memory grew with the destination's size (https://github.com/sethkor/s3kor/issues/211).
+// not the SDK's *time.Time and *int64: each pointer kept its own small allocation live as long as the map, nearly
+// doubling the map's memory, which grows with the destination's size (https://github.com/sethkor/s3kor/issues/211).
 type objDateSize struct {
 	modified int64 // Unix nanoseconds, from modifiedNanos
 	size     int64
