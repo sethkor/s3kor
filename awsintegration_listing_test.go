@@ -13,7 +13,7 @@ import (
 
 // TestAWSParallelListing: listing by folder (https://github.com/sethkor/s3kor/issues/188) on real S3's key order. Under
 // d/, beside a key after it (zz-readme), a folder of 1,100 keys, so the first page is truncated within one folder and
-// the listing goes down into d/ and fans out, then 60 one-key folders with keys at the level between them, so past 32
+// the listing goes down into d/ and fans out, then 60 one-key folders with keys at the level between them, so past 8
 // folders listed, mostly small, the rest of d/ is listed from StartAfter. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
 func TestAWSParallelListing(t *testing.T) {
 	needAWS(t)
