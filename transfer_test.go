@@ -275,7 +275,7 @@ func TestTransferManagerWriteBufferVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Compare the version exactly: a substring match would pass v0.6.70 or v0.6.7-something.
+	// Compare the version exactly: a substring match would pass v0.6.90 or v0.6.9-something.
 	required := false
 	for _, line := range strings.Split(string(mod), "\n") {
 		f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))
