@@ -1,5 +1,5 @@
-// Package stagingset is the golden set of objects in the staging bucket of s3kor's real-S3 integration tests (to
-// come): what each object is called, how big it is, its headers, tags and storage class, and its
+// Package stagingset is the golden set of objects in the staging bucket of s3kor's real-S3 integration tests
+// (awsintegration_test.go): what each object is called, how big it is, its headers, tags and storage class, and its
 // content, which is generated, not stored. The same key always gives the same bytes, so the tests can check a copy
 // against the committed manifest (manifest.json) without the objects ever being in the repo.
 //
@@ -28,7 +28,7 @@ const (
 	// server-side copy. It has neither the big object nor the archived one.
 	GoldenPrefix = "golden/"
 	// BigKey is the object over 5 GiB, for a server-side copy that must go in parts (UploadPartCopy): S3's CopyObject
-	// stops at 5 GiB. A run's reset doesn't copy it: only the test of that copy will, deleting its copy after.
+	// stops at 5 GiB. A run's reset doesn't copy it: only TestAWSBigCopy does, deleting its copy after.
 	BigKey = "big/5.5GiB.bin"
 	// ArchiveKey is the one tiny DEEP_ARCHIVE object, under its own prefix so the reset never tries to copy it (S3
 	// refuses a copy of an archived object): https://github.com/sethkor/s3kor/issues/187.

@@ -1,0 +1,75 @@
+# Real-S3 integration tests (awsintegration_test.go; CONTRIBUTING.md, "Real-S3 integration tests"): every command
+# against S3 buckets in a test account, as a role that may use only those buckets. Its credentials come from GitHub's
+# OIDC token for the aws-integration environment; there are no stored keys.
+#
+# On a push to any branch (not Dependabot's, which gets no token), nightly on master, and by hand. Never on
+# pull_request or pull_request_target: the role trusts any job that names aws-integration, and a fork's pull request
+# must never get one. A pull_request_target or workflow_run job naming aws-integration would run in this repo's
+# context and get the role, so none may be added.
+name: Integration (AWS)
+
+on:
+  push:
+    branches-ignore: ["dependabot/**"]
+    paths-ignore: ["**.md"]
+  schedule:
+    - cron: "17 16 * * *" # 16:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run at a time, across branches: every run empties the scratch bucket and works in it. GitHub keeps at most
+  # one run waiting; a newer one replaces it.
+  group: integration-aws
+  cancel-in-progress: false
+
+jobs:
+  integration-aws:
+    runs-on: ubuntu-latest
+    environment: aws-integration
+    permissions:
+      contents: read
+      id-token: write # the OIDC token the role trusts
+    # The tests' -timeout is 40m, under the job's 50 minutes, so a hang prints its goroutines and the cleanup step
+    # still runs.
+    timeout-minutes: 50
+    env:
+      S3KOR_AWS_TEST: "1"
+      # The run's prefix in the buckets, and its mb bucket's name: unique to the run and its attempt.
+      S3KOR_AWS_RUN: r${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check the role is set
+        env:
+          ROLE: ${{ vars.S3KOR_INTEGRATION_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE" ]; then
+            echo "::error::the aws-integration environment has no S3KOR_INTEGRATION_ROLE_ARN variable (CONTRIBUTING.md)"
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.S3KOR_INTEGRATION_ROLE_ARN }}
+          role-session-name: s3kor-integration-${{ github.run_id }}
+          role-duration-seconds: 3600
+          aws-region: ap-southeast-2
+          # The bucket names hold the account ID, and the logs are public.
+          mask-aws-account-id: true
+      - run: aws --version
+      - name: Tests
+        timeout-minutes: 43 # fails before the job's 50, so the cleanup step below still gets its turn
+        run: go test -tags awsintegration -count=1 -parallel 8 -timeout 40m -v -run '^TestAWS' .
+      - name: Clean up after a run that died
+        # The tests remove what they made themselves; this does it again (every version, the 5.5 GiB copy included)
+        # if they were killed first. It finds nothing to do after a run that ended normally.
+        if: always()
+        env:
+          S3KOR_AWS_CLEANUP_ONLY: "1"
+        run: go test -tags awsintegration -count=1 -run '^$' .

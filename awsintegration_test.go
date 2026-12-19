@@ -1,0 +1,1195 @@
+//go:build awsintegration
+
+// End-to-end tests against real S3, for what the emulators (integration_test.go) can't show: composite checksums on
+// objects in parts, conditional writes, archived objects, a server-side copy over 5 GiB, Requester Pays, Regions.
+// CI runs them in integration-aws.yml, as a role that may use only the test buckets; CONTRIBUTING.md says how.
+//
+// They need the build tag awsintegration and S3KOR_AWS_TEST=1, with credentials for the test account in the
+// environment. Five buckets, named sethkor-s3kor-test-<name>-<account>:
+//   - staging: the golden set (internal/stagingset), read-only to the tests.
+//   - main: versioned, ap-southeast-2. Each run works under its own prefix, the run ID (S3KOR_AWS_RUN), and starts by
+//     copying staging's golden/ there server-side (the reset). Each test works under <run>/<test name>/.
+//   - scratch: versioned, emptied at the start of a run: only TestAWSScratch uses it, since it removes everything in it.
+//   - payer: Requester Pays. xregion: us-east-1.
+//
+// Each run removes what it made, every version, in TestMain once the tests end; integration-aws.yml's cleanup step
+// does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. Runs must not overlap (scratch), which integration-aws.yml's concurrency group sees
+// to. The tests check results with the aws CLI, not s3kor.
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sethkor/s3kor/internal/stagingset"
+)
+
+const (
+	awsRegion   = "ap-southeast-2" // staging, main, scratch and payer
+	awsXRegion  = "us-east-1"      // xregion
+	awsTimeout  = 10 * time.Minute // per command: the 5.5 GiB copy is the slowest
+	awsMultiple = 12 << 20         // over the 5 MiB part size: goes in three parts
+)
+
+var (
+	awsRun     string // this run's prefix in main, payer and xregion, and part of its mb buckets' names
+	awsBinary  string // the s3kor binary under test
+	awsStaging string
+	awsMain    string
+	awsScratch string
+	awsPayer   string
+	awsXReg    string
+	awsMbName  string // this run's mb test bucket
+
+	// awsUseScratch: whether this run may empty and use the scratch bucket. Only in CI, whose runs never overlap
+	// (integration-aws.yml's concurrency group), unless S3KOR_AWS_SCRATCH=1 says no CI run is going: a run on a
+	// laptop would otherwise empty scratch under a CI run.
+	awsUseScratch = os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("S3KOR_AWS_SCRATCH") == "1"
+)
+
+var awsRunPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$`)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("S3KOR_AWS_TEST") != "1" {
+		os.Exit(m.Run()) // each test skips itself
+	}
+	code, err := runAWS(m)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "aws integration:", err)
+		os.Exit(2)
+	}
+	os.Exit(code)
+}
+
+func runAWS(m *testing.M) (code int, err error) {
+	if awsRun = os.Getenv("S3KOR_AWS_RUN"); awsRun == "" {
+		suffix := make([]byte, 4)
+		_, _ = rand.Read(suffix)
+		awsRun = "local-" + hex.EncodeToString(suffix)
+	}
+	if !awsRunPattern.MatchString(awsRun) {
+		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens", awsRun)
+	}
+	account, err := awsOut(nil, "sts", "get-caller-identity", "--query", "Account", "--output", "text")
+	if err != nil {
+		return 0, err
+	}
+	bucket := func(name string) string {
+		return "sethkor-s3kor-test-" + name + "-" + strings.TrimSpace(string(account))
+	}
+	awsStaging, awsMain, awsScratch = bucket("staging"), bucket("main"), bucket("scratch")
+	awsPayer, awsXReg = bucket("payer"), bucket("xregion")
+	awsMbName = "sethkor-s3kor-mb-" + awsRun
+
+	// integration-aws.yml's cleanup step: only remove what the run named S3KOR_AWS_RUN made, in case the tests died
+	// before their own cleanup (a -timeout panic skips TestMain's deferred functions).
+	if os.Getenv("S3KOR_AWS_CLEANUP_ONLY") == "1" {
+		return 0, awsCleanup()
+	}
+
+	dir, err := os.MkdirTemp("", "s3kor-aws-*")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	awsBinary = filepath.Join(dir, "s3kor")
+	build := exec.Command("go", "build", "-race", "-o", awsBinary, ".")
+	build.Stdout, build.Stderr = os.Stderr, os.Stderr
+	if err = build.Run(); err != nil {
+		return 0, fmt.Errorf("go build: %w", err)
+	}
+
+	// Whatever happens, remove what this run made; a failure to is an error, so the job goes red.
+	defer func() {
+		if cerr := awsCleanup(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("cleanup: %w", cerr))
+		}
+	}()
+	// The reset: scratch empty (a run that died may have left objects), and the golden set copied into this run's
+	// prefix of main by server-side copy, with the aws CLI. Only golden/: never the archived object, which S3 refuses
+	// to copy (https://github.com/sethkor/s3kor/issues/187), nor the big one, which TestAWSBigCopy copies itself.
+	if awsUseScratch {
+		if err = awsEmpty(awsScratch, "", awsRegion); err != nil {
+			return 0, err
+		}
+	}
+	if err = awsCheckStaging(); err != nil {
+		return 0, err
+	}
+	if _, err = awsOut(nil, "s3", "cp", "--recursive", "--no-progress", "--only-show-errors", "--region", awsRegion,
+		"s3://"+awsStaging+"/"+stagingset.GoldenPrefix, "s3://"+awsMain+"/"+awsRun+"/"+stagingset.GoldenPrefix); err != nil {
+		return 0, fmt.Errorf("copying the golden set: %w", err)
+	}
+	return m.Run(), nil
+}
+
+// awsCleanup removes everything this run made: its prefix in main, payer and xregion, all of scratch, and its mb
+// bucket, every version and multipart upload.
+func awsCleanup() error {
+	errs := []error{
+		awsEmpty(awsMain, awsRun+"/", awsRegion),
+		awsEmpty(awsPayer, awsRun+"/", awsRegion),
+		awsEmpty(awsXReg, awsRun+"/", awsXRegion),
+	}
+	if awsUseScratch {
+		errs = append(errs, awsEmpty(awsScratch, "", awsRegion))
+	}
+	// This run's mb bucket. In CI, where runs never overlap, any other mb bucket too: one left by a run whose own
+	// cleanup died, which nothing else would remove (mb buckets have no lifecycle rule).
+	mbs := []string{awsMbName}
+	if awsUseScratch {
+		out, err := awsOut(nil, "s3api", "list-buckets", "--query",
+			"Buckets[?starts_with(Name, 'sethkor-s3kor-mb-')].Name")
+		var names []string
+		if err == nil && len(bytes.TrimSpace(out)) > 0 {
+			err = json.Unmarshal(out, &names)
+		}
+		errs = append(errs, err)
+		for _, n := range names {
+			if n != awsMbName {
+				mbs = append(mbs, n)
+			}
+		}
+	}
+	for _, mb := range mbs {
+		if _, err := awsOut(nil, "s3api", "head-bucket", "--region", awsXRegion, "--bucket", mb); err != nil {
+			continue // gone, or never made
+		}
+		errs = append(errs, awsEmpty(mb, "", awsXRegion))
+		_, err := awsOut(nil, "s3api", "delete-bucket", "--region", awsXRegion, "--bucket", mb)
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// awsCheckStaging fails unless the staging bucket's golden/ holds the golden set's keys and sizes: a bucket not yet
+// seeded, or seeded from another manifest, would otherwise fail every test with a puzzling mismatch.
+func awsCheckStaging() error {
+	out, err := awsOut(nil, "s3api", "list-objects-v2", "--region", awsRegion, "--bucket", awsStaging,
+		"--prefix", stagingset.GoldenPrefix)
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Contents []struct {
+			Key  string
+			Size int64
+		}
+	}
+	if len(bytes.TrimSpace(out)) > 0 {
+		if err = json.Unmarshal(out, &list); err != nil {
+			return err
+		}
+	}
+	got := map[string]int64{}
+	for _, c := range list.Contents {
+		got[c.Key] = c.Size
+	}
+	want := map[string]int64{}
+	for _, o := range stagingset.Golden() {
+		want[o.Key] = o.Size
+	}
+	if !maps.Equal(got, want) {
+		return fmt.Errorf("the staging bucket's %s doesn't hold the golden set (%d objects, want %d): seed it "+
+			"(CONTRIBUTING.md, \"The staging bucket's golden set\")", stagingset.GoldenPrefix, len(got), len(want))
+	}
+	return nil
+}
+
+// awsEmpty deletes every object version and delete marker under prefix ("" for the whole bucket), and aborts its
+// multipart uploads, with the aws CLI.
+func awsEmpty(bucket, prefix, region string) error {
+	filter := []string{"--bucket", bucket, "--region", region}
+	if prefix != "" {
+		filter = append(filter, "--prefix", prefix)
+	}
+	for {
+		out, err := awsOut(nil, append([]string{"s3api", "list-object-versions", "--max-items", "500"}, filter...)...)
+		if err != nil {
+			return err
+		}
+		var list struct {
+			Versions, DeleteMarkers []struct{ Key, VersionId string }
+		}
+		if len(bytes.TrimSpace(out)) > 0 {
+			if err = json.Unmarshal(out, &list); err != nil {
+				return err
+			}
+		}
+		type obj struct{ Key, VersionId string }
+		var del struct {
+			Objects []obj
+			Quiet   bool
+		}
+		del.Quiet = true
+		for _, v := range append(list.Versions, list.DeleteMarkers...) {
+			del.Objects = append(del.Objects, obj(v))
+		}
+		if len(del.Objects) == 0 {
+			break
+		}
+		arg, err := json.Marshal(del)
+		if err != nil {
+			return err
+		}
+		out, err = awsOut(nil, "s3api", "delete-objects", "--region", region, "--bucket", bucket, "--delete", string(arg))
+		if err != nil {
+			return err
+		}
+		var res struct {
+			Errors []struct{ Key, Code, Message string }
+		}
+		if len(bytes.TrimSpace(out)) > 0 {
+			if err = json.Unmarshal(out, &res); err != nil {
+				return err
+			}
+		}
+		if len(res.Errors) > 0 {
+			return fmt.Errorf("deleting from %s: %v", bucket, res.Errors)
+		}
+	}
+	out, err := awsOut(nil, append([]string{"s3api", "list-multipart-uploads"}, filter...)...)
+	if err != nil {
+		return err
+	}
+	var uploads struct {
+		Uploads []struct{ Key, UploadId string }
+	}
+	if len(bytes.TrimSpace(out)) > 0 {
+		if err = json.Unmarshal(out, &uploads); err != nil {
+			return err
+		}
+	}
+	for _, u := range uploads.Uploads {
+		if _, err = awsOut(nil, "s3api", "abort-multipart-upload", "--region", region, "--bucket", bucket,
+			"--key", u.Key, "--upload-id", u.UploadId); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// awsOut runs the aws CLI and returns its stdout.
+func awsOut(stdin io.Reader, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), awsTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "aws", append([]string{"--output", "json"}, args...)...)
+	cmd.Env = append(os.Environ(), "AWS_PAGER=")
+	cmd.Stdin = stdin
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("aws %s: %w\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	return stdout.Bytes(), nil
+}
+
+func needAWS(t *testing.T) {
+	t.Helper()
+	if os.Getenv("S3KOR_AWS_TEST") != "1" {
+		t.Skip("S3KOR_AWS_TEST is not 1")
+	}
+	t.Parallel()
+}
+
+// awsCLI runs the aws CLI, in ap-southeast-2 unless args name a Region, and fails the test if it fails.
+func awsCLI(t *testing.T, args ...string) []byte {
+	t.Helper()
+	if !slices.Contains(args, "--region") {
+		args = append([]string{"--region", awsRegion}, args...)
+	}
+	out, err := awsOut(nil, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func awsJSON(t *testing.T, v any, args ...string) {
+	t.Helper()
+	out := awsCLI(t, args...)
+	if len(bytes.TrimSpace(out)) == 0 {
+		return
+	}
+	if err := json.Unmarshal(out, v); err != nil {
+		t.Fatalf("aws %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+type awsResult struct {
+	stdout, stderr string
+	code           int
+}
+
+// runS3korAWS runs the binary with stdin (none if nil), with --region ap-southeast-2 unless args name a Region
+// (--detect-region, when given, overrides it).
+func runS3korAWS(t *testing.T, stdin []byte, args ...string) awsResult {
+	t.Helper()
+	if !slices.Contains(args, "--region") {
+		args = append([]string{"--region", awsRegion}, args...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), awsTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, awsBinary, args...)
+	cmd.Env = append(os.Environ(), "AWS_PAGER=")
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	res := awsResult{stdout: stdout.String(), stderr: stderr.String()}
+	if ctx.Err() != nil {
+		t.Fatalf("s3kor %s: still running after %s\nstderr: %s", strings.Join(args, " "), awsTimeout, res.stderr)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		res.code = exitErr.ExitCode()
+	} else if err != nil {
+		t.Fatalf("s3kor %s: %v", strings.Join(args, " "), err)
+	}
+	return res
+}
+
+// s3korAWS runs the binary and fails the test unless it exits 0.
+func s3korAWS(t *testing.T, args ...string) awsResult {
+	t.Helper()
+	res := runS3korAWS(t, nil, args...)
+	if res.code != 0 {
+		t.Fatalf("s3kor %s: exit %d\nstderr: %s", strings.Join(args, " "), res.code, res.stderr)
+	}
+	return res
+}
+
+// summary is the summary line of a command run with --output json.
+func summary(t *testing.T, res awsResult) jsonRecord {
+	t.Helper()
+	for line := range strings.Lines(res.stdout) {
+		var rec jsonRecord
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.Op == "summary" {
+			return rec
+		}
+	}
+	t.Fatalf("no summary line in:\n%s", res.stdout)
+	return jsonRecord{}
+}
+
+func count(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// testPrefix is the test's own prefix in a bucket: <run>/<test name>/.
+func testPrefix(t *testing.T) string {
+	return awsRun + "/" + strings.ReplaceAll(t.Name(), "/", "-") + "/"
+}
+
+func s3uri(bucket, key string) string { return "s3://" + bucket + "/" + key }
+
+// golden is this run's copy of the golden set in main: the key of the object stagingset names key.
+func golden(key string) string { return awsRun + "/" + key }
+
+type awsHead struct {
+	ContentLength        int64
+	ETag                 string
+	ContentType          string
+	CacheControl         string
+	ContentDisposition   string
+	Metadata             map[string]string
+	StorageClass         string
+	ServerSideEncryption string
+	VersionId            string
+	ChecksumCRC32        string
+	ChecksumType         string
+}
+
+func awsHeadObject(t *testing.T, bucket, key string, args ...string) awsHead {
+	t.Helper()
+	var h awsHead
+	awsJSON(t, &h, append([]string{"s3api", "head-object", "--bucket", bucket, "--key", key, "--checksum-mode", "ENABLED"}, args...)...)
+	if h.StorageClass == "" {
+		h.StorageClass = "STANDARD"
+	}
+	return h
+}
+
+func awsObjectTags(t *testing.T, bucket, key string) map[string]string {
+	t.Helper()
+	var out struct{ TagSet []struct{ Key, Value string } }
+	awsJSON(t, &out, "s3api", "get-object-tagging", "--bucket", bucket, "--key", key)
+	tags := map[string]string{}
+	for _, kv := range out.TagSet {
+		tags[kv.Key] = kv.Value
+	}
+	return tags
+}
+
+// listKeys is the bucket's current keys under prefix, without it, sorted.
+func listKeys(t *testing.T, bucket, prefix string, args ...string) []string {
+	t.Helper()
+	var out struct{ Contents []struct{ Key string } }
+	awsJSON(t, &out, append([]string{"s3api", "list-objects-v2", "--bucket", bucket, "--prefix", prefix}, args...)...)
+	var keys []string
+	for _, c := range out.Contents {
+		keys = append(keys, strings.TrimPrefix(c.Key, prefix))
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// objectSum is the hex SHA-256 of the object, downloaded with the aws CLI.
+func objectSum(t *testing.T, bucket, key string, args ...string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "body")
+	awsCLI(t, append([]string{"s3api", "get-object", "--bucket", bucket, "--key", key}, append(args, file)...)...)
+	return fileSum(t, file)
+}
+
+func fileSum(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytesSum(b)
+}
+
+func bytesSum(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// manifest is the committed manifest by key.
+func manifest(t *testing.T) map[string]stagingset.Object {
+	t.Helper()
+	objs, err := stagingset.Committed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]stagingset.Object{}
+	for _, o := range objs {
+		out[o.Key] = o
+	}
+	return out
+}
+
+// goldenUnder is the golden set's keys under prefix (which starts golden/), without it, sorted.
+func goldenUnder(prefix string) []string {
+	var keys []string
+	for _, o := range stagingset.Golden() {
+		if rest, ok := strings.CutPrefix(o.Key, prefix); ok {
+			keys = append(keys, rest)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// awsLocalTree writes the golden set's golden/tree/ to a new folder.
+func awsLocalTree(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, o := range stagingset.Golden() {
+		rest, ok := strings.CutPrefix(o.Key, stagingset.GoldenPrefix+"tree/")
+		if !ok {
+			continue
+		}
+		writeContent(t, filepath.Join(dir, filepath.FromSlash(rest)), o)
+	}
+	return dir
+}
+
+func writeContent(t *testing.T, name string, o stagingset.Object) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(stagingset.Content(o))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(name, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// awsFiles is the files under dir, as slash paths relative to it, sorted: no folders.
+func awsFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var got []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		got = append(got, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	return got
+}
+
+// checkDir fails unless dir holds exactly the golden set's objects under prefix, each with its manifest SHA-256.
+func checkDir(t *testing.T, dir, prefix string) {
+	t.Helper()
+	m := manifest(t)
+	var got []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		rel = filepath.ToSlash(rel)
+		got = append(got, rel)
+		if sum := fileSum(t, path); sum != m[prefix+rel].SHA256 {
+			t.Errorf("%s: SHA-256 %s, want %s", rel, sum, m[prefix+rel].SHA256)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if want := goldenUnder(prefix); !slices.Equal(got, want) {
+		t.Errorf("files %q, want %q", got, want)
+	}
+}
+
+// checkCopies fails unless bucket holds exactly the golden set's objects under srcPrefix at dstPrefix, each with its
+// manifest SHA-256.
+func checkCopies(t *testing.T, bucket, dstPrefix, srcPrefix string) {
+	t.Helper()
+	m := manifest(t)
+	want := goldenUnder(srcPrefix)
+	got := listKeys(t, bucket, dstPrefix)
+	if !slices.Equal(got, want) {
+		t.Fatalf("keys %q, want %q", got, want)
+	}
+	for _, k := range got {
+		if sum := objectSum(t, bucket, dstPrefix+k); sum != m[srcPrefix+k].SHA256 {
+			t.Errorf("%s: SHA-256 %s, want %s", k, sum, m[srcPrefix+k].SHA256)
+		}
+	}
+}
+
+// TestAWSCopy: cp and mv up, down and S3 to S3 within main, the golden set's awkward keys included.
+func TestAWSCopy(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+
+	t.Run("upload a tree", func(t *testing.T) {
+		s3korAWS(t, "cp", "-r", awsLocalTree(t), s3uri(awsMain, p+"up/"))
+		checkCopies(t, awsMain, p+"up/", stagingset.GoldenPrefix+"tree/")
+	})
+	t.Run("download the golden set", func(t *testing.T) {
+		dir := t.TempDir()
+		s3korAWS(t, "cp", "-r", s3uri(awsMain, golden(stagingset.GoldenPrefix)), dir)
+		checkDir(t, dir, stagingset.GoldenPrefix)
+	})
+	t.Run("S3 to S3", func(t *testing.T) {
+		s3korAWS(t, "cp", "-r", s3uri(awsMain, golden(stagingset.GoldenPrefix)), s3uri(awsMain, p+"copy/"))
+		checkCopies(t, awsMain, p+"copy/", stagingset.GoldenPrefix)
+	})
+	// Each awkward key alone, as one object: down, S3 to S3 and up (--raw: ? would otherwise be a wildcard).
+	for _, key := range goldenUnder(stagingset.GoldenPrefix + "names/") {
+		t.Run("one object "+key, func(t *testing.T) {
+			o := manifest(t)[stagingset.GoldenPrefix+"names/"+key]
+			src := golden(o.Key)
+			file := filepath.Join(t.TempDir(), "down")
+			s3korAWS(t, "cp", "--raw", s3uri(awsMain, src), file)
+			if sum := fileSum(t, file); sum != o.SHA256 {
+				t.Errorf("download: SHA-256 %s, want %s", sum, o.SHA256)
+			}
+			s3korAWS(t, "cp", "--raw", s3uri(awsMain, src), s3uri(awsMain, p+"one/s3/"+key))
+			s3korAWS(t, "cp", "--raw", file, s3uri(awsMain, p+"one/up/"+key))
+			for _, k := range []string{p + "one/s3/" + key, p + "one/up/" + key} {
+				if sum := objectSum(t, awsMain, k); sum != o.SHA256 {
+					t.Errorf("%s: SHA-256 %s, want %s", k, sum, o.SHA256)
+				}
+			}
+			var h struct{ ContentLength int64 }
+			if err := json.Unmarshal([]byte(s3korAWS(t, "head", s3uri(awsMain, src)).stdout), &h); err != nil ||
+				h.ContentLength != o.Size {
+				t.Errorf("head: size %d (%v), want %d", h.ContentLength, err, o.Size)
+			}
+		})
+	}
+	t.Run("mv up, S3 to S3 and down", func(t *testing.T) {
+		dir := awsLocalTree(t)
+		s3korAWS(t, "mv", "-r", dir, s3uri(awsMain, p+"mv1/"))
+		// mv deletes each file it moved; the folders stay, as with the emulator tests.
+		if left := awsFiles(t, dir); len(left) != 0 {
+			t.Errorf("mv up left %q", left)
+		}
+		// S3 to S3: copied, checked, then the source deleted with If-Match on its ETag.
+		s3korAWS(t, "mv", "-r", s3uri(awsMain, p+"mv1/"), s3uri(awsMain, p+"mv2/"))
+		if left := listKeys(t, awsMain, p+"mv1/"); len(left) != 0 {
+			t.Errorf("mv S3 to S3 left %q", left)
+		}
+		checkCopies(t, awsMain, p+"mv2/", stagingset.GoldenPrefix+"tree/")
+		down := t.TempDir()
+		s3korAWS(t, "mv", "-r", s3uri(awsMain, p+"mv2/"), down)
+		checkDir(t, down, stagingset.GoldenPrefix+"tree/")
+		if left := listKeys(t, awsMain, p+"mv2/"); len(left) != 0 {
+			t.Errorf("mv down left %q", left)
+		}
+	})
+}
+
+// TestAWSMultipart: part sizes and thresholds on upload, and download and cat of an object in parts.
+func TestAWSMultipart(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	body := make([]byte, awsMultiple)
+	_, _ = rand.Read(body)
+	file := filepath.Join(t.TempDir(), "body.bin")
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		args  []string
+		parts string // the ETag's -N suffix, "" for one part
+	}{
+		{"default 5 MiB parts", nil, "-3"},
+		{"6 MiB parts", []string{"--part-size", "6MiB"}, "-2"},
+		{"threshold above the size", []string{"--multipart-threshold", "16MiB"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			key := p + strings.ReplaceAll(c.name, " ", "-")
+			s3korAWS(t, append(append([]string{"cp"}, c.args...), file, s3uri(awsMain, key))...)
+			h := awsHeadObject(t, awsMain, key)
+			if suffix := partSuffix(h.ETag); suffix != c.parts {
+				t.Errorf("ETag %s: want parts %q", h.ETag, c.parts)
+			}
+			if sum := objectSum(t, awsMain, key); sum != bytesSum(body) {
+				t.Errorf("SHA-256 %s, want %s", sum, bytesSum(body))
+			}
+		})
+	}
+	o := manifest(t)[stagingset.GoldenPrefix+"multipart/12MiB.bin"]
+	t.Run("download in parts", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "down")
+		s3korAWS(t, "cp", "--part-size", "5MiB", s3uri(awsMain, golden(o.Key)), file)
+		if sum := fileSum(t, file); sum != o.SHA256 {
+			t.Errorf("SHA-256 %s, want %s", sum, o.SHA256)
+		}
+	})
+	t.Run("cat in ranges", func(t *testing.T) {
+		res := s3korAWS(t, "cat", "--part-size", "5MiB", s3uri(awsMain, golden(o.Key)))
+		if sum := bytesSum([]byte(res.stdout)); sum != o.SHA256 {
+			t.Errorf("SHA-256 %s, want %s", sum, o.SHA256)
+		}
+	})
+}
+
+func partSuffix(etag string) string {
+	e := strings.Trim(etag, `"`)
+	if i := strings.LastIndex(e, "-"); i >= 0 {
+		return e[i:]
+	}
+	return ""
+}
+
+// TestAWSSyncChecksum: sync --checksum against objects in parts, whose checksums are composite (a checksum of the
+// parts' checksums, with -N), which the emulators don't all give.
+func TestAWSSyncChecksum(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "big.bin")
+	body := make([]byte, awsMultiple)
+	_, _ = rand.Read(body)
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s3korAWS(t, "sync", dir, s3uri(awsMain, p))
+	h := awsHeadObject(t, awsMain, p+"big.bin")
+	t.Logf("uploaded: ETag %s, CRC32 %q (%s)", h.ETag, h.ChecksumCRC32, h.ChecksumType)
+
+	// Touched, not changed: newer than the object, so only the checksum says it's the same.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(file, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if s := summary(t, s3korAWS(t, "sync", "--checksum", "--output", "json", dir, s3uri(awsMain, p))); count(s.Objects) != 0 {
+		t.Errorf("--checksum uploaded %d objects for a touched file, want 0", count(s.Objects))
+	}
+	// Changed, the same size: --checksum must see it.
+	body[len(body)/2] ^= 0xff
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := summary(t, s3korAWS(t, "sync", "--checksum", "--output", "json", dir, s3uri(awsMain, p))); count(s.Objects) != 1 {
+		t.Errorf("--checksum uploaded %d objects for a changed file, want 1", count(s.Objects))
+	}
+	if sum := objectSum(t, awsMain, p+"big.bin"); sum != bytesSum(body) {
+		t.Errorf("SHA-256 %s, want %s", sum, bytesSum(body))
+	}
+}
+
+// TestAWSSync: up and down, a repeat transferring nothing.
+func TestAWSSync(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	t.Run("up", func(t *testing.T) {
+		dir := awsLocalTree(t)
+		s3korAWS(t, "sync", dir, s3uri(awsMain, p+"up/"))
+		checkCopies(t, awsMain, p+"up/", stagingset.GoldenPrefix+"tree/")
+		if s := summary(t, s3korAWS(t, "sync", "--output", "json", dir, s3uri(awsMain, p+"up/"))); count(s.Objects) != 0 {
+			t.Errorf("a repeat sync up copied %d objects, want 0", count(s.Objects))
+		}
+	})
+	t.Run("down", func(t *testing.T) {
+		dir := t.TempDir()
+		src := s3uri(awsMain, golden(stagingset.GoldenPrefix))
+		s3korAWS(t, "sync", src, dir)
+		checkDir(t, dir, stagingset.GoldenPrefix)
+		if s := summary(t, s3korAWS(t, "sync", "--output", "json", src, dir)); count(s.Objects) != 0 {
+			t.Errorf("a repeat sync down copied %d objects, want 0", count(s.Objects))
+		}
+	})
+}
+
+// TestAWSProps: headers, metadata and tags written on upload, kept or replaced on an S3 to S3 copy; SSE and
+// storage class.
+func TestAWSProps(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	o := manifest(t)[stagingset.GoldenPrefix+"headers/logo.png"]
+	src := s3uri(awsMain, golden(o.Key))
+
+	t.Run("upload", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "report.csv")
+		if err := os.WriteFile(file, []byte("a,b\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s3korAWS(t, "cp", "--content-type", "text/csv", "--cache-control", "no-cache", "--metadata", "k1=v1,k2=v2",
+			"--tags", "t1=a", "--sse", "AES256", file, s3uri(awsMain, p+"up/report.csv"))
+		h := awsHeadObject(t, awsMain, p+"up/report.csv")
+		if h.ContentType != "text/csv" || h.CacheControl != "no-cache" || h.Metadata["k1"] != "v1" ||
+			h.Metadata["k2"] != "v2" || h.ServerSideEncryption != "AES256" {
+			t.Errorf("head: %+v", h)
+		}
+		if tags := awsObjectTags(t, awsMain, p+"up/report.csv"); tags["t1"] != "a" || len(tags) != 1 {
+			t.Errorf("tags %v, want t1=a", tags)
+		}
+	})
+	t.Run("copy keeps", func(t *testing.T) {
+		s3korAWS(t, "cp", src, s3uri(awsMain, p+"copy/logo.png"))
+		h := awsHeadObject(t, awsMain, p+"copy/logo.png")
+		if h.ContentType != o.ContentType || h.CacheControl != o.CacheControl ||
+			h.ContentDisposition != o.ContentDisposition || h.Metadata["owner"] != o.Metadata["owner"] {
+			t.Errorf("head: %+v, want the source's headers and metadata", h)
+		}
+		if tags := awsObjectTags(t, awsMain, p+"copy/logo.png"); tags["team"] != o.Tags["team"] || len(tags) != len(o.Tags) {
+			t.Errorf("tags %v, want %v", tags, o.Tags)
+		}
+	})
+	t.Run("REPLACE", func(t *testing.T) {
+		s3korAWS(t, "cp", "--metadata-directive", "REPLACE", "--content-type", "text/plain", "--metadata", "new=1",
+			"--tags", "t2=b", src, s3uri(awsMain, p+"replace/logo.png"))
+		h := awsHeadObject(t, awsMain, p+"replace/logo.png")
+		if h.ContentType != "text/plain" || h.CacheControl != "" || h.Metadata["new"] != "1" || h.Metadata["owner"] != "" {
+			t.Errorf("head: %+v, want only the flags' headers and metadata", h)
+		}
+		if tags := awsObjectTags(t, awsMain, p+"replace/logo.png"); tags["t2"] != "b" || len(tags) != 1 {
+			t.Errorf("tags %v, want t2=b", tags)
+		}
+	})
+	t.Run("storage class", func(t *testing.T) {
+		s3korAWS(t, "cp", "--storage-class", "STANDARD_IA", src, s3uri(awsMain, p+"ia/logo.png"))
+		if h := awsHeadObject(t, awsMain, p+"ia/logo.png"); h.StorageClass != "STANDARD_IA" {
+			t.Errorf("storage class %s, want STANDARD_IA", h.StorageClass)
+		}
+		s3korAWS(t, "cp", src, s3uri(awsMain, p+"ia/standard.png"))
+		out := s3korAWS(t, "du", "--group-by-storage-class", s3uri(awsMain, p+"ia/")).stdout
+		for _, want := range []string{"STANDARD_IA: Objects: 1", "STANDARD: Objects: 1", "Total Objects: 2"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("du --group-by-storage-class: no %q in\n%s", want, out)
+			}
+		}
+	})
+}
+
+// TestAWSOverwrite: --no-clobber's conditional writes (If-None-Match: a 412 means kept), on upload and S3 to S3.
+func TestAWSOverwrite(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	o := manifest(t)[stagingset.GoldenPrefix+"tree/a.txt"]
+	file := filepath.Join(t.TempDir(), "new.txt")
+	if err := os.WriteFile(file, []byte("new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s3korAWS(t, "cp", s3uri(awsMain, golden(o.Key)), s3uri(awsMain, p+"a.txt"))
+	for _, src := range []string{file, s3uri(awsMain, golden(stagingset.GoldenPrefix+"tree/nested/b.txt"))} {
+		s := summary(t, s3korAWS(t, "cp", "--no-clobber", "--output", "json", src, s3uri(awsMain, p+"a.txt")))
+		if count(s.Kept) != 1 {
+			t.Errorf("cp --no-clobber %s: kept %d, want 1", src, count(s.Kept))
+		}
+		if sum := objectSum(t, awsMain, p+"a.txt"); sum != o.SHA256 {
+			t.Errorf("cp --no-clobber %s overwrote the object", src)
+		}
+	}
+	s3korAWS(t, "cp", "--no-clobber", file, s3uri(awsMain, p+"absent.txt"))
+	if sum := objectSum(t, awsMain, p+"absent.txt"); sum != bytesSum([]byte("new\n")) {
+		t.Errorf("cp --no-clobber to a new key: SHA-256 %s", sum)
+	}
+}
+
+// TestAWSVersions: --version-id on cp, cat, head and rm, delete markers, and rm -r --all-versions.
+func TestAWSVersions(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	key := p + "v.txt"
+	var ids []string
+	for _, body := range []string{"one\n", "two\n"} {
+		runOK(t, runS3korAWS(t, []byte(body), "cp", "-", s3uri(awsMain, key)))
+		ids = append(ids, awsHeadObject(t, awsMain, key).VersionId)
+	}
+	file := filepath.Join(t.TempDir(), "v1")
+	s3korAWS(t, "cp", "--version-id", ids[0], s3uri(awsMain, key), file)
+	if sum := fileSum(t, file); sum != bytesSum([]byte("one\n")) {
+		t.Errorf("cp --version-id: got the wrong version")
+	}
+	if out := s3korAWS(t, "cat", "--version-id", ids[0], s3uri(awsMain, key)).stdout; out != "one\n" {
+		t.Errorf("cat --version-id: %q, want %q", out, "one\n")
+	}
+	if out := s3korAWS(t, "head", "--version-id", ids[0], s3uri(awsMain, key)).stdout; !strings.Contains(out, ids[0]) {
+		t.Errorf("head --version-id: no %s in\n%s", ids[0], out)
+	}
+
+	// rm adds a delete marker; rm --version-id of the marker brings the newest version back.
+	s3korAWS(t, "rm", s3uri(awsMain, key))
+	var vers struct {
+		Versions      []struct{ Key, VersionId string }
+		DeleteMarkers []struct {
+			Key, VersionId string
+			IsLatest       bool
+		}
+	}
+	awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMain, "--prefix", key)
+	if len(vers.DeleteMarkers) != 1 || !vers.DeleteMarkers[0].IsLatest || len(vers.Versions) != 2 {
+		t.Fatalf("after rm: %+v, want two versions under a delete marker", vers)
+	}
+	s3korAWS(t, "rm", "--version-id", vers.DeleteMarkers[0].VersionId, s3uri(awsMain, key))
+	if out := s3korAWS(t, "cat", s3uri(awsMain, key)).stdout; out != "two\n" {
+		t.Errorf("after removing the delete marker: %q, want %q", out, "two\n")
+	}
+	if out := s3korAWS(t, "ls", "--all-versions", s3uri(awsMain, p)).stdout; strings.Count(out, "v.txt") != 2 {
+		t.Errorf("ls --all-versions: want 2 versions of v.txt in\n%s", out)
+	}
+
+	s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p))
+	vers.Versions, vers.DeleteMarkers = nil, nil
+	awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMain, "--prefix", p)
+	if len(vers.Versions)+len(vers.DeleteMarkers) != 0 {
+		t.Errorf("after rm -r --all-versions: %+v, want nothing", vers)
+	}
+}
+
+func runOK(t *testing.T, res awsResult) awsResult {
+	t.Helper()
+	if res.code != 0 {
+		t.Fatalf("exit %d\nstderr: %s", res.code, res.stderr)
+	}
+	return res
+}
+
+// TestAWSFilters: include and exclude, --tar, stdin and stdout, presign and head, on the golden set.
+func TestAWSFilters(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	m := manifest(t)
+	tree := stagingset.GoldenPrefix + "tree/"
+
+	t.Run("include and exclude", func(t *testing.T) {
+		dir := t.TempDir()
+		s3korAWS(t, "cp", "-r", "--exclude", "*", "--include", "*.txt", s3uri(awsMain, golden(tree)), dir)
+		want := []string{"a.txt", "empty.txt", "nested/b.txt", "nested/deeper/c.txt"}
+		if got := awsFiles(t, dir); !slices.Equal(got, want) {
+			t.Errorf("files %q, want %q", got, want)
+		}
+	})
+	t.Run("tar to stdout", func(t *testing.T) {
+		res := s3korAWS(t, "cp", "-r", "--tar", "-", s3uri(awsMain, golden(tree)))
+		tr := tar.NewReader(strings.NewReader(res.stdout))
+		var got []string
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hdr.Typeflag != tar.TypeReg {
+				continue
+			}
+			b, err := io.ReadAll(tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := strings.TrimPrefix(hdr.Name, "./")
+			got = append(got, name)
+			if sum := bytesSum(b); sum != m[tree+name].SHA256 {
+				t.Errorf("%s: SHA-256 %s, want %s", name, sum, m[tree+name].SHA256)
+			}
+		}
+		slices.Sort(got)
+		if want := goldenUnder(tree); !slices.Equal(got, want) {
+			t.Errorf("archive holds %q, want %q", got, want)
+		}
+	})
+	t.Run("stdin and stdout", func(t *testing.T) {
+		body := make([]byte, awsMultiple)
+		_, _ = rand.Read(body)
+		runOK(t, runS3korAWS(t, body, "cp", "-", s3uri(awsMain, p+"stdin.bin")))
+		if sum := objectSum(t, awsMain, p+"stdin.bin"); sum != bytesSum(body) {
+			t.Errorf("cp from stdin: SHA-256 %s, want %s", sum, bytesSum(body))
+		}
+		if out := s3korAWS(t, "cp", s3uri(awsMain, p+"stdin.bin"), "-").stdout; bytesSum([]byte(out)) != bytesSum(body) {
+			t.Errorf("cp to stdout: wrong content (%d bytes)", len(out))
+		}
+	})
+	t.Run("presign", func(t *testing.T) {
+		o := m[tree+"a.txt"]
+		get := strings.TrimSpace(s3korAWS(t, "presign", "--expires-in", "300", s3uri(awsMain, golden(o.Key))).stdout)
+		resp, err := http.Get(get)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK || bytesSum(b) != o.SHA256 {
+			t.Errorf("GET of the presigned URL: %s, SHA-256 %s, want 200 and %s", resp.Status, bytesSum(b), o.SHA256)
+		}
+		put := strings.TrimSpace(s3korAWS(t, "presign", "--put", "--expires-in", "300", s3uri(awsMain, p+"presigned.txt")).stdout)
+		req, err := http.NewRequest(http.MethodPut, put, strings.NewReader("put\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp, err = http.DefaultClient.Do(req); err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT to the presigned URL: %s", resp.Status)
+		}
+		if sum := objectSum(t, awsMain, p+"presigned.txt"); sum != bytesSum([]byte("put\n")) {
+			t.Errorf("presigned PUT: SHA-256 %s", sum)
+		}
+	})
+	t.Run("head", func(t *testing.T) {
+		o := m[stagingset.GoldenPrefix+"headers/logo.png"]
+		var h headOutput
+		if err := json.Unmarshal([]byte(s3korAWS(t, "head", s3uri(awsMain, golden(o.Key))).stdout), &h); err != nil {
+			t.Fatal(err)
+		}
+		if h.ContentLength != o.Size || h.ContentType != o.ContentType || h.Metadata["owner"] != "s3kor" ||
+			len(h.TagSet) != len(o.Tags) {
+			t.Errorf("head: %+v, want the manifest's %+v", h, o)
+		}
+	})
+}
+
+// TestAWSArchived: an archived (DEEP_ARCHIVE) source, which S3 won't read until it's restored
+// (https://github.com/sethkor/s3kor/issues/187). Until that issue decides the behaviour, this pins only that
+// s3kor fails, says why and doesn't hang; head still works.
+func TestAWSArchived(t *testing.T) {
+	needAWS(t)
+	src := s3uri(awsStaging, stagingset.ArchiveKey)
+	var h struct{ StorageClass string }
+	if err := json.Unmarshal([]byte(s3korAWS(t, "head", src).stdout), &h); err != nil || h.StorageClass != "DEEP_ARCHIVE" {
+		t.Errorf("head: storage class %q (%v), want DEEP_ARCHIVE", h.StorageClass, err)
+	}
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"cp", src, filepath.Join(dir, "one")},
+		{"cp", "-r", s3uri(awsStaging, "archive/"), filepath.Join(dir, "tree")},
+		{"cp", src, s3uri(awsMain, testPrefix(t)+"copy.txt")},
+		{"cat", src},
+	} {
+		res := runS3korAWS(t, nil, args...)
+		if res.code == 0 || !strings.Contains(res.stderr, "InvalidObjectState") {
+			t.Errorf("s3kor %s: exit %d, want a failure naming InvalidObjectState\nstderr: %s",
+				strings.Join(args, " "), res.code, res.stderr)
+		}
+	}
+}
+
+// TestAWSBigCopy: a server-side copy of the 5.5 GiB object, which S3's CopyObject (5 GiB at most) can't do in one
+// request: it must go in parts (UploadPartCopy). In-Region only, and removed at once, every version.
+func TestAWSBigCopy(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	big := manifest(t)[stagingset.BigKey]
+	s3korAWS(t, "cp", "--part-size", "512MiB", s3uri(awsStaging, stagingset.BigKey), s3uri(awsMain, p+"big.bin"))
+	h := awsHeadObject(t, awsMain, p+"big.bin")
+	if h.ContentLength != big.Size || partSuffix(h.ETag) == "" {
+		t.Errorf("copy: %d bytes, ETag %s; want %d bytes, in parts", h.ContentLength, h.ETag, big.Size)
+	}
+	s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p))
+	var vers struct{ Versions, DeleteMarkers []struct{ Key string } }
+	awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMain, "--prefix", p)
+	if len(vers.Versions)+len(vers.DeleteMarkers) != 0 {
+		t.Errorf("after rm -r --all-versions: %+v, want nothing", vers)
+	}
+}
+
+// TestAWSScratch: S3 to S3 cp, sync and mv from main and staging into scratch, sync --delete and --max-delete, then
+// rm of the whole bucket, every version and the multipart uploads left open on purpose. Nothing else uses scratch.
+func TestAWSScratch(t *testing.T) {
+	needAWS(t)
+	if !awsUseScratch {
+		t.Skip("scratch is CI's alone: S3KOR_AWS_SCRATCH=1 if no CI run is going")
+	}
+	t.Run("cp from main", func(t *testing.T) {
+		s3korAWS(t, "cp", "-r", s3uri(awsMain, golden(stagingset.GoldenPrefix)), s3uri(awsScratch, "copy/"))
+		checkCopies(t, awsScratch, "copy/", stagingset.GoldenPrefix)
+	})
+	t.Run("sync from staging", func(t *testing.T) {
+		src := s3uri(awsStaging, stagingset.GoldenPrefix)
+		s3korAWS(t, "sync", src, s3uri(awsScratch, "sync/"))
+		checkCopies(t, awsScratch, "sync/", stagingset.GoldenPrefix)
+		if s := summary(t, s3korAWS(t, "sync", "--output", "json", src, s3uri(awsScratch, "sync/"))); count(s.Objects) != 0 {
+			t.Errorf("a repeat sync copied %d objects, want 0", count(s.Objects))
+		}
+	})
+	t.Run("mv within scratch", func(t *testing.T) {
+		s3korAWS(t, "mv", "-r", s3uri(awsScratch, "copy/tree/"), s3uri(awsScratch, "moved/"))
+		if left := listKeys(t, awsScratch, "copy/tree/"); len(left) != 0 {
+			t.Errorf("mv left %q", left)
+		}
+		checkCopies(t, awsScratch, "moved/", stagingset.GoldenPrefix+"tree/")
+	})
+	t.Run("sync --delete", func(t *testing.T) {
+		src, dst := s3uri(awsStaging, stagingset.GoldenPrefix+"tree/"), s3uri(awsScratch, "sync/tree/")
+		for _, k := range []string{"extra1.txt", "extra2.txt"} {
+			runOK(t, runS3korAWS(t, []byte("extra\n"), "cp", "-", dst+k))
+		}
+		if res := runS3korAWS(t, nil, "sync", "--delete", "--max-delete", "1", src, dst); res.code != 1 {
+			t.Errorf("--max-delete 1 with 2 to delete: exit %d, want 1\nstderr: %s", res.code, res.stderr)
+		}
+		if got := listKeys(t, awsScratch, "sync/tree/"); !slices.Contains(got, "extra1.txt") {
+			t.Errorf("--max-delete deleted anyway: %q", got)
+		}
+		s3korAWS(t, "sync", "--delete", src, dst)
+		if got, want := listKeys(t, awsScratch, "sync/tree/"), goldenUnder(stagingset.GoldenPrefix+"tree/"); !slices.Equal(got, want) {
+			t.Errorf("after sync --delete: %q, want %q", got, want)
+		}
+	})
+	t.Run("rm the whole bucket", func(t *testing.T) {
+		for _, k := range []string{"open/one.bin", "open/two.bin"} {
+			awsCLI(t, "s3api", "create-multipart-upload", "--bucket", awsScratch, "--key", k)
+		}
+		s3korAWS(t, "rm", "-r", "--all-versions", "--multi-part", s3uri(awsScratch, ""))
+		var vers struct{ Versions, DeleteMarkers []struct{ Key string } }
+		awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsScratch)
+		var uploads struct{ Uploads []struct{ Key string } }
+		awsJSON(t, &uploads, "s3api", "list-multipart-uploads", "--bucket", awsScratch)
+		if len(vers.Versions)+len(vers.DeleteMarkers)+len(uploads.Uploads) != 0 {
+			t.Errorf("left %d versions, %d delete markers and %d uploads", len(vers.Versions), len(vers.DeleteMarkers),
+				len(uploads.Uploads))
+		}
+	})
+}
+
+// TestAWSRequestPayer: --request-payer requester accepted by every command, on the Requester Pays bucket. The
+// account owns the bucket, so S3 doesn't enforce it here; this shows each request carries it without S3 refusing.
+func TestAWSRequestPayer(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	rp := []string{"--request-payer", "requester"}
+	dir := awsLocalTree(t)
+	down := t.TempDir()
+	for _, args := range [][]string{
+		{"cp", "-r", dir, s3uri(awsPayer, p+"cp/")},
+		{"sync", dir, s3uri(awsPayer, p+"sync/")},
+		{"cp", "-r", s3uri(awsPayer, p+"cp/"), down},
+		{"cp", "-r", s3uri(awsPayer, p+"cp/"), s3uri(awsPayer, p+"copy/")},
+		{"mv", "-r", s3uri(awsPayer, p+"copy/"), s3uri(awsPayer, p+"moved/")},
+		{"ls", s3uri(awsPayer, p)},
+		{"du", s3uri(awsPayer, p)},
+		{"head", s3uri(awsPayer, p+"cp/a.txt")},
+		{"cat", s3uri(awsPayer, p+"cp/a.txt")},
+		{"rm", "-r", s3uri(awsPayer, p)},
+	} {
+		s3korAWS(t, append(slices.Clone(rp), args...)...)
+	}
+	checkDir(t, down, stagingset.GoldenPrefix+"tree/")
+	if left := listKeys(t, awsPayer, p); len(left) != 0 {
+		t.Errorf("rm -r left %q", left)
+	}
+}
+
+// TestAWSRegions: --detect-region on a bucket in another Region, a copy across Regions, and mb and rb there.
+func TestAWSRegions(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	o := manifest(t)[stagingset.GoldenPrefix+"tree/nested/b.txt"]
+	t.Run("detect-region", func(t *testing.T) {
+		file := filepath.Join(awsLocalTree(t), "a.txt")
+		s3korAWS(t, "--detect-region", "cp", file, s3uri(awsXReg, p+"up/a.txt"))
+		if out := s3korAWS(t, "--detect-region", "ls", s3uri(awsXReg, p+"up/")).stdout; !strings.Contains(out, "a.txt") {
+			t.Errorf("ls --detect-region: no a.txt in\n%s", out)
+		}
+	})
+	t.Run("copy across Regions", func(t *testing.T) {
+		s3korAWS(t, "--detect-region", "cp", s3uri(awsMain, golden(o.Key)), s3uri(awsXReg, p+"copy/b.txt"))
+		if sum := objectSum(t, awsXReg, p+"copy/b.txt", "--region", awsXRegion); sum != o.SHA256 {
+			t.Errorf("SHA-256 %s, want %s", sum, o.SHA256)
+		}
+	})
+	t.Run("mb and rb", func(t *testing.T) {
+		bucket := s3uri(awsMbName, "")
+		s3korAWS(t, "--region", awsXRegion, "mb", bucket)
+		var loc struct{ LocationConstraint *string }
+		awsJSON(t, &loc, "s3api", "get-bucket-location", "--region", awsXRegion, "--bucket", awsMbName)
+		if loc.LocationConstraint != nil && *loc.LocationConstraint != "" {
+			t.Errorf("mb --region us-east-1 made the bucket in %s", *loc.LocationConstraint)
+		}
+		runOK(t, runS3korAWS(t, []byte("x\n"), "--region", awsXRegion, "cp", "-", bucket+"x.txt"))
+		if res := runS3korAWS(t, nil, "--region", awsXRegion, "rb", bucket); res.code == 0 {
+			t.Errorf("rb of a bucket that isn't empty succeeded")
+		}
+		s3korAWS(t, "--region", awsXRegion, "rb", "--force", bucket)
+		gone := false
+		for range 10 { // a deleted bucket can take a moment to stop answering
+			if _, err := awsOut(nil, "s3api", "head-bucket", "--region", awsXRegion, "--bucket", awsMbName); err != nil {
+				gone = true
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
+		if !gone {
+			t.Errorf("rb --force left the bucket")
+		}
+	})
+}
