@@ -426,6 +426,11 @@ and object keys, so delete it when you're done.
 ### Automatic region detection for your buckets
 All commands can take the `--detect-region` flag to automatically detect the right region for your bucket operation, rather than you passing the specific region with `--region`.
 
+An S3 to S3 `cp`, `mv` or `sync` between buckets in different regions needs it when a region is configured: each
+bucket is then reached in its own region, and the copy still runs inside S3 (CopyObject, or UploadPartCopy over
+5 GiB), sent to the destination bucket's region. Without it, both buckets are reached in `--region`, and any bucket
+elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway.
+
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
 `sync` and 30 for `rm` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete

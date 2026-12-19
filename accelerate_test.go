@@ -59,8 +59,8 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 		if accelerated(cp.svc) || accelerated(cp.destSvc) {
 			t.Error("a client of a server-side copy is accelerated")
 		}
-		if cp.destSvc != cp.svc {
-			t.Error("same-credential S3 to S3 no longer shares one client (server-side copy)")
+		if !cp.serverSide {
+			t.Error("same-credential S3 to S3 isn't a server-side copy")
 		}
 	})
 
@@ -82,6 +82,9 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 		}
 		if accelerated(cp.destSvc) || accelerated(cp.svc) {
 			t.Error("a client is accelerated without --accelerate")
+		}
+		if cp.serverSide {
+			t.Error("a --dest-profile copy is server-side: the destination's credentials can't read the source")
 		}
 	})
 
