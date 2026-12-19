@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -34,10 +35,25 @@ type BucketSyncer struct {
 	checker *contentChecker
 }
 
-// objDateSize stores mod time and sizes to use when checking if a file or object should by synced
+// objDateSize stores mod time and sizes to use when checking if a file or object should by synced. It holds values,
+// never pointers into the listing: a pointer kept each ListObjectsV2 page's whole Contents alive for as long as the
+// map, so memory grew with the destination's size (https://github.com/sethkor/s3kor/issues/211).
 type objDateSize struct {
-	lastModified *time.Time
-	size         *int64
+	modified int64 // Unix nanoseconds, from modifiedNanos
+	size     int64
+}
+
+// newObjDateSize is the destination's entry for a modification time and a size.
+func newObjDateSize(modified time.Time, size int64) objDateSize {
+	return objDateSize{modifiedNanos(modified), size}
+}
+
+// modifiedNanos is t in Unix nanoseconds; a missing time (zero) is older than any other, so it never skips a copy.
+func modifiedNanos(t time.Time) int64 {
+	if t.IsZero() {
+		return math.MinInt64
+	}
+	return t.UnixNano()
 }
 
 // obj2Map takes the result of listing objects in S3 and places them into the destmap so that they can be compared
@@ -46,7 +62,7 @@ func (sy *BucketSyncer) obj2Map(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for objSlice := range sy.destObjects {
 		for _, obj := range objSlice {
-			sy.destMap[aws.ToString(obj.Key)] = objDateSize{obj.LastModified, obj.Size}
+			sy.destMap[aws.ToString(obj.Key)] = newObjDateSize(aws.ToTime(obj.LastModified), aws.ToInt64(obj.Size))
 		}
 	}
 }
@@ -56,11 +72,9 @@ func (sy *BucketSyncer) obj2Map(wg *sync.WaitGroup) {
 func (sy *BucketSyncer) file2Map(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for file := range sy.files {
-		modTime := file.info.ModTime()
-		size := file.info.Size()
 		// Keyed like the objects it is compared with: a download writes each key under the folder as it is, and
 		// the walk gives the path relative to it, with \ on Windows (sethkor/s3kor#39).
-		sy.destMap[filepath.ToSlash(file.path)] = objDateSize{&modTime, &size}
+		sy.destMap[filepath.ToSlash(file.path)] = newObjDateSize(file.info.ModTime(), file.info.Size())
 	}
 }
 
@@ -203,7 +217,7 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 					if err != nil {
 						return contentDiffers, "" // downloadObjects refuses it and reports it (sethkor/s3kor#77)
 					}
-					return compareFileAndObject(sy.svc, path, *details.size, sy.source.Host, key)
+					return compareFileAndObject(sy.svc, path, details.size, sy.source.Host, key)
 				},
 				func() { d.start(object) }, skip)
 		}

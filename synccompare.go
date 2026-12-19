@@ -58,18 +58,18 @@ const (
 
 // newerAndSameSize is the default rule's skip: the destination is newer than the source and the same size.
 func newerAndSameSize(dest objDateSize, srcModified time.Time, srcSize int64) bool {
-	return dest.lastModified.After(srcModified) && *dest.size == srcSize
+	return dest.modified > modifiedNanos(srcModified) && dest.size == srcSize
 }
 
 // quick is the verdict the listings give for a source against its destination, in mode m.
 func (m compareMode) quick(dest objDateSize, srcModified time.Time, srcSize int64) verdict {
 	switch m {
 	case compareSizeOnly:
-		if *dest.size == srcSize {
+		if dest.size == srcSize {
 			return verdictSkip
 		}
 	case compareChecksum:
-		if *dest.size == srcSize {
+		if dest.size == srcSize {
 			return verdictCheck
 		}
 	default:

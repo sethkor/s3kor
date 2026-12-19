@@ -46,7 +46,7 @@ func TestSyncCompareMode(t *testing.T) {
 func TestQuickVerdict(t *testing.T) {
 	now := time.Now()
 	older, newer := now.Add(-time.Hour), now.Add(time.Hour)
-	dest := func(modified time.Time, size int64) objDateSize { return objDateSize{&modified, &size} }
+	dest := newObjDateSize
 	tests := []struct {
 		name        string
 		mode        compareMode
@@ -317,8 +317,8 @@ func TestHeadRemote(t *testing.T) {
 func TestDecideChecksum(t *testing.T) {
 	now := time.Now()
 	size := int64(5)
-	destNewer := objDateSize{aws.Time(now.Add(time.Hour)), &size}
-	destOlder := objDateSize{aws.Time(now.Add(-time.Hour)), &size}
+	destNewer := newObjDateSize(now.Add(time.Hour), size)
+	destOlder := newObjDateSize(now.Add(-time.Hour), size)
 	rep := &recordingReporter{}
 	sy := &BucketSyncer{BucketCopier: &BucketCopier{threads: make(semaphore, 4), rep: rep}}
 	sy.withCompare(compareChecksum)
@@ -371,7 +371,7 @@ func TestDecideChecksum(t *testing.T) {
 func TestDecideWithoutChecksum(t *testing.T) {
 	now := time.Now()
 	size := int64(5)
-	destOlder := objDateSize{aws.Time(now.Add(-time.Hour)), &size}
+	destOlder := newObjDateSize(now.Add(-time.Hour), size)
 	for _, mode := range []compareMode{compareTimeAndSize, compareSizeOnly} {
 		sy := &BucketSyncer{BucketCopier: &BucketCopier{threads: make(semaphore, 4), rep: &recordingReporter{}}}
 		sy.withCompare(mode)
