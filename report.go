@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,12 +49,16 @@ type objectEvent struct {
 	reported int64
 	// dryRun marks what --dry-run would have done: nothing was changed.
 	dryRun bool
-	// versionID is the version deleted, where rm named one (--all-versions, --version-id); src is then the object's
-	// URI alone.
+	// versionID is the version deleted, where rm named one (--all-versions, --version-id), or the S3 source's version
+	// that cp --version-id copied (versionReporter); src is then the object's URI alone.
 	versionID string
 	// modTime is an uploaded file's modification time when it was opened, so mv can tell an edit made during the upload
-	// that kept the size (removeSource); zero otherwise.
+	// that kept the size (removeSource), or an S3 to S3 copy's source's LastModified as listed, so mv can tell the copy
+	// overwrote its own source (checkNotSource); zero otherwise.
 	modTime time.Time
+	// destVersion is the version ID an S3 to S3 copy created at the destination, in a versioned bucket; empty
+	// otherwise. mv compares it with the source's (checkNotSource).
+	destVersion string
 	// etag is the ETag of the S3 source's version that a download or S3 to S3 copy read, so mv deletes the source only
 	// while it is still that version (removeSource's If-Match); empty otherwise, or when the source had none.
 	etag string
@@ -557,4 +562,18 @@ func (j *jsonReporter) write(rec jsonRecord) {
 // that really starts with "/" shows as s3://bucket//key.
 func s3URI(bucket, key string) string {
 	return "s3://" + bucket + "/" + key
+}
+
+// versionReporter is cp --version-id's reporter: each event about the S3 source names the version copied, so the
+// chatty line reads "copy: s3://b/k (version V) to ..." as rm's does, and the JSON record carries version_id.
+type versionReporter struct {
+	reporter
+	versionID string
+}
+
+func (v versionReporter) done(ev objectEvent) {
+	if strings.HasPrefix(ev.src, "s3://") && ev.versionID == "" {
+		ev.versionID = v.versionID
+	}
+	v.reporter.done(ev)
 }

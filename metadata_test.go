@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 // sethkor/s3kor#64: every header that a copy creating a new object carries reaches it, on both kinds of request.
@@ -145,6 +147,43 @@ func TestSourceTagging(t *testing.T) {
 		stub := &stubTagging{err: errors.New("AccessDenied")}
 		if _, err := sourceTagging(context.Background(), stub, "b", "k", aws.Int32(1)); err == nil {
 			t.Error("want the error")
+		}
+	})
+}
+
+// https://github.com/sethkor/s3kor/issues/142: mv's multipart copies read the tags even without a tag count (AWS
+// gives none to a caller without s3:GetObjectTagging), and fail if they can't be read, so the source and its tags stay.
+func TestRequiredSourceTagging(t *testing.T) {
+	t.Run("a count of 0: no request, as sourceTagging", func(t *testing.T) {
+		stub := &stubTagging{}
+		if got, err := requiredSourceTagging(context.Background(), stub, "b", "k", aws.Int32(0)); got != nil || err != nil || stub.calls != 0 {
+			t.Errorf("got %v, %v after %d calls; want nil, nil, no call", got, err, stub.calls)
+		}
+	})
+	t.Run("no count, readable: the tags", func(t *testing.T) {
+		stub := &stubTagging{tags: []types.Tag{{Key: aws.String("k"), Value: aws.String("v")}}}
+		got, err := requiredSourceTagging(context.Background(), stub, "b", "k", nil)
+		if err != nil || aws.ToString(got) != "k=v" || stub.calls != 1 {
+			t.Errorf("got %q, %v after %d calls; want k=v after one", aws.ToString(got), err, stub.calls)
+		}
+	})
+	t.Run("no count, untagged: none", func(t *testing.T) {
+		stub := &stubTagging{}
+		if got, err := requiredSourceTagging(context.Background(), stub, "b", "k", nil); got != nil || err != nil {
+			t.Errorf("got %v, %v; want nil, nil", got, err)
+		}
+	})
+	t.Run("no count, not readable: the copy fails", func(t *testing.T) {
+		stub := &stubTagging{err: &smithy.GenericAPIError{Code: "AccessDenied"}}
+		_, err := requiredSourceTagging(context.Background(), stub, "b", "k", nil)
+		if err == nil || !strings.Contains(err.Error(), "isn't moved, to keep them") {
+			t.Errorf("error %v, want the tags' read failing the move", err)
+		}
+	})
+	t.Run("no count, no tagging on the endpoint (501): none", func(t *testing.T) {
+		stub := &stubTagging{err: &smithy.GenericAPIError{Code: "NotImplemented"}}
+		if got, err := requiredSourceTagging(context.Background(), stub, "b", "k", nil); got != nil || err != nil {
+			t.Errorf("got %v, %v; want nil, nil", got, err)
 		}
 	})
 }
