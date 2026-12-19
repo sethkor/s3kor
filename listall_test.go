@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -132,6 +133,49 @@ func TestListAllObjects(t *testing.T) {
 		if b.listed("data/000/") || b.delimited() != 1 || len(b.lists) > 25 {
 			t.Errorf("%d listings %v; want data/ sampled and then listed a page at a time, not a request a folder",
 				len(b.lists), b.lists)
+		}
+	})
+
+	t.Run("many small folders after a big one: the rest of the level serially", func(t *testing.T) {
+		// a/ of 150 keys, then 100 one-key folders, with keys at the level between them and at the end.
+		b := &fakeBucket{keys: folderKeys("", []string{"a"}, 150), pageSize: 10}
+		for i := range 100 {
+			b.keys = append(b.keys, fmt.Sprintf("b%03d/x", i))
+			if i%15 == 5 {
+				b.keys = append(b.keys, fmt.Sprintf("b%03dk", i)) // sorts after b%03d/x, before the next folder
+			}
+		}
+		b.keys = append(b.keys, "zz")
+		slices.Sort(b.keys)
+		for _, workers := range []int{2, 4, 16} {
+			b.lists = nil
+			got, err := collect(t, b, "bkt", "", workers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, b.keys) {
+				t.Errorf("%d workers: listed %d keys, want %d, each once", workers, len(got), len(b.keys))
+			}
+			if !b.resumed() || b.listed("b099/") {
+				t.Errorf("%d workers: listings %v; want a switch to a serial listing before the last folder", workers,
+					b.lists)
+			}
+		}
+	})
+
+	t.Run("big folders keep fanning out", func(t *testing.T) {
+		var folders []string // 40 folders of 2 pages each: more than minFoldersToJudge, none small
+		for i := range 40 {
+			folders = append(folders, fmt.Sprintf("f%02d", i))
+		}
+		b := &fakeBucket{keys: folderKeys("", folders, 120), pageSize: 100}
+		got, err := collect(t, b, "bkt", "", 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, b.keys) || b.resumed() || !b.listed("f39/") {
+			t.Errorf("listed %d keys in listings %v; want all %d, every folder on its own", len(got), b.lists,
+				len(b.keys))
 		}
 	})
 
@@ -278,6 +322,33 @@ func TestListObjectsParallel(t *testing.T) {
 		}
 		if !slices.Equal(got, []string{"b/0003"}) || b.delimited() != 0 {
 			t.Errorf("listed %v in listings %v; want b/0003, serially", got, b.lists)
+		}
+	})
+
+	t.Run("the listing waits for its consumer", func(t *testing.T) {
+		var flat []string // 50 pages of keys in no folder: listed serially
+		for i := range 500 {
+			flat = append(flat, fmt.Sprintf("k%04d", i))
+		}
+		b := &fakeBucket{keys: flat, pageSize: 10}
+		bl := lister(t, b) // its channel is unbuffered: one page handed on, the next waiting to be
+		done := make(chan error, 1)
+		go func() { done <- bl.listObjects(false) }()
+		time.Sleep(200 * time.Millisecond) // time enough to list every page, if nothing held the listing back
+		b.mu.Lock()
+		n := len(b.lists)
+		b.mu.Unlock()
+		if n > 3 {
+			t.Errorf("%d pages listed with nothing read; want the listing to wait for its consumer", n)
+		}
+		var got []string
+		for page := range bl.objects {
+			for _, o := range page {
+				got = append(got, aws.ToString(o.Key))
+			}
+		}
+		if err := <-done; err != nil || !slices.Equal(got, flat) {
+			t.Errorf("error %v, listed %d keys; want all %d in order once read", err, len(got), len(flat))
 		}
 	})
 

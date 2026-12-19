@@ -31,7 +31,6 @@ type BucketLister struct {
 	objects  chan []types.Object
 	versions chan []types.ObjectIdentifier
 	sizeChan chan objectCounter
-	wg       sync.WaitGroup
 	svc      *s3.Client
 	threads  int
 	// json, for ls --output=json, takes the listing instead of the plain lines: a record per object or version.
@@ -57,8 +56,7 @@ type BucketLister struct {
 	// sel, when set, is the source's wildcards and filters: the listing asks for its prefix and gives only the keys it
 	// selects (match.go).
 	sel *selection
-	// keyOrder keeps the listing's pages in key order (ls): one request at a time, never folders in parallel, each page
-	// handed on before the next.
+	// keyOrder keeps the listing in key order (ls): one request at a time, never folders in parallel.
 	keyOrder bool
 }
 
@@ -93,7 +91,6 @@ func (bl *BucketLister) processListObjectsVersionsOutput(exactMatchKey string) f
 
 	if exactMatchKey == "" {
 		return func(versions []types.ObjectVersion, deleters []types.DeleteMarkerEntry) {
-			defer bl.wg.Done()
 			objectList := make([]types.ObjectIdentifier, len(versions)+len(deleters))
 			objectPos := 0
 
@@ -111,7 +108,6 @@ func (bl *BucketLister) processListObjectsVersionsOutput(exactMatchKey string) f
 		}
 	}
 	return func(versions []types.ObjectVersion, deleters []types.DeleteMarkerEntry) {
-		defer bl.wg.Done()
 		objectList := make([]types.ObjectIdentifier, 0, len(versions)+len(deleters))
 
 		for _, item := range versions {
@@ -134,7 +130,6 @@ func (bl *BucketLister) processListObjectsVersionsOutput(exactMatchKey string) f
 func (bl *BucketLister) processListObjectsOutput(withSize bool) func(contents []types.Object) {
 
 	return func(contents []types.Object) {
-		defer bl.wg.Done()
 
 		bl.objects <- contents
 
@@ -197,16 +192,11 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			bl.listedVersions(result.Versions, result.DeleteMarkers)
 		}
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
-			bl.wg.Add(1)
-			if bl.keyOrder {
-				processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers) // in order, as listObjects
-			} else {
-				go processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
-			}
+			// Handed on before the next page is listed: in key order, and the listing runs no further ahead of its
+			// consumer than the channel's buffer (listObjects).
+			processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
 		}
 	}
-
-	bl.wg.Wait()
 
 	if err != nil {
 		err = fmt.Errorf("listing versions in s3://%s: %w", bl.source.Host, err)
@@ -282,7 +272,7 @@ func (bl *BucketLister) listRecord(key *string, size *int64, mtime *time.Time, e
 func (bl *BucketLister) listObjects(withSize bool) error {
 	defer close(bl.objects)
 	if withSize {
-		defer close(bl.sizeChan) // after the pages' goroutines have sent their sizes (bl.wg.Wait below)
+		defer close(bl.sizeChan) // after every page has sent its size: each is sent before the listing goes on
 	}
 	if bl.versionID != "" {
 		return bl.listVersion(withSize)
@@ -295,8 +285,7 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if bl.onlyKey != "" || bl.keyOrder {
 		workers = 1
 	}
-	// emit is called from several listing goroutines at once: it touches only atomics, and bl.wg, waited on below
-	// once they have all returned.
+	// emit is called from several listing goroutines at once: it touches only atomics and the channels.
 	prefix := bl.sel.listPrefix(bl.source)
 	err := listAllObjects(bl.ctx, bl.svc, bl.source.Host, prefix, workers, func(contents []types.Object) {
 		if bl.onlyKey != "" {
@@ -313,16 +302,12 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 			}
 		}
 		if len(contents) > 0 {
-			bl.wg.Add(1)
-			if bl.keyOrder {
-				processListObjectsOutputFunc(contents) // in order: a goroutine per page could pass the one before
-			} else {
-				go processListObjectsOutputFunc(contents)
-			}
+			// Handed on at once, from the goroutine that listed it: the listing waits while the consumer is behind
+			// (the channel holds -c pages), rather than keeping every page listed so far in a goroutine of its own. Each
+			// consumer reads to the channel's end, after a stop too.
+			processListObjectsOutputFunc(contents)
 		}
 	})
-
-	bl.wg.Wait()
 
 	if err != nil && bl.ctx.Err() != nil {
 		err = nil // stopped on purpose (stop)
@@ -381,8 +366,8 @@ func (bl *BucketLister) listVersion(withSize bool) error {
 // List srcObjects for a bucket whose details are stored in the srcLister receiver.  Can list versions too
 func (bl *BucketLister) List(versions bool) error {
 
-	// The channel is made before the printer starts, and the printer has its own done channel: bl.wg is the
-	// listing's, which waits on it before closing the channel the printer reads.
+	// The channel is made before the printer starts, and the printer has its own done channel: the listing closes the
+	// channel the printer reads once it has handed on every page.
 	if versions {
 		bl.versions = make(chan []types.ObjectIdentifier, bl.threads)
 	} else {
@@ -412,7 +397,6 @@ func initBucketLister(source url.URL, sel *selection, versions bool, threads int
 	bl := &BucketLister{
 		source:   source,
 		sel:      sel,
-		wg:       sync.WaitGroup{},
 		sizeChan: make(chan objectCounter, threads),
 		threads:  threads,
 	}
@@ -563,8 +547,79 @@ func firstLevelFolders(objects []types.Object, prefix string, limit int) int {
 	return len(folders)
 }
 
+// smallFolderKeys is the size under which a folder listed in one page counts as small: listing it with its own request
+// costs about as much as the serial listing would spend on several hundred such folders.
+const smallFolderKeys = 100
+
+// minFoldersToJudge is how many folders of a level must be listed before the level can be judged mostly small folders.
+const minFoldersToJudge = 32
+
+// folderPool lists folders with a pool of workers, and keeps what the listing of a level needs to know of them: how
+// many have been listed and how many of those were small, and the greatest key listed.
+type folderPool struct {
+	folders chan string
+	wg      sync.WaitGroup
+
+	lastSent string // the last folder sent, the greatest: only listLevel sets it, before closing folders
+
+	mu      sync.Mutex
+	done    int    // folders listed
+	small   int    // of those, the ones listed in one page of under smallFolderKeys keys
+	lastKey string // the greatest key the folders gave
+}
+
+// mostlySmall says whether enough of the folders listed so far were small that listing the rest of the level a page at
+// a time costs less than a request per folder: at least minFoldersToJudge listed, and 3 in 4 of them small.
+func (p *folderPool) mostlySmall() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.done >= minFoldersToJudge && p.small*4 >= p.done*3
+}
+
+// resumeAfter is where a serial listing of the rest of the level starts (StartAfter), once every folder sent has been
+// listed: the greatest key they gave, or the last folder sent if that is greater (a folder emptied since the level was
+// listed gave no key). Every key under the folders sent is at most this; every key of the level after them is greater.
+func (p *folderPool) resumeAfter() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return max(p.lastKey, p.lastSent)
+}
+
+// listFolder lists folder in full, giving its pages to emit and noting its size and last key.
+func (p *folderPool) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
+	folder string, emit func([]types.Object)) error {
+	input.Prefix = aws.String(folder)
+	pages := s3.NewListObjectsV2Paginator(api, &input)
+	n, listed := 0, 0
+	last := ""
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return err
+		}
+		listed++
+		n += len(page.Contents)
+		if len(page.Contents) > 0 {
+			last = aws.ToString(page.Contents[len(page.Contents)-1].Key)
+			emit(page.Contents)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.done++
+	if listed == 1 && n < smallFolderKeys {
+		p.small++
+	}
+	if last > p.lastKey { // Go compares strings by bytes: S3's UTF-8 binary key order
+		p.lastKey = last
+	}
+	return nil
+}
+
 // listFolders lists input's prefix with Delimiter "/", giving the keys at that level to emit and listing each of its
-// folders in full with up to workers at once. It returns the first failure, after cancelling the rest.
+// folders in full with up to workers at once. A level that turns out to be mostly small folders (mostlySmall) stops
+// there: once the folders already sent are listed, the rest of it is listed a page at a time, without a delimiter,
+// starting after the greatest key they gave. It returns the first failure, after cancelling the rest.
 func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, workers int,
 	emit func([]types.Object)) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -581,14 +636,11 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 		})
 	}
 
-	folders := make(chan string)
-	var wg sync.WaitGroup
+	pool := &folderPool{folders: make(chan string)}
 	for range workers {
-		wg.Go(func() {
-			for folder := range folders {
-				in := input
-				in.Prefix = aws.String(folder)
-				if err := listPages(ctx, api, in, emit); err != nil {
+		pool.wg.Go(func() {
+			for folder := range pool.folders {
+				if err := pool.listFolder(ctx, api, input, folder, emit); err != nil {
 					fail(err)
 				}
 			}
@@ -596,10 +648,15 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 	}
 
 	prefix := aws.ToString(input.Prefix)
+	rest := false // the rest of prefix's level is to be listed serially, after the folders sent
 	for depth := 0; ; depth++ {
-		only, err := listLevel(ctx, api, input, prefix, depth < maxDescend, folders, emit)
+		only, switched, err := listLevel(ctx, api, input, prefix, depth < maxDescend, pool, emit)
 		if err != nil {
 			fail(err)
+			break
+		}
+		if switched {
+			rest = true
 			break
 		}
 		if only == "" {
@@ -622,8 +679,19 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 			break
 		}
 	}
-	close(folders)
-	wg.Wait()
+	close(pool.folders)
+	pool.wg.Wait()
+
+	if rest && firstErr == nil {
+		// Every key the folders sent hold is at most resumeAfter; every key of the level not yet given (its own keys
+		// after the last folder sent, and its later folders) is greater: no key is missed or given twice.
+		in := input
+		in.Prefix = aws.String(prefix)
+		in.StartAfter = aws.String(pool.resumeAfter())
+		if err := listPages(ctx, api, in, emit); err != nil {
+			fail(err)
+		}
+	}
 
 	if firstErr == nil {
 		return ctx.Err() // the caller's cancel; nil when the listing finished
@@ -632,14 +700,18 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 }
 
 // listLevel lists prefix with Delimiter "/", giving the keys at that level to emit and sending each of its folders to
-// folders. With descend, a level of a single folder sends none and returns that folder, for the caller to list a level
-// further down; otherwise it returns "". A folder that isn't below prefix (none should be) is skipped: listing it
-// would give keys twice, or keys outside the listing.
+// the pool, in key order: a folder's keys are given or sent only once the level's keys before it have been given.
+//
+// With descend, a level of a single folder sends none and returns that folder, for the caller to list a level
+// further down. Once the pool's folders are mostly small, it sends no more and returns switched, with the level's keys
+// from the last folder sent on not given, for the caller to list serially. A folder that isn't below prefix (none
+// should be) is skipped: listing it would give keys twice, or keys outside the listing.
 func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, prefix string,
-	descend bool, folders chan<- string, emit func([]types.Object)) (string, error) {
+	descend bool, pool *folderPool, emit func([]types.Object)) (only string, switched bool, err error) {
 	send := func(folder string) error {
 		select {
-		case folders <- folder:
+		case pool.folders <- folder:
+			pool.lastSent = folder
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()
@@ -650,19 +722,31 @@ func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.List
 	level.Delimiter = aws.String("/")
 	var held string // with descend, the level's first folder, sent once a second one shows there are several
 	sent := 0
+	// The level's own keys after its last folder so far wait for the next page: a switch there must find them not yet
+	// given, since the serial listing after the folders sent gives them.
+	var pending []types.Object
 	pages := s3.NewListObjectsV2Paginator(api, &level)
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		if len(page.Contents) > 0 {
-			emit(page.Contents)
-		}
+		keys := slices.Concat(pending, page.Contents) // the level's own keys, given up to each folder in turn
 		for _, cp := range page.CommonPrefixes {
 			folder := aws.ToString(cp.Prefix)
 			if len(folder) <= len(prefix) || !strings.HasPrefix(folder, prefix) {
 				continue
+			}
+			if sent > 0 && pool.mostlySmall() {
+				return "", true, nil // the keys from here on are listed serially, after the folders sent
+			}
+			before := 0
+			for before < len(keys) && aws.ToString(keys[before].Key) < folder {
+				before++
+			}
+			if before > 0 {
+				emit(keys[:before])
+				keys = keys[before:]
 			}
 			if descend && held == "" && sent == 0 {
 				held = folder
@@ -670,16 +754,20 @@ func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.List
 			}
 			if held != "" {
 				if err := send(held); err != nil {
-					return "", err
+					return "", false, err
 				}
 				held = ""
 				sent++
 			}
 			if err := send(folder); err != nil {
-				return "", err
+				return "", false, err
 			}
 			sent++
 		}
+		pending = keys
 	}
-	return held, nil
+	if len(pending) > 0 {
+		emit(pending)
+	}
+	return held, false, nil
 }

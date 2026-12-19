@@ -469,19 +469,26 @@ limit, and say so; raising the limit itself differs between operating systems an
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
 
-**Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides) and `du` list a large prefix by folder: when the first
-page of 1,000 keys is not the whole listing and its keys fall in 1 to 4 folders one level down, s3kor lists that level
-once with `/` as the delimiter, then lists up to 16 of its folders at once (fewer if `-c` is lower), each in full. A level of a single folder (the
-prefix `data` without its `/`, or a bucket whose keys are all under one folder) is gone down into, up to 4 levels, to
-find folders to list side by side; each level gone down into is checked with its own first page, as the top is. The
-level's own keys and its folders together are every key under the prefix, so nothing is missed or listed twice; that
-first page is listed again, one extra request. Their objects then arrive in no particular order, as transfers already
-finish in none. A listing of one page, a first page spread over more than 4 folders (many small ones, where a request
-per folder would cost more than it saves), `-c 1`, `mv` of a single object, `cp --version-id`, every version listing
-(`--all-versions`) and S3 Express One Zone directory buckets (`--x-s3`) list one page at a time, as before. The
-check sees only a level's first page, so a level whose first folders are big but which holds many small ones after
-them still lists each of those with its own request. `ls` always
-does, to keep its output in key order ([List - ls](#list---ls)). Splitting a flat key space by key range comes later
+**Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides) and `du` list a large prefix by folder,
+up to 16 folders at once (fewer if `-c` is lower). Their objects then arrive in no particular order, as transfers
+already finish in none. How s3kor decides:
+
+- It lists the first page of 1,000 keys. If that is the whole listing, or its keys fall in more than 4 folders one
+  level down (many small folders, where a request per folder would cost more than it saves), or in none, it carries on
+  one page at a time, as before.
+- Otherwise it lists that level once with `/` as the delimiter, gives the level's own keys, and lists each folder in
+  full. The level's keys and its folders together are every key under the prefix, so nothing is missed or listed
+  twice. The first page is listed again: one extra request.
+- A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
+  gone down into, up to 4 levels, each checked with its own first page as above.
+- Once at least 32 of a level's folders have been listed and 3 in 4 of them were small (one page of under 100 keys),
+  it lists no more of them one by one: after the folders already started, it lists the rest of the level one page at
+  a time, starting after the last key those folders gave.
+
+`-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`) and S3 Express One Zone
+directory buckets (`--x-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
+([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it, so a
+bucket of millions of keys isn't held in memory while they catch up. Splitting a flat key space by key range comes later
 (https://github.com/sethkor/s3kor/issues/188).
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without

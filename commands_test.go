@@ -501,9 +501,10 @@ func TestPresignSigns(t *testing.T) {
 }
 
 // fakeBucket is a bucket of keys (in key order) for listing tests. Its answer is a fakeS3 answer to ListObjectsV2,
-// honouring prefix, delimiter and continuation-token with pages of pageSize entries; its ListObjectsV2 gives the same
+// honouring prefix, delimiter, start-after and continuation-token with pages of pageSize entries; its ListObjectsV2 gives the same
 // pages without HTTP, for a bucket name the SDK would send elsewhere (a directory bucket's). A listing of failPrefix
-// is refused with AccessDenied. lists records each listing as "prefix|delimiter|token".
+// is refused with AccessDenied. lists records each listing as "prefix|delimiter|token", with "|after=<key>" added for
+// one with a start-after.
 type fakeBucket struct {
 	keys       []string
 	pageSize   int
@@ -512,10 +513,15 @@ type fakeBucket struct {
 	lists      []string
 }
 
-// page is the listing of prefix with delimiter ("" for none) from token ("" for the first page).
-func (b *fakeBucket) page(prefix, delimiter, token string) (*s3.ListObjectsV2Output, error) {
+// page is the listing of prefix with delimiter ("" for none) of the keys after startAfter ("" for all), from token (""
+// for the first page).
+func (b *fakeBucket) page(prefix, delimiter, startAfter, token string) (*s3.ListObjectsV2Output, error) {
+	l := prefix + "|" + delimiter + "|" + token
+	if startAfter != "" {
+		l += "|after=" + startAfter
+	}
 	b.mu.Lock()
-	b.lists = append(b.lists, prefix+"|"+delimiter+"|"+token)
+	b.lists = append(b.lists, l)
 	b.mu.Unlock()
 	if b.failPrefix != "" && prefix == b.failPrefix {
 		return nil, errors.New("AccessDenied")
@@ -523,7 +529,7 @@ func (b *fakeBucket) page(prefix, delimiter, token string) (*s3.ListObjectsV2Out
 	type entry struct{ key, folder string }
 	var entries []entry
 	for _, k := range b.keys {
-		if !strings.HasPrefix(k, prefix) {
+		if !strings.HasPrefix(k, prefix) || k <= startAfter {
 			continue
 		}
 		if i := strings.Index(k[len(prefix):], delimiter); delimiter != "" && i >= 0 {
@@ -559,7 +565,8 @@ func (b *fakeBucket) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inpu
 	if err := ctx.Err(); err != nil {
 		return nil, err // as a cancelled request fails
 	}
-	return b.page(aws.ToString(in.Prefix), aws.ToString(in.Delimiter), aws.ToString(in.ContinuationToken))
+	return b.page(aws.ToString(in.Prefix), aws.ToString(in.Delimiter), aws.ToString(in.StartAfter),
+		aws.ToString(in.ContinuationToken))
 }
 
 func (b *fakeBucket) answer(r *http.Request) (int, http.Header, string) {
@@ -567,7 +574,7 @@ func (b *fakeBucket) answer(r *http.Request) (int, http.Header, string) {
 	if q.Get("list-type") != "2" {
 		return 501, nil, s3Error("NotImplemented")
 	}
-	out, err := b.page(q.Get("prefix"), q.Get("delimiter"), q.Get("continuation-token"))
+	out, err := b.page(q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"))
 	if err != nil {
 		return 403, nil, s3Error("AccessDenied")
 	}
@@ -592,6 +599,18 @@ func (b *fakeBucket) listed(prefix string) bool {
 	defer b.mu.Unlock()
 	for _, l := range b.lists {
 		if strings.Split(l, "|")[0] == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+// resumed says whether a listing with a start-after was made: the serial rest of a level of mostly small folders.
+func (b *fakeBucket) resumed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, l := range b.lists {
+		if strings.Contains(l, "|after=") {
 			return true
 		}
 	}

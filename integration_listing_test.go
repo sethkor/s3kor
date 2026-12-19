@@ -44,6 +44,53 @@ func TestIntegrationParallelListing(t *testing.T) {
 		t.Fatalf("uploaded %d keys, want %d", len(want), len(folders)*perFolder+2)
 	}
 
+	t.Run("many small folders after a big one", func(t *testing.T) {
+		// big/ of 1,100 keys, then 60 one-key folders with keys at the level between them: past 32 folders listed,
+		// mostly small, the rest of the level is listed a page at a time from start-after, on this server's key order.
+		bucket := newBucket(t, false)
+		src := t.TempDir()
+		write := func(name string) {
+			path := filepath.Join(src, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 1100 {
+			write(fmt.Sprintf("big/%04d", i))
+		}
+		for i := range 60 {
+			write(fmt.Sprintf("t%03d/x", i))
+			if i%10 == 5 {
+				write(fmt.Sprintf("t%03dk", i))
+			}
+		}
+		s3kor(t, "cp", "-r", "-q", src, "s3://"+bucket+"/")
+		want := keys(t, bucket, "")
+
+		res := s3kor(t, "du", "s3://"+bucket)
+		if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+			t.Errorf("du:\n%s\nwant\n%s", res.stdout, w)
+		}
+		resumed := false
+		for _, r := range res.reqs {
+			if r.query.Get("list-type") == "2" && r.query.Get("start-after") != "" {
+				resumed = true
+			}
+		}
+		if !resumed {
+			t.Errorf("du made no listing from start-after: the small folders were each listed on their own")
+		}
+
+		dst := t.TempDir()
+		s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/", dst)
+		if got := localKeys(t, dst); !slices.Equal(got, want) {
+			t.Errorf("copied %d files, want the bucket's %d keys", len(got), len(want))
+		}
+	})
+
 	// delimited counts the listings with a "/" delimiter: a parallel listing makes one, then lists each folder.
 	delimited := func(res result) int {
 		n := 0
@@ -68,20 +115,7 @@ func TestIntegrationParallelListing(t *testing.T) {
 	t.Run("cp -r: every key once", func(t *testing.T) {
 		dst := t.TempDir()
 		res := s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/", dst)
-		var got []string
-		err := filepath.WalkDir(dst, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(dst, path)
-			got = append(got, filepath.ToSlash(rel))
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		slices.Sort(got)
-		if !slices.Equal(got, want) {
+		if got := localKeys(t, dst); !slices.Equal(got, want) {
 			t.Errorf("copied %d files, want the bucket's %d keys", len(got), len(want))
 		}
 		if delimited(res) != 1 {
@@ -104,4 +138,23 @@ func TestIntegrationParallelListing(t *testing.T) {
 			t.Errorf("ls made %d delimited listings, want none: it lists one page at a time", delimited(res))
 		}
 	})
+}
+
+// localKeys is the files under dir as keys (slash-separated paths relative to it), sorted.
+func localKeys(t *testing.T, dir string) []string {
+	t.Helper()
+	var got []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		got = append(got, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	return got
 }
