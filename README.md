@@ -540,8 +540,9 @@ version: `s3kor cp --version-id ID s3://bucket/report.csv s3://bucket/`. `--no-c
 `--if-source-newer` check the key's current object, not the version (so `--if-source-newer` keeps a current object
 newer than the version, which on a restore it always is). Every other read of that object (the copy's source, its
 metadata and tags, a download's parts) asks for that version, so the credentials need
-`s3:GetObjectVersion`, and `s3:GetObjectVersionTagging` too when the version has tags. A version that
-doesn't exist, or is a delete marker, fails the copy (exit 1). `--all-versions` for `cp` isn't there yet.
+`s3:GetObjectVersion`, and `s3:GetObjectVersionTagging` too when the version has tags (with `--no-sign-request`, the
+bucket policy has to allow those to anonymous requests). A version that doesn't exist, or is a delete marker, fails
+the copy (exit 1). An empty ID (`--version-id ""`) is refused (exit 2). `--all-versions` for `cp` isn't there yet.
 
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
@@ -805,7 +806,7 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --[no-]all-versions   Delete all versions and delete markers
       --[no-]multi-part     Also abort the in-progress multipart uploads of the keys rm selects
   -c, --concurrent=30       Maximum number of objects to work on at once.
-      --version-id=ID       Delete this version of the object for good (or this delete marker, which restores the version before it), rather than adding a delete marker; without -r or --all-versions
+      --version-id=ID       Delete this version of the object for good (or this delete marker: if it's the current version, the version before it becomes current), rather than adding a delete marker; without -r or --all-versions
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
@@ -826,8 +827,10 @@ and nothing below it. A bucket that isn't a bucket name is refused (exit 2). `--
 --multi-part s3://bucket/` aborts every one in the bucket.
 
 `--version-id` deletes one version of one object for good, as `aws s3api delete-object --version-id` does; the output
-names it as `delete: s3://bucket/key (version ID)`. Given a delete marker's ID, it removes the marker, which makes the
-version before it current again (an undelete).
+names it as `delete: s3://bucket/key (version ID)`. It needs `s3:DeleteObjectVersion` (not `s3:DeleteObject`). Given a
+delete marker's ID, it removes the marker; when that marker is the key's current version, the version before it becomes
+current again (an undelete), but removing an older marker changes nothing that's read. An empty ID (`--version-id ""`,
+say from an unset variable) is refused (exit 2), rather than taken as no flag, which would delete the current object.
 
 Remember when using `--all-versions` to delete all versions of an object at once, the eventual consistency model of S3 applies.
 
@@ -916,7 +919,7 @@ s3kor cat --version-id ID s3://bucket/config.json | jq .
 ```
 
 ```
-  -c, --concurrent=20       Ranges of the object fetched at once: at most 100 MiB of them (20 at the default --part-size), at least 2.
+  -c, --concurrent=20       Ranges of the object fetched at once: at most 100 MiB of them (20 at the default --part-size), at least 2, so over a 50MiB --part-size 2 ranges hold twice the part size.
       --part-size=SIZE      Size of the ranges the object is fetched in: 5MiB (the default) to 5GiB, e.g. 64MiB.
       --version-id=ID       Write this version of the object rather than its current one
       --[no-]force          Write to stdout even when it's a terminal.
@@ -1132,14 +1135,18 @@ their own part sizes. At the default part size, downloads from S3 also share a c
 An upload from disk (`cp`, `mv` and `sync`) sets each object's Content-Type from its file's extension, in any case: a
 built-in table for common web types (`.html`, `.css`, `.js`, `.json`, `.svg`, images, fonts and so on), then the
 system's MIME types; text types say `; charset=utf-8`, and a file with an extension neither knows gets S3's default.
-`--content-type` sets one type for every object instead, and `--no-guess-mime-type` turns the guess off.
+`--content-type` sets one type for every object instead, and `--no-guess-mime-type` turns the guess off. Only an object
+written by this version of s3kor gets the guessed type: `sync` skips files that haven't changed, so objects an older
+s3kor uploaded keep the type they had (often S3's default) through later syncs. To fix an existing site's types,
+upload it again with `cp -r`, which writes every file.
 
 Uploads from disk (`cp`, `mv` and `sync`) also take `--cache-control`, `--content-encoding`,
 `--content-disposition`, `--expires`, `--metadata KEY=VALUE` and `--tags KEY=VALUE`, sent with the PutObject or, for a
 file in parts, the CreateMultipartUpload. `--metadata` and `--tags` can be repeated, or take several pairs separated
 by commas as the aws CLI's shorthand does (so a value can't hold a comma); JSON isn't read. `--expires` takes
 RFC 3339 (`2027-01-31T00:00:00Z`), ISO 8601 without a zone (UTC), a date alone (midnight UTC), seconds since 1970
-or an HTTP date. `--tags` needs `s3:PutObjectTagging` on the destination. Downloads ignore these flags, as they do
+(from 946684800, the start of 2000, so a compact date such as `20270131` is refused rather than read as 1970) or an
+HTTP date. `--tags` needs `s3:PutObjectTagging` on the destination. Downloads ignore these flags, as they do
 `--sse` and `--acl`.
 
 An S3 to S3 copy keeps each object's user metadata (`x-amz-meta-*`), its Content-Type, Cache-Control,

@@ -20,8 +20,8 @@ var (
 )
 
 func init() {
-	headVersionID = headCmd.Flag("version-id", "The version of the object to show, rather than its current one").
-		PlaceHolder("ID").String()
+	headVersionID = versionIDFlag(headCmd.Flag("version-id", "The version of the object to show, rather than its current one").
+		PlaceHolder("ID"))
 	headPath = headCmd.Arg("S3Uri", "s3://bucket/key").Required().String()
 	addCommand(headCmd, command{run: func(sess *awsSession, _ reporter) error {
 		return headObject(sess, *pDetectRegion, *headPath, *headVersionID, os.Stdout, os.Stderr)

@@ -88,9 +88,13 @@ func (kv *keyValues) String() string {
 // IsCumulative tells kingpin the flag can be repeated.
 func (kv *keyValues) IsCumulative() bool { return true }
 
+// minExpiresSeconds is the least --expires taken as seconds since 1970: the start of 2000.
+const minExpiresSeconds = 946684800
+
 // parseExpiresFlag reads --expires as the aws CLI does: RFC 3339 (2027-01-31T00:00:00Z), ISO 8601 without a zone
 // (2027-01-31T00:00:00, UTC), a date alone (2027-01-31, midnight UTC), seconds since 1970, or an HTTP date
-// (Sun, 31 Jan 2027 00:00:00 GMT).
+// (Sun, 31 Jan 2027 00:00:00 GMT). Seconds before 2000 are refused: a compact date such as 20270131 would otherwise
+// be read as seconds, a day in 1970.
 func parseExpiresFlag(s string) (time.Time, error) {
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
 		if t, err := time.Parse(layout, s); err == nil {
@@ -98,6 +102,10 @@ func parseExpiresFlag(s string) (time.Time, error) {
 		}
 	}
 	if secs, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if secs < minExpiresSeconds {
+			return time.Time{}, fmt.Errorf("--expires %q: a number is seconds since 1970, and that's before 2000; "+
+				"for a date give 2027-01-31, 2027-01-31T00:00:00Z or an HTTP date", s)
+		}
 		return time.Unix(secs, 0).UTC(), nil
 	}
 	if t, err := http.ParseTime(s); err == nil {

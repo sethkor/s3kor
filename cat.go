@@ -10,11 +10,12 @@ import (
 var (
 	catPath       = catCmd.Arg("S3Uri", "s3://bucket/key").Required().String()
 	catConcurrent = concurrentFlag(catCmd, tarStreamParts, "Ranges of the object fetched at once: at most "+
-		"100 MiB of them (20 at the default --part-size), at least 2.")
+		"100 MiB of them (20 at the default --part-size), at least 2, so over a 50MiB --part-size 2 ranges hold twice "+
+		"the part size.")
 	catPartSize = sizeFlag(catCmd, "part-size", "Size of the ranges the object is fetched in: 5MiB (the default) "+
 		"to 5GiB, e.g. 64MiB.")
-	catVersionID = catCmd.Flag("version-id", "Write this version of the object rather than its current one").
-			PlaceHolder("ID").String()
+	catVersionID = versionIDFlag(catCmd.Flag("version-id", "Write this version of the object rather than its current one").
+			PlaceHolder("ID"))
 	catForce = catCmd.Flag("force", "Write to stdout even when it's a terminal.").Bool()
 )
 
