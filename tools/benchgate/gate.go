@@ -129,6 +129,13 @@ func Compare(cfg Config, run, confirm []Line, base *Doc) Result {
 		for _, l := range base.Benchmarks {
 			baseOf[l.Op] = l.Median
 		}
+		// A benchmark that had a second look in the last release: that look's median, so a first pass the second
+		// look didn't bear out (or one accepted as slower and then normal) isn't the next release's line.
+		for _, l := range base.Confirm {
+			if _, ok := baseOf[l.Op]; ok && l.Median > 0 {
+				baseOf[l.Op] = l.Median
+			}
+		}
 	}
 	confirmOf := map[string]float64{}
 	for _, l := range confirm {

@@ -55,6 +55,15 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+// TestBaseConfirm: the last release's second look, where it had one, is its line.
+func TestBaseConfirm(t *testing.T) {
+	last := base(line("big", 100))
+	last.Confirm = []Line{line("big", 40)}
+	if res := Compare(testCfg, []Line{line("big", 90)}, nil, last); !slices.Equal(res.Regressed, []string{"big"}) {
+		t.Errorf("against the second look's 40 s, 90 s regressed: got %q", res.Regressed)
+	}
+}
+
 func TestDecide(t *testing.T) {
 	slow := Compare(testCfg, []Line{line("big", 100)}, nil, base(line("big", 40)))
 	fine := Compare(testCfg, []Line{line("big", 40)}, nil, base(line("big", 40)))

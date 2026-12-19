@@ -192,8 +192,15 @@ it, `sync` up and down, a `sync` that copies nothing (listing alone), and a copy
 - **Starting out:** the gate warns only, until about two weeks of nightly runs show each benchmark's spread. Then
   each floor is set from that spread and `enforce` is turned on. Both can be tightened later.
 
-`go run ./tools/benchgate -run RUN.jsonl -base benchmarks.json` compares any run's lines (from its artifact) with a
-release's file.
+To run the benchmarks yourself, as the tests above, add the file their lines go to (`S3KOR_AWS_BENCH_N` sets the
+samples, 5 by default; `S3KOR_AWS_BENCH_OPS` names only some, comma-separated):
+
+```
+S3KOR_AWS_TEST=1 S3KOR_AWS_BENCH_FILE=$PWD/bench.jsonl go test -tags awsintegration -count=1 -timeout 23m -v -run '^TestAWSBench$' .
+```
+
+`go run ./tools/benchgate -run bench.jsonl -base benchmarks.json` compares a run's lines (yours, or from a run's
+artifact) with a release's file.
 
 Listing a large key set is benchmarked separately, branch against `master` (below).
 
