@@ -1,7 +1,8 @@
 // Package stagingset is the golden set of objects in the staging bucket of s3kor's real-S3 integration tests
 // (awsintegration_test.go): what each object is called, how big it is, its headers, tags and storage class, and its
 // content, which is generated, not stored. The same key always gives the same bytes, so the tests can check a copy
-// against the committed manifest (manifest.json) without the objects ever being in the repo.
+// against the committed manifest (manifest.json) without the objects ever being in the repo. It also defines the
+// listing key set (listing.go), which the listing benchmark times.
 //
 // tools/stagingset seeds the staging bucket from it, checks the bucket against it, and writes the manifest.
 package stagingset
@@ -201,37 +202,49 @@ func Sum(o Object) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Manifest is the golden set with each object's SHA-256, as manifest.json holds it.
-func Manifest() ([]Object, error) {
+// File is manifest.json: the golden set with each object's SHA-256, and the listing set's count and checksum.
+type File struct {
+	Objects []Object `json:"objects"`
+	Listing Listing  `json:"listing"`
+}
+
+// Manifest is the manifest the generator makes, as manifest.json should hold it.
+func Manifest() (File, error) {
 	objs := Objects()
 	for i := range objs {
 		sum, err := Sum(objs[i])
 		if err != nil {
-			return nil, err
+			return File{}, err
 		}
 		objs[i].SHA256 = sum
 	}
-	return objs, nil
+	return File{Objects: objs, Listing: ListingSummary(ListingKeys())}, nil
 }
 
-// WriteManifest writes objs as manifest.json's indented JSON.
-func WriteManifest(w io.Writer, objs []Object) error {
+// WriteManifest writes m as manifest.json's indented JSON.
+func WriteManifest(w io.Writer, m File) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
-	return enc.Encode(objs)
+	return enc.Encode(m)
 }
 
 //go:embed manifest.json
 var manifestJSON []byte
 
-// Committed is manifest.json as committed: what the staging bucket was seeded with.
-func Committed() ([]Object, error) {
-	var objs []Object
-	if err := json.Unmarshal(manifestJSON, &objs); err != nil {
-		return nil, fmt.Errorf("manifest.json: %w", err)
+// CommittedFile is manifest.json as committed: what the staging bucket was seeded with.
+func CommittedFile() (File, error) {
+	var m File
+	if err := json.Unmarshal(manifestJSON, &m); err != nil {
+		return File{}, fmt.Errorf("manifest.json: %w", err)
 	}
-	return objs, nil
+	return m, nil
+}
+
+// Committed is the golden set's objects as manifest.json records them.
+func Committed() ([]Object, error) {
+	m, err := CommittedFile()
+	return m.Objects, err
 }
 
 // SortedTags is the object's tags as Key=Value pairs in key order.
