@@ -79,6 +79,45 @@ S3KOR_TEST_BACKEND=moto S3KOR_TEST_ENDPOINT=http://127.0.0.1:5000 AWS_ACCESS_KEY
 They read no AWS config or credentials files. A known bug's case is skipped with `t.Skip` naming its issue; the fix
 removes the skip.
 
+## Real-S3 integration tests: the staging bucket's golden set
+
+The emulators above can't show some of what real S3 does (composite checksums on multipart objects, conditional
+writes, archived objects, copies over 5 GiB, Regions), so a second set of tests is to run against real S3 buckets in a test
+account (the tests and their workflow come in a later change). They start from a **golden set** of objects in a read-only `staging` bucket, which each run copies into its
+own prefix by server-side copy, so nothing big crosses the network.
+
+The golden set is defined in code, not stored: [internal/stagingset](internal/stagingset/stagingset.go) names each
+object, its size, headers, metadata, tags and storage class, and generates its content, the same bytes every time.
+[manifest.json](internal/stagingset/manifest.json) records each object's size and SHA-256, so a copy can be checked
+without the objects ever being in the repo. Its test fails if the manifest and the generator disagree.
+
+| Prefix | What | Why |
+|---|---|---|
+| `golden/` | a small tree, keys with a space, UTF-8, `?`, `#`, `%2F` and `+`, an object with headers, metadata and tags, a 5 MiB object and a 12 MiB one in two parts with a CRC32 checksum | what each run copies |
+| `big/` | one 5.5 GiB object | a server-side copy over 5 GiB, which must go in parts (UploadPartCopy) |
+| `archive/` | one 64-byte `DEEP_ARCHIVE` object | what s3kor does with an archived object ([issue 187](https://github.com/sethkor/s3kor/issues/187)); never copied |
+
+**Seeding it**, once, and again whenever the manifest changes: with credentials that may write to the staging bucket
+(the tests' own role may only read it), and the aws CLI:
+
+```
+export AWS_PROFILE=ADMIN_PROFILE   # a profile that may write to the staging bucket
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+go run ./tools/stagingset seed -bucket sethkor-s3kor-test-staging-$ACCOUNT_ID
+go run ./tools/stagingset verify -bucket sethkor-s3kor-test-staging-$ACCOUNT_ID
+```
+
+from the repo's root, with `ADMIN_PROFILE` replaced by your profile's name.
+
+`seed` uploads every object with `aws s3api`, over any object already there: about 81 MiB in all, since the 5.5 GiB
+object is joined in the bucket from 88 copies of a 64 MiB block, which it then deletes, even if that fails. `seed -key KEY` does one
+object. `verify` checks that the bucket holds the set and nothing else, each object's size, headers, metadata, tags,
+storage class, part count and CRC32 checksum, and downloads every object up to 64 MiB to check its SHA-256; it says which key is
+wrong. A key dropped from the set has to be deleted by hand (`verify` lists it). `DEEP_ARCHIVE` is billed for at
+least 180 days, so overwriting the archived object early bills the rest of them: a fraction of a cent.
+
+After changing the set: `go run ./tools/stagingset manifest > internal/stagingset/manifest.json`, commit it, and seed.
+
 ## Releases (maintainers)
 
 Releases come only from `master`, and only the repository owner makes one: **Actions → Release → Run workflow** on
