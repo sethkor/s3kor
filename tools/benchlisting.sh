@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # The listing benchmark (issue 199; CONTRIBUTING.md, "Listing benchmark"), as bench-listing.yml runs it: times s3kor
 # listing each layout of the staging bucket's listing set, RUNS times, taking turns run by run:
-#   ls on REF_BIN (ls always lists serially), du on REF_BIN (parallel, from PR 194), du on BASE_BIN (master's).
-# Writes the medians as a Markdown table to stdout, and fails if any layout's du on REF_BIN is more than 10% slower
-# than on BASE_BIN, or if any listing gives the wrong number of keys.
+#   ls on REF_BIN (ls always lists serially), du on REF_BIN, du on BASE_BIN (master's). du lists in parallel where
+#   the build has the parallel listing (https://github.com/sethkor/s3kor/pull/194); before it, du lists serially too.
+# Writes the medians as a Markdown table to stdout, and fails if any layout's du on REF_BIN is slower than on BASE_BIN
+# by more than 10% and more than half a second, or if any listing gives the wrong number of keys.
 #
 #   tools/benchlisting.sh BUCKET REF_BIN BASE_BIN [RUNS]
 #
 # Needs credentials that may read BUCKET, and go (for the layouts: go run ./tools/stagingset layouts), from the repo's
-# root.
+# root. Linux only (GNU date's %N), as on GitHub's runners.
 set -euo pipefail
 
 if [ $# -lt 3 ] || [ $# -gt 4 ]; then
@@ -16,8 +17,9 @@ if [ $# -lt 3 ] || [ $# -gt 4 ]; then
 	exit 2
 fi
 bucket=$1 ref=$2 base=$3 runs=${4:-3}
-# Over this, du on REF_BIN counts as slower than on BASE_BIN: 10%, as a ratio of the medians.
-limit=1.10
+# Over both, du on REF_BIN counts as slower than on BASE_BIN: 10%, as a ratio of the medians, and half a second, so
+# runner and network jitter on the short layouts (a few seconds, the same serial listing on both) doesn't fail a run.
+limit=1.10 floor=0.5
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -62,7 +64,7 @@ while IFS=$'\t' read -r layout keys expect; do
 	lsr=$(median "$work/ls-ref.$f") dur=$(median "$work/du-ref.$f") dub=$(median "$work/du-base.$f")
 	ratio=$(awk -v r="$dur" -v b="$dub" 'BEGIN {printf "%.2f", r / b}')
 	mark=""
-	if awk -v r="$dur" -v b="$dub" -v l="$limit" 'BEGIN {exit !(r / b > l)}'; then
+	if awk -v r="$dur" -v b="$dub" -v l="$limit" -v f="$floor" 'BEGIN {exit !(r / b > l && r - b > f)}'; then
 		mark=" **slower**"
 		failed=1
 	fi
@@ -72,6 +74,6 @@ done <"$work/layouts"
 echo
 echo "Medians of $runs runs each, the three taking turns run by run."
 if [ "$failed" -ne 0 ]; then
-	echo "::error::du on the ref is more than 10% slower than on the base on a layout (the table)" >&2
+	echo "::error::du on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the table)" >&2
 	exit 1
 fi

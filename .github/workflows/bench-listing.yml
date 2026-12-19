@@ -1,7 +1,7 @@
 # The listing benchmark (CONTRIBUTING.md, "Listing benchmark"; issue 199): times s3kor listing the staging bucket's
-# listing set on real S3, a branch's build against master's, and fails if du on the branch is more than 10% slower on
-# any layout (tools/benchlisting.sh). The role is integration-aws.yml's, through the same aws-integration environment;
-# the benchmark only reads the staging bucket.
+# listing set on real S3, a branch's build against master's, and fails if du on the branch is more than 10% (and half
+# a second) slower on any layout (tools/benchlisting.sh). The role is integration-aws.yml's, through the same
+# aws-integration environment; the benchmark only reads the staging bucket.
 #
 # By hand (Actions → Benchmark listing → Run workflow) with a branch of this repo, never a fork's: the job runs that
 # branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push that changes the
@@ -22,6 +22,7 @@ on:
       - .github/workflows/bench-listing.yml
       - tools/benchlisting.sh
       - internal/stagingset/listing.go
+      - tools/stagingset/main.go
 
 permissions:
   contents: read

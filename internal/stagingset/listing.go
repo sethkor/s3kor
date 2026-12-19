@@ -29,7 +29,7 @@ type Folder struct {
 	Count int
 }
 
-// Layouts is the listing key set, as the table in CONTRIBUTING.md ("The staging bucket's golden set") gives it.
+// Layouts is the listing key set, as the table in CONTRIBUTING.md ("Listing benchmark") gives it.
 // Folder and key names are zero-padded, so S3's key order is the order they're made in.
 func Layouts() []Layout {
 	folders := func(prefix string, n, keys int) []Folder {
