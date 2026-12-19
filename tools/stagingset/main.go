@@ -372,6 +372,7 @@ func verify(bucket, _ string) error {
 	var problems []string
 	found := map[string]bool{}
 	var listingKeys []string
+	wrongSize := 0
 	for _, c := range contents {
 		var key string
 		var size int64
@@ -381,7 +382,9 @@ func verify(bucket, _ string) error {
 		if strings.HasPrefix(key, stagingset.ListingPrefix) {
 			listingKeys = append(listingKeys, key) // in key order, as S3 lists them
 			if size != int64(len(stagingset.ListingContent)) {
-				problems = append(problems, fmt.Sprintf("%s: size %d, want %d", key, size, len(stagingset.ListingContent)))
+				if wrongSize++; wrongSize <= 10 { // the first few, not up to the whole set
+					problems = append(problems, fmt.Sprintf("%s: size %d, want %d", key, size, len(stagingset.ListingContent)))
+				}
 			}
 			continue
 		}
@@ -389,6 +392,9 @@ func verify(bucket, _ string) error {
 		if _, ok := want[key]; !ok {
 			problems = append(problems, key+": not in the set")
 		}
+	}
+	if wrongSize > 10 {
+		problems = append(problems, fmt.Sprintf("%s: %d objects of the wrong size in all", stagingset.ListingPrefix, wrongSize))
 	}
 	if got := stagingset.ListingSummary(listingKeys); got != m.Listing {
 		problems = append(problems, fmt.Sprintf("%s: %d keys with checksum %s, want %d with %s (seed -listing)",

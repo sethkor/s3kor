@@ -19,6 +19,7 @@ fi
 bucket=$1 ref=$2 base=$3 runs=${4:-3}
 # Over both, du on REF_BIN counts as slower than on BASE_BIN: 10%, as a ratio of the medians, and half a second, so
 # runner and network jitter on the short layouts (a few seconds, the same serial listing on both) doesn't fail a run.
+# On a layout listed in a few seconds, the floor lets through more than 10%; the table shows the ratio either way.
 limit=1.10 floor=0.5
 
 work=$(mktemp -d)
