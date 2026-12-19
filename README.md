@@ -430,7 +430,7 @@ All commands can take the `--detect-region` flag to automatically detect the rig
 Every command (`cp`, `mv`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
 `sync` and 30 for `rm` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
 requests (each of up to 1,000 objects) at once. `ls` reads the listing one page at a time, so for it the value only sets
-how many pages are buffered.
+how many pages are buffered. The other commands list a large prefix by folder in parallel (below).
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
 faster well past 100. Measured from S3 in us-east-1 to a Mac over a home connection (2026-12-18), each figure the
@@ -468,6 +468,17 @@ and `--concurrent`, so keep `--concurrent` at least 20% below it: `cp`, `mv` and
 limit, and say so; raising the limit itself differs between operating systems and is not described
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
+
+**Listing in parallel.** `cp`, `mv`, `rm`, `sync` (both sides) and `du` list a large prefix by folder: when the first
+page of 1,000 keys is not the whole listing and its keys fall in 1 to 4 folders one level down, s3kor lists that level
+once with `/` as the delimiter, then lists up to 16 of its folders at once (fewer if `-c` is lower), each in full. The
+level's own keys and its folders together are every key under the prefix, so nothing is missed or listed twice; that
+first page is listed again, one extra request. Their objects then arrive in no particular order, as transfers already
+finish in none. A listing of one page, a first page spread over more than 4 folders (many small ones, where a request
+per folder would cost more than it saves), `-c 1`, `mv` of a single object, `cp --version-id`, every version listing
+(`--all-versions`) and S3 Express One Zone directory buckets (`--x-s3`) list one page at a time, as before. `ls` always
+does, to keep its output in key order ([List - ls](#list---ls)). Splitting a flat key space by key range comes later
+(https://github.com/sethkor/s3kor/issues/188).
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
 holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, but no more
@@ -873,7 +884,9 @@ When deleting a large number of objects, the final outcome may not be reflected 
 
 ## List - ls
 `ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
-folders, and prints no sizes or dates. `--output=json` gives each object's size, date, ETag, storage class and, with
+folders, and prints no sizes or dates. Its output is in key order (S3's UTF-8 binary order; a directory bucket's
+listing has none): `ls` lists one page of 1,000 keys at a time, never folders in parallel as the other commands do
+([Concurrency](#concurrency)). `--output=json` gives each object's size, date, ETag, storage class and, with
 `--all-versions`, version ID ([JSON output](#json-output)). Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
 `a/b` and `ab` alike. `ls 's3://bucket/logs/*.gz'` lists only the keys that match
 ([Wildcards and filters](#wildcards-and-filters)).
@@ -917,7 +930,8 @@ too, so it empties a versioned bucket. A bucket that has never had versioning is
 ## Disk usage - du
 
 `s3kor du s3://bucket/prefix` adds up the objects under the prefix, matched as `ls` matches it (`s3://bucket/photos`
-counts `photos/` and `photos.txt` alike), and prints the totals as `aws s3 ls --summarize` does:
+counts `photos/` and `photos.txt` alike), and prints the totals as `aws s3 ls --summarize` does. It lists a large
+prefix by folder, 16 at once ([Concurrency](#concurrency)), and every version (`--all-versions`) one page at a time:
 
 ```
 Total Objects: 3

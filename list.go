@@ -57,6 +57,8 @@ type BucketLister struct {
 	// sel, when set, is the source's wildcards and filters: the listing asks for its prefix and gives only the keys it
 	// selects (match.go).
 	sel *selection
+	// keyOrder keeps listObjects' pages in key order (ls): one request at a time, never folders in parallel.
+	keyOrder bool
 }
 
 // stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
@@ -281,26 +283,17 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		return bl.listVersion(withSize)
 	}
 
-	listInput := s3.ListObjectsV2Input{
-		Bucket: aws.String(bl.source.Host),
-	}
-
-	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
-		listInput.Prefix = aws.String(prefix)
-	}
-
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
 
-	var err error
-	pages := s3.NewListObjectsV2Paginator(bl.svc, &listInput)
-	for pages.HasMorePages() {
-		var result *s3.ListObjectsV2Output
-		result, err = pages.NextPage(bl.ctx)
-		if err != nil {
-			break
-		}
-
-		contents := result.Contents
+	// A single key (mv without -r) is one listing's worth of work, and ls keeps its key order: both list serially.
+	workers := min(listWorkers, bl.threads)
+	if bl.onlyKey != "" || bl.keyOrder {
+		workers = 1
+	}
+	// emit is called from several listing goroutines at once: it touches only atomics, and bl.wg, waited on below
+	// once they have all returned.
+	prefix := bl.sel.listPrefix(bl.source)
+	err := listAllObjects(bl.ctx, bl.svc, bl.source.Host, prefix, workers, func(contents []types.Object) {
 		if bl.onlyKey != "" {
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
 			if len(contents) > 0 {
@@ -316,9 +309,13 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		}
 		if len(contents) > 0 {
 			bl.wg.Add(1)
-			go processListObjectsOutputFunc(contents)
+			if bl.keyOrder {
+				processListObjectsOutputFunc(contents) // in order: a goroutine per page could pass the one before
+			} else {
+				go processListObjectsOutputFunc(contents)
+			}
 		}
-	}
+	})
 
 	bl.wg.Wait()
 
@@ -386,6 +383,7 @@ func (bl *BucketLister) List(versions bool) error {
 	} else {
 		bl.objects = make(chan []types.Object, bl.threads)
 	}
+	bl.keyOrder = true // ls prints in key order (README, ls)
 	printed := make(chan struct{})
 	go func() {
 		defer close(printed)
@@ -449,4 +447,156 @@ func NewBucketListerWithSvc(source url.URL, sel *selection, versions bool, threa
 	bl := initBucketLister(source, sel, versions, threads)
 	bl.svc = svc
 	return bl
+}
+
+// listWorkers is how many folders a listing lists at once, at most: the -c of the command caps it (issue 188, step 1).
+const listWorkers = 16
+
+// maxFanOutFolders is the most first-level folders a listing's first page may hold for it to list its folders in
+// parallel. A first page of 1,000 keys spread over more folders means many small ones, where a request per folder
+// would cost more requests than the one listing saves.
+const maxFanOutFolders = 4
+
+// isDirectoryBucket says whether bucket is an S3 Express One Zone directory bucket, whose listings aren't in key order
+// and don't take a "/"-delimited listing below the bucket the same way: those list serially.
+func isDirectoryBucket(bucket string) bool {
+	return strings.HasSuffix(bucket, "--x-s3")
+}
+
+// listAllObjects lists every object in bucket under prefix ("" for all), giving each page's objects to emit, and
+// returns the first listing failure.
+//
+// A listing that fits in one page, workers below 2, a directory bucket, or a first page whose keys fall in no folder
+// or more than maxFanOutFolders of them lists serially, one page after another from that first page, as before. Any
+// other listing lists prefix once with Delimiter "/", which gives the keys at that level and its folders, and lists
+// up to workers of those folders at once, each in full. The keys at the level and its folders don't overlap and
+// together are every key under prefix, so no key is missed or given twice; the first page is thrown away. Pages then
+// arrive in no particular order, and emit is called from several goroutines at once.
+//
+// On the first failure the rest of the listing is cancelled. A cancel of ctx ends the listing with ctx's error.
+func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, workers int,
+	emit func([]types.Object)) error {
+	input := s3.ListObjectsV2Input{Bucket: aws.String(bucket)}
+	if prefix != "" {
+		input.Prefix = aws.String(prefix)
+	}
+	first, err := api.ListObjectsV2(ctx, &input)
+	if err != nil {
+		return err
+	}
+	if workers < 2 || !aws.ToBool(first.IsTruncated) || isDirectoryBucket(bucket) {
+		return listSerially(ctx, api, input, first, emit)
+	}
+	if n := firstLevelFolders(first.Contents, prefix, maxFanOutFolders+1); n == 0 || n > maxFanOutFolders {
+		return listSerially(ctx, api, input, first, emit)
+	}
+	return listFolders(ctx, api, input, workers, emit)
+}
+
+// listSerially gives first's objects to emit, then lists the pages after it one at a time.
+func listSerially(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
+	first *s3.ListObjectsV2Output, emit func([]types.Object)) error {
+	if len(first.Contents) > 0 {
+		emit(first.Contents)
+	}
+	if !aws.ToBool(first.IsTruncated) || aws.ToString(first.NextContinuationToken) == "" {
+		return nil
+	}
+	input.ContinuationToken = first.NextContinuationToken
+	return listPages(ctx, api, input, emit)
+}
+
+// listPages lists input's pages one at a time, from its ContinuationToken if it has one, giving each page's objects to
+// emit.
+func listPages(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
+	emit func([]types.Object)) error {
+	pages := s3.NewListObjectsV2Paginator(api, &input)
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return err
+		}
+		if len(page.Contents) > 0 {
+			emit(page.Contents)
+		}
+	}
+	return nil
+}
+
+// firstLevelFolders counts the distinct first-level folders below prefix that objects' keys fall in (a key
+// "prefix" + "a/b" is in folder "a/"), counting no further than limit.
+func firstLevelFolders(objects []types.Object, prefix string, limit int) int {
+	folders := map[string]struct{}{}
+	for _, o := range objects {
+		rest := strings.TrimPrefix(aws.ToString(o.Key), prefix)
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			folders[rest[:i+1]] = struct{}{}
+			if len(folders) >= limit {
+				break
+			}
+		}
+	}
+	return len(folders)
+}
+
+// listFolders lists input's prefix with Delimiter "/", giving the keys at that level to emit and listing each of its
+// folders in full with up to workers at once. It returns the first failure, after cancelling the rest.
+func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, workers int,
+	emit func([]types.Object)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		errOnce  sync.Once
+		firstErr error
+	)
+	fail := func(err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+
+	folders := make(chan string)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for folder := range folders {
+				in := input
+				in.Prefix = aws.String(folder)
+				if err := listPages(ctx, api, in, emit); err != nil {
+					fail(err)
+				}
+			}
+		})
+	}
+
+	level := input
+	level.Delimiter = aws.String("/")
+	pages := s3.NewListObjectsV2Paginator(api, &level)
+queue:
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			fail(err)
+			break
+		}
+		if len(page.Contents) > 0 {
+			emit(page.Contents)
+		}
+		for _, cp := range page.CommonPrefixes {
+			select {
+			case folders <- aws.ToString(cp.Prefix):
+			case <-ctx.Done():
+				break queue
+			}
+		}
+	}
+	close(folders)
+	wg.Wait()
+
+	if firstErr == nil {
+		return ctx.Err() // the caller's cancel; nil when the listing finished
+	}
+	return firstErr
 }
