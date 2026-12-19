@@ -164,14 +164,18 @@ func awsCleanup() error {
 		}
 		errs = append(errs, err)
 		for _, n := range names {
-			if n != awsMbName {
+			// Not a local run's (S3KOR_AWS_RUN unset: local-...), which may still be going.
+			if n != awsMbName && !strings.HasPrefix(n, "sethkor-s3kor-mb-local-") {
 				mbs = append(mbs, n)
 			}
 		}
 	}
 	for _, mb := range mbs {
 		if _, err := awsOut(nil, "s3api", "head-bucket", "--region", awsXRegion, "--bucket", mb); err != nil {
-			continue // gone, or never made
+			if !strings.Contains(err.Error(), "Not Found") && !strings.Contains(err.Error(), "404") {
+				errs = append(errs, err) // not "gone, or never made": a bucket may be left, so say so
+			}
+			continue
 		}
 		errs = append(errs, awsEmpty(mb, "", awsXRegion))
 		_, err := awsOut(nil, "s3api", "delete-bucket", "--region", awsXRegion, "--bucket", mb)

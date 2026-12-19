@@ -87,7 +87,8 @@ against real S3 buckets in a test account. CI runs it in
 [integration-aws.yml](.github/workflows/integration-aws.yml) on every push to a branch (Markdown-only pushes and
 Dependabot's excepted), nightly on `master`, and by hand, never on a pull request: it assumes a role, through
 GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets. The environment's
-`S3KOR_INTEGRATION_ROLE_ARN` variable names the role. CI runs never overlap (its `concurrency` group), since each one
+`S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which only secrets
+are masked for in the public logs). CI runs never overlap (its `concurrency` group), since each one
 empties the scratch bucket; a run outside CI leaves scratch alone and skips `TestAWSScratch`, unless
 `S3KOR_AWS_SCRATCH=1` says no CI run is going. A run first checks that staging holds the golden set.
 
@@ -103,7 +104,7 @@ Five buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
 (`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first, and removes any `sethkor-s3kor-mb-*` bucket an earlier run
-left. The build tag `awsintegration` keeps the tests out of
+left (not a run outside CI's, `sethkor-s3kor-mb-local-*`, which may still be going). The build tag `awsintegration` keeps the tests out of
 `go test ./...`; CI's test job only compiles them (`go vet -tags awsintegration`). To run them yourself, with
 credentials for the test account in the environment and the aws CLI:
 
