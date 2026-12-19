@@ -65,8 +65,9 @@ func (s *regionStub) client() httpClientFunc {
 			op = "HeadObject"
 			key := strings.TrimPrefix(r.URL.Path, "/")
 			i := slices.IndexFunc(s.objects[bucket], func(o stubSized) bool { return o.key == key })
-			if i < 0 {
-				return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+			if i < 0 { // still recorded below, so a HEAD of a missing key is checked for its Region too
+				resp = &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}
+				break
 			}
 			resp = okResponse("")
 			resp.Header.Set("Content-Length", strconv.FormatInt(s.objects[bucket][i].size, 10))
