@@ -221,7 +221,7 @@ func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev 
 	_, err := m.cp.svc.DeleteObject(ctx, in)
 	if err != nil && in.IfMatch != nil && conditionalUnsupported(err) {
 		if m.unconditional.CompareAndSwap(false, true) {
-			m.reporter.note("the endpoint doesn't implement If-Match on deletes (501), so mv deletes each source " +
+			m.note("the endpoint doesn't implement If-Match on deletes (501), so mv deletes each source " +
 				"without checking that it is still the version copied")
 		}
 		in.IfMatch = nil
