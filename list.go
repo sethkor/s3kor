@@ -766,7 +766,8 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 // With descend, a level of a single folder sends none and returns that folder, for the caller to list a level
 // further down. Once the pool's folders are mostly small, it sends no more and returns switched, having given only the
 // level's keys before the folder it stopped at, for the caller to list the rest serially. A folder that isn't below
-// prefix (none should be) is skipped: listing it would give keys twice, or keys outside the listing.
+// prefix (S3 gives none) is an error: listing it would give keys twice or outside the listing, and skipping it would
+// miss its keys.
 func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, prefix string,
 	descend bool, pool *folderPool, emit func([]types.Object)) (only string, switched bool, err error) {
 	pool.startLevel()
@@ -799,7 +800,8 @@ func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.List
 		for _, cp := range page.CommonPrefixes {
 			folder := aws.ToString(cp.Prefix)
 			if len(folder) <= len(prefix) || !strings.HasPrefix(folder, prefix) {
-				continue
+				return "", false, fmt.Errorf("listing %q: the server gave the folder %q, which isn't below it", prefix,
+					folder)
 			}
 			if sent > 0 && pool.mostlySmall() {
 				// Stop at folder: give the page's keys before it, and leave the rest of the level, every key of it

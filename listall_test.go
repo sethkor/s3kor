@@ -198,6 +198,14 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("a folder outside the level is an error, never skipped", func(t *testing.T) {
+		b := strayFolder{&fakeBucket{keys: folderKeys("x/", []string{"a", "b"}, 30), pageSize: 10}}
+		err := listAllObjects(context.Background(), b, "bkt", "x/", 4, func([]types.Object) {})
+		if err == nil || !strings.Contains(err.Error(), "isn't below it") {
+			t.Errorf("error %v; want the stray folder refused", err)
+		}
+	})
+
 	t.Run("a resume key outside the level is an error, never a listing", func(t *testing.T) {
 		p := &folderPool{lastSent: "data/s031/", lastLevelKey: "readme.txt"}
 		if after, err := p.resumeAfter("data/"); err == nil {
@@ -306,7 +314,8 @@ func TestListAllObjects(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		// Many folders and 2 workers: a cancel on the level's first key stops the folders not yet listed.
-		// "0top" sorts first, so the level's first page gives it before any folder is queued.
+		// "0top" sorts first, so it is on the level's first page, which is given once that page's two folders (a/, b/)
+		// are sent: the cancel then comes before the later pages, and their folders, are listed.
 		b.keys = append([]string{"0top"}, folderKeys("", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}, 3)...)
 		b.pageSize = 3
 		err := listAllObjects(ctx, b, "bkt", "", 2, func(objects []types.Object) {
@@ -564,4 +573,16 @@ func TestListAllObjectsBrokenContinuation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// strayFolder is a bucket whose "/"-delimited listings also give a folder outside the prefix listed, as no S3 does.
+type strayFolder struct{ *fakeBucket }
+
+func (b strayFolder) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	out, err := b.fakeBucket.ListObjectsV2(ctx, in, opts...)
+	if err == nil && aws.ToString(in.Delimiter) != "" {
+		out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String("y/")})
+	}
+	return out, err
 }
