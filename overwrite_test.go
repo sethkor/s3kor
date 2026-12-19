@@ -142,6 +142,15 @@ func TestKeepObject(t *testing.T) {
 			t.Errorf("%+v, HEAD 403: %v, %v; want the 403", p, got, err)
 		}
 	}
+	// A custom endpoint may ignore If-None-Match, so there a 403 still fails the object.
+	custom := condCopier(t, stub, overwritePolicy{noClobber: true})
+	custom.destSvc = s3.NewFromConfig(offlineSessionWith(t, stub).cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String("http://s3.example.test")
+		o.UsePathStyle = true
+	})
+	if got, err := custom.keepObject("k", 3, src); !isForbidden(err) || got {
+		t.Errorf("--no-clobber, custom endpoint, HEAD 403: %v, %v; want the 403", got, err)
+	}
 }
 
 func TestWriteOnce(t *testing.T) {

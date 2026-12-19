@@ -113,15 +113,16 @@ func (cp *BucketCopier) headDest(key string) (*s3.HeadObjectOutput, error) {
 
 // keepObject reports whether the destination object key is kept under cp.overwrite, for a source of srcSize bytes
 // modified at srcTime: it heads the object (false when it doesn't exist). Without an overwrite flag it sends nothing.
-// Under --no-clobber, a HEAD refused with 403 (no s3:ListBucket) is taken as unknown, not kept: the write's
-// If-None-Match decides (writeOnce), and the other two flags never matter beside --no-clobber. One that exists but
-// can't be headed (its s3:GetObject denied) then fails with the write's 412, not counted as kept.
+// Under --no-clobber, on AWS S3 itself (no custom endpoint), a HEAD refused with 403 (no s3:ListBucket) is taken as
+// unknown, not kept: the write's If-None-Match, which AWS S3 honours, decides (writeOnce), and the other two flags
+// never matter beside --no-clobber. One that exists but can't be headed (its s3:GetObject denied) then fails with the
+// write's 412 (from stdin, kept). A custom endpoint may ignore the condition, so a 403 there still fails the object.
 func (cp *BucketCopier) keepObject(key string, srcSize int64, srcTime time.Time) (bool, error) {
 	if !cp.overwrite.checks() {
 		return false, nil
 	}
 	head, err := cp.headDest(key)
-	if cp.overwrite.noClobber && isForbidden(err) {
+	if cp.overwrite.noClobber && isForbidden(err) && cp.destSvc.Options().BaseEndpoint == nil {
 		return false, nil
 	}
 	if err != nil || head == nil {

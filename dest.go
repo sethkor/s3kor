@@ -145,8 +145,9 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 	var err error
 
 	if ok {
-		// Under --no-clobber, writeOnce sends If-None-Match: * on the Complete, sends it again without the condition to
-		// an endpoint that answers 501, and counts a 412 with the destination there as kept.
+		// Under --no-clobber, writeOnce sends If-None-Match: * on the Complete; to an endpoint that answers 501 it heads
+		// the destination and sends it again without the condition only if it isn't there. A 412 with the destination
+		// there counts as kept.
 		var kept bool
 		kept, err = rp.writeOnce(aws.ToString(key), func(ifNoneMatch *string) error {
 			_, err := rp.destSvc.CompleteMultipartUpload(context.Background(), &s3.CompleteMultipartUploadInput{
