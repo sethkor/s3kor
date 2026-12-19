@@ -160,15 +160,45 @@ least 180 days, so overwriting the archived object early bills the rest of them:
 
 After changing the set: `go run ./tools/stagingset manifest > internal/stagingset/manifest.json`, commit it, and seed.
 
+### Benchmarks
+
+Every real-S3 run also times s3kor's own commands, to track its performance from release to release and catch a
+slowdown before it ships. `TestAWSBench` (`awsbench_test.go`) runs after the other tests, alone, so nothing else shares
+the runner's network while it's timing. It runs each named operation 5 times and records the median of the s3kor command
+alone, without the setup or the aws CLI's checks. The operations are the 5.5 GiB server-side copy, a 12 MiB upload,
+download and `cat`, a recursive download and an S3 to S3 copy of the golden set, `rm -r --all-versions` of a copy of
+it, `sync` up and down, a `sync` that copies nothing (listing alone), and a copy across Regions.
+
+- **Every run:** a table in the run's summary, compared with the last release, and the results kept as the run's
+  `benchmarks` artifact for 90 days.
+- **Every release:** its run's results are attached to the release as `benchmarks.json`, and the table goes into
+  its release notes. Release assets don't expire, so the releases are the history. The first release with them is
+  the baseline.
+- **The gate** ([tools/benchgate](tools/benchgate), settings in [gate.json](tools/benchgate/gate.json)) compares a
+  release's run with the last release's `benchmarks.json`. Only benchmarks s3kor dominates are gated: the big copy,
+  the uploads and downloads, the recursive copy and the syncs. Listing alone and the copy across Regions, which the
+  network dominates, are recorded but not gated. A gated benchmark is over the line when its median is more than
+  1.5× the last release's **and** more than its floor (seconds) slower. One over the line runs again, and only slow
+  twice counts. Until `gate.json`'s `enforce` is `true`, a regression is a warning. Then it stops the release before
+  anything is tagged, unless the release is run with `accept-slower` (below).
+- **Starting out:** the gate warns only, until about two weeks of nightly runs show each benchmark's spread. Then
+  each floor is set from that spread and `enforce` is turned on. Both can be tightened later.
+
+`go run ./tools/benchgate -run RUN.jsonl -base benchmarks.json` compares any run's lines (from its artifact) with a
+release's file.
+
 ## Releases (maintainers)
 
 Releases come only from `master`, and only the repository owner makes one: **Actions → Release → Run workflow** on
 `master` with a version such as `v0.1.0`. A tag push on its own releases nothing, and the workflow refuses anyone
 else, any other branch, or a version that isn't above the last tag. It runs the CI checks again on that commit, then
-the real-S3 integration tests (above; `integration-aws.yml`, called from `release.yml`), and only if both pass does
-the workflow tag it. GoReleaser then builds the binaries, archives and `checksums.txt`, writes the release notes from the merged
+the real-S3 integration tests and benchmarks (above; `integration-aws.yml`, called from `release.yml`), and only if
+both pass, and no benchmark is slower than the last release's (the gate, above), does the workflow tag it. A release
+that is meant to be slower is run with `accept-slower` set to the reason. Its release notes then name the slower
+benchmarks and give that reason. Leave it empty otherwise. GoReleaser then builds the binaries, archives and `checksums.txt`, writes the release notes from the merged
 pull requests' titles (grouped by `.github/release.yml`). A signed build provenance attestation is attached as
-`s3kor.sigstore.json` (README.md, "Verifying a download", says how to check it), the release is published, and only
+`s3kor.sigstore.json` (README.md, "Verifying a download", says how to check it), with `benchmarks.json` and its
+table in the notes, the release is published, and only
 then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homebrew-tap) updated. While the tap still has the old
 `Formula/s3kor.rb`, that step then adds `"s3kor": "s3kor"` to the tap's `tap_migrations.json` (which moves formula
 installs to the cask on their next `brew update`, where the user trusts the cask) and deletes the formula, once.
