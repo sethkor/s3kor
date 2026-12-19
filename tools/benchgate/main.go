@@ -85,7 +85,7 @@ func run(args []string, stdout io.Writer) (int, error) {
 	res := Compare(cfg, runLines, confirm, base)
 	v := Decide(res, *enforce && cfg.Enforce, *accept)
 	md := Markdown(res, v, cfg, *accept)
-	fmt.Fprint(stdout, md)
+	_, _ = fmt.Fprint(stdout, md)
 
 	if *outFile != "" {
 		doc, err := Bundle(runLines, confirm)
@@ -111,17 +111,18 @@ func run(args []string, stdout io.Writer) (int, error) {
 		}
 	}
 	if len(res.Missing) > 0 {
-		fmt.Fprintf(stdout, "::warning::gate.json gates benchmarks this run didn't time: %s\n",
+		_, _ = fmt.Fprintf(stdout, "::warning::gate.json gates benchmarks this run didn't time: %s\n",
 			strings.Join(res.Missing, ", "))
 	}
+	slower := strings.Join(res.Regressed, ", ")
 	switch v {
 	case Warn:
-		fmt.Fprintf(stdout, "::warning::slower than the last release: %s (warning only)\n", strings.Join(res.Regressed, ", "))
+		_, _ = fmt.Fprintf(stdout, "::warning::slower than the last release: %s (warning only)\n", slower)
 	case Accepted:
-		fmt.Fprintf(stdout, "::warning::slower than the last release, accepted: %s\n", strings.Join(res.Regressed, ", "))
+		_, _ = fmt.Fprintf(stdout, "::warning::slower than the last release, accepted: %s\n", slower)
 	case Block:
-		fmt.Fprintf(stdout, "::error::slower than the last release: %s; to release anyway, give accept-slower a reason\n",
-			strings.Join(res.Regressed, ", "))
+		_, _ = fmt.Fprintf(stdout,
+			"::error::slower than the last release: %s; to release anyway, give accept-slower a reason\n", slower)
 		return 3, nil
 	}
 	return 0, nil
