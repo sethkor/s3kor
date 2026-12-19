@@ -205,13 +205,14 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 }
 
 // deleteObject deletes the S3 source bucket/key of ev with If-Match: ev.etag, the version that was copied, so an
-// object overwritten (or deleted) since its copy is kept and fails instead: S3 answers 412 Precondition Failed, or
-// 404 when the key is gone (AWS's answer when nothing is there; a versioned bucket whose current version is a delete
-// marker answers 412). AWS evaluates the condition against the current version only, which is the one a DeleteObject
-// without a version ID marks deleted. An endpoint that doesn't implement the condition (501) gets the delete again
-// without it, as writeOnce does for --no-clobber, and every later delete of the run goes without it too
-// (m.unconditional). A 409 (a write of the key in flight at once) fails the object too. Without an ETag (a source
-// listed without one), the delete is plain.
+// object overwritten (or deleted) since its copy is kept and fails instead: S3 answers 412 Precondition Failed, or for
+// a key that has gone 404 or 412 (AWS answers 404 when nothing is there; SeaweedFS answers 412). AWS evaluates the
+// condition against the current version only, which is the one a DeleteObject without a version ID marks deleted. A
+// 409 (a write of the key in flight at once) fails the object too. This fails closed: a delete the SDK retried after
+// a first attempt that did delete the object is answered 404 or 412 too, and reported as a failure though the move
+// worked. An endpoint that doesn't implement the condition (501) gets the delete again without it, as writeOnce does
+// for --no-clobber; unlike writeOnce, mv then stops sending the condition for the rest of the run (m.unconditional),
+// and says so once. Without an ETag (a source listed without one), the delete is plain.
 func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev objectEvent) error {
 	in := &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}
 	if ev.etag != "" && !m.unconditional.Load() {
@@ -219,7 +220,10 @@ func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev 
 	}
 	_, err := m.cp.svc.DeleteObject(ctx, in)
 	if err != nil && in.IfMatch != nil && conditionalUnsupported(err) {
-		m.unconditional.Store(true)
+		if m.unconditional.CompareAndSwap(false, true) {
+			m.reporter.note("the endpoint doesn't implement If-Match on deletes (501), so mv deletes each source " +
+				"without checking that it is still the version copied")
+		}
 		in.IfMatch = nil
 		_, err = m.cp.svc.DeleteObject(ctx, in)
 	}
@@ -227,8 +231,8 @@ func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev 
 	case err == nil:
 		return nil
 	case in.IfMatch != nil && (isPreconditionFailed(err) || isNotFound(err) || httpStatus(err) == http.StatusConflict):
-		return fmt.Errorf("%s: copied to %s, but not deleted: the source changed after its copy (overwritten or "+
-			"deleted), so it is left as it is now: %w", ev.src, ev.dst, err)
+		return fmt.Errorf("%s: copied to %s, but not deleted: the source changed or was deleted after its copy, "+
+			"so it is left as it is now: %w", ev.src, ev.dst, err)
 	}
 	return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
 }

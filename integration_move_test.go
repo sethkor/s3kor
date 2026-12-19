@@ -170,9 +170,9 @@ func TestIntegrationMv(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/142: mv's delete of the source is conditional on the ETag it copied
 // (If-Match), so a source overwritten between its copy and its delete is kept, and mv exits 1. The proxy overwrites
 // the source once it sees the response that comes between the two: the HeadObject checking an S3 copy, or for a
-// download the GetObject of the source (no request follows it before the delete). A server that answers 501 to
-// If-Match on DeleteObject gets the delete again without it (move.go, deleteObject), so the race isn't caught there:
-// the case is skipped then, saying so.
+// download the GetObject of the source (no request follows it before the delete; the body, a few bytes, has
+// reached the proxy by then). A server that answers 501 to If-Match on DeleteObject gets the delete again without it
+// (move.go, deleteObject), so the race isn't caught there: the case is skipped then, saying so.
 func TestIntegrationMvSourceOverwritten(t *testing.T) {
 	t.Parallel()
 	needServer(t)
@@ -246,7 +246,7 @@ func TestIntegrationMvSourceOverwritten(t *testing.T) {
 			if want := []string{"DELETE If-Match:true 412"}; !slices.Equal(deletes, want) {
 				t.Errorf("deletes of the source %v, want %v", deletes, want)
 			}
-			if !strings.Contains(res.stderr, "the source changed after its copy") {
+			if !strings.Contains(res.stderr, "the source changed or was deleted after its copy") {
 				t.Errorf("stderr %q, want the source's change", res.stderr)
 			}
 			if got := getObject(t, src, "k.txt"); !bytes.Equal(got, racer) {

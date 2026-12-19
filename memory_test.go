@@ -246,10 +246,12 @@ func TestDownloadObjectsPathBySize(t *testing.T) {
 				resp.StatusCode = http.StatusPartialContent
 				resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", s, e, tt.size))
 			}
+			resp.Header.Set("ETag", `"read"`)
 			return resp, nil
 		})
 		dest := t.TempDir()
-		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, nil, offlineSessionWith(t, client), uploadTemplate(), "", true, false)
+		rec := &doneRecorder{}
+		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, client), uploadTemplate(), "", true, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -267,6 +269,29 @@ func TestDownloadObjectsPathBySize(t *testing.T) {
 		if gotRange := len(ranges) > 0 && ranges[0] != ""; gotRange != tt.wantRange {
 			t.Errorf("size %d: Range headers %q, want ranged %v", tt.size, ranges, tt.wantRange)
 		}
+		// The event carries the ETag of the version read, whole or in parts, for mv's conditional delete
+		// (https://github.com/sethkor/s3kor/issues/142): the listing here gave none.
+		if len(rec.events) != 1 || rec.events[0].etag != `"read"` {
+			t.Errorf("size %d: events %+v, want one with the ETag read", tt.size, rec.events)
+		}
+	}
+}
+
+// A folder marker's download event carries its listed ETag, which mv's delete of it is conditional on.
+func TestDownloadFolderMarkerETag(t *testing.T) {
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	})
+	rec := &doneRecorder{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", t.TempDir(), 2, rec, offlineSessionWith(t, client), uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := cp.newDownloader()
+	d.start(types.Object{Key: aws.String("dir/"), Size: aws.Int64(0), ETag: aws.String(`"marker"`)})
+	waitOrFail(t, d.wait)
+	if len(rec.events) != 1 || rec.events[0].etag != `"marker"` {
+		t.Errorf("events %+v, want one with the listed ETag", rec.events)
 	}
 }
 
