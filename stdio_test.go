@@ -773,3 +773,51 @@ func TestDashIsAFileWithoutStreams(t *testing.T) {
 		t.Error("with withStreams: want - read as stdin")
 	}
 }
+
+// https://github.com/sethkor/s3kor/issues/159: cat takes its key as typed, ? included, with and without --version-id:
+// it reads that one object (at that version), never the keys ? would match as a wildcard.
+func TestCatTakesKeyAsTyped(t *testing.T) {
+	path, version, force, concurrent := *catPath, *catVersionID, *catForce, *catConcurrent
+	stdout := os.Stdout
+	defer func() {
+		*catPath, *catVersionID, *catForce, *catConcurrent = path, version, force, concurrent
+		os.Stdout = stdout
+	}()
+	body := []byte("the key with a ?\n")
+	stub := tarStub(map[string]tarObject{"what?.txt": {body: body}, "whatX.txt": {body: []byte("a wildcard's match\n")}}, 0)
+	for _, v := range []string{"", "v1"} {
+		var mu sync.Mutex
+		var wrong []string
+		recording := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			key := strings.TrimPrefix(r.URL.Path, "/")
+			if key != "" && (key != "what?.txt" || r.URL.Query().Get("versionId") != v) {
+				mu.Lock()
+				wrong = append(wrong, r.Method+" "+r.URL.String())
+				mu.Unlock()
+			}
+			return stub(r)
+		})
+		out, err := os.CreateTemp(t.TempDir(), "stdout")
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = out
+		*catPath, *catVersionID, *catForce, *catConcurrent = "s3://bucket/what?.txt", v, true, 4
+		waitOrFail(t, func() { err = runCat(offlineSessionWith(t, recording), nil) })
+		os.Stdout = stdout
+		if err != nil {
+			t.Fatalf("cat --version-id %q: %v", v, err)
+		}
+		got, err := os.ReadFile(out.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = out.Close()
+		mu.Lock()
+		if !bytes.Equal(got, body) || len(wrong) > 0 {
+			t.Errorf("cat --version-id %q: wrote %q, requests for another key or version %q; want what?.txt alone",
+				v, got, wrong)
+		}
+		mu.Unlock()
+	}
+}

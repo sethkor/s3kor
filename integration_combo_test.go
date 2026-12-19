@@ -27,7 +27,7 @@ func itDestProfileEnv(t *testing.T) []string {
 	config := filepath.Join(t.TempDir(), "config")
 	profile := fmt.Sprintf(
 		"[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\nendpoint_url = %s\n",
-		os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, itProxyURL)
+		os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, itProxy(t).url)
 	if err := os.WriteFile(config, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +93,7 @@ func objectTags(t *testing.T, bucket, key string) map[string]string {
 // that goes in parts: a server-side copy only does over 5 GiB) send the parts the flags ask for to a new key, then
 // keep the key once it exists, writing nothing.
 func TestIntegrationComboPartsNoClobber(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
@@ -152,6 +153,7 @@ func TestIntegrationComboPartsNoClobber(t *testing.T) {
 // --metadata-directive REPLACE and --tags with --version-id: a copy of an older version takes that version's body,
 // and its headers and tags or the flags', as the directive says, whether to another key or over its own.
 func TestIntegrationComboVersionID(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, true)
 	file := filepath.Join(t.TempDir(), "body")
@@ -214,6 +216,7 @@ func TestIntegrationComboVersionID(t *testing.T) {
 // flags' headers and tags, a download in the flags' parts, an S3 to S3 move with REPLACE takes the flags' headers
 // and tags, and one refused for want of REPLACE (a header flag without it) deletes nothing.
 func TestIntegrationComboMv(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	big := bigBody() // 12 MiB
 	props := []string{"--cache-control", "max-age=60", "--metadata", "owner=mv", "--tags", "team=mv"}
@@ -324,6 +327,7 @@ func TestIntegrationComboMv(t *testing.T) {
 // x-amz-request-payer. presign reaches nothing. The cases that only read their source share two buckets; those that
 // change their source make their own, so no case depends on another.
 func TestIntegrationComboRequestPayer(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	skipOn(t, backendMoto, "it checks only the headers s3kor sends, the same on any server, so it runs once, on SeaweedFS, to save time")
 	withFixture := func(t *testing.T) string {
@@ -457,12 +461,11 @@ func TestIntegrationComboRequestPayer(t *testing.T) {
 }
 
 // --no-guess-mime-type: an upload sends no Content-Type, so the object gets the server's default, as one put with
-// none does. Not on SeaweedFS, which guesses one itself (TestNoGuessMimeType checks that s3kor sends none).
+// none does. Not on SeaweedFS, which guesses one itself (TestUploadNoGuessSendsNoType checks that s3kor sends none).
 func TestIntegrationComboNoGuessMimeType(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	skipOn(t, backendSeaweed, "it guesses a Content-Type itself for an upload without one")
-	t.Skip("https://github.com/sethkor/s3kor/issues/160: the SDK sends application/octet-stream, so S3's default " +
-		"isn't stored")
 	bucket := newBucket(t, false)
 	putObject(t, bucket, "control.html", []byte("<p>control</p>")) // the aws CLI's put-object sends no Content-Type
 	want := itHead(t, bucket, "control.html").ContentType
@@ -486,8 +489,9 @@ func TestIntegrationComboNoGuessMimeType(t *testing.T) {
 // onResponse has hook see each response before s3kor does, until the test ends.
 func onResponse(t *testing.T, hook func(*http.Response)) {
 	t.Helper()
-	itOnResponse.Store(&hook)
-	t.Cleanup(func() { itOnResponse.Store(nil) })
+	p := itProxy(t)
+	p.onResponse.Store(&hook)
+	t.Cleanup(func() { p.onResponse.Store(nil) })
 }
 
 // --no-clobber when the destination appears between s3kor's HeadObject of it (404) and its write: the write's
@@ -496,6 +500,7 @@ func onResponse(t *testing.T, hook func(*http.Response)) {
 // answers 501 to If-None-Match is skipped by name: s3kor then writes without it (overwrite.go, writeOnce), or from
 // stdin, which it can't read again, fails, so the race isn't caught there.
 func TestIntegrationComboNoClobberRace(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	src := newBucket(t, false)
 	putObject(t, src, "orig/small.txt", []byte("small\n"))
@@ -585,7 +590,7 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 			}
 			args := append([]string{"cp", "--no-clobber"}, tc.args("s3://"+dest+"/")...)
 			res := runS3korIn(t, env, tc.stdin, args...)
-			itOnResponse.Store(nil)
+			itProxy(t).onResponse.Store(nil)
 
 			mu.Lock()
 			defer mu.Unlock()

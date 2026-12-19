@@ -71,8 +71,13 @@ func TestParseExpiresFlag(t *testing.T) {
 			t.Errorf("parseExpiresFlag(%q) = %v, %v; want %v", s, got, err, want)
 		}
 	}
-	if _, err := parseExpiresFlag("next tuesday"); err == nil {
-		t.Error("next tuesday: no error")
+	for _, bad := range []string{"next tuesday", "20270131", "0", "-1", "946684799"} {
+		if _, err := parseExpiresFlag(bad); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+	if got, err := parseExpiresFlag("946684800"); err != nil || !got.Equal(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("946684800: %v, %v; want the start of 2000", got, err)
 	}
 }
 
@@ -264,7 +269,7 @@ func TestUploadSendsObjectProps(t *testing.T) {
 	}
 }
 
-// --no-guess-mime-type: an upload from disk sends no guessed Content-Type, in one PutObject or a multipart upload.
+// --no-guess-mime-type: an upload from disk sends no Content-Type at all, in one PutObject or a multipart upload.
 func TestUploadNoGuessSendsNoType(t *testing.T) {
 	sizes := map[string]int64{"small.html": 10, "big.html": transferPartSize + 1}
 	src := t.TempDir()
@@ -280,9 +285,14 @@ func TestUploadNoGuessSendsNoType(t *testing.T) {
 	}
 	types := stub.contentTypes()
 	for name := range sizes {
-		// The SDK itself sends application/octet-stream with a PutObject that has none.
-		if got, ok := types["prefix/"+name]; !ok || (got != "" && got != "application/octet-stream") {
-			t.Errorf("%s: Content-Type %q (sent: %v), want none or the SDK's application/octet-stream", name, got, ok)
+		// Not even the application/octet-stream the SDK gives a PutObject with a body and none (issue 160).
+		if got, ok := types["prefix/"+name]; !ok || got != "" {
+			t.Errorf("%s: Content-Type %q (sent: %v), want none", name, got, ok)
+		}
+		// Removed before signing: SigV4 doesn't sign a header that isn't sent.
+		if auth := stub.headersOf("prefix/" + name).Get("Authorization"); !strings.Contains(auth, "SignedHeaders=") ||
+			strings.Contains(strings.ToLower(auth), "content-type") {
+			t.Errorf("%s: Authorization %q, want SignedHeaders without content-type", name, auth)
 		}
 	}
 }

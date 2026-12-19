@@ -8,9 +8,9 @@ var (
 	rmMultiParts  = rm.Flag("multi-part", "Also abort the in-progress multipart uploads of the keys rm selects").Default("false").Bool()
 	rmConcurrent  = concurrentFlag(rm, DefaultConcurrent, "Maximum number of objects to work on at once.")
 	rmPath        = rm.Arg("S3Uri", "S3 URL").Required().String()
-	rmVersionID   = rm.Flag("version-id", "Delete this version of the object for good (or this delete marker, which "+
-		"restores the version before it), rather than adding a delete marker; without -r or --all-versions").
-		PlaceHolder("ID").String()
+	rmVersionID   = versionIDFlag(rm.Flag("version-id", "Delete this version of the object for good (or this delete "+
+		"marker: if it's the current version, the version before it becomes current), rather than adding a delete "+
+		"marker; without -r or --all-versions").PlaceHolder("ID"))
 	rmSelect = selectFlagsFor(rm)
 )
 

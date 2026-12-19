@@ -29,10 +29,7 @@ func init() {
 		Default("false").Bool()
 	presignPath = presignCmd.Arg("S3Uri", "s3://bucket/key").Required().String()
 	addCommand(presignCmd, command{run: func(sess *awsSession, _ reporter) error {
-		if err := presignSigns(*pNoSignRequest); err != nil {
-			return err
-		}
-		return presignObject(sess, *pDetectRegion, *presignPath, *presignPut, *presignExpiresIn, os.Stdout)
+		return presignObject(sess, *pDetectRegion, *pNoSignRequest, *presignPath, *presignPut, *presignExpiresIn, os.Stdout)
 	}, noJSON: true})
 }
 
@@ -66,8 +63,12 @@ func presignURL(ctx context.Context, svc *s3.Client, bucket, key string, put boo
 }
 
 // presignObject is presign: it prints the URL, as aws s3 presign does. Signing makes no request, but finding the
-// bucket's region may (--detect-region, or no region configured).
-func presignObject(sess *awsSession, detectRegion bool, uri string, put bool, expiresIn int64, out io.Writer) error {
+// bucket's region may (--detect-region, or no region configured). --no-sign-request (noSignRequest) is refused first,
+// here rather than by the caller, so no path prints an unsigned URL.
+func presignObject(sess *awsSession, detectRegion, noSignRequest bool, uri string, put bool, expiresIn int64, out io.Writer) error {
+	if err := presignSigns(noSignRequest); err != nil {
+		return err
+	}
 	bucket, key, err := objectURI(uri)
 	if err != nil {
 		return asSetupError(err)

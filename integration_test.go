@@ -6,8 +6,9 @@
 // it can't run skips itself by name (skipOn).
 //
 // The binary talks to the server through a recording proxy, so a test can check which requests a command made (a
-// repeat sync must transfer nothing). The tests set up and check buckets with the aws CLI, not the Go SDK, so they
-// don't change when s3kor's SDK does.
+// repeat sync must transfer nothing). Each top-level test has its own proxy, shared by its subtests (itProxy), and its
+// own buckets, so the top-level tests run in parallel; a test's subtests run one at a time. The tests set up and check
+// buckets with the aws CLI, not the Go SDK, so they don't change when s3kor's SDK does.
 package main
 
 import (
@@ -50,15 +51,14 @@ const (
 )
 
 var (
-	itBackend  string    // which server itEndpoint is, as S3KOR_TEST_BACKEND says: "" runs every test
-	itEndpoint string    // the S3 server, which the aws CLI uses directly
-	itProxyURL string    // the recording proxy in front of it, which s3kor uses
-	itBinary   string    // the s3kor binary under test
-	itLog      *recorder // the requests s3kor made
-	// itOnResponse, when a test sets it, sees each response before s3kor does, so the test can change the server in
-	// between (onResponse).
-	itOnResponse atomic.Pointer[func(*http.Response)]
-	itBuckets    atomic.Int64
+	itBackend  string   // which server itEndpoint is, as S3KOR_TEST_BACKEND says: "" runs every test
+	itEndpoint string   // the S3 server, which the aws CLI uses directly
+	itTarget   *url.URL // itEndpoint parsed, where each proxy sends its requests
+	itBinary   string   // the s3kor binary under test
+	itBuckets  atomic.Int64
+
+	itProxiesMu sync.Mutex
+	itProxies   = map[string]*proxy{} // by top-level test name (itProxy)
 )
 
 func TestMain(m *testing.M) {
@@ -99,26 +99,53 @@ func runIntegration(m *testing.M) (int, error) {
 		return 0, fmt.Errorf("go build: %w", err)
 	}
 
-	target, err := url.Parse(itEndpoint)
-	if err != nil {
+	if itTarget, err = url.Parse(itEndpoint); err != nil {
 		return 0, err
 	}
-	itLog = &recorder{}
-	proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
-		itLog.add(pr.In)
-		pr.SetURL(target)
+	defer func() {
+		itProxiesMu.Lock()
+		defer itProxiesMu.Unlock()
+		for _, p := range itProxies {
+			p.server.Close()
+		}
+	}()
+	return m.Run(), nil
+}
+
+// proxy is a recording proxy in front of the server, which s3kor uses: one per top-level test.
+type proxy struct {
+	server *httptest.Server
+	url    string
+	log    recorder // the requests s3kor made
+	// onResponse, when the test sets it, sees each response before s3kor does, so the test can change the server in
+	// between (the onResponse func).
+	onResponse atomic.Pointer[func(*http.Response)]
+}
+
+// itProxy is the recording proxy of t's top-level test, started on first use: a subtest shares its parent's, so a
+// profile's endpoint_url written in the parent reaches the same log as --custom-endpoint-url in the subtest.
+func itProxy(t *testing.T) *proxy {
+	t.Helper()
+	top, _, _ := strings.Cut(t.Name(), "/")
+	itProxiesMu.Lock()
+	defer itProxiesMu.Unlock()
+	if p, ok := itProxies[top]; ok {
+		return p
+	}
+	p := &proxy{}
+	p.server = httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		p.log.add(pr.In)
+		pr.SetURL(itTarget)
 		pr.Out.Host = pr.In.Host // the Host header is signed
 	}, ModifyResponse: func(resp *http.Response) error {
-		if hook := itOnResponse.Load(); hook != nil {
+		if hook := p.onResponse.Load(); hook != nil {
 			(*hook)(resp)
 		}
 		return nil
-	}}
-	server := httptest.NewServer(proxy)
-	defer server.Close()
-	itProxyURL = server.URL
-
-	return m.Run(), nil
+	}})
+	p.url = p.server.URL
+	itProxies[top] = p
+	return p
 }
 
 // recorder keeps the requests s3kor sends through the proxy.
@@ -230,7 +257,8 @@ func runS3korIn(t *testing.T, env []string, stdin []byte, args ...string) result
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
 	defer cancel()
-	full := append([]string{"--custom-endpoint-url", itProxyURL, "--region", itRegion}, args...)
+	p := itProxy(t)
+	full := append([]string{"--custom-endpoint-url", p.url, "--region", itRegion}, args...)
 	cmd := exec.CommandContext(ctx, itBinary, full...)
 	cmd.Env = isolatedEnv(t, env...)
 	var stdout, stderr bytes.Buffer
@@ -238,9 +266,9 @@ func runS3korIn(t *testing.T, env []string, stdin []byte, args ...string) result
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	itLog.take() // drop anything left over from the last command
+	p.log.take() // drop anything left over from the last command
 	err := cmd.Run()
-	res := result{stdout: stdout.String(), stderr: stderr.String(), reqs: itLog.take()}
+	res := result{stdout: stdout.String(), stderr: stderr.String(), reqs: p.log.take()}
 	if ctx.Err() != nil {
 		t.Fatalf("s3kor %s: still running after %s (a hang)\nstderr: %s", strings.Join(args, " "), itTimeout, res.stderr)
 	}
@@ -538,6 +566,7 @@ func checkNoTransfers(t *testing.T, res result) {
 }
 
 func TestIntegrationCpUpload(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	src := localTree(t)
@@ -591,6 +620,7 @@ func TestIntegrationCpUpload(t *testing.T) {
 }
 
 func TestIntegrationCpDownload(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "down/")
@@ -647,6 +677,7 @@ func TestIntegrationCpDownload(t *testing.T) {
 }
 
 func TestIntegrationCpS3ToS3(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
@@ -684,6 +715,7 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 
 // TestIntegrationDestProfile copies between buckets with a second profile, which downloads and uploads again.
 func TestIntegrationDestProfile(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
@@ -697,7 +729,7 @@ func TestIntegrationDestProfile(t *testing.T) {
 	// The dest profile reaches the server through its own endpoint_url: --custom-endpoint-url is the source's only.
 	profile := fmt.Sprintf(
 		"[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\nendpoint_url = %s\n",
-		os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, itProxyURL)
+		os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, itProxy(t).url)
 	if err := os.WriteFile(config, []byte(profile), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -881,6 +913,7 @@ func sum(b []byte) string {
 }
 
 func TestIntegrationMultipart(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	other := newBucket(t, false)
@@ -946,6 +979,7 @@ func TestIntegrationMultipart(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/121: --no-clobber, --if-size-differ and --if-source-newer keep a
 // destination that exists, for uploads, downloads and S3 to S3 copies, and the summary counts what they kept.
 func TestIntegrationOverwriteControl(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	dir := t.TempDir()
@@ -1022,6 +1056,7 @@ func TestIntegrationOverwriteControl(t *testing.T) {
 // a multipart upload alike; an S3 to S3 copy sets them with --metadata-directive REPLACE, and --tags replace the
 // source's even without it.
 func TestIntegrationObjectProps(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	dir := t.TempDir()
@@ -1070,7 +1105,7 @@ func TestIntegrationObjectProps(t *testing.T) {
 	}
 
 	// --no-guess-mime-type isn't checked here: SeaweedFS guesses a Content-Type itself for an upload without one.
-	// TestNoGuessMimeType checks that s3kor sends none, and TestIntegrationComboNoGuessMimeType the result on moto.
+	// TestUploadNoGuessSendsNoType checks that s3kor sends none, and TestIntegrationComboNoGuessMimeType the result on moto.
 
 	t.Run("S3 to S3", func(t *testing.T) {
 		res := runS3kor(t, nil, "cp", "-r", "--cache-control", "no-cache", "s3://"+bucket+"/up/", "s3://"+bucket+"/refused")
@@ -1103,6 +1138,7 @@ func TestIntegrationObjectProps(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/123: --part-size and --multipart-threshold set the parts of uploads and
 // downloads; --request-payer goes with every request, --no-sign-request signs none, --no-verify-ssl warns.
 func TestIntegrationTransferFlags(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	big := bigBody() // 12 MiB
@@ -1188,6 +1224,7 @@ func TestIntegrationTransferFlags(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/124: an upload from disk stores each object with its file's Content-Type,
 // whether it is one PutObject (page.HTML) or a multipart upload (big.css); sync uploads the same way.
 func TestIntegrationUploadContentType(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	src := t.TempDir()
@@ -1221,6 +1258,7 @@ func TestIntegrationUploadContentType(t *testing.T) {
 }
 
 func TestIntegrationSyncUpload(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	src := localTree(t)
@@ -1263,6 +1301,7 @@ func TestIntegrationSyncUpload(t *testing.T) {
 }
 
 func TestIntegrationSyncDownload(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "from/")
@@ -1298,6 +1337,7 @@ func TestIntegrationSyncDownload(t *testing.T) {
 // sethkor/s3kor#76: folder markers become folders through sync too (it downloads like cp), and a repeat sync leaves
 // them alone: the local walk lists only files, so a marker is matched against its folder instead.
 func TestIntegrationSyncDownloadFolderMarkers(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "marked/")
@@ -1320,6 +1360,7 @@ func TestIntegrationSyncDownloadFolderMarkers(t *testing.T) {
 }
 
 func TestIntegrationSyncS3ToS3(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
@@ -1360,6 +1401,7 @@ func deleteCalls(reqs []s3Request) []s3Request {
 
 // https://github.com/sethkor/s3kor/issues/115: sync --delete, --max-delete and --dry-run, both ways.
 func TestIntegrationSyncDelete(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	src := localTree(t)
@@ -1451,6 +1493,7 @@ func TestIntegrationSyncDelete(t *testing.T) {
 
 // S3 to S3 sync --delete, with and without a trailing / on the source: what was copied stays, only the extras go.
 func TestIntegrationSyncDeleteS3ToS3(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	src := newBucket(t, false)
 	dest := newBucket(t, false)
@@ -1477,6 +1520,7 @@ func TestIntegrationSyncDeleteS3ToS3(t *testing.T) {
 
 // --dry-run copies and deletes nothing, for cp and rm too.
 func TestIntegrationDryRun(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	src := localTree(t)
@@ -1508,6 +1552,45 @@ func TestIntegrationDryRun(t *testing.T) {
 	}
 	checkObjects(t, bucket, "keep/")
 
+	// https://github.com/sethkor/s3kor/issues/146: each command's own dry-run return, one case each.
+	file := filepath.Join(src, "a.txt")
+	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", file, "s3://"+bucket+"/one/"))
+	if got := keys(t, bucket, "one/"); len(got) != 0 {
+		t.Errorf("single-file cp --dry-run wrote %q", got)
+	}
+	into := t.TempDir() // a download's folder must exist, dry run or not
+	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", "s3://"+bucket+"/keep/a.txt", into))
+	if entries, err := os.ReadDir(into); err != nil || len(entries) != 0 {
+		t.Errorf("single-object cp --dry-run wrote into %s: %v %v", into, entries, err)
+	}
+	other := newBucket(t, false)
+	checkNoTransfers(t, s3korEnv(t, itDestProfileEnv(t), "--dry-run", "cp", "-r", "--dest-profile", "dest",
+		"s3://"+bucket+"/keep/", "s3://"+other+"/p/"))
+	if got := keys(t, other, ""); len(got) != 0 {
+		t.Errorf("cp --dest-profile --dry-run wrote %q", got)
+	}
+	versioned := newBucket(t, true)
+	putObject(t, versioned, "v.txt", []byte("1\n"))
+	putObject(t, versioned, "v.txt", []byte("2\n"))
+	res = s3kor(t, "--dry-run", "rm", "-r", "--all-versions", "s3://"+versioned+"/")
+	if w, d := writes(res.reqs), deleteCalls(res.reqs); len(w) != 0 || len(d) != 0 {
+		t.Errorf("rm --all-versions --dry-run sent %v and %v", w, d)
+	}
+	if v := versions(t, versioned); len(v.Versions) != 2 || len(v.DeleteMarkers) != 0 {
+		t.Errorf("after rm --all-versions --dry-run: %+v, want both versions and no delete marker", v)
+	}
+	awsCLI(t, "s3api", "create-multipart-upload", "--bucket", bucket, "--key", "pending.bin")
+	res = s3kor(t, "--dry-run", "rm", "-r", "--multi-part", "s3://"+bucket+"/")
+	if w, d := writes(res.reqs), deleteCalls(res.reqs); len(w) != 0 || len(d) != 0 {
+		t.Errorf("rm --multi-part --dry-run sent %v and %v", w, d)
+	}
+	var uploads struct{ Uploads []struct{ Key string } }
+	awsJSON(t, &uploads, "s3api", "list-multipart-uploads", "--bucket", bucket)
+	if len(uploads.Uploads) != 1 {
+		t.Errorf("uploads after rm --multi-part --dry-run: %+v, want pending.bin's", uploads.Uploads)
+	}
+	checkObjects(t, bucket, "keep/")
+
 	if res := runS3kor(t, nil, "--dry-run", "cp", "-r", "s3://"+bucket+"/keep/", "--tar", "-"); res.code != 2 {
 		t.Errorf("--dry-run with --tar: exit %d, want 2", res.code)
 	}
@@ -1523,6 +1606,7 @@ func TestIntegrationDryRun(t *testing.T) {
 }
 
 func TestIntegrationRm(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "gone/")
@@ -1558,6 +1642,7 @@ func TestIntegrationRm(t *testing.T) {
 }
 
 func TestIntegrationRmAllVersions(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, true)
 	putObject(t, bucket, "x.txt", []byte("one\n"))
@@ -1595,6 +1680,7 @@ func TestIntegrationRmAllVersions(t *testing.T) {
 }
 
 func TestIntegrationLs(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "")
@@ -1645,6 +1731,7 @@ func TestIntegrationLs(t *testing.T) {
 }
 
 func TestIntegrationErrors(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 
 	t.Run("missing bucket exits 1", func(t *testing.T) {
@@ -1681,6 +1768,7 @@ func TestIntegrationErrors(t *testing.T) {
 
 // https://github.com/sethkor/s3kor/issues/33: the output modes. stdout here is a pipe, so summary is the default.
 func TestIntegrationOutput(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "out/")

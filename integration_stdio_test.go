@@ -11,6 +11,7 @@ import (
 // https://github.com/sethkor/s3kor/issues/118: cp - uploads stdin, cp ... - and cat write an object to stdout, and
 // stdout carries the object and nothing else.
 func TestIntegrationStdio(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, true)
 	big := bigBody()

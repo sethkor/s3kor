@@ -48,6 +48,9 @@ type BucketLister struct {
 	onlyKey string
 	// onlyKeyFound is set once listObjects has found onlyKey (mv: a key that doesn't exist is a failure).
 	onlyKeyFound atomic.Bool
+	// filteredOut is set when the one key of a single-key listing (onlyKey, versionID) is there but --include/--exclude
+	// leave it out, so the copier can say why nothing was copied (filteredOutNote).
+	filteredOut atomic.Bool
 	// versionID, when set (cp --version-id), makes listObjects give the one version of the source's object instead of
 	// listing its prefix: see listVersion.
 	versionID string
@@ -305,7 +308,11 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 			}
 		}
 		if bl.sel != nil {
+			listed := len(contents)
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return !bl.sel.matchKey(aws.ToString(o.Key)) })
+			if bl.onlyKey != "" && listed > 0 && len(contents) == 0 {
+				bl.filteredOut.Store(true)
+			}
 		}
 		if len(contents) > 0 {
 			bl.wg.Add(1)
@@ -325,12 +332,26 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	return err
 }
 
+// filteredOutNote is the note for a single-key listing whose key --include/--exclude left out (filteredOut), as a
+// local single-file cp and rm give one; "" otherwise.
+func (bl *BucketLister) filteredOutNote() string {
+	if bl == nil || !bl.filteredOut.Load() {
+		return ""
+	}
+	key := bl.onlyKey
+	if key == "" {
+		key = strings.TrimPrefix(bl.source.Path, "/")
+	}
+	return s3URI(bl.source.Host, key) + ": left out by --include/--exclude, so nothing is copied or moved"
+}
+
 // listVersion is listObjects for cp --version-id: the source's exact key (not keys it prefixes), at bl.versionID, read
 // with a HeadObject. A version that doesn't exist, or is a delete marker, is a listing failure.
 func (bl *BucketLister) listVersion(withSize bool) error {
 	key := strings.TrimPrefix(bl.source.Path, "/")
 	if !bl.sel.matchKey(key) {
-		return nil // left out by --include/--exclude: nothing to copy
+		bl.filteredOut.Store(true) // left out by --include/--exclude: nothing to copy
+		return nil
 	}
 	h, err := bl.svc.HeadObject(bl.ctx, &s3.HeadObjectInput{
 		Bucket:    aws.String(bl.source.Host),

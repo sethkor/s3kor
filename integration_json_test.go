@@ -38,6 +38,7 @@ func jsonLines(t *testing.T, stdout string) (records []jsonRecord, summary jsonR
 
 // https://github.com/sethkor/s3kor/issues/120: --output=json, for cp, sync, rm and ls.
 func TestIntegrationJSONOutput(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "out/")

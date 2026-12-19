@@ -166,9 +166,10 @@ Flags:
       --[no-]multi-part          Also abort the in-progress multipart uploads of
                                  the keys rm selects
   -c, --concurrent=30            Maximum number of objects to work on at once.
-      --version-id=ID            Delete this version of the object for good (or
-                                 this delete marker, which restores the version
-                                 before it), rather than adding a delete marker;
+      --version-id=ID            Delete this version of the object for good
+                                 (or this delete marker: if it's the current
+                                 version, the version before it becomes
+                                 current), rather than adding a delete marker;
                                  without -r or --all-versions
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
@@ -405,7 +406,8 @@ Flags:
                                  line (dryrun)) and change nothing
   -c, --concurrent=20            Ranges of the object fetched at once:
                                  at most 100 MiB of them (20 at the default
-                                 --part-size), at least 2.
+                                 --part-size), at least 2, so over a 50MiB
+                                 --part-size 2 ranges hold twice the part size.
       --part-size=SIZE           Size of the ranges the object is fetched in:
                                  5MiB (the default) to 5GiB, e.g. 64MiB.
       --version-id=ID            Write this version of the object rather than
@@ -617,6 +619,9 @@ Flags:
       --[no-]dry-run             For cp (not with - or --tar), sync and rm,
                                  print what would be done (chatty marks each
                                  line (dryrun)) and change nothing
+  -q, --[no-]quiet               With --force, report no deletes, only errors:
+                                 --output=silent. remove_bucket is still
+                                 printed.
       --[no-]force               Empty the bucket first: delete every object,
                                  object version and delete marker, and abort
                                  its multipart uploads, as rm -r --all-versions
