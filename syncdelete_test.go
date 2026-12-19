@@ -584,3 +584,66 @@ func TestSyncDeleteSourceListingFails(t *testing.T) {
 		}
 	}
 }
+
+// https://github.com/sethkor/s3kor/issues/146: S3 to local, a file the walk found under another name than the source
+// path that reaches it (HFS+ stores é as e and an accent, and a lookup by either form reaches the one file) is the
+// file just downloaded, and is kept. A hard link stands in for the second name, as the real case needs HFS+.
+func TestDeleteCandidatesSameFile(t *testing.T) {
+	dest := t.TempDir()
+	write := func(name string) {
+		if err := os.WriteFile(filepath.Join(dest, name), []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("stored")
+	write("extra")
+	if err := os.Link(filepath.Join(dest, "stored"), filepath.Join(dest, "kéy")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	// The walk found stored and extra; the source has kéy, which the walk didn't give under that name.
+	sy := syncerFor(t, "s3://src", dest, []string{"stored", "extra"}, []string{"kéy", "missing"})
+	if got, want := sy.deleteCandidates(), []string{"extra"}; !slices.Equal(got, want) {
+		t.Errorf("deleteCandidates = %q, want %q: stored is the same file as kéy", got, want)
+	}
+	// An ASCII name has no other normalisation form, so it isn't looked up.
+	if err := os.Link(filepath.Join(dest, "extra"), filepath.Join(dest, "plain")); err != nil {
+		t.Fatal(err)
+	}
+	sy = syncerFor(t, "s3://src", dest, []string{"stored", "extra"}, []string{"kéy", "plain"})
+	if got, want := sy.deleteCandidates(), []string{"extra"}; !slices.Equal(got, want) {
+		t.Errorf("deleteCandidates = %q, want %q: plain is ASCII, so not compared", got, want)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/159: S3 to local, a source key the selection leaves out whose download path
+// isn't the key (a//b goes to a/b) keeps the local file at that path from --delete.
+func TestSyncDeleteDownloadExcludedUncleanKey(t *testing.T) {
+	dest := localExtras(t)
+	if err := os.MkdirAll(filepath.Join(dest, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "a", "b"), make([]byte, 3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sizes := map[string]int64{"keep": 10, "a//b": 3}
+	sf := &selectFlags{rules: []filterRule{{pattern: "a//b", glob: mustGlob(t, "a//b", true)}}}
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		uploadTemplate(), "", false, withSelection(sf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	if err := sy.sync(); err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	if !exists(filepath.Join(dest, "a", "b")) {
+		t.Error("a/b: deleted, want kept: the excluded key a//b maps there")
+	}
+	for _, name := range []string{"extra", filepath.Join("sub", "extra2")} {
+		if exists(filepath.Join(dest, name)) {
+			t.Errorf("%s: still there, want deleted", name)
+		}
+	}
+}
