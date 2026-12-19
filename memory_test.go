@@ -120,8 +120,9 @@ func TestCopyS3ToFileMemoryBounded(t *testing.T) {
 		t.Errorf("live heap peaked at %d MiB, want at most %d MiB", heap>>20, maxHeap>>20)
 	}
 
-	// The copy's goroutines, the progress bars' included, end with it: allow a moment for them to return. This holds
-	// only while no test in the package calls t.Parallel, whose goroutines would count too.
+	// The copy's goroutines, the progress bars' included, end with it: allow a moment for them to return. The
+	// integration tests (build tag integration) call t.Parallel, but they are paused until every test that doesn't has
+	// ended, so their goroutines are already in before and don't change the count.
 	deadline := time.Now().Add(5 * time.Second)
 	for runtime.NumGoroutine() > before+5 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)

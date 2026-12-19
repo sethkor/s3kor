@@ -58,6 +58,7 @@ func localFiles(t *testing.T, dir string) []string {
 // https://github.com/sethkor/s3kor/issues/114: wildcards, --include/--exclude and --raw select the keys a command
 // works on, and nothing outside them is listed, copied or deleted.
 func TestIntegrationWildcards(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 
 	t.Run("ls", func(t *testing.T) {

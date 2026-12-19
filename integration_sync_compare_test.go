@@ -72,6 +72,7 @@ func setTimes(t *testing.T, dir string, when time.Time) {
 }
 
 func TestIntegrationSyncCompareUpload(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	src := localTree(t) // modified an hour ago
@@ -120,6 +121,7 @@ func TestIntegrationSyncCompareUpload(t *testing.T) {
 // A file uploaded in parts has a multipart ETag (or a composite checksum): --checksum hashes the file in the
 // object's part size, which it reads with a HeadObject for part 1.
 func TestIntegrationSyncCompareMultipart(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	src := t.TempDir()
@@ -158,6 +160,7 @@ func TestIntegrationSyncCompareMultipart(t *testing.T) {
 }
 
 func TestIntegrationSyncCompareDownload(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "d/")
@@ -193,6 +196,7 @@ func TestIntegrationSyncCompareDownload(t *testing.T) {
 }
 
 func TestIntegrationSyncCompareS3ToS3(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	src := newBucket(t, false)
 	dest := newBucket(t, false)

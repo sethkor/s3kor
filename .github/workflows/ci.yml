@@ -69,12 +69,42 @@ jobs:
           go-version-file: go.mod
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
+  changes:
+    # Whether a pull request changes anything but Markdown: one that doesn't skips the integration tests (the
+    # integration check below still reports green). Any other event runs them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          code=true
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only "$BASE...$HEAD")
+            printf 'changed:\n%s\n' "$files"
+            if [ -n "$files" ] && ! grep -qvE '\.md$' <<<"$files"; then code=false; fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   integration-backend:
     # End-to-end tests of every command against a real S3 API (integration_test.go, build tag integration), on two
     # servers: SeaweedFS, which checks SigV4 signatures, and moto, which follows S3's own behaviour more closely
     # (Content-Type, conditional writes, versioning) but checks no signatures. Not MinIO: it is archived
     # and publishes no images or binaries. A test a backend can't run is skipped by name (skipOn, integration_test.go).
-    # Runs on GitHub's runners only.
+    # Runs on GitHub's runners only. The top-level tests run in parallel (each has its own buckets and recording proxy),
+    # 8 at a time: they mostly wait on the server, the aws CLI and the binary.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: integration (${{ matrix.backend }})
     strategy:
       fail-fast: false
@@ -121,20 +151,24 @@ jobs:
       - run: aws --version
       # The aws CLI (preinstalled on the runner) sets up and checks the buckets; the logs of the service container
       # are printed when the job stops it.
-      - run: go test -tags integration -count=1 -timeout 18m -v -run '^TestIntegration' .
+      - run: go test -tags integration -count=1 -parallel 8 -timeout 18m -v -run '^TestIntegration' .
 
   integration:
     # The check the branch ruleset requires, under the name it had before the matrix: a matrix job's checks are named
-    # "integration (seaweedfs)" and so on. Green only when every backend's run is; always() so that a failed or
-    # cancelled backend fails it rather than skipping it, which a ruleset counts as passed.
+    # "integration (seaweedfs)" and so on. Green only when every backend's run is, or when changes found only Markdown
+    # changed; always() so that a failed or cancelled backend fails it rather than skipping it, which a ruleset counts
+    # as passed.
     if: always()
-    needs: integration-backend
+    needs: [changes, integration-backend]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every backend passed
         env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
           RESULT: ${{ needs.integration-backend.result }}
         run: |
-          echo "integration-backend: $RESULT"
-          test "$RESULT" = success
+          echo "changes: $CHANGES (code=$CODE), integration-backend: $RESULT"
+          test "$CHANGES" = success
+          if [ "$CODE" = false ]; then test "$RESULT" = skipped; else test "$RESULT" = success; fi

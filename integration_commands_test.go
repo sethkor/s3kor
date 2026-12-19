@@ -41,6 +41,7 @@ func unusedBucketName(t *testing.T) string {
 // https://github.com/sethkor/s3kor/issues/119: mb and rb, rb --force on a versioned bucket with an upload in
 // progress and on an unversioned one.
 func TestIntegrationMbRb(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 
 	t.Run("mb, then rb of the empty bucket", func(t *testing.T) {
@@ -109,6 +110,7 @@ func TestIntegrationMbRb(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/119 and https://github.com/sethkor/s3kor/issues/122: head, of the current
 // version and of an older one by --version-id.
 func TestIntegrationHead(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, true)
 	putObject(t, bucket, "obj.png", []byte("first version\n"))
@@ -157,6 +159,7 @@ func TestIntegrationHead(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/119: a presigned GET downloads the object and a presigned PUT uploads one,
 // with no credentials.
 func TestIntegrationPresign(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putObject(t, bucket, "dir/get me.txt", []byte("presigned\n"))
@@ -209,6 +212,7 @@ func TestIntegrationPresign(t *testing.T) {
 
 // https://github.com/sethkor/s3kor/issues/119: du of a bucket, a prefix, by storage class and with every version.
 func TestIntegrationDu(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, true)
 	putFixture(t, bucket, "") // 6 + 12 + 24 bytes

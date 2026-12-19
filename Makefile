@@ -11,7 +11,7 @@ test:
 # set, and the aws CLI installed (CONTRIBUTING.md, "Integration tests"). The timeout is above CI's 18 minutes: a
 # local server can be slower.
 integration:
-	go test -tags integration -count=1 -timeout 30m -v -run '^TestIntegration' .
+	go test -tags integration -count=1 -parallel 8 -timeout 30m -v -run '^TestIntegration' .
 
 lint:
 	golangci-lint run ./...

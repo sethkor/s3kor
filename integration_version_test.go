@@ -43,6 +43,7 @@ func versionIDs(t *testing.T, bucket, key string) []string {
 // https://github.com/sethkor/s3kor/issues/122: cp --version-id copies and downloads an older version (only that key,
 // not the keys it prefixes), restores it over its own key, and rm --version-id deletes one version for good.
 func TestIntegrationVersionID(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, true)
 	first := putVersion(t, bucket, "x.txt", []byte("one\n"))
@@ -102,7 +103,7 @@ func TestIntegrationVersionID(t *testing.T) {
 		config := filepath.Join(t.TempDir(), "config")
 		profile := fmt.Sprintf(
 			"[profile dest]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\nendpoint_url = %s\n",
-			os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, itProxyURL)
+			os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, itProxy(t).url)
 		if err := os.WriteFile(config, []byte(profile), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -191,6 +192,7 @@ func TestIntegrationVersionID(t *testing.T) {
 // HeadObject of one in parts, then GetObjectTagging for either), so the pin must reach each read: the copy gets the
 // pinned version's Content-Type, metadata and tags, not the current object's.
 func TestIntegrationVersionIDDestProfileHeaders(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, true)
 	other := newBucket(t, false)

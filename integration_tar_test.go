@@ -17,6 +17,7 @@ import (
 // system's tar, gives back the objects, a folder marker's folder and a large object streamed in parts; the PAX
 // records carry the metadata without a warning from tar; and with --tar -, stdout is the archive and nothing else.
 func TestIntegrationCpTar(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "arc/files/")
