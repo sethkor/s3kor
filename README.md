@@ -490,6 +490,9 @@ already finish in none. How s3kor decides:
   it lists no more of them one by one: it lists the rest of the level one page at a time from the next folder, while
   the folders already started finish.
 
+With `--debug`, each listing request is logged (`list request`): its prefix, delimiter and start, the keys and folders
+it gave, when it started and how long it took.
+
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`) and S3 Express One Zone
 directory buckets (`--x-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
 ([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
