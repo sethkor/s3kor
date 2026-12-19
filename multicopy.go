@@ -175,8 +175,13 @@ type Copyer struct {
 	// Defaults to package const's MaxCopyParts value.
 	MaxCopyParts int
 
-	// The client to use when copying to S3.
+	// The client to use when copying to S3: the destination bucket's, in its Region. Every request about the copy
+	// (CreateMultipartUpload, UploadPartCopy, Complete and Abort) goes to it.
 	S3 CopyAPIClient
+
+	// SourceS3, if set, is the source bucket's client, for the requests about the source object itself (its
+	// HeadObject and GetObjectTagging), which must reach the source's Region (sethkor/s3kor#196). Unset, S3 is used.
+	SourceS3 CopyAPIClient
 
 	// List of request options that will be passed down to individual API
 	// operation requests made by the copyer.
@@ -195,6 +200,14 @@ type CopyAPIClient interface {
 	CompleteMultipartUpload(context.Context, *s3.CompleteMultipartUploadInput, ...func(*s3.Options)) (*s3.CompleteMultipartUploadOutput, error)
 	AbortMultipartUpload(context.Context, *s3.AbortMultipartUploadInput, ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error)
 	GetObjectTagging(context.Context, *s3.GetObjectTaggingInput, ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error)
+}
+
+// source is the client for requests about the source object: SourceS3, or S3 when it isn't set.
+func (c Copyer) source() CopyAPIClient {
+	if c.SourceS3 != nil {
+		return c.SourceS3
+	}
+	return c.S3
 }
 
 // NewCopyer creates a new Copyer instance to copy srcObjects to S3. Pass In
@@ -417,7 +430,7 @@ func (c *copyer) copy() (*CopyOutput, error) {
 
 	// do a head object to get all information we need to copy in parts
 	var err error
-	c.head, err = c.cfg.S3.HeadObject(c.ctx, &ho)
+	c.head, err = c.cfg.source().HeadObject(c.ctx, &ho)
 
 	if err != nil {
 		return nil, codedError{code: "HeadObject", message: "head object failed", origErr: err}
@@ -495,7 +508,7 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 		headersFromHead(u.head).toMultipart(params)
 	}
 	if u.in.Input.TaggingDirective != types.TaggingDirectiveReplace {
-		tagging, err := sourceTagging(u.ctx, u.cfg.S3, aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount,
+		tagging, err := sourceTagging(u.ctx, u.cfg.source(), aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount,
 			u.cfg.RequestOptions...)
 		if err != nil {
 			return nil, err
