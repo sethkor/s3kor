@@ -95,7 +95,7 @@ wrote (`dist/winget/manifests/s/sethkor/s3kor/<version>/`, three files) is pushe
 `master`, to a branch `s3kor-<version>` of the fork of microsoft/winget-pkgs that the account named in the `release`
 environment's variable `WINGET_FORK_OWNER` owns (the fork's own `master` is never used), and a pull request to
 microsoft/winget-pkgs is opened from it ("New package" the first time, then "New version"), its description
-winget-pkgs' pull request template with only the boxes that are true ticked (the manifest isn't run through `winget
+following winget-pkgs' pull request template, with only the true boxes ticked (the manifest isn't run through `winget
 validate`, which needs Windows); a re-run that finds this version's pull request open moves it to the new commit and
 leaves its description. Microsoft's checks take
 hours to days; `winget install sethkor.s3kor` gets the version once it merges. Until Microsoft has accepted the

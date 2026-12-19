@@ -155,17 +155,8 @@ func TestIntegrationComboVersionID(t *testing.T) {
 	t.Parallel()
 	needServer(t)
 	bucket := newBucket(t, true)
-	file := filepath.Join(t.TempDir(), "body")
-	if err := os.WriteFile(file, []byte("one\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var put struct{ VersionId string }
-	awsJSON(t, &put, "s3api", "put-object", "--bucket", bucket, "--key", "x.txt", "--body", file,
+	first := putVersion(t, bucket, "x.txt", []byte("one\n"),
 		"--metadata", "owner=first", "--content-type", "text/x-first", "--tagging", "team=first")
-	first := put.VersionId
-	if first == "" {
-		t.Fatal("put x.txt: no version ID")
-	}
 	putObjectArgs(t, bucket, "x.txt", []byte("two\n"), "--metadata", "owner=second", "--tagging", "team=second")
 
 	for _, tc := range []struct {

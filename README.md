@@ -789,11 +789,11 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   `s3://bucket/x.txt` would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` or a wildcard is refused (exit 2).
 - Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
   failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
-  in case (one file on macOS's and Windows' default file systems) or by a name's trailing dots and spaces (`a.` and
-  `a`, one file on Windows); both are compared that way on every OS, so on Linux a few safe moves are refused. Keys differing only in Unicode normalisation
-  (`é` as one character or as `e` and an accent) are one file on macOS but aren't compared that way: moving both to
-  a Mac loses the first. mv keeps every destination it has claimed until it ends, about 100 bytes plus the name per
-  object, so a move of ten million objects needs a GB or more for them.
+  in case (one file on macOS's and Windows' default file systems) or by a name's trailing dots and spaces (`a.` and `a`,
+  one file on Windows); both are compared that way on every OS, so on Linux a few safe moves are refused. Keys differing
+  only in Unicode normalisation (`é` as one character or as `e` and an accent) are one file on macOS but aren't compared
+  that way: moving both to a Mac loses the first. mv keeps every destination it has claimed until it ends, about 100
+  bytes plus the name per object, so a move of ten million objects needs a GB or more for them.
 - An S3 URI's key is taken as typed: `#` and `%` are part of it, and `?` and `*` are wildcards unless `--raw`, so
   `mv 's3://bucket/report?.csv' .` moves every key that matches. A bucket that isn't a bucket name is refused (exit 2).
 - Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`; a wildcard pattern that matches
@@ -1118,8 +1118,10 @@ The safety rules:
 - A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
   Windows by default) it is the file the download just wrote. Names are compared as they are, not Unicode-normalised:
   a file whose file system stores its name in another form than its key (HFS+ decomposes `é` into `e` and an accent)
-  doesn't match its key, so each sync downloads it again and `--delete` then deletes it. APFS, ext4 and NTFS keep
-  names as written.
+  doesn't match its key, so each sync downloads it again and `--delete` then deletes it. APFS keeps names as written,
+  but its lookups ignore the form, so a local file already there under another form of a key's name (made by another
+  tool, or copied from HFS+) is overwritten through that name and then deleted, as on HFS+. ext4 and NTFS keep names
+  as written.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 

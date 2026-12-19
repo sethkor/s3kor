@@ -986,16 +986,18 @@ func (cp *BucketCopier) copyFileToS3() {
 
 func (cp *BucketCopier) copyS3ToFile() {
 	var err error
-	if cp.toName {
-		// The destination is the file to write; downloadObjects makes a missing parent folder, as aws s3 cp does.
-	} else if cp.recursive {
-		// Like aws s3 cp --recursive, a local destination folder that doesn't exist yet is created (sethkor/s3kor#73);
-		// not by a --dry-run, which changes nothing.
-		if !cp.dryRun {
-			err = os.MkdirAll(cp.dest.Path, 0o755)
+	// With toName the destination is the file to write; downloadObjects makes a missing parent folder, as aws s3 cp
+	// does.
+	if !cp.toName {
+		if cp.recursive {
+			// Like aws s3 cp --recursive, a local destination folder that doesn't exist yet is created
+			// (sethkor/s3kor#73); not by a --dry-run, which changes nothing.
+			if !cp.dryRun {
+				err = os.MkdirAll(cp.dest.Path, 0o755)
+			}
+		} else {
+			_, err = cp.checkPath(cp.dest.Path)
 		}
-	} else {
-		_, err = cp.checkPath(cp.dest.Path)
 	}
 
 	if err != nil {

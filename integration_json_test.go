@@ -85,6 +85,28 @@ func TestIntegrationJSONOutput(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/146: a kept record (an object --no-clobber keeps) carries no dry_run in
+	// a dry run, as a skip doesn't; only would-be copies and deletes do, and the summary.
+	t.Run("cp --no-clobber --dry-run kept", func(t *testing.T) {
+		out := t.TempDir()
+		s3kor(t, "cp", "-q", "-r", "s3://"+bucket+"/out/", out)
+		res := s3kor(t, "--dry-run", "--output", "json", "cp", "-r", "--no-clobber", "s3://"+bucket+"/out/", out)
+		records, summary := jsonLines(t, res.stdout)
+		if len(records) != 3 || *summary.Kept != 3 || *summary.Objects != 0 || !summary.DryRun {
+			t.Errorf("records %+v, summary %+v; want 3 kept, a dry run's summary", records, summary)
+		}
+		for _, rec := range records {
+			if rec.Op != "kept" || rec.DryRun {
+				t.Errorf("record %+v, want a kept record without dry_run", rec)
+			}
+		}
+		for _, line := range strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n") {
+			if strings.Contains(line, `"op":"kept"`) && strings.Contains(line, "dry_run") {
+				t.Errorf("kept record %s has dry_run", line)
+			}
+		}
+	})
+
 	t.Run("mv", func(t *testing.T) {
 		src := localTree(t)
 		res := s3kor(t, "--output", "json", "mv", "-r", src, "s3://"+bucket+"/mv/")

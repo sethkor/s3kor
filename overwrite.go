@@ -189,7 +189,8 @@ func (cp *BucketCopier) writeOnce(key string, sourceCondition bool, write func(i
 				"its HeadObject of the destination is refused (403; s3:ListBucket is needed to tell a missing "+
 				"object), so whether it exists is unknown: %w", headErr)
 		case headErr != nil:
-			return false, headErr
+			return false, fmt.Errorf("not written: the endpoint doesn't implement If-None-Match (501), and "+
+				"its HeadObject of the destination failed, so whether it exists is unknown: %w", headErr)
 		case head != nil:
 			return true, nil
 		}
