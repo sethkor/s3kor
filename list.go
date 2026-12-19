@@ -597,11 +597,12 @@ const minFoldersToJudge = 32
 // the serial listing drops its keys. A folder the serial listing reaches first is never taken. So each key is given
 // once: by the serial listing, or by the listing of the folder taken.
 type race struct {
-	mu    sync.Mutex
-	level string            // the prefix whose folders may be taken; until it is chosen, none may
-	seen  string            // the greatest key the serial listing has seen ("" before any)
-	over  bool              // the serial listing is done: no folder may be taken
-	taken map[string]*taken // the folders taken, by name (level + name + "/")
+	mu     sync.Mutex
+	chosen bool              // a level is chosen: until then no folder may be taken
+	level  string            // the chosen level's prefix ("" for a bucket's top)
+	seen   string            // the greatest key the serial listing has seen ("" before any)
+	over   bool              // the serial listing is done: no folder may be taken
+	taken  map[string]*taken // the folders taken, by name (level + name + "/")
 	// next is, after a folder of the level, the folder right after it with no key between, as the delimited listing
 	// gave them ("" if a key or the level's end comes next).
 	next   map[string]string
@@ -618,7 +619,7 @@ type taken struct {
 // folderOf is the folder of the chosen level that key is in, or "" for a key in none (at the level itself, or outside
 // it, beside a level gone down into).
 func (r *race) folderOf(key string) string {
-	if r.level == "" || !strings.HasPrefix(key, r.level) {
+	if !r.chosen || !strings.HasPrefix(key, r.level) {
 		return ""
 	}
 	i := strings.IndexByte(key[len(r.level):], '/')
@@ -632,7 +633,7 @@ func (r *race) folderOf(key string) string {
 func (r *race) take(folder string) (*taken, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.over || r.seen >= folder { // Go compares strings by bytes: S3's UTF-8 binary key order
+	if !r.chosen || r.over || r.seen >= folder { // Go compares strings by bytes: S3's UTF-8 binary key order
 		return nil, false
 	}
 	t := &taken{}
@@ -664,6 +665,13 @@ func (r *race) passed(folder string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.over || r.seen >= folder
+}
+
+// done says whether the serial listing is done.
+func (r *race) done() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.over
 }
 
 // end marks the serial listing done.
@@ -836,7 +844,9 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 			fail(err)
 		}
 	})
-	if err := r.feed(feedCtx, api, input, folders); err != nil && feedCtx.Err() == nil {
+	// A failure of the delimited listing once the serial listing is done fails nothing: every key has been given or is
+	// being given by a folder already taken.
+	if err := r.feed(feedCtx, api, input, folders); err != nil && feedCtx.Err() == nil && !r.done() {
 		fail(err)
 	}
 	close(folders)
@@ -908,7 +918,7 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 	}
 	choose := func() error {
 		r.mu.Lock()
-		r.level = prefix
+		r.chosen, r.level = true, prefix
 		r.mu.Unlock()
 		chosen = true
 		if first == "" {

@@ -254,6 +254,31 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("the serial listing never waits for the folders", func(t *testing.T) {
+		// Every folder listed on its own waits until the serial listing has given its last page: a serial listing that
+		// waited for a folder would never get there, and the folders give up after 5 s.
+		b := &serialFirst{fakeBucket: &fakeBucket{keys: bucketKeys(), pageSize: 10, serialDelay: -1},
+			end: make(chan struct{})}
+		var (
+			mu  sync.Mutex
+			got []string
+		)
+		err := listAllObjects(context.Background(), b, "bkt", "", 4, func(objects []types.Object) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, o := range objects {
+				got = append(got, aws.ToString(o.Key))
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, b.keys) {
+			t.Errorf("listed %d keys, want %d, each once", len(got), len(b.keys))
+		}
+	})
+
 	t.Run("exactly 4 folders in the first page fan out", func(t *testing.T) {
 		b := &fakeBucket{keys: folderKeys("", []string{"a", "b", "c", "d", "e"}, 2), pageSize: 8}
 		got, err := collect(t, b, "bkt", "", 4)
@@ -515,7 +540,7 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 		for range rng.IntN(4) { // keys beside base, before and after it
 			set[seg()] = true
 		}
-		b := &fakeBucket{pageSize: 2 + rng.IntN(9), serialDelay: time.Duration(1+rng.IntN(500)) * time.Microsecond}
+		b := &fakeBucket{pageSize: 2 + rng.IntN(9), serialDelay: time.Duration(100+rng.IntN(900)) * time.Microsecond}
 		for k := range set {
 			b.keys = append(b.keys, k)
 		}
@@ -560,6 +585,32 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 		t.Errorf("%d layouts listed by folder, %d with a jump past folders: want the layouts to reach both", fanned,
 			resumed)
 	}
+}
+
+// serialFirst is a bucket whose folder listings (a prefix other than the bucket's top, no delimiter) wait until the
+// serial listing (the top, no delimiter) has been given its last page, or 5 s, which fails them.
+type serialFirst struct {
+	*fakeBucket
+	end  chan struct{}
+	once sync.Once
+}
+
+func (b *serialFirst) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if in.Delimiter == nil && aws.ToString(in.Prefix) != "" {
+		select {
+		case <-b.end:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("a folder listing waited 5 s for the serial listing to end")
+		}
+	}
+	out, err := b.fakeBucket.ListObjectsV2(ctx, in, opts...)
+	if err == nil && in.Delimiter == nil && aws.ToString(in.Prefix) == "" && !aws.ToBool(out.IsTruncated) {
+		b.once.Do(func() { close(b.end) })
+	}
+	return out, err
 }
 
 // unordered is a bucket whose listings without a delimiter give their first two keys the wrong way round, as no S3

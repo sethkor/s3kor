@@ -484,8 +484,8 @@ already finish in none. How s3kor decides:
 - Otherwise it carries on one page at a time all the same, never waiting for anything else, and alongside that lists
   the level's folders it hasn't reached yet, each in full, found by listing the level once with `/` as the delimiter.
   It drops the keys of the folders taken that way (their own listings give them), and once a run of them has been
-  listed it jumps past them (`start-after`) instead of paging through them. So it is never slower than listing one
-  page at a time, and faster where folders listed alongside save it pages. A folder it has already reached is never
+  listed it jumps past them (`start-after`) instead of paging through them. So it never makes more requests one after
+  another than listing one page at a time would, and makes fewer where folders listed alongside save it pages. A folder it has already reached is never
   taken, so nothing is missed or listed twice.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
   gone down into, up to 4 levels, to find folders to list alongside.
@@ -497,8 +497,8 @@ already finish in none. How s3kor decides:
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`) and S3 Express One Zone
 directory buckets (`--x-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
 ([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
-one page for each folder being listed, up to 16), so a bucket of millions of keys isn't held in memory while they
-catch up. Splitting a flat key space by key range comes later
+one page for each folder being listed, up to 16, and one for the serial listing), so a bucket of millions of keys
+isn't held in memory while they catch up. Splitting a flat key space by key range comes later
 (https://github.com/sethkor/s3kor/issues/188).
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
