@@ -480,7 +480,13 @@ func isDirectoryBucket(bucket string) bool {
 // other listing lists prefix once with Delimiter "/", which gives the keys at that level and its folders, and lists
 // up to workers of those folders at once, each in full. The keys at the level and its folders don't overlap and
 // together are every key under prefix, so no key is missed or given twice; the first page is thrown away. A level of
-// a single folder is gone down into, up to maxDescend levels, so that there are folders to list in parallel. Pages then
+// a single folder is gone down into, up to maxDescend levels, so that there are folders to list in parallel; each
+// level gone down into is sampled with a first page as the top is, and listed serially if that page spreads over
+// many small folders.
+//
+// The sample sees only a level's first folders: a level whose first page falls in a few big folders but holds many
+// small ones after them still lists each of those with its own request. Switching to a serial listing part way through
+// a level needs a key boundary (StartAfter), which waits for step 2 of issue 188. Pages then
 // arrive in no particular order, and emit is called from several goroutines at once.
 //
 // On the first failure the rest of the listing is cancelled. A cancel of ctx ends the listing with ctx's error.
@@ -494,13 +500,21 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 	if err != nil {
 		return err
 	}
-	if workers < 2 || !aws.ToBool(first.IsTruncated) || isDirectoryBucket(bucket) {
-		return listSerially(ctx, api, input, first, emit)
-	}
-	if n := firstLevelFolders(first.Contents, prefix, maxFanOutFolders+1); n == 0 || n > maxFanOutFolders {
+	if workers < 2 || isDirectoryBucket(bucket) || !fewBigFolders(first, prefix) {
 		return listSerially(ctx, api, input, first, emit)
 	}
 	return listFolders(ctx, api, input, workers, emit)
+}
+
+// fewBigFolders says whether first, the first page of a listing of prefix without a delimiter, is worth listing by
+// folder: it isn't the whole listing, and its keys fall in 1 to maxFanOutFolders folders one level below prefix, so
+// those folders hold hundreds of keys each, not one or two.
+func fewBigFolders(first *s3.ListObjectsV2Output, prefix string) bool {
+	if !aws.ToBool(first.IsTruncated) {
+		return false
+	}
+	n := firstLevelFolders(first.Contents, prefix, maxFanOutFolders+1)
+	return n > 0 && n <= maxFanOutFolders
 }
 
 // listSerially gives first's objects to emit, then lists the pages after it one at a time.
@@ -591,7 +605,22 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 		if only == "" {
 			break
 		}
-		prefix = only // a level of one folder: list the level below it
+		// A level of one folder: sample it as listAllObjects samples the top, then list the level below it by folder,
+		// or list the folder serially from that sample, if its first page spreads over many small folders.
+		prefix = only
+		in := input
+		in.Prefix = aws.String(prefix)
+		first, err := api.ListObjectsV2(ctx, &in)
+		if err != nil {
+			fail(err)
+			break
+		}
+		if !fewBigFolders(first, prefix) {
+			if err := listSerially(ctx, api, in, first, emit); err != nil {
+				fail(err)
+			}
+			break
+		}
 	}
 	close(folders)
 	wg.Wait()

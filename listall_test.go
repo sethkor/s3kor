@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"slices"
@@ -113,6 +114,24 @@ func TestListAllObjects(t *testing.T) {
 					t.Errorf("%s: listings %v; want %s listed on its own", c.name, b.lists, f)
 				}
 			}
+		}
+	})
+
+	t.Run("a level gone down into with many small folders lists serially", func(t *testing.T) {
+		b := &fakeBucket{pageSize: 10}
+		for i := range 200 { // data/000/x to data/199/x: one key a folder
+			b.keys = append(b.keys, fmt.Sprintf("data/%03d/x", i))
+		}
+		got, err := collect(t, b, "bkt", "", 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, b.keys) {
+			t.Errorf("listed %d keys, want %d", len(got), len(b.keys))
+		}
+		if b.listed("data/000/") || b.delimited() != 1 || len(b.lists) > 25 {
+			t.Errorf("%d listings %v; want data/ sampled and then listed a page at a time, not a request a folder",
+				len(b.lists), b.lists)
 		}
 	})
 

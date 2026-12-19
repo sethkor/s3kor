@@ -473,12 +473,14 @@ only while your bandwidth, the source drive and S3's request rates keep up.
 page of 1,000 keys is not the whole listing and its keys fall in 1 to 4 folders one level down, s3kor lists that level
 once with `/` as the delimiter, then lists up to 16 of its folders at once (fewer if `-c` is lower), each in full. A level of a single folder (the
 prefix `data` without its `/`, or a bucket whose keys are all under one folder) is gone down into, up to 4 levels, to
-find folders to list side by side. The
+find folders to list side by side; each level gone down into is checked with its own first page, as the top is. The
 level's own keys and its folders together are every key under the prefix, so nothing is missed or listed twice; that
 first page is listed again, one extra request. Their objects then arrive in no particular order, as transfers already
 finish in none. A listing of one page, a first page spread over more than 4 folders (many small ones, where a request
 per folder would cost more than it saves), `-c 1`, `mv` of a single object, `cp --version-id`, every version listing
-(`--all-versions`) and S3 Express One Zone directory buckets (`--x-s3`) list one page at a time, as before. `ls` always
+(`--all-versions`) and S3 Express One Zone directory buckets (`--x-s3`) list one page at a time, as before. The
+check sees only a level's first page, so a level whose first folders are big but which holds many small ones after
+them still lists each of those with its own request. `ls` always
 does, to keep its output in key order ([List - ls](#list---ls)). Splitting a flat key space by key range comes later
 (https://github.com/sethkor/s3kor/issues/188).
 
