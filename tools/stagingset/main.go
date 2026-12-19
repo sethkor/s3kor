@@ -4,6 +4,7 @@
 //	go run ./tools/stagingset manifest > internal/stagingset/manifest.json
 //	go run ./tools/stagingset seed -bucket BUCKET
 //	go run ./tools/stagingset verify -bucket BUCKET
+//	go run ./tools/stagingset layouts
 //
 // seed and verify run the aws CLI with the environment's credentials (AWS_PROFILE): an identity that may write to the
 // staging bucket, which the tests' own role may not.
@@ -41,6 +42,8 @@ func main() {
 		err = withBucket(cmd, args, seed)
 	case "verify":
 		err = withBucket(cmd, args, verify)
+	case "layouts":
+		layouts()
 	default:
 		usage()
 	}
@@ -51,7 +54,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: stagingset manifest | seed -bucket BUCKET [-key KEY] | verify -bucket BUCKET")
+	fmt.Fprintln(os.Stderr, "usage: stagingset manifest | seed -bucket BUCKET [-key KEY] | verify -bucket BUCKET | layouts")
 	os.Exit(2)
 }
 
@@ -61,6 +64,14 @@ func manifest() error {
 		return err
 	}
 	return stagingset.WriteManifest(os.Stdout, objs)
+}
+
+// layouts prints the listing set's layouts for the listing benchmark (tools/benchlisting.sh), a line each: its
+// prefix, its key count and what the parallel listing should do with it, separated by tabs.
+func layouts() {
+	for _, l := range stagingset.Layouts() {
+		fmt.Printf("%s\t%d\t%s\n", l.Prefix(), len(l.Keys()), l.Expect)
+	}
 }
 
 func withBucket(cmd string, args []string, run func(bucket, only string) error) error {

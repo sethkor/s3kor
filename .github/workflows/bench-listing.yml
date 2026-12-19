@@ -1,0 +1,90 @@
+# The listing benchmark (CONTRIBUTING.md, "Listing benchmark"; issue 199): times s3kor listing the staging bucket's
+# listing set on real S3, a branch's build against master's, and fails if du on the branch is more than 10% slower on
+# any layout (tools/benchlisting.sh). The role is integration-aws.yml's, through the same aws-integration environment;
+# the benchmark only reads the staging bucket.
+#
+# By hand (Actions → Benchmark listing → Run workflow) with a branch of this repo, never a fork's: the job runs that
+# branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push that changes the
+# benchmark itself, which times the pushed commit's build against master's. Never on pull_request or
+# pull_request_target (integration-aws.yml says why).
+name: Benchmark listing
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "The branch to benchmark against master (its name, without refs/heads/)"
+        required: true
+        type: string
+  push:
+    branches-ignore: ["dependabot/**"]
+    paths:
+      - .github/workflows/bench-listing.yml
+      - tools/benchlisting.sh
+      - internal/stagingset/listing.go
+
+permissions:
+  contents: read
+
+concurrency:
+  # One at a time, so two runs don't share the link and skew each other's times.
+  group: bench-listing
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    environment: aws-integration
+    permissions:
+      contents: read
+      id-token: write # the OIDC token the role trusts
+    timeout-minutes: 30
+    steps:
+      # This run's own commit, for the benchmark script and the listing set's layouts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The build benchmarked: a branch of this repo (refs/heads/, so never a fork's pull request), or on a push the
+      # pushed commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', inputs.branch) || github.sha }}
+          path: build/ref
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/master
+          path: build/base
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build both
+        run: |
+          echo "ref: $(git -C build/ref rev-parse HEAD), base (master): $(git -C build/base rev-parse HEAD)"
+          (cd build/ref && go build -o "$RUNNER_TEMP/s3kor-ref" .)
+          (cd build/base && go build -o "$RUNNER_TEMP/s3kor-base" .)
+      - name: Check the role is set
+        env:
+          ROLE: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE" ]; then
+            echo "::error::the aws-integration environment has no S3KOR_INTEGRATION_ROLE_ARN secret (CONTRIBUTING.md)"
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
+          role-session-name: s3kor-bench-listing-${{ github.run_id }}
+          role-duration-seconds: 3600
+          aws-region: ap-southeast-2
+          mask-aws-account-id: true # the bucket's name holds it
+      - name: Benchmark
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          {
+            echo "## Listing: ref $(git -C build/ref rev-parse --short HEAD) against master $(git -C build/base rev-parse --short HEAD)"
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+          tools/benchlisting.sh "sethkor-s3kor-test-staging-$account" "$RUNNER_TEMP/s3kor-ref" "$RUNNER_TEMP/s3kor-base" 3 |
+            tee -a "$GITHUB_STEP_SUMMARY"

@@ -130,6 +130,10 @@ without the objects ever being in the repo. Its test fails if the manifest and t
 | `golden/` | a small tree, keys with a space, UTF-8, `?`, `#`, `%2F` and `+`, an object with headers, metadata and tags, a 5 MiB object and a 12 MiB one in two parts with a CRC32 checksum | what each run copies |
 | `big/` | one 5.5 GiB object | a server-side copy over 5 GiB, which must go in parts (UploadPartCopy) |
 | `archive/` | one 64-byte `DEEP_ARCHIVE` object | what s3kor does with an archived object ([issue 187](https://github.com/sethkor/s3kor/issues/187)); never copied |
+| `listing/` | 135,000 1-byte objects in four layouts ([listing.go](internal/stagingset/listing.go)) | the listing benchmark (below); the tests never touch it |
+
+The listing set is made by a rule (folder and key names, and counts), so the manifest holds only its key count and a
+SHA-256 of its sorted keys, not an entry per object.
 
 **Seeding it**, once, and again whenever the manifest changes: with credentials that may write to the staging bucket
 (the tests' own role may only read it), and the aws CLI:
@@ -145,12 +149,36 @@ from the repo's root, with `ADMIN_PROFILE` replaced by your profile's name.
 
 `seed` uploads every object with `aws s3api`, over any object already there: about 81 MiB in all, since the 5.5 GiB
 object is joined in the bucket from 88 copies of a 64 MiB block, which it then deletes, even if that fails. `seed -key KEY` does one
-object. `verify` checks that the bucket holds the set and nothing else, each object's size, headers, metadata, tags,
+object, and `seed -listing` only the listing set. After the golden set, `seed` syncs the listing set with
+`aws s3 sync --size-only --delete` from a local folder of the 135,000 1-byte files: the first time that's 135,000 PUTs
+(at US$0.0055 per 1,000 in ap-southeast-2, about US$0.75, A$1.30 incl. GST, and 10 to 20 minutes), and after that only
+the keys missing or no longer in the set. `verify` checks that the bucket holds the set and nothing else, each object's size, headers, metadata, tags,
 storage class, part count and whether it has a CRC32 checksum, and downloads every object up to 64 MiB to check its SHA-256; it says which key is
-wrong. A key dropped from the set has to be deleted by hand (`verify` lists it). `DEEP_ARCHIVE` is billed for at
+wrong. Under `listing/` it checks the key count and checksum against the manifest, and that each object is 1 byte. A key dropped from the set has to be deleted by hand (`verify` lists it). `DEEP_ARCHIVE` is billed for at
 least 180 days, so overwriting the archived object early bills the rest of them: a fraction of a cent.
 
 After changing the set: `go run ./tools/stagingset manifest > internal/stagingset/manifest.json`, commit it, and seed.
+
+### Listing benchmark
+
+[bench-listing.yml](.github/workflows/bench-listing.yml) times s3kor listing each layout of `listing/`: a branch's
+build against `master`'s, on GitHub's runners, as the integration tests' role (read-only on staging). Run it by hand
+(**Actions → Benchmark listing → Run workflow**, with the branch's name), and before a release that changes how s3kor
+lists. A push that changes the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh) or the layouts)
+runs it too, on the pushed commit.
+
+Each layout is listed 3 times, taking turns run by run: `ls` on the branch (always serial), `du` on the branch, and
+`du` on `master`. The job summary has the medians; the job fails if `du` on the branch is more than 10% slower than
+on `master` on any layout, or if any listing gives the wrong number of keys.
+
+| Layout | Keys | What `du`'s parallel listing should do |
+|---|---|---|
+| `listing/big/` | 16 folders of 6,250 | list the folders at once: several times as fast as `ls` |
+| `listing/flat/` | 20,000, no folders | list serially: the same |
+| `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | fan out, then switch to serial after 32 small folders: about the same |
+| `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
+
+A run makes about 1,500 LIST requests, under US$0.01.
 
 ## Releases (maintainers)
 
