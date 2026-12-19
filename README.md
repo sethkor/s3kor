@@ -10,7 +10,7 @@
 
 **Up to 13 times faster than the aws CLI** on buckets of many small objects (11 times at the default settings; see [Performance](#performance)).
 
-Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a separate set of credentials which is not a feature of the aws cli.  It follows the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) commands (`cp`, `sync`, `rm`, `ls`) and their common flags, with a few new ones; see [Not supported yet](#not-supported-yet) for what it doesn't do.
+Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3 and S3-compatible storage.  Also supported is copying or syncing to a destination bucket with a separate set of credentials which is not a feature of the aws cli.  It follows the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) commands (`cp`, `sync`, `rm`, `ls`) and their common flags, with a few new ones; see [Not supported yet](#not-supported-yet) for what it doesn't do.
 
 ## Highlights
 
@@ -35,6 +35,10 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
   `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
   refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
+- **S3-compatible storage, not just AWS:** point s3kor at any S3 API with `--custom-endpoint-url`, a profile's
+  `endpoint_url` or `AWS_ENDPOINT_URL_S3`, addressed path-style; `--no-verify-ssl` accepts a self-signed certificate.
+  CI runs every command end to end against [SeaweedFS](https://github.com/seaweedfs/seaweedfs) and
+  [moto](https://github.com/getmoto/moto) through a custom endpoint.
 - **`--detect-region`** finds each bucket's region for you.
 - **Archive a bucket to one tar stream** (`cp -r --tar FILE|-`), with a SHA-256 manifest of every object.
 - **Pipelines:** `cp - s3://bucket/key` uploads stdin in parts as it arrives, and `cat` (or `cp s3://bucket/key -`)
