@@ -19,9 +19,10 @@ const ListingContent = "x"
 type Layout struct {
 	Name   string // the prefix under ListingPrefix, without its /
 	Expect string // what the parallel listing should do with it, for the benchmark's summary
-	// Faster, when set, is the most du on the ref may take as a fraction of master's time, once the ref traces its
-	// listing (du --debug logs "list request"): a layout the parallel listing must speed up, so that a level judged
-	// mostly small too early, listed serially, fails the run instead of passing as "no slower than master".
+	// Faster, when set, is the most du on the ref may take as a fraction of ls's time on the same build (ls lists
+	// serially in every build), once the ref traces its listing (du --debug logs "list request"): a layout the
+	// parallel listing must speed up, so that a level judged mostly small too early, listed serially, fails the run
+	// instead of passing as "no slower than master".
 	Faster  float64
 	Folders []Folder
 	Flat    int // keys directly under the layout's prefix, after its folders

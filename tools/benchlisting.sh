@@ -8,7 +8,8 @@
 # layout once more with du --debug on REF_BIN, untimed, and writes a second table from its trace ("list request"
 # lines, a build with the parallel listing): its requests by kind, with their median latency, and when the last one
 # ended. A layout with a Faster bound (internal/stagingset/listing.go) also fails the run if REF_BIN traces its
-# listing and its du takes more than that fraction of BASE_BIN's time, or leaves no trace of that layout.
+# listing and its du takes more than that fraction of its own ls's time (ls lists serially in every build, so the
+# bound means the same before and after master has the parallel listing), or leaves no trace of that layout.
 #
 #   tools/benchlisting.sh BUCKET REF_BIN BASE_BIN [RUNS]
 #
@@ -94,8 +95,8 @@ while IFS=$'\t' read -r layout keys faster expect; do
 	# open only if no layout at all is traced (a build without the trace, or the log line renamed): the second table
 	# then says "no trace" on every row.
 	if [ "$faster" != 0 ]; then
-		expect="$expect (at most $faster)"
-		if [ "$traced" -eq 1 ] && awk -v r="$dur" -v b="$dub" -v m="$faster" 'BEGIN {exit !(r / b > m)}'; then
+		expect="$expect (du at most $faster of ls)"
+		if [ "$traced" -eq 1 ] && awk -v r="$dur" -v s="$lsr" -v m="$faster" 'BEGIN {exit !(r / s > m)}'; then
 			mark="$mark **not faster**"
 			not_faster=1
 		elif [ "$traced" -eq 1 ] && [ ! -s "$work/requests.$f" ]; then
@@ -124,13 +125,13 @@ while IFS=$'\t' read -r layout _ _ _; do
 	fi
 	# shellcheck disable=SC2016 # the backticks are Markdown; $p and the rest are jq's
 	jq -rs --arg p "$layout" '
-		def kind: if .delimiter != "" then "delimited" elif .start_after != "" then "rest"
-			elif .prefix != $p then "folder" elif .continued then "serial" else "first" end;
+		def kind: if (.delimiter // "") != "" then "delimited" elif (.start_after // "") != "" then "rest"
+			elif .prefix != $p then "folder" elif .continued == true then "serial" else "first" end;
 		def median: if length % 2 == 1 then .[(length - 1) / 2] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
-		def cell($k): [.[] | select(kind == $k) | .ms] | sort |
+		def cell($k): [.[] | select(kind == $k) | .ms // 0] | sort |
 			if length == 0 then "-" else "\(length) × \(median) ms" end;
 		"| `\($p)` | \(length) | \(cell("first")) | \(cell("delimited")) | \(cell("folder")) | \(cell("rest")) | " +
-			"\(cell("serial")) | \(map(.at_ms + .ms) | max) ms |"' "$work/requests.$f" ||
+			"\(cell("serial")) | \(map((.at_ms // 0) + (.ms // 0)) | max) ms |"' "$work/requests.$f" ||
 		printf '| `%s` | trace unreadable (jq failed) |||||||\n' "$layout"
 done <"$work/layouts"
 if [ "$trace_failed" -ne 0 ]; then
@@ -141,7 +142,7 @@ if [ "$slower" -ne 0 ]; then
 	echo "::error::du on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the table)" >&2
 fi
 if [ "$not_faster" -ne 0 ]; then
-	echo "::error::du on the ref isn't within a layout's Faster bound of the base, or left no trace (the table)" >&2
+	echo "::error::du on the ref takes more than a layout's Faster bound of its ls's time, or left no trace (the table)" >&2
 fi
 if [ "$slower" -ne 0 ] || [ "$not_faster" -ne 0 ]; then
 	exit 1

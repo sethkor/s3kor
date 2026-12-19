@@ -181,7 +181,8 @@ Each layout is listed 3 times, taking turns run by run: `ls` on the branch (alwa
 by more than 10% and more than half a second on any layout (the floor keeps jitter on the short layouts from failing
 a run), or if any listing gives the wrong number of keys. A layout the parallel listing must speed up has a bound too
 (Faster in [listing.go](internal/stagingset/listing.go), "at most" in the table's Expected column): once the branch
-traces its listing (below), the job fails if its `du` takes more than that fraction of `master`'s time, so a level
+traces its listing (below), the job fails if its `du` takes more than that fraction of its own `ls`'s time (`ls`
+lists serially in every build, so the bound means the same before and after `master` lists in parallel), so a level
 judged mostly small too early fails the run instead of passing as no slower than `master`. A Faster layout the
 branch leaves no trace of, when it traces others, fails too; the bounds are off only when no layout is traced (a
 build without the trace, or one that renamed its log line: every row of the second table then says "no trace").
@@ -202,10 +203,10 @@ What `du` should do with each, in a build with the parallel listing
 | `listing/flat/` | 20,000, no folders | list serially: the same |
 | `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | fan out, then switch to serial after 32 small folders: about the same |
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
-| `listing/smallfirst/` | 1 folder of 2,000, then 12 folders of 1, then 24 of 1,000 | fan out, and keep fanning out past the small folders: at most 0.6 of `master`'s time |
-| `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | fan out: each folder is one page, but not small (100 keys or more); at most 0.6 of `master`'s time |
+| `listing/smallfirst/` | 1 folder of 2,000, then 12 folders of 1, then 24 of 1,000 | fan out, and keep fanning out past the small folders: at most 0.6 of `ls`'s time |
+| `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | fan out: each folder is one page, but not small (100 keys or more); at most 0.6 of `ls`'s time |
 
-`listing/big/` must also take at most half of `master`'s time. A run makes about 3,000 LIST requests, under US$0.02
+`listing/big/` must also take at most half of `ls`'s time. A run makes about 3,000 LIST requests, under US$0.02
 (at US$0.0055 per 1,000 in ap-southeast-2, not re-checked on 2026-12-19: AWS's pricing page didn't render the
 region's figures). Seeding the two layouts added on 2026-12-19 is 58,012 PUTs, about US$0.32 once.
 
