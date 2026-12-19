@@ -392,3 +392,23 @@ func TestDecideWithoutChecksum(t *testing.T) {
 		}
 	}
 }
+
+// An entry gives back the time it was made with (syncdelete's --newer-than and --older-than read it), the zero time
+// for none, and the end of the range for a time UnixNano can't hold.
+func TestObjDateSizeModTime(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name    string
+		in, out time.Time
+	}{
+		{"a time", now, now},
+		{"none", time.Time{}, time.Time{}},
+		{"before 1678", time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC), minNanoTime},
+		{"after 2262", time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC), maxNanoTime},
+	}
+	for _, tt := range tests {
+		if got := newObjDateSize(tt.in, 5).modTime(); !got.Equal(tt.out) {
+			t.Errorf("%s: modTime() = %v, want %v", tt.name, got, tt.out)
+		}
+	}
+}

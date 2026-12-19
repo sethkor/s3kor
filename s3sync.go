@@ -50,6 +50,15 @@ func newObjDateSize(modified time.Time, size int64) objDateSize {
 	return objDateSize{modifiedNanos(modified), size}
 }
 
+// modTime is the entry's modification time, the zero time if it had none. A time clamped by modifiedNanos comes back
+// as the end of the range it was clamped to.
+func (d objDateSize) modTime() time.Time {
+	if d.modified == math.MinInt64 {
+		return time.Time{}
+	}
+	return time.Unix(0, d.modified)
+}
+
 // The times UnixNano can give: about 1678 to 2262. Outside them it wraps.
 var minNanoTime, maxNanoTime = time.Unix(0, math.MinInt64+1), time.Unix(0, math.MaxInt64)
 

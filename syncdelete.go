@@ -234,7 +234,7 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		if !sy.selectedAtDest(k) {
 			continue
 		}
-		if d := sy.destMap[k]; sy.sel.hasAttrs() && !sy.sel.attrs.keep(aws.ToInt64(d.size), aws.ToTime(d.lastModified)) {
+		if d := sy.destMap[k]; sy.sel.hasAttrs() && !sy.sel.attrs.keep(d.size, d.modTime()) {
 			continue
 		}
 		if sy.excludedAt != nil {
