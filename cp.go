@@ -143,5 +143,6 @@ func cpFiltersNeedFolder(source string, sf *selectFlags, recursive bool) error {
 	}
 	return fmt.Errorf("%s: cp without -r takes --include and --exclude only with a source ending in / (s3://%s/%s/) "+
 		"or a wildcard, so it's clear which folder their patterns start from (into a folder, cp copies every key this "+
-		"prefix starts); for one object, drop the filters", s3URI(u.Host, key), u.Host, key)
+		"prefix starts); for one object, drop the filters or name its version with --version-id",
+		s3URI(u.Host, key), u.Host, key)
 }

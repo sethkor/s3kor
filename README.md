@@ -1261,7 +1261,7 @@ folder, with `/` between folders on Windows too, or a single file's name. In a f
 same filter would select other keys.
 
 With `-r`, for `sync`, and for `cp` without `-r` (which, into a folder, copies every key its source prefixes), an S3 source with
-filters must end in `/` or have a wildcard, and is refused otherwise (exit 2): `aws s3` reads `s3://bucket/logs` as
+filters must end in `/` or have a wildcard, and is refused otherwise (exit 2), whatever the destination: `aws s3` reads `s3://bucket/logs` as
 the folder `logs/`, while s3kor lists the prefix `logs`. `cp --version-id`, which names one key, is exempt.
 
 ```
