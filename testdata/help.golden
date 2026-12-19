@@ -71,7 +71,8 @@ head [<flags>] <S3Uri>
     JSON
 
 mv [<flags>] <source> <destination>
-    move: copy, then delete each source once its copy is checked
+    move: copy, then delete each source once its copy is checked, if the source
+    hasn't changed since
 
 presign [<flags>] <S3Uri>
     Print a presigned URL that downloads (GET) the object, or uploads it with
@@ -740,7 +741,8 @@ Args:
 === s3kor mv --help
 usage: s3kor mv [<flags>] <source> <destination>
 
-move: copy, then delete each source once its copy is checked
+move: copy, then delete each source once its copy is checked, if the source
+hasn't changed since
 
 
 Flags:
@@ -834,6 +836,9 @@ Flags:
                                  that matches decides.
       --[no-]raw                 Take * and ? in an S3 key as part of the key,
                                  not as wildcards.
+      --version-id=VERSION-ID    Refused (exit 2): a move of one version would
+                                 delete it for good. Run cp --version-id,
+                                 then rm --version-id.
 
 Args:
   <source>       file or s3 location

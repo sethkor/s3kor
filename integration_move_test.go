@@ -3,10 +3,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -159,4 +165,98 @@ func TestIntegrationMv(t *testing.T) {
 		}
 		checkObjects(t, bucket, "a/")
 	})
+}
+
+// https://github.com/sethkor/s3kor/issues/142: mv's delete of the source is conditional on the ETag it copied
+// (If-Match), so a source overwritten between its copy and its delete is kept, and mv exits 1. The proxy overwrites
+// the source once it sees the response that comes between the two: the HeadObject checking an S3 copy, or for a
+// download the GetObject of the source (no request follows it before the delete; the body, a few bytes, has
+// reached the proxy by then). A server that answers 501 to If-Match on DeleteObject gets the delete again without it
+// (move.go, deleteObject), so the race isn't caught there: the case is skipped then, saying so.
+func TestIntegrationMvSourceOverwritten(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	orig, racer := []byte("the original\n"), []byte("written by someone else\n")
+	racerFile := filepath.Join(t.TempDir(), "racer")
+	if err := os.WriteFile(racerFile, racer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		trigger string // the method of the response after which the source is overwritten
+		s3Dest  bool   // the destination is a bucket; otherwise a local folder
+	}{
+		{"S3 to S3", http.MethodHead, true},
+		{"download", http.MethodGet, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := newBucket(t, false)
+			putObject(t, src, "k.txt", orig)
+			srcPath := "/" + src + "/k.txt"
+			dest, triggerPath := t.TempDir(), srcPath
+			if tc.s3Dest {
+				bucket := newBucket(t, false)
+				dest, triggerPath = "s3://"+bucket+"/", "/"+bucket+"/k.txt"
+			}
+			racerEnv := isolatedEnv(t, "AWS_REQUEST_CHECKSUM_CALCULATION=when_required") // as awsCLIEnv's
+			var (
+				mu      sync.Mutex
+				raced   bool
+				raceErr error
+				deletes []string // the responses to DELETEs of the source
+			)
+			onResponse(t, func(resp *http.Response) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case !raced && resp.Request.URL.Path == triggerPath && resp.Request.Method == tc.trigger &&
+					resp.StatusCode == http.StatusOK:
+					raced = true
+					ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
+					defer cancel()
+					cmd := exec.CommandContext(ctx, "aws", "--endpoint-url", itEndpoint, "s3api", "put-object",
+						"--bucket", src, "--key", "k.txt", "--body", racerFile)
+					cmd.Env = racerEnv
+					if out, err := cmd.CombinedOutput(); err != nil {
+						raceErr = fmt.Errorf("%v: %s", err, out)
+					}
+				case resp.Request.URL.Path == srcPath && resp.Request.Method == http.MethodDelete:
+					deletes = append(deletes, fmt.Sprintf("%s If-Match:%t %d", resp.Request.Method,
+						resp.Request.Header.Get("If-Match") != "", resp.StatusCode))
+				}
+			})
+			res := runS3kor(t, nil, "mv", "s3://"+src+"/k.txt", dest)
+			itProxy(t).onResponse.Store(nil)
+
+			mu.Lock()
+			defer mu.Unlock()
+			if raceErr != nil {
+				t.Fatalf("the racing write: %v", raceErr)
+			}
+			if !raced {
+				t.Fatalf("no %s of %s answered 200, so there was no race\nstderr: %s", tc.trigger, triggerPath, res.stderr)
+			}
+			if slices.ContainsFunc(deletes, func(s string) bool { return strings.HasSuffix(s, " 501") }) {
+				t.Skipf("not on %s: it answers 501 to If-Match on DeleteObject (%v)", itBackend, deletes)
+			}
+			if res.code != 1 {
+				t.Errorf("exit %d, want 1\nstderr: %s", res.code, res.stderr)
+			}
+			if want := []string{"DELETE If-Match:true 412"}; !slices.Equal(deletes, want) {
+				t.Errorf("deletes of the source %v, want %v", deletes, want)
+			}
+			if !strings.Contains(res.stderr, "the source changed or was deleted after its copy") {
+				t.Errorf("stderr %q, want the source's change", res.stderr)
+			}
+			if got := getObject(t, src, "k.txt"); !bytes.Equal(got, racer) {
+				t.Errorf("source: %q, want the racing object kept", got)
+			}
+			if tc.s3Dest {
+				if got := getObject(t, strings.TrimSuffix(strings.TrimPrefix(dest, "s3://"), "/"), "k.txt"); !bytes.Equal(got, orig) {
+					t.Errorf("copy: %q, want the original", got)
+				}
+			}
+		})
+	}
 }

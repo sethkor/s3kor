@@ -54,6 +54,9 @@ type objectEvent struct {
 	// modTime is an uploaded file's modification time when it was opened, so mv can tell an edit made during the upload
 	// that kept the size (removeSource); zero otherwise.
 	modTime time.Time
+	// etag is the ETag of the S3 source's version that a download or S3 to S3 copy read, so mv deletes the source only
+	// while it is still that version (removeSource's If-Match); empty otherwise, or when the source had none.
+	etag string
 }
 
 // layout is what the progress bars show: an object count, and a byte count where the totals are known.
