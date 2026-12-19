@@ -70,7 +70,7 @@ func manifest() error {
 // prefix, its key count and what the parallel listing should do with it, separated by tabs.
 func layouts() {
 	for _, l := range stagingset.Layouts() {
-		fmt.Printf("%s\t%d\t%s\n", l.Prefix(), len(l.Keys()), l.Expect)
+		fmt.Printf("%s\t%d\t%g\t%s\n", l.Prefix(), len(l.Keys()), l.Faster, l.Expect)
 	}
 }
 
