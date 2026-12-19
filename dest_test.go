@@ -111,6 +111,8 @@ func TestS3DestKeySingle(t *testing.T) {
 		{"/orig/big.bin", "/", "orig/big.bin", "big.bin"},
 		{"/dir/x", "/p/", "dir/x.bak", "p/x.bak"},
 		{"/dir/x", "/p/", "dir/x/y", "p/x/y"},
+		{"//d/x.txt", "/p/", "/d/x.txt", "p/x.txt"}, // a key starting with / (s3://b//d/x.txt)
+		{"//x.txt", "/y.txt", "/x.txt", "y.txt"},
 	}
 	for _, tt := range tests {
 		cp := &BucketCopier{
@@ -138,6 +140,7 @@ func TestLocalDestSingle(t *testing.T) {
 		{"/dir/x", dir, "dir/x.bak", filepath.Join(dir, "x.bak")},
 		{"/dir/x", dir, "dir/x/y", filepath.Join(dir, "x", "y")},
 		{"/dir/x", dir, "dir/x/../../y", ""},
+		{"//d/x.txt", dir, "/d/x.txt", filepath.Join(dir, "x.txt")}, // a key starting with /
 	}
 	for _, tt := range tests {
 		cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b", Path: tt.source}, dest: url.URL{Path: tt.dest}}

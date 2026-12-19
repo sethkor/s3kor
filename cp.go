@@ -140,7 +140,7 @@ func cpFiltersNeedFolder(source string, sf *selectFlags, recursive bool) error {
 	if err != nil || sel.hasPattern() || key == "" || strings.HasSuffix(key, "/") {
 		return nil
 	}
-	return fmt.Errorf("%s: cp without -r copies every key this prefix starts, so --include and --exclude need a "+
-		"source ending in / (s3://%s/%s/) or a wildcard, so it's clear which folder their patterns start from; for "+
-		"one object, drop the filters", s3URI(u.Host, key), u.Host, key)
+	return fmt.Errorf("%s: cp without -r into a folder copies every key this prefix starts, so --include and "+
+		"--exclude need a source ending in / (s3://%s/%s/) or a wildcard, so it's clear which folder their patterns "+
+		"start from; for one object, drop the filters", s3URI(u.Host, key), u.Host, key)
 }

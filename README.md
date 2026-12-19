@@ -531,8 +531,8 @@ Args:
 `cp` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold), [object property](#object-properties---content-type---metadata---tags-and-more) and [overwrite](#not-overwriting---no-clobber---if-size-differ---if-source-newer)
 flags.
 
-Without `-r`, a single source (one file, or an S3 key with no wildcard that doesn't end in `/`) goes where
-`aws s3 cp` puts it:
+Without `-r`, a single source (one file, or an S3 key with no wildcard that doesn't end in `/`) takes its
+destination as `aws s3 cp` does:
 
 - A destination that names an object or file is the copy's own name: `s3kor cp s3://bucket/x.txt s3://bucket/y.txt`
   writes `y.txt`, and `s3kor cp s3://bucket/dir/x.txt ./y.txt` writes `./y.txt` (making `./y.txt`'s folder if it's

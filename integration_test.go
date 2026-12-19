@@ -841,6 +841,20 @@ func TestIntegrationDestProfile(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/143: a key not ending in / names the copy on this path too, and only
+	// that key is copied, not the others it prefixes.
+	t.Run("single object to a key", func(t *testing.T) {
+		putObject(t, src, "named/x.txt", []byte("x\n"))
+		putObject(t, src, "named/x.txt.bak", []byte("bak\n"))
+		withProfile(t, "cp", "--dest-profile", "dest", "s3://"+src+"/named/x.txt", "s3://"+dest+"/renamed.txt")
+		if got, want := keys(t, dest, "renamed"), []string{"renamed.txt"}; !slices.Equal(got, want) {
+			t.Errorf("keys %q, want %q", got, want)
+		}
+		if got := string(getObject(t, dest, "renamed.txt")); got != "x\n" {
+			t.Errorf("renamed.txt: %q", got)
+		}
+	})
+
 	// sethkor/s3kor#59's review: the s3kor optimise classes once came out STANDARD on both paths.
 	t.Run("storage class optimiser", func(t *testing.T) {
 		withProfile(t, "cp", "--storage-class", StorageClassOptimizeIA, "--dest-profile", "dest", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/opt/")

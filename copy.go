@@ -234,10 +234,11 @@ func (cp *BucketCopier) localDest(key string) (string, error) {
 	return localPath(cp.dest.Path, key)
 }
 
-// sourceFolder is the folder part of an S3 source's path, without its leading /: up to and including the last /, or
-// "" for a key at the bucket's root. Every key a source lists starts with it.
+// sourceFolder is the folder part of an S3 source's path, without the URL path's leading / (a key's own leading /,
+// s3://b//x, is kept, as the lister keeps it): up to and including the last /, or "" for a key at the bucket's root.
+// Every key a source lists starts with it.
 func sourceFolder(path string) string {
-	key := strings.TrimLeft(path, "/")
+	key := strings.TrimPrefix(path, "/")
 	return key[:strings.LastIndex(key, "/")+1]
 }
 
@@ -256,13 +257,15 @@ func singleSource(source url.URL) bool {
 	if source.Scheme != "s3" {
 		return true
 	}
-	key := strings.TrimLeft(source.Path, "/")
+	key := strings.TrimPrefix(source.Path, "/")
 	return key != "" && !strings.HasSuffix(key, "/")
 }
 
 // singleDestination reports whether dest, for a single source (singleSource), names the copy itself, as aws s3 cp
 // takes it: an S3 key that isn't empty and doesn't end in /, or a local path that doesn't end in a separator and
-// isn't an existing folder (a symbolic link to one counts as one). Otherwise the copy goes into dest.
+// isn't an existing folder (a symbolic link to one counts as one). Otherwise the copy goes into dest. A path that
+// can't be read (no permission, a dangling link) counts as a name: writing the file then fails with the reason. An
+// S3 key's leading /s are dropped, as joinKey drops them for any destination.
 func singleDestination(dest url.URL) bool {
 	if dest.Scheme == "s3" {
 		key := strings.TrimLeft(dest.Path, "/")
@@ -1257,7 +1260,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.srcLister.sizeChan = cp.sizeChan
 		if cp.toName {
 			// Copied to one name, so only the key itself, not the others it prefixes (x.txt.bak too would overwrite it).
-			cp.srcLister.onlyKey = strings.TrimLeft(cp.source.Path, "/")
+			cp.srcLister.onlyKey = strings.TrimPrefix(cp.source.Path, "/") // as the lister and mv take the key
 		}
 	} else {
 		cp.largeUploads = make(semaphore, cp.sizes.largeUploadsFor(threads))
