@@ -293,7 +293,6 @@ refuse `--output=json`):
 
 ![pretty, chatty, summary and silent output, recorded against a local S3 server](docs/output-demo.gif)
 
-
 | Mode | Prints | Default |
 |---|---|---|
 | `pretty` | Progress bars (files, and bytes for `cp`; drawn live on a terminal only), then a summary | when stdout is a terminal |
@@ -600,7 +599,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   `name`, `key`, `size`, `etag`, `last_modified`, `storage_class` and the SHA-256 s3kor computed while writing it.
   `--tar-manifest FILE` writes a copy beside the archive. While the archive is written, the manifest is spooled to a
   file `.s3kor-manifest-*.jsonl` beside it (when the archive isn't a regular file, such as stdout or a tape, beside
-  `--tar-manifest`'s file, else in `TMPDIR`), about 250 bytes per object, so it takes room where the output goes rather
+  `--tar-manifest`'s file, else in `TMPDIR`; where a folder can't take it, such as a read-only one holding a
+  writable archive, the next is tried), about 250 bytes per object, so it takes room where the output goes rather
   than in memory. On Linux and macOS it is unlinked at once, so it never shows; Windows can't unlink an open file, so
   there it is removed at the end, and an interrupted run leaves it behind. The ETag of an object uploaded in parts isn't an MD5, so the
   SHA-256 is what to check the archive against. It is of the bytes as received: an object of up to 5 MiB is fetched
@@ -681,7 +681,8 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
   versioning, and check the exit status.
 - **Object properties:** `--content-type`, `--metadata`, `--tags`, `--cache-control` and the rest apply as to a
   file's upload, as do `--sse`, `--acl`, `--storage-class`, `--accelerate` and `--dest-profile`. With no file name to
-  guess from, the Content-Type is `application/octet-stream` unless `--content-type` gives one. The `S3KOR_OPT_*`
+  guess from, the Content-Type is `application/octet-stream` unless `--content-type` gives one; with
+  `--no-guess-mime-type` none is sent, so the object gets S3's default, as a file's upload does. The `S3KOR_OPT_*`
   storage classes are refused: they choose a class by the object's size, which a stream doesn't have up front.
 - **Overwriting:** `--no-clobber` works: a destination that exists is kept without reading stdin, and one created while
   the stream uploads is kept by the conditional write (`If-None-Match`), the upload aborted. An endpoint without

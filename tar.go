@@ -197,7 +197,7 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 			return nil, errors.New("--tar-manifest must be a different file from the archive")
 		}
 	}
-	if archive, err = newTarArchive(io.Discard, nil, sidecar, spoolDir(tarPath, spoolBeside, manifestPath)); err != nil {
+	if archive, err = newTarArchive(io.Discard, nil, sidecar, spoolDirs(tarPath, spoolBeside, manifestPath)); err != nil {
 		return nil, err
 	}
 	spool := archive.spool // not archive in the closure: an error return sets archive to nil
@@ -607,13 +607,13 @@ func fetchPart(ctx context.Context, svc *s3.Client, bucket, key string, etag *st
 func tarName(key string, dir bool) (string, error) {
 	for _, seg := range strings.FieldsFunc(key, func(r rune) bool { return r == '/' || r == '\\' }) {
 		if seg == ".." {
-			return "", fmt.Errorf("%s: not archived, its key has a .. segment", key)
+			return "", errors.New("not archived, its key has a .. segment")
 		}
 	}
 	name := strings.TrimPrefix(path.Clean("/"+key), "/")
 	// Nothing may sit at or under the manifest's name, the last entry: a folder there would block its extraction.
 	if first, _, _ := strings.Cut(name, "/"); first == tarManifestName {
-		return "", fmt.Errorf("%s: not archived, it has the name of the archive's manifest", key)
+		return "", errors.New("not archived, it has the name of the archive's manifest")
 	}
 	if dir {
 		if name == "" {
@@ -623,7 +623,7 @@ func tarName(key string, dir bool) (string, error) {
 	}
 	// On / or \ whatever the OS (namesFile splits on \ only on Windows), so the archive is the same wherever it's made.
 	if last := key[strings.LastIndexAny(key, `/\`)+1:]; last == "" || last == "." || last == ".." {
-		return "", fmt.Errorf("%s: not archived, its key doesn't end in a file name", key)
+		return "", errors.New("not archived, its key doesn't end in a file name")
 	}
 	return name, nil
 }
@@ -760,23 +760,35 @@ type tarArchive struct {
 	failed   atomic.Bool // err is set; read without mu by broken
 }
 
-// spoolDir is where the manifest is spooled while the archive is written: beside the archive when it is a regular
-// file, else (stdout, a tape, /dev/fd/N) beside --tar-manifest's file, so it takes room where the output goes rather
-// than in a temporary folder that may be memory (tmpfs); with neither, the temporary folder (TMPDIR).
-func spoolDir(tarPath string, tarIsFile bool, manifestPath string) string {
-	switch {
-	case tarIsFile:
-		return filepath.Dir(tarPath)
-	case manifestPath != "":
-		return filepath.Dir(manifestPath)
+// spoolDirs are where the manifest may be spooled while the archive is written, in the order tried: beside the
+// archive when it is a regular file, then beside --tar-manifest's file, so it takes room where the output goes rather
+// than in a temporary folder that may be memory (tmpfs); last the temporary folder (TMPDIR, ""). A folder the user
+// can't write to (an existing, writable archive in a read-only folder) falls through to the next.
+func spoolDirs(tarPath string, tarIsFile bool, manifestPath string) []string {
+	var dirs []string
+	if tarIsFile {
+		dirs = append(dirs, filepath.Dir(tarPath))
 	}
-	return ""
+	if manifestPath != "" {
+		dirs = append(dirs, filepath.Dir(manifestPath))
+	}
+	return append(dirs, "")
 }
 
-func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dir string) (*tarArchive, error) {
-	spool, err := os.CreateTemp(dir, ".s3kor-manifest-*.jsonl")
-	if err != nil {
-		return nil, fmt.Errorf("the manifest's temporary file: %w", err)
+// newTarArchive makes the archive, with its manifest spooled in the first of dirs where a file can be made.
+func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dirs []string) (*tarArchive, error) {
+	var spool *os.File
+	var errs []string
+	for _, dir := range dirs {
+		f, err := os.CreateTemp(dir, ".s3kor-manifest-*.jsonl")
+		if err == nil {
+			spool = f
+			break
+		}
+		errs = append(errs, err.Error())
+	}
+	if spool == nil { // one line, as every error on stderr and in --output=json is
+		return nil, fmt.Errorf("the manifest's temporary file: %s", strings.Join(errs, "; "))
 	}
 	if runtime.GOOS != "windows" {
 		// Unlinked at once, so it goes when s3kor does, however it ends (a closed pipe's SIGPIPE, Ctrl-C). Windows
