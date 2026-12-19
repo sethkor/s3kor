@@ -51,7 +51,7 @@ jobs:
       id-token: write # the OIDC token the role trusts
     # Each step's timeout ends it before the job's, so the cleanup step still gets its turn; the tests' own -timeout
     # ends them a little earlier still, so a hang prints its goroutines. The steps' timeouts add up to under the role's
-    # one-hour session (a normal run takes about 15 minutes), and the cleanup takes the role again in any case.
+    # one-hour session (a normal run takes about 15 minutes; 12 + 25 + 15 here), and the cleanup takes the role again in any case.
     timeout-minutes: 70
     env:
       S3KOR_AWS_TEST: "1"
@@ -85,18 +85,18 @@ jobs:
           mask-aws-account-id: true
       - run: aws --version
       - name: Tests
-        timeout-minutes: 20
-        run: go test -tags awsintegration -count=1 -parallel 8 -timeout 18m -v -run '^TestAWS' -skip '^TestAWSBench$' .
+        timeout-minutes: 12 # about 3.5 minutes normally
+        run: go test -tags awsintegration -count=1 -parallel 8 -timeout 10m -v -run '^TestAWS' -skip '^TestAWSBench$' .
       # The benchmarks (awsbench_test.go; CONTRIBUTING.md, "Benchmarks"): alone, after the tests, so nothing else
       # shares the runner's network while they're timed. Each one's median of 5, as JSON lines.
       - name: Benchmarks
-        timeout-minutes: 15
+        timeout-minutes: 25 # about 9.5 minutes normally
         env:
           S3KOR_AWS_BENCH_FILE: ${{ github.workspace }}/bench/run.jsonl
           S3KOR_AWS_BENCH_VERSION: ${{ inputs.version }}
         run: |
           mkdir -p bench
-          go test -tags awsintegration -count=1 -timeout 13m -v -run '^TestAWSBench$' .
+          go test -tags awsintegration -count=1 -timeout 23m -v -run '^TestAWSBench$' .
       # The last release's benchmarks.json, to compare with. Releases are where the history is kept: none before the
       # first release that has one, which is then the baseline. A release's run fails if it can't read the latest
       # release; any other run only warns.
@@ -136,12 +136,12 @@ jobs:
       # A release's benchmarks over the line run again: only slow twice counts (tools/benchgate).
       - name: A second look
         if: inputs.release && steps.over.outputs.ops != ''
-        timeout-minutes: 12
+        timeout-minutes: 15 # only the benchmarks over the line
         env:
           S3KOR_AWS_BENCH_FILE: ${{ github.workspace }}/bench/confirm.jsonl
           S3KOR_AWS_BENCH_OPS: ${{ steps.over.outputs.ops }}
           S3KOR_AWS_BENCH_VERSION: ${{ inputs.version }}
-        run: go test -tags awsintegration -count=1 -timeout 10m -v -run '^TestAWSBench$' .
+        run: go test -tags awsintegration -count=1 -timeout 13m -v -run '^TestAWSBench$' .
       # Blocks only a release (and only once tools/benchgate/gate.json enforces), unless accept-slower gives a reason.
       - name: Benchmark gate
         env:
