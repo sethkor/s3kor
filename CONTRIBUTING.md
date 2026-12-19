@@ -54,6 +54,11 @@ runs on both but these:
 - `TestIntegrationComboNoClobberRace`'s CopyObject case is skipped on moto, which ignores `If-None-Match` there, and
   any case on a server that answers 501 to it.
 
+The top-level tests run in parallel (`-parallel 8`): each creates its own buckets and gets its own recording proxy
+(`itProxy`), which its subtests share, running one at a time. A new test calls `t.Parallel()` first, and anything it
+shares beyond its own buckets goes through its proxy, never a package variable. A pull request that changes only
+Markdown skips them; the `integration` check still reports green.
+
 The build tag `integration` keeps them out of `go test ./...`.
 
 To run them locally, start a throwaway S3 server (never point them at a real AWS account: they create buckets and

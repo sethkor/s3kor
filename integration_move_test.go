@@ -13,6 +13,7 @@ import (
 // https://github.com/sethkor/s3kor/issues/119: mv in each direction moves the objects or files, and deletes only what
 // it copied: a key the source prefixes stays, and an object moved onto itself or into its own prefix is refused.
 func TestIntegrationMv(t *testing.T) {
+	t.Parallel()
 	needServer(t)
 
 	t.Run("upload, recursive", func(t *testing.T) {
