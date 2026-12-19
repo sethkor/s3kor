@@ -24,6 +24,10 @@ on:
         description: "Called by release.yml: run in the release's own concurrency group"
         type: boolean
         default: false
+    secrets:
+      S3KOR_INTEGRATION_ROLE_ARN:
+        description: "The role the tests assume: release.yml passes it by name (GitHub doesn't give a called job its environment's secrets otherwise)"
+        required: true
 
 permissions:
   contents: read
