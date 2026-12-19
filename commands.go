@@ -19,7 +19,7 @@ var (
 	rbCmd      = app.Command("rb", "Remove a bucket. It must be empty, unless --force is given")
 	duCmd      = app.Command("du", "Print the total size and number of the objects under a prefix")
 	headCmd    = app.Command("head", "Print an object's metadata, size, ETag, checksums, storage class and tags as JSON")
-	mvCmd      = app.Command("mv", "move: copy, then delete each source once its copy is checked")
+	mvCmd      = app.Command("mv", "move: copy, then delete each source once its copy is checked, if the source hasn't changed since")
 	presignCmd = app.Command("presign", "Print a presigned URL that downloads (GET) the object, or uploads it with --put")
 )
 

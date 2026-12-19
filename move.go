@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
@@ -128,6 +129,8 @@ func overlappingMove(srcScheme, srcBucket, srcPath, dstScheme, dstBucket, dstPat
 type moveReporter struct {
 	reporter
 	cp *BucketCopier
+	// unconditional is set once the endpoint has answered 501 to a delete's If-Match: deleteObject sends no more.
+	unconditional atomic.Bool
 }
 
 func (m *moveReporter) done(ev objectEvent) {
@@ -154,9 +157,10 @@ func splitURI(uri string) (bucket, key string, ok bool) {
 }
 
 // removeSource checks that ev's destination has the source's size (a HeadObject of an S3 destination, a stat of a
-// local one; a folder marker's folder only has to exist), then deletes the source: a DeleteObject, which in a
-// versioned bucket adds a delete marker as aws s3 mv does, or removing the local file, which is kept if its size or
-// modification time changed since it was opened. An object copied onto itself is never deleted.
+// local one; a folder marker's folder only has to exist), then deletes the source: a DeleteObject conditional on the
+// version copied (deleteObject), which in a versioned bucket adds a delete marker as aws s3 mv does, or removing the
+// local file, which is kept if its size or modification time changed since it was opened. An object copied onto
+// itself is never deleted.
 func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	if ev.src == ev.dst {
 		return fmt.Errorf("%s: not moved, as it would be copied onto itself", ev.src)
@@ -190,15 +194,46 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	}
 
 	if bucket, key, ok := splitURI(ev.src); ok {
-		if _, err := m.cp.svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
-			return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
-		}
-		return nil
+		return m.deleteObject(ctx, bucket, key, ev)
 	}
 	if err := os.Remove(ev.src); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
 	}
 	return nil
+}
+
+// deleteObject deletes the S3 source bucket/key of ev with If-Match: ev.etag, the version that was copied, so an
+// object overwritten (or deleted) since its copy is kept and fails instead: S3 answers 412 Precondition Failed, or for
+// a key that has gone 404 or 412 (AWS answers 404 when nothing is there; SeaweedFS answers 412). AWS evaluates the
+// condition against the current version only, which is the one a DeleteObject without a version ID marks deleted. A
+// 409 ConditionalRequestConflict (a write of the key in flight at once) fails the object too; any other error,
+// another kind of 409 included, is reported as it is. This fails closed: a delete the SDK retried after
+// a first attempt that did delete the object is answered 404 or 412 too, and reported as a failure though the move
+// worked. An endpoint that doesn't implement the condition (501) gets the delete again without it, as writeOnce does
+// for --no-clobber; unlike writeOnce, mv then stops sending the condition for the rest of the run (m.unconditional),
+// and says so once. Without an ETag (a source listed without one), the delete is plain.
+func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev objectEvent) error {
+	in := &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}
+	if ev.etag != "" && !m.unconditional.Load() {
+		in.IfMatch = aws.String(ev.etag)
+	}
+	_, err := m.cp.svc.DeleteObject(ctx, in)
+	if err != nil && in.IfMatch != nil && conditionalUnsupported(err) {
+		if m.unconditional.CompareAndSwap(false, true) {
+			m.note("the endpoint doesn't implement If-Match on deletes (501), so mv deletes each source " +
+				"without checking that it is still the version copied")
+		}
+		in.IfMatch = nil
+		_, err = m.cp.svc.DeleteObject(ctx, in)
+	}
+	switch {
+	case err == nil:
+		return nil
+	case in.IfMatch != nil && (isPreconditionFailed(err) || isNotFound(err) || conditionalConflict(err)):
+		return fmt.Errorf("%s: copied to %s, but not deleted: the source changed or was deleted after its copy, "+
+			"so it is left as it is now: %w", ev.src, ev.dst, err)
+	}
+	return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
 }
 
 // missingKey is the error for a one-key mv (no -r), or a cp to the copy's own name (toName), whose key the listing

@@ -249,7 +249,8 @@ head [<flags>] <S3Uri>
     JSON
 
 mv [<flags>] <source> <destination>
-    move: copy, then delete each source once its copy is checked
+    move: copy, then delete each source once its copy is checked, if the source
+    hasn't changed since
 
 presign [<flags>] <S3Uri>
     Print a presigned URL that downloads (GET) the object, or uploads it with
@@ -772,6 +773,7 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --version-id=VERSION-ID   Refused (exit 2): a move of one version would delete it for good. Run cp --version-id, then rm --version-id.
 
 Args:
   <source>       file or s3 location
@@ -810,10 +812,21 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   as does an uploaded file whose size or modification time has changed since it was opened (an edit within the file
   system's timestamp resolution, a second or two on HFS+ and FAT, that keeps the size isn't seen). A symbolic link
   given as the source uploads its target, and the link is removed; the target stays.
-- The delete isn't conditional: an object overwritten between its copy and the delete loses the newer data, as with
-  `aws s3 mv`. In a versioned bucket it stays as an older version.
-- No `--dest-profile`, `--accelerate`, `--tar`, `--version-id`, `--no-clobber`, `--if-size-differ` or
-  `--if-source-newer`.
+- An S3 source's delete is conditional on the version copied: it sends `If-Match` with the ETag of the version read (a
+  download) or copied (S3 to S3), so an object overwritten between its copy and the delete isn't deleted. It's kept as
+  it is now and reported as a failure (`412 Precondition Failed`; exit 1), and its copy, of the older data, stays at the
+  destination; run mv again to move the new one. One deleted in between fails too (404 or 412), as does one being
+  written at the same moment (`409 ConditionalRequestConflict`; any other error is reported as it is), and so, rarely,
+  does a delete that the SDK retried after its first attempt had worked. On AWS the condition is checked against the
+  object's current version, the one the delete marks deleted in a versioned bucket, and it needs `s3:GetObject` on the
+  source as well as `s3:DeleteObject` (mv's copy needs that read anyway). An S3-compatible endpoint that doesn't
+  implement `If-Match` on deletes (`501 Not Implemented`) gets the delete again without it, as `--no-clobber`'s write
+  does; unlike that, mv then sends no more conditions for the rest of the run, and says so once (not with `-q`). There,
+  and on an endpoint that ignores the header, an object overwritten in between loses the newer data, as with `aws s3 mv`
+  (in a versioned bucket it stays as an older version).
+- `--version-id` is refused (exit 2): a move of one version would copy it and then delete that version for good. Run
+  `cp --version-id` to copy it, check the copy, then `rm --version-id` to delete it.
+- No `--dest-profile`, `--accelerate`, `--tar`, `--no-clobber`, `--if-size-differ` or `--if-source-newer`.
 - With `--no-sign-request`, each delete is unsigned too: from a bucket that doesn't allow anonymous deletes, every
   object is copied and then kept, and mv exits 1.
 

@@ -563,10 +563,16 @@ func TestMultipartCopyIfNoneMatch(t *testing.T) {
 	in.Key = aws.String("copy/big.bin")
 	in.IfNoneMatch = aws.String("*")
 	c := NewCopyerWithClient(stub, func(c *Copyer) { c.PartSize = part })
-	if _, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/big.bin")}); err != nil {
+	out, err := c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("orig/big.bin")})
+	if err != nil {
 		t.Fatalf("Copy: %v", err)
 	}
 	if got := aws.ToString(stub.in.IfNoneMatch); got != "*" {
 		t.Errorf("CompleteMultipartUpload If-None-Match %q, want *", got)
+	}
+	// The source version copied, which mv's delete of the source is conditional on: the HeadObject's, which pins
+	// every part (https://github.com/sethkor/s3kor/issues/142).
+	if got := aws.ToString(out.SourceETag); got != `"v1"` {
+		t.Errorf("SourceETag %q, want the HeadObject's \"v1\"", got)
 	}
 }

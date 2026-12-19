@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
@@ -37,7 +40,21 @@ var (
 	mvPartSize, mvThreshold = transferSizeFlagsFor(mvCmd)
 	mvProps                 = objectPropsFlagsFor(mvCmd)
 	mvSelect                = selectFlagsFor(mvCmd)
+	_                       = mvCmd.Flag("version-id", "Refused (exit 2): a move of one version would delete it for "+
+		"good. Run cp --version-id, then rm --version-id.").PlaceHolder("VERSION-ID").Action(refuseMvVersionID).String()
 )
+
+// errMvVersionID is mv --version-id's refusal (https://github.com/sethkor/s3kor/issues/142): a move of one version
+// would copy it and then delete that version for good, with no delete marker to undo it, so the two steps are left
+// to the user.
+var errMvVersionID = errors.New("mv has no --version-id: a move of one version would delete it for good. " +
+	"Copy it with cp --version-id, check the copy, then delete it with rm --version-id")
+
+// refuseMvVersionID is --version-id's action on mv: given at all, it fails the parse, so mv exits 2 before it reads
+// any credentials or sends anything.
+func refuseMvVersionID(*kingpin.ParseContext) error {
+	return errMvVersionID
+}
 
 func init() {
 	addCommand(mvCmd, command{run: runMv, quiet: mvQuiet})
