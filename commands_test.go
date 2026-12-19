@@ -18,6 +18,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+func init() {
+	wantFlags["rb"] = []string{"quiet q false", "force  false", "concurrent c 30"}
+}
+
 // fakeS3 answers an S3 client's requests in a unit test: it is given each request and returns the status, headers
 // and body to answer with. calls records each request as "METHOD /path?query". Requests may come from several
 // goroutines at once (rb --force lists the multipart uploads while it deletes); read calls once they are done.
@@ -218,6 +222,37 @@ func TestRemoveBucket(t *testing.T) {
 		}
 		if deletes != 1 || bucketDeletes != 1 || out.String() != "remove_bucket: b\n" {
 			t.Errorf("requests %q, printed %q; want one DeleteObjects, then the bucket deleted", fake.calls, out.String())
+		}
+	})
+
+	// https://github.com/sethkor/s3kor/issues/147: under --detect-region, rb --force asks for the bucket's region
+	// once, and empties and removes it through that one client.
+	t.Run("--force --detect-region looks the region up once", func(t *testing.T) {
+		fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+			q := r.URL.Query()
+			switch {
+			case q.Has("location"):
+				return 200, nil, `<LocationConstraint>ap-southeast-2</LocationConstraint>`
+			case q.Has("versioning"):
+				return 200, nil, `<VersioningConfiguration></VersioningConfiguration>`
+			case q.Has("uploads"):
+				return 200, nil, `<ListMultipartUploadsResult><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>`
+			case q.Get("list-type") == "2":
+				return 200, nil, `<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`
+			}
+			return 204, nil, ""
+		}}
+		if err := removeBucket(offlineSessionWith(t, fake), true, "s3://b", true, 4, nil, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		lookups := 0
+		for _, c := range fake.calls {
+			if strings.Contains(c, "location") {
+				lookups++
+			}
+		}
+		if lookups != 1 {
+			t.Errorf("%d GetBucketLocation calls, want 1: %q", lookups, fake.calls)
 		}
 	})
 }
@@ -442,13 +477,23 @@ func TestPresignRequestPayer(t *testing.T) {
 	}
 }
 
+// presign refuses --no-sign-request in presignObject itself, before any request, and prints nothing
+// (https://github.com/sethkor/s3kor/issues/147).
 func TestPresignSigns(t *testing.T) {
 	if err := presignSigns(false); err != nil {
 		t.Fatalf("presignSigns(false) = %v, want nil", err)
 	}
-	err := presignSigns(true)
+	fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 200, nil, "" }}
+	var out bytes.Buffer
+	err := presignObject(offlineSessionWith(t, fake), true, true, "s3://b/k", false, 600, &out)
 	var se setupError
-	if !errors.As(err, &se) {
-		t.Fatalf("presignSigns(true) = %v, want a setupError", err)
+	if !errors.As(err, &se) || out.Len() != 0 || len(fake.calls) != 0 {
+		t.Fatalf("presign --no-sign-request: %v, printed %q, requests %q; want a setupError, nothing printed or sent",
+			err, out.String(), fake.calls)
+	}
+	out.Reset()
+	if err := presignObject(offlineSessionWith(t, fake), false, false, "s3://b/k", false, 600, &out); err != nil ||
+		!strings.HasPrefix(out.String(), "https://") {
+		t.Errorf("presign: %v, printed %q; want a URL", err, out.String())
 	}
 }
