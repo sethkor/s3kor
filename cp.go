@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -44,8 +45,8 @@ var (
 		"instead of a folder. No destination argument then.").PlaceHolder("FILE"))
 	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
 			PlaceHolder("FILE"))
-	cpVersionID = cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
-		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID").String()
+	cpVersionID = versionIDFlag(cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
+		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID"))
 	cpExpectedSize = sizeFlag(cp, "expected-size", "With - as the source: stdin's size, or more, e.g. 200GiB. "+
 		"Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, "+
 		"64MiB for stdin by default: 625 GiB).")
@@ -90,6 +91,11 @@ func runCp(sess *awsSession, rep reporter) error {
 	}
 	inputTemplate := flagsUploadTemplate(*cpACL, *cpStorageClass, *cpSSE, *cpSSEKMSKeyID)
 	var copier *BucketCopier
+	if *cpVersionID == "" && *cpTar == "" {
+		if err = cpFiltersNeedFolder(*cpSource, cpSelect, *cpRecursive); err != nil {
+			return asSetupError(err) // before any request
+		}
+	}
 	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && *cpTar != "" {
 		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect))
 	} else if err == nil {
@@ -110,4 +116,24 @@ func runCp(sess *awsSession, rep reporter) error {
 		err = copier.copy()
 	}
 	return err
+}
+
+// cpFiltersNeedFolder refuses --include/--exclude on cp without -r from an S3 source that is a prefix not ending in /,
+// as resolveSelection refuses them with -r: such a cp lists every key the prefix starts (s3://b/logs takes logs/... and
+// logs.txt alike) and matches the filters from the bucket's folder above it, so an --exclude 'secret/*' written for
+// the folder logs/ would protect nothing. A wildcard, a source ending in /, a whole bucket and a local source are
+// fine; runCp leaves out --version-id (one exact key) and --tar (always -r). Checked before any request.
+func cpFiltersNeedFolder(source string, sf *selectFlags, recursive bool) error {
+	u, err := parseLocation(source)
+	if err != nil || recursive || u.Scheme != "s3" || sf == nil || len(sf.rules) == 0 {
+		return nil // a bad source is NewBucketCopier's to refuse
+	}
+	sel, err := resolveSelection(u, sf, false)
+	key := strings.TrimPrefix(u.Path, "/")
+	if err != nil || sel.hasPattern() || key == "" || strings.HasSuffix(key, "/") {
+		return nil
+	}
+	return fmt.Errorf("%s: cp without -r copies every key this prefix starts, so --include and --exclude need a "+
+		"source ending in / (s3://%s/%s/) or a wildcard, so it's clear which folder their patterns start from; for "+
+		"one object, drop the filters", s3URI(u.Host, key), u.Host, key)
 }
