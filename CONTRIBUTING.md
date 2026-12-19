@@ -184,8 +184,8 @@ it, `sync` up and down, a `sync` that copies nothing (listing alone), and a copy
   the baseline.
 - **The gate** ([tools/benchgate](tools/benchgate), settings in [gate.json](tools/benchgate/gate.json)) compares a
   release's run with the last release's `benchmarks.json`. Only benchmarks s3kor dominates are gated: the big copy,
-  the uploads and downloads, the recursive copy and the syncs. Listing alone and the copy across Regions, which the
-  network dominates, are recorded but not gated. A gated benchmark is over the line when its median is more than
+  the 12 MiB upload and download, the recursive download and copy, and the syncs. `cat`, `rm`, listing alone and
+  the copy across Regions (which the network dominates) are recorded but not gated. A gated benchmark is over the line when its median is more than
   1.5× the last release's **and** more than its floor (seconds) slower. One over the line runs again, and only slow
   twice counts. Until `gate.json`'s `enforce` is `true`, a regression is a warning. Then it stops the release before
   anything is tagged, unless the release is run with `accept-slower` (below).
