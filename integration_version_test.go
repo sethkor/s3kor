@@ -131,6 +131,20 @@ func TestIntegrationVersionID(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/143: naming the key itself restores it, as aws s3 cp does, a key in a
+	// folder too.
+	t.Run("restore naming its own key", func(t *testing.T) {
+		v := putVersion(t, bucket, "dir/r.txt", []byte("old\n"))
+		putObject(t, bucket, "dir/r.txt", []byte("newer\n"))
+		s3kor(t, "cp", "--version-id", v, "s3://"+bucket+"/dir/r.txt", "s3://"+bucket+"/dir/r.txt")
+		if got, want := keys(t, bucket, "dir/"), []string{"dir/r.txt"}; !slices.Equal(got, want) {
+			t.Errorf("keys %q, want %q", got, want)
+		}
+		if got := string(getObject(t, bucket, "dir/r.txt")); got != "old\n" {
+			t.Errorf("dir/r.txt is %q, want the old version restored", got)
+		}
+	})
+
 	// --no-clobber and --if-* check the key's current object, not the version being restored.
 	t.Run("restore with --no-clobber and --if-size-differ", func(t *testing.T) {
 		v := putVersion(t, bucket, "u.txt", []byte("old\n"))

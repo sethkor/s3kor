@@ -571,13 +571,21 @@ func TestIntegrationCpUpload(t *testing.T) {
 	bucket := newBucket(t, false)
 	src := localTree(t)
 
-	t.Run("single file to a prefix", func(t *testing.T) {
+	// https://github.com/sethkor/s3kor/issues/143: as aws s3 cp, a key not ending in / names the object.
+	t.Run("single file to a key", func(t *testing.T) {
 		s3kor(t, "cp", filepath.Join(src, "a.txt"), "s3://"+bucket+"/single")
-		if got := keys(t, bucket, "single"); !slices.Equal(got, []string{"single/a.txt"}) {
-			t.Fatalf("keys %q, want [single/a.txt]", got)
+		if got := keys(t, bucket, "single"); !slices.Equal(got, []string{"single"}) {
+			t.Fatalf("keys %q, want [single]", got)
 		}
-		if got := string(getObject(t, bucket, "single/a.txt")); got != fixture["a.txt"] {
-			t.Errorf("single/a.txt: %q", got)
+		if got := string(getObject(t, bucket, "single")); got != fixture["a.txt"] {
+			t.Errorf("single: %q", got)
+		}
+	})
+
+	t.Run("single file to a prefix", func(t *testing.T) {
+		s3kor(t, "cp", filepath.Join(src, "a.txt"), "s3://"+bucket+"/into/")
+		if got := keys(t, bucket, "into"); !slices.Equal(got, []string{"into/a.txt"}) {
+			t.Fatalf("keys %q, want [into/a.txt]", got)
 		}
 	})
 
@@ -604,8 +612,8 @@ func TestIntegrationCpUpload(t *testing.T) {
 		if err := os.WriteFile(large, make([]byte, StorageClassOptimizeIASize+1), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		s3kor(t, "cp", "--storage-class", StorageClassOptimizeIA, filepath.Join(src, "a.txt"), "s3://"+bucket+"/opt")
-		s3kor(t, "cp", "--storage-class", StorageClassOptimizeIA, large, "s3://"+bucket+"/opt")
+		s3kor(t, "cp", "--storage-class", StorageClassOptimizeIA, filepath.Join(src, "a.txt"), "s3://"+bucket+"/opt/")
+		s3kor(t, "cp", "--storage-class", StorageClassOptimizeIA, large, "s3://"+bucket+"/opt/")
 		want := map[string]string{"opt/a.txt": "STANDARD", "opt/large.bin": "STANDARD_IA"}
 		objs := listObjects(t, bucket, "opt/")
 		if len(objs) != len(want) {
@@ -625,7 +633,7 @@ func TestIntegrationCpDownload(t *testing.T) {
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "down/")
 
-	// A download keeps each object's whole key under the destination folder, prefix included.
+	// A recursive download keeps each object's whole key under the destination folder, prefix included.
 	t.Run("recursive", func(t *testing.T) {
 		out := t.TempDir()
 		s3kor(t, "cp", "-r", "s3://"+bucket+"/down", out)
@@ -656,22 +664,60 @@ func TestIntegrationCpDownload(t *testing.T) {
 		}
 	})
 
-	t.Run("single object to a missing folder still fails", func(t *testing.T) {
-		out := filepath.Join(t.TempDir(), "missing")
+	// https://github.com/sethkor/s3kor/issues/143: as aws s3 cp, a destination that isn't a folder names the file,
+	// its missing folders made; one ending in a separator is a folder, which has to exist.
+	t.Run("single object to a new file", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "new", "named.txt")
+		s3kor(t, "cp", "-q", "s3://"+bucket+"/down/sub/b.txt", out)
+		if data, err := os.ReadFile(out); err != nil || string(data) != fixture["sub/b.txt"] {
+			t.Errorf("%s: %q, %v", out, data, err)
+		}
+	})
+
+	t.Run("single object over a file", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "old.txt")
+		if err := os.WriteFile(out, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if res := s3kor(t, "cp", "--no-clobber", "s3://"+bucket+"/down/sub/b.txt", out); !strings.Contains(res.stdout, "1 not overwritten") {
+			t.Errorf("--no-clobber: summary %q, want 1 not overwritten", res.stdout)
+		}
+		if data, _ := os.ReadFile(out); string(data) != "old" {
+			t.Errorf("--no-clobber: %s is %q, want old kept", out, data)
+		}
+		s3kor(t, "cp", "s3://"+bucket+"/down/sub/b.txt", out)
+		if data, err := os.ReadFile(out); err != nil || string(data) != fixture["sub/b.txt"] {
+			t.Errorf("%s: %q, %v", out, data, err)
+		}
+	})
+
+	t.Run("single object to a missing folder ending in a separator fails", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "missing") + string(filepath.Separator)
 		if res := runS3kor(t, nil, "cp", "-q", "s3://"+bucket+"/down/sub/b.txt", out); res.code == 0 {
 			t.Errorf("exit 0, want an error")
 		}
 	})
 
-	t.Run("single object", func(t *testing.T) {
+	t.Run("single object into a folder keeps its name", func(t *testing.T) {
 		out := t.TempDir()
 		s3kor(t, "cp", "s3://"+bucket+"/down/sub/b.txt", out)
-		data, err := os.ReadFile(filepath.Join(out, "down", "sub", "b.txt"))
+		data, err := os.ReadFile(filepath.Join(out, "b.txt"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if string(data) != fixture["sub/b.txt"] {
 			t.Errorf("b.txt: %q", data)
+		}
+	})
+
+	t.Run("single key that doesn't exist, to a file: exit 1", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "x.txt")
+		res := runS3kor(t, nil, "cp", "s3://"+bucket+"/down/no-such.txt", out)
+		if res.code != exitFailed || !strings.Contains(res.stderr, "no such object") {
+			t.Errorf("exit %d, want %d and no such object\nstderr: %s", res.code, exitFailed, res.stderr)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Errorf("%s: %v, want none", out, err)
 		}
 	})
 }
@@ -701,14 +747,29 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 
 	// sethkor/s3kor#59: the copy once dropped --storage-class.
 	t.Run("storage class", func(t *testing.T) {
-		s3kor(t, "cp", "--storage-class", "STANDARD_IA", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/sc")
+		s3kor(t, "cp", "--storage-class", "STANDARD_IA", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/sc/")
 		checkStorageClass(t, dest, "sc/", "STANDARD_IA")
 	})
 
+	// https://github.com/sethkor/s3kor/issues/143: into a bucket or prefix, one object keeps only its name, as aws s3
+	// cp puts it; a key not ending in / names the copy, and only that key is copied, not others it prefixes.
 	t.Run("single object to the bucket root", func(t *testing.T) {
 		s3kor(t, "cp", "s3://"+src+"/orig/a.txt", "s3://"+dest)
-		if got := string(getObject(t, dest, "orig/a.txt")); got != fixture["a.txt"] {
-			t.Errorf("orig/a.txt: %q", got)
+		if got := string(getObject(t, dest, "a.txt")); got != fixture["a.txt"] {
+			t.Errorf("a.txt: %q", got)
+		}
+	})
+
+	t.Run("single object to a key", func(t *testing.T) {
+		b := newBucket(t, false)
+		putObject(t, b, "x.txt", []byte("x\n"))
+		putObject(t, b, "x.txt.bak", []byte("bak\n"))
+		s3kor(t, "cp", "s3://"+b+"/x.txt", "s3://"+b+"/y.txt")
+		if got, want := keys(t, b, ""), []string{"x.txt", "x.txt.bak", "y.txt"}; !slices.Equal(got, want) {
+			t.Errorf("keys %q, want %q", got, want)
+		}
+		if got := string(getObject(t, b, "y.txt")); got != "x\n" {
+			t.Errorf("y.txt: %q", got)
 		}
 	})
 }
@@ -772,19 +833,33 @@ func TestIntegrationDestProfile(t *testing.T) {
 
 	// sethkor/s3kor#59: the multipart path once took the source's storage class instead of --storage-class.
 	t.Run("storage class, single part and multipart", func(t *testing.T) {
-		withProfile(t, "cp", "--storage-class", "STANDARD_IA", "--dest-profile", "dest", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/sc")
-		withProfile(t, "cp", "--storage-class", "STANDARD_IA", "--dest-profile", "dest", "s3://"+src+"/orig/big.bin", "s3://"+dest+"/sc")
+		withProfile(t, "cp", "--storage-class", "STANDARD_IA", "--dest-profile", "dest", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/sc/")
+		withProfile(t, "cp", "--storage-class", "STANDARD_IA", "--dest-profile", "dest", "s3://"+src+"/orig/big.bin", "s3://"+dest+"/sc/")
 		checkStorageClass(t, dest, "sc/", "STANDARD_IA")
 		if n := len(keys(t, dest, "sc/")); n != 2 {
 			t.Errorf("%d objects under sc/, want 2", n)
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/143: a key not ending in / names the copy on this path too, and only
+	// that key is copied, not the others it prefixes.
+	t.Run("single object to a key", func(t *testing.T) {
+		putObject(t, src, "named/x.txt", []byte("x\n"))
+		putObject(t, src, "named/x.txt.bak", []byte("bak\n"))
+		withProfile(t, "cp", "--dest-profile", "dest", "s3://"+src+"/named/x.txt", "s3://"+dest+"/renamed.txt")
+		if got, want := keys(t, dest, "renamed"), []string{"renamed.txt"}; !slices.Equal(got, want) {
+			t.Errorf("keys %q, want %q", got, want)
+		}
+		if got := string(getObject(t, dest, "renamed.txt")); got != "x\n" {
+			t.Errorf("renamed.txt: %q", got)
+		}
+	})
+
 	// sethkor/s3kor#59's review: the s3kor optimise classes once came out STANDARD on both paths.
 	t.Run("storage class optimiser", func(t *testing.T) {
-		withProfile(t, "cp", "--storage-class", StorageClassOptimizeIA, "--dest-profile", "dest", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/opt")
-		withProfile(t, "cp", "--storage-class", StorageClassOptimizeIA, "--dest-profile", "dest", "s3://"+src+"/orig/big.bin", "s3://"+dest+"/opt")
-		want := map[string]string{"opt/orig/a.txt": "STANDARD", "opt/orig/big.bin": "STANDARD_IA"}
+		withProfile(t, "cp", "--storage-class", StorageClassOptimizeIA, "--dest-profile", "dest", "s3://"+src+"/orig/a.txt", "s3://"+dest+"/opt/")
+		withProfile(t, "cp", "--storage-class", StorageClassOptimizeIA, "--dest-profile", "dest", "s3://"+src+"/orig/big.bin", "s3://"+dest+"/opt/")
+		want := map[string]string{"opt/a.txt": "STANDARD", "opt/big.bin": "STANDARD_IA"}
 		objs := listObjects(t, dest, "opt/")
 		if len(objs) != len(want) {
 			t.Fatalf("objects %+v, want %v", objs, want)
@@ -924,7 +999,7 @@ func TestIntegrationMultipart(t *testing.T) {
 	}
 
 	t.Run("upload", func(t *testing.T) {
-		res := s3kor(t, "cp", file, "s3://"+bucket+"/mp")
+		res := s3kor(t, "cp", file, "s3://"+bucket+"/mp/")
 		var parts int
 		for _, r := range writes(res.reqs) {
 			if r.query.Has("partNumber") {
@@ -945,7 +1020,7 @@ func TestIntegrationMultipart(t *testing.T) {
 		if n := len(reads(res.reqs)); n < 2 {
 			t.Errorf("downloaded in %d requests, want several", n)
 		}
-		got, err := os.ReadFile(filepath.Join(out, "mp", "big.bin"))
+		got, err := os.ReadFile(filepath.Join(out, "big.bin"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1169,7 +1244,7 @@ func TestIntegrationTransferFlags(t *testing.T) {
 		if n := len(reads(res.reqs)); n != 2 {
 			t.Errorf("downloaded in %d requests, want 2 of 6 MiB: %v", n, reads(res.reqs))
 		}
-		if got, err := os.ReadFile(filepath.Join(out, "six", "big.bin")); err != nil || !bytes.Equal(got, big) {
+		if got, err := os.ReadFile(filepath.Join(out, "big.bin")); err != nil || !bytes.Equal(got, big) {
 			t.Errorf("downloaded %d bytes (%v), want the 12 MiB uploaded", len(got), err)
 		}
 	})
@@ -1558,8 +1633,10 @@ func TestIntegrationDryRun(t *testing.T) {
 	if got := keys(t, bucket, "one/"); len(got) != 0 {
 		t.Errorf("single-file cp --dry-run wrote %q", got)
 	}
-	into := t.TempDir() // a download's folder must exist, dry run or not
+	into := t.TempDir() // a download into a folder needs it to exist, dry run or not
 	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", "s3://"+bucket+"/keep/a.txt", into))
+	named := filepath.Join(into, "new", "named.txt") // a download to a file name makes its folder, but not in a dry run
+	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", "s3://"+bucket+"/keep/a.txt", named))
 	if entries, err := os.ReadDir(into); err != nil || len(entries) != 0 {
 		t.Errorf("single-object cp --dry-run wrote into %s: %v %v", into, entries, err)
 	}

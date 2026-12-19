@@ -14,7 +14,8 @@ func init() {
 
 // https://github.com/sethkor/s3kor/issues/159: cp without -r lists every key its source prefixes, so runCp refuses
 // filters on a source that is a bare prefix (exit 2), before any request, as -r does; a folder, a wildcard, the whole
-// bucket, a local source and --version-id (one exact key) aren't refused by it.
+// bucket, a local source and --version-id (one exact key) aren't refused by it. A destination naming the copy is
+// refused the same way, though only that key would be listed: the rule doesn't depend on the destination.
 func TestCpFiltersNeedFolder(t *testing.T) {
 	src, dst, rec, vid, tar, rules, conc := *cpSource, *cpDestination, *cpRecursive, *cpVersionID, *cpTar, cpSelect.rules,
 		*cpConcurrent
@@ -22,25 +23,32 @@ func TestCpFiltersNeedFolder(t *testing.T) {
 		*cpSource, *cpDestination, *cpRecursive, *cpVersionID, *cpTar, cpSelect.rules, *cpConcurrent = src, dst, rec, vid,
 			tar, rules, conc
 	}()
-	*cpDestination, *cpRecursive, *cpTar, *cpConcurrent = t.TempDir(), false, "", 4
+	folder := t.TempDir()
+	*cpRecursive, *cpTar, *cpConcurrent = false, "", 4
 	cpSelect.rules = []filterRule{{pattern: "secret/*", glob: mustGlob(t, "secret/*", true)}}
 	for _, tc := range []struct {
 		source, versionID string
 		refused           bool
+		dest              string // "" for a local folder
 	}{
-		{"s3://b/logs", "", true},
-		{"s3://b/a/report.csv", "", true},
-		{"s3://b/logs", "v1", false},
-		{"s3://b/logs/", "", false},
-		{"s3://b/logs/*.gz", "", false},
-		{"s3://b", "", false},
-		{"s3://b/", "", false},
+		{"s3://b/x.txt", "", true, "s3://c/y.txt"}, // naming the copy: refused too, whatever the destination
+		{"s3://b/logs", "", true, ""},
+		{"s3://b/a/report.csv", "", true, ""},
+		{"s3://b/logs", "v1", false, ""},
+		{"s3://b/logs/", "", false, ""},
+		{"s3://b/logs/*.gz", "", false, ""},
+		{"s3://b", "", false, ""},
+		{"s3://b/", "", false, ""},
 	} {
-		*cpSource, *cpVersionID = tc.source, tc.versionID
+		*cpSource, *cpVersionID, *cpDestination = tc.source, tc.versionID, tc.dest
+		if tc.dest == "" {
+			*cpDestination = folder
+		}
 		fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 403, nil, s3Error("AccessDenied") }}
 		var err error
 		waitOrFail(t, func() { err = runCp(offlineSessionWith(t, fake), nil) })
-		refused := err != nil && strings.Contains(err.Error(), "cp without -r copies every key")
+		refused := err != nil &&
+			strings.Contains(err.Error(), "cp without -r takes --include and --exclude only with a source ending in /")
 		if refused != tc.refused || (refused && (exitCode(err) != exitUsage || len(fake.calls) != 0)) {
 			t.Errorf("cp %s (--version-id %q) with a filter: %v, %d requests; want refused before any request: %v",
 				tc.source, tc.versionID, err, len(fake.calls), tc.refused)

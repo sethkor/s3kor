@@ -121,6 +121,14 @@ type BucketCopier struct {
 	// selection worked out from them (resolveSelection), nil for every key or file under the source.
 	selectFlags *selectFlags
 	sel         *selection
+
+	// single is set for cp and mv without -r whose source names one file or one key (no wildcard, not a bucket, not
+	// ending in /), and toName when the destination then names the copy itself rather than a folder to put it in
+	// (singleDestination): as aws s3 cp does, cp s3://b/x.txt s3://b/y.txt writes y.txt. Without toName, a single
+	// source's keys go under the destination relative to the source's folder (s3://b/dir/x.txt into s3://b/p/ is
+	// p/x.txt), and an upload keeps the file's name. sync is always recursive, so it has neither.
+	single bool
+	toName bool
 }
 
 // withSelection gives the copier the command's --include, --exclude and --raw. Without it, a wildcard in an S3 key is
@@ -186,6 +194,9 @@ func listObjectsReported(lister *BucketLister, withSize bool, what string) {
 // only its base name. The key has no leading "/" and no "//" where the parts join: aws-sdk-go-v2 sends a key as it
 // is, where v1 removed those from the request path.
 func (cp *BucketCopier) uploadPaths(file fileJob) (local string, key string) {
+	if cp.toName {
+		return cp.source.Path, strings.TrimLeft(cp.dest.Path, "/")
+	}
 	if !cp.recursive || file.path == "" {
 		return cp.source.Path, joinKey(cp.dest.Path, filepath.Base(cp.source.Path))
 	}
@@ -195,12 +206,76 @@ func (cp *BucketCopier) uploadPaths(file fileJob) (local string, key string) {
 // s3DestKey gives the destination key for a source object's key in an S3 to S3 copy or sync, with or without
 // --dest-profile (sethkor/s3kor#56). A source ending in "/" copies what is under it, as does a source with no path at
 // all (s3://bucket); any other source path keeps its prefix under the destination. The key has no leading "/" and no
-// "//" where the parts join (aws-sdk-go v1 removed those from the request path; v2 sends the key as it is).
+// "//" where the parts join (aws-sdk-go v1 removed those from the request path; v2 sends the key as it is). A single
+// source without -r (cp.single) is the exception: its key is the destination's own (toName), or goes under the
+// destination relative to the source's folder, as aws s3 cp puts it.
 func (cp *BucketCopier) s3DestKey(key string) string {
+	if cp.toName {
+		return strings.TrimLeft(cp.dest.Path, "/")
+	}
+	if cp.single {
+		return joinKey(cp.dest.Path, key[len(sourceFolder(cp.source.Path)):])
+	}
 	if strings.HasSuffix(cp.source.Path, "/") {
 		key = key[len(cp.source.Path)-1:]
 	}
 	return joinKey(cp.dest.Path, key)
+}
+
+// localDest is where a download of key goes: the destination itself when it names the file (toName), else under the
+// destination folder (localPath), relative to the source's folder for a single source (single).
+func (cp *BucketCopier) localDest(key string) (string, error) {
+	if cp.toName {
+		return cp.dest.Path, nil
+	}
+	if cp.single {
+		return localPath(cp.dest.Path, key[len(sourceFolder(cp.source.Path)):])
+	}
+	return localPath(cp.dest.Path, key)
+}
+
+// sourceFolder is the folder part of an S3 source's path, without the URL path's leading / (a key's own leading /,
+// s3://b//x, is kept, as the lister keeps it): up to and including the last /, or "" for a key at the bucket's root.
+// Every key a source lists starts with it.
+func sourceFolder(path string) string {
+	key := strings.TrimPrefix(path, "/")
+	return key[:strings.LastIndex(key, "/")+1]
+}
+
+// singleCopy gives a copier's single and toName (see BucketCopier) for source and dest: neither when many is set
+// (-r, a wildcard, or a stream).
+func singleCopy(source, dest url.URL, many bool) (single, toName bool) {
+	if many || !singleSource(source) {
+		return false, false
+	}
+	return true, singleDestination(dest)
+}
+
+// singleSource reports whether source, without -r and with no wildcard, is one file or names one key: any local
+// path (NewBucketCopier refuses a folder without -r), or an S3 key that isn't empty and doesn't end in /.
+func singleSource(source url.URL) bool {
+	if source.Scheme != "s3" {
+		return true
+	}
+	key := strings.TrimPrefix(source.Path, "/")
+	return key != "" && !strings.HasSuffix(key, "/")
+}
+
+// singleDestination reports whether dest, for a single source (singleSource), names the copy itself, as aws s3 cp
+// takes it: an S3 key that isn't empty and doesn't end in /, or a local path that doesn't end in a separator and
+// isn't an existing folder (a symbolic link to one counts as one). Otherwise the copy goes into dest. A path that
+// can't be read (no permission, a dangling link) counts as a name: writing the file then fails with the reason. An
+// S3 key's leading /s are dropped, as joinKey drops them for any destination.
+func singleDestination(dest url.URL) bool {
+	if dest.Scheme == "s3" {
+		key := strings.TrimLeft(dest.Path, "/")
+		return key != "" && !strings.HasSuffix(key, "/")
+	}
+	if dest.Path == "" || strings.HasSuffix(dest.Path, "/") || strings.HasSuffix(dest.Path, string(filepath.Separator)) {
+		return false
+	}
+	info, err := os.Stat(dest.Path)
+	return err != nil || !info.IsDir()
 }
 
 // joinKey joins an S3 URI's path (with or without a leading or trailing "/") and a key below it.
@@ -343,7 +418,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		if large {
 			defer cp.downloadParts.release(cp.sizes.downloadPartSlots(aws.ToInt64(object.Size)))
 		}
-		theFilePath, err := localPath(cp.dest.Path, aws.ToString(object.Key))
+		theFilePath, err := cp.localDest(aws.ToString(object.Key))
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
@@ -911,7 +986,9 @@ func (cp *BucketCopier) copyFileToS3() {
 
 func (cp *BucketCopier) copyS3ToFile() {
 	var err error
-	if cp.recursive {
+	if cp.toName {
+		// The destination is the file to write; downloadObjects makes a missing parent folder, as aws s3 cp does.
+	} else if cp.recursive {
 		// Like aws s3 cp --recursive, a local destination folder that doesn't exist yet is created (sethkor/s3kor#73);
 		// not by a --dry-run, which changes nothing.
 		if !cp.dryRun {
@@ -1112,10 +1189,16 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		}
 	}
 
-	// A recursive copy from S3 creates a missing local destination folder when it starts (copyS3ToFile).
+	// A single source without -r names its own destination or goes into it (see BucketCopier.single). Not for a
+	// stream: stdin's key is the destination's (copyStdinToS3), and stdout has no name.
+	cp.single, cp.toName = singleCopy(cp.source, cp.dest, recursive || cp.sel.hasPattern() ||
+		(cp.streams && (source == stdio || dest == stdio)))
+
+	// A recursive copy from S3 creates a missing local destination folder when it starts (copyS3ToFile), and a single
+	// object's download makes the file it names (toName).
 	if cp.streams && dest == stdio {
 		cp.stdout = os.Stdout
-	} else if cp.dest.Scheme != "s3" && (!recursive || cp.source.Scheme != "s3") {
+	} else if cp.dest.Scheme != "s3" && (!recursive || cp.source.Scheme != "s3") && (!cp.toName || cp.source.Scheme != "s3") {
 		_, err = cp.checkPath(cp.dest.Path)
 
 		if err != nil {
@@ -1187,6 +1270,10 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.srcLister.objects = cp.srcObjects
 		cp.srcLister.threads = threads
 		cp.srcLister.sizeChan = cp.sizeChan
+		if cp.toName {
+			// Copied to one name, so only the key itself, not the others it prefixes (x.txt.bak too would overwrite it).
+			cp.srcLister.onlyKey = strings.TrimPrefix(cp.source.Path, "/") // as the lister and mv take the key
+		}
 	} else {
 		cp.largeUploads = make(semaphore, cp.sizes.largeUploadsFor(threads))
 		cp.smallUploads = newPartSemaphore(smallUploadSlotsTotal)

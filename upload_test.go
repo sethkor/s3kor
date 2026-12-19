@@ -182,7 +182,8 @@ func TestRecursiveUploadKeepsSubfolders(t *testing.T) {
 	}
 }
 
-// sethkor/s3kor#54: a single file keeps its base name, and cp -q finishes rather than waiting forever.
+// sethkor/s3kor#54: cp -q of a single file finishes rather than waiting forever. Without -r the destination key names
+// the object (https://github.com/sethkor/s3kor/issues/143); cp -r of a file keeps its base name under it.
 func TestSingleFileUpload(t *testing.T) {
 	for _, tt := range []struct{ quiet, recursive bool }{
 		{true, false},
@@ -200,7 +201,11 @@ func TestSingleFileUpload(t *testing.T) {
 		if err := within(t, "cp of a single file", cp.copy); err != nil {
 			t.Errorf("%+v: copy: %v", tt, err)
 		}
-		checkPuts(t, puts(), map[string]string{"prefix/file.txt": "single"})
+		want := "prefix"
+		if tt.recursive {
+			want = "prefix/file.txt"
+		}
+		checkPuts(t, puts(), map[string]string{want: "single"})
 	}
 }
 
@@ -215,7 +220,7 @@ func TestSingleFileSymlinkUpload(t *testing.T) {
 	}
 	httpClient, puts := stubS3(t)
 	rec := &recordingReporter{}
-	cp, err := NewBucketCopier(false, link, "s3://bucket/prefix", 4, rec, offlineSessionWith(t, httpClient), uploadTemplate(), "", false, false)
+	cp, err := NewBucketCopier(false, link, "s3://bucket/prefix/", 4, rec, offlineSessionWith(t, httpClient), uploadTemplate(), "", false, false)
 	if err != nil {
 		t.Fatalf("NewBucketCopier: %v", err)
 	}
@@ -257,7 +262,8 @@ func TestUploadPathsKeys(t *testing.T) {
 		wantLocal string
 		wantKey   string
 	}{
-		{"/prefix", false, "", src, "prefix/src"},
+		{"/prefix", false, "", src, "prefix"}, // one file, to its own name, as aws s3 cp writes it
+		{"/a/b.txt", false, "", src, "a/b.txt"},
 		{"/prefix/", false, "", src, "prefix/src"},
 		{"/", false, "", src, "src"},
 		{"", false, "", src, "src"},
@@ -273,6 +279,7 @@ func TestUploadPathsKeys(t *testing.T) {
 			dest:      url.URL{Scheme: "s3", Host: "b", Path: tt.dest},
 			recursive: tt.recursive,
 		}
+		cp.single, cp.toName = singleCopy(cp.source, cp.dest, tt.recursive) // as NewBucketCopier sets them
 		local, key := cp.uploadPaths(fileJob{path: filepath.FromSlash(tt.walked)})
 		if local != tt.wantLocal || key != tt.wantKey {
 			t.Errorf("dest %q, recursive %v, walked %q: got %q, %q; want %q, %q",

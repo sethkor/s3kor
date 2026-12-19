@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +37,123 @@ func TestS3DestKey(t *testing.T) {
 		}
 		if got := cp.s3DestKey(tt.key); got != tt.want {
 			t.Errorf("source %q, dest %q, key %q: got %q, want %q", tt.source, tt.dest, tt.key, got, tt.want)
+		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/143: without -r, one source names its copy unless the destination is a
+// folder: an S3 key ending in /, a bucket, or a local path ending in a separator or that is an existing folder.
+func TestSingleCopy(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	symlinked := os.Symlink(dir, link) == nil // not every Windows account can make one
+	s3 := func(path string) url.URL { return url.URL{Scheme: "s3", Host: "b", Path: path} }
+	local := func(path string) url.URL { return url.URL{Path: path} }
+	tests := []struct {
+		name           string
+		source, dest   url.URL
+		many           bool
+		single, toName bool
+	}{
+		{"key to key", s3("/x.txt"), s3("/y.txt"), false, true, true},
+		{"key to its own key", s3("/x.txt"), s3("/x.txt"), false, true, true},
+		{"key to a prefix", s3("/dir/x.txt"), s3("/p/"), false, true, false},
+		{"key to the bucket", s3("/x.txt"), s3(""), false, true, false},
+		{"key to the bucket's /", s3("/x.txt"), s3("/"), false, true, false},
+		{"-r", s3("/x.txt"), s3("/y.txt"), true, false, false},
+		{"bucket source", s3(""), s3("/y.txt"), false, false, false},
+		{"prefix source", s3("/dir/"), s3("/y.txt"), false, false, false},
+		{"upload to a key", local(file), s3("/y.txt"), false, true, true},
+		{"upload to a prefix", local(file), s3("/p/"), false, true, false},
+		{"download to a new file", s3("/x.txt"), local(filepath.Join(dir, "new.txt")), false, true, true},
+		{"download to a new file in a new folder", s3("/x.txt"), local(filepath.Join(dir, "new", "x.txt")), false, true, true},
+		{"download over a file", s3("/x.txt"), local(file), false, true, true},
+		{"download into a folder", s3("/x.txt"), local(dir), false, true, false},
+		{"download into .", s3("/x.txt"), local("."), false, true, false},
+		{"download to a path ending in /", s3("/x.txt"), local(filepath.Join(dir, "new") + "/"), false, true, false},
+		{"download to a path ending in the separator", s3("/x.txt"),
+			local(filepath.Join(dir, "new") + string(filepath.Separator)), false, true, false},
+	}
+	if symlinked {
+		tests = append(tests, struct {
+			name           string
+			source, dest   url.URL
+			many           bool
+			single, toName bool
+		}{"download into a link to a folder", s3("/x.txt"), local(link), false, true, false})
+	}
+	for _, tt := range tests {
+		single, toName := singleCopy(tt.source, tt.dest, tt.many)
+		if single != tt.single || toName != tt.toName {
+			t.Errorf("%s: single %v, toName %v; want %v, %v", tt.name, single, toName, tt.single, tt.toName)
+		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/143: an S3 destination key for one source without -r, as aws s3 cp makes it.
+// A key the source only prefixes (cp lists them when the destination is a folder) keeps the part after the source's
+// folder.
+func TestS3DestKeySingle(t *testing.T) {
+	tests := []struct {
+		source, dest, key, want string
+	}{
+		{"/x.txt", "/y.txt", "x.txt", "y.txt"},
+		{"/dir/x.txt", "/y.txt", "dir/x.txt", "y.txt"},
+		{"/dir/x.txt", "/other/y.txt", "dir/x.txt", "other/y.txt"},
+		{"/x.txt", "/x.txt", "x.txt", "x.txt"}, // its own key: a restore with --version-id
+		{"/x.txt", "/p/", "x.txt", "p/x.txt"},
+		{"/orig/big.bin", "/p/", "orig/big.bin", "p/big.bin"},
+		{"/orig/big.bin", "", "orig/big.bin", "big.bin"},
+		{"/orig/big.bin", "/", "orig/big.bin", "big.bin"},
+		{"/dir/x", "/p/", "dir/x.bak", "p/x.bak"},
+		{"/dir/x", "/p/", "dir/x/y", "p/x/y"},
+		{"//d/x.txt", "/p/", "/d/x.txt", "p/x.txt"}, // a key starting with / (s3://b//d/x.txt)
+		{"//x.txt", "/y.txt", "/x.txt", "y.txt"},
+	}
+	for _, tt := range tests {
+		cp := &BucketCopier{
+			source: url.URL{Scheme: "s3", Host: "src", Path: tt.source},
+			dest:   url.URL{Scheme: "s3", Host: "dst", Path: tt.dest},
+		}
+		cp.single, cp.toName = singleCopy(cp.source, cp.dest, false)
+		if got := cp.s3DestKey(tt.key); got != tt.want {
+			t.Errorf("source %q, dest %q, key %q: got %q, want %q", tt.source, tt.dest, tt.key, got, tt.want)
+		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/143: a download of one key without -r writes the file the destination
+// names, or goes into the destination folder under its name relative to the source's folder, never outside it.
+func TestLocalDestSingle(t *testing.T) {
+	dir := t.TempDir()
+	newFile := filepath.Join(dir, "sub", "y.txt")
+	tests := []struct {
+		source, dest, key, want string // want "" means refused
+	}{
+		{"/dir/x.txt", newFile, "dir/x.txt", newFile},
+		{"/dir/x.txt", dir, "dir/x.txt", filepath.Join(dir, "x.txt")},
+		{"/x.txt", dir, "x.txt", filepath.Join(dir, "x.txt")},
+		{"/dir/x", dir, "dir/x.bak", filepath.Join(dir, "x.bak")},
+		{"/dir/x", dir, "dir/x/y", filepath.Join(dir, "x", "y")},
+		{"/dir/x", dir, "dir/x/../../y", ""},
+		{"//d/x.txt", dir, "/d/x.txt", filepath.Join(dir, "x.txt")}, // a key starting with /
+	}
+	for _, tt := range tests {
+		cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b", Path: tt.source}, dest: url.URL{Path: tt.dest}}
+		cp.single, cp.toName = singleCopy(cp.source, cp.dest, false)
+		got, err := cp.localDest(tt.key)
+		if tt.want == "" {
+			if err == nil {
+				t.Errorf("source %q, key %q: %q, want refused", tt.source, tt.key, got)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("source %q, dest %q, key %q: %q, %v; want %q", tt.source, tt.dest, tt.key, got, err, tt.want)
 		}
 	}
 }

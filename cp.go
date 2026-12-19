@@ -9,10 +9,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+// destinationHelp is cp's and mv's help on where a single source goes (https://github.com/sethkor/s3kor/issues/143).
+const destinationHelp = "Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder."
+
 // cp's flags and arguments, in the order --help lists them; cp itself is made in the command table (commands.go).
 var (
 	cpSource      = cp.Arg("source", "file or s3 location, or - for stdin").Required().String()
-	cpDestination = cp.Arg("destination", "file or s3 location, or - for stdout (none with --tar)").Default("").String()
+	cpDestination = cp.Arg("destination", "file or s3 location, or - for stdout (none with --tar). "+
+		destinationHelp).Default("").String()
 	cpQuiet       = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
@@ -115,6 +119,9 @@ func runCp(sess *awsSession, rep reporter) error {
 		copier.dryRun = *pDryRun
 		err = copier.copy()
 	}
+	if err == nil && copier.toName {
+		err = missingKey(copier, "copied")
+	}
 	return err
 }
 
@@ -122,7 +129,8 @@ func runCp(sess *awsSession, rep reporter) error {
 // as resolveSelection refuses them with -r: such a cp lists every key the prefix starts (s3://b/logs takes logs/... and
 // logs.txt alike) and matches the filters from the bucket's folder above it, so an --exclude 'secret/*' written for
 // the folder logs/ would protect nothing. A wildcard, a source ending in /, a whole bucket and a local source are
-// fine; runCp leaves out --version-id (one exact key) and --tar (always -r). Checked before any request.
+// fine; runCp leaves out --version-id (one exact key) and --tar (always -r). A destination naming the copy lists only
+// that key, but is refused the same way, so the rule doesn't depend on the destination. Checked before any request.
 func cpFiltersNeedFolder(source string, sf *selectFlags, recursive bool) error {
 	u, err := parseLocation(source)
 	if err != nil || recursive || u.Scheme != "s3" || sf == nil || len(sf.rules) == 0 {
@@ -133,7 +141,8 @@ func cpFiltersNeedFolder(source string, sf *selectFlags, recursive bool) error {
 	if err != nil || sel.hasPattern() || key == "" || strings.HasSuffix(key, "/") {
 		return nil
 	}
-	return fmt.Errorf("%s: cp without -r copies every key this prefix starts, so --include and --exclude need a "+
-		"source ending in / (s3://%s/%s/) or a wildcard, so it's clear which folder their patterns start from; for "+
-		"one object, drop the filters", s3URI(u.Host, key), u.Host, key)
+	return fmt.Errorf("%s: cp without -r takes --include and --exclude only with a source ending in / (s3://%s/%s/) "+
+		"or a wildcard, so it's clear which folder their patterns start from (into a folder, cp copies every key this "+
+		"prefix starts); for one object, drop the filters or name its version with --version-id",
+		s3URI(u.Host, key), u.Host, key)
 }

@@ -11,7 +11,7 @@ import (
 // (commands.go).
 var (
 	mvSource      = mvCmd.Arg("source", "file or s3 location").Required().String()
-	mvDestination = mvCmd.Arg("destination", "file or s3 location").Required().String()
+	mvDestination = mvCmd.Arg("destination", "file or s3 location. "+destinationHelp).Required().String()
 	mvQuiet       = mvCmd.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	mvRecursive   = mvCmd.Flag("recursive", "Recursively move").Short('r').Default("false").Bool()
 	mvConcurrent  = concurrentFlag(mvCmd, DefaultTransferConcurrent, transferConcurrentHelp)
@@ -74,7 +74,7 @@ func runMv(sess *awsSession, rep reporter) error {
 		err = mover.copy()
 	}
 	if err == nil {
-		err = missingKey(mover)
+		err = missingKey(mover, "moved")
 	}
 	return err
 }

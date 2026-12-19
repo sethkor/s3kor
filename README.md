@@ -525,11 +525,26 @@ Please raise an issue if theres a specific feature you. would like considered or
 
 Args:
   <source>         file or s3 location, or - for stdin
-  [<destination>]  file or s3 location, or - for stdout (none with --tar)
+  [<destination>]  file or s3 location, or - for stdout (none with --tar). Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder.
 ```
 
 `cp` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold), [object property](#object-properties---content-type---metadata---tags-and-more) and [overwrite](#not-overwriting---no-clobber---if-size-differ---if-source-newer)
 flags.
+
+Without `-r`, a single source (one file, or an S3 key with no wildcard that doesn't end in `/`) takes its
+destination as `aws s3 cp` does:
+
+- A destination that names an object or file is the copy's own name: `s3kor cp s3://bucket/x.txt s3://bucket/y.txt`
+  writes `y.txt`, and `s3kor cp s3://bucket/dir/x.txt ./y.txt` writes `./y.txt` (making `./y.txt`'s folder if it's
+  missing). Only that key is copied, not others it prefixes, and a key that doesn't exist fails the copy (exit 1).
+- A destination that is a bucket, ends in `/` (or `\` on Windows), or is an existing local folder gets the copy under
+  its own name: `s3kor cp s3://bucket/dir/x.txt s3://bucket/p/` writes `p/x.txt`, and into `.` writes `./x.txt`. A
+  local folder named this way must exist. From S3, every key the source prefixes is copied (`x.txt.bak` too), each
+  under its name after the source's folder (`p/x.txt.bak`).
+
+Before v0.7.0 the destination was always a folder and an S3 source kept its whole key under it: the first example
+wrote `y.txt/x.txt`, and `s3://bucket/dir/x.txt` into `s3://bucket/p/` wrote `p/dir/x.txt`. With `-r`, or a wildcard,
+nothing changed: the destination is a folder.
 
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
 A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
@@ -539,10 +554,8 @@ failure (exit 1) and the rest are copied, as `aws s3 cp` does.
 
 `--version-id` copies or downloads one version of one object, by its ID (`s3kor ls --all-versions` lists them):
 the source's exact key, not the other keys it prefixes. Copying it over its own key restores it as the current
-version: `s3kor cp --version-id ID s3://bucket/report.csv s3://bucket/`. The destination is a prefix that the whole
-source key goes under, so give the bucket, not the key: `s3://bucket/reports/q1.csv` to `s3://bucket/` restores
-`reports/q1.csv`, while naming the key itself (`s3://bucket/report.csv s3://bucket/report.csv`) writes
-`report.csv/report.csv`, where `aws s3 cp` would write `report.csv`. `--no-clobber`, `--if-size-differ` and
+version, as `aws s3 cp` does: `s3kor cp --version-id ID s3://bucket/reports/q1.csv s3://bucket/reports/q1.csv`
+(or into its folder, `s3://bucket/reports/`). `--no-clobber`, `--if-size-differ` and
 `--if-source-newer` check the key's current object, not the version (so `--if-source-newer` keeps a current object
 newer than the version, which on a restore it always is). Every other read of that object (the copy's source, its
 metadata and tags, a download's parts) asks for that version, so the credentials need
@@ -764,7 +777,7 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
 
 Args:
   <source>       file or s3 location
-  <destination>  file or s3 location
+  <destination>  file or s3 location. Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder.
 ```
 
 `mv` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold) and [object property](#object-properties---content-type---metadata---tags-and-more) flags.
@@ -772,8 +785,8 @@ Args:
 Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 
 - Without `-r`, an S3 source moves that one key only, or with wildcards the keys they match
-  ([Wildcards and filters](#wildcards-and-filters)). (`cp` copies every key the source prefixes: `s3://bucket/x.txt`
-  would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` or a wildcard is refused (exit 2).
+  ([Wildcards and filters](#wildcards-and-filters)). (`cp` into a folder copies every key the source prefixes:
+  `s3://bucket/x.txt` would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` or a wildcard is refused (exit 2).
 - Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
   failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
   in case (one file on macOS's and Windows' default file systems) or by a name's trailing dots and spaces (`a.` and
@@ -1266,8 +1279,8 @@ folder, with `/` between folders on Windows too, or a single file's name. In a f
 `aws s3`'s do. `[` is refused: `aws s3` reads `[...]` as a set of characters, which s3kor doesn't support, so the
 same filter would select other keys.
 
-With `-r`, for `sync`, and for `cp` without `-r` (which copies every key its source prefixes), an S3 source with
-filters must end in `/` or have a wildcard, and is refused otherwise (exit 2): `aws s3` reads `s3://bucket/logs` as
+With `-r`, for `sync`, and for `cp` without `-r` (which, into a folder, copies every key its source prefixes), an S3 source with
+filters must end in `/` or have a wildcard, and is refused otherwise (exit 2), whatever the destination: `aws s3` reads `s3://bucket/logs` as
 the folder `logs/`, while s3kor lists the prefix `logs`. `cp --version-id`, which names one key, is exempt.
 
 ```
