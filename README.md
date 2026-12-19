@@ -694,7 +694,8 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
   versioning, and check the exit status.
 - **Object properties:** `--content-type`, `--metadata`, `--tags`, `--cache-control` and the rest apply as to a
   file's upload, as do `--sse`, `--acl`, `--storage-class`, `--accelerate` and `--dest-profile`. With no file name to
-  guess from, the Content-Type is `application/octet-stream` unless `--content-type` gives one. The `S3KOR_OPT_*`
+  guess from, the Content-Type is `application/octet-stream` unless `--content-type` gives one; with
+  `--no-guess-mime-type` none is sent, so the object gets S3's default, as a file's upload does. The `S3KOR_OPT_*`
   storage classes are refused: they choose a class by the object's size, which a stream doesn't have up front.
 - **Overwriting:** `--no-clobber` works: a destination that exists is kept without reading stdin, and one created while
   the stream uploads is kept by the conditional write (`If-None-Match`), the upload aborted. An endpoint without

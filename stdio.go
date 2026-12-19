@@ -38,7 +38,7 @@ const (
 	// maxObjectSize is S3's largest object, 5 TiB: the most --expected-size takes.
 	maxObjectSize = 5 << 40
 	// stdinContentType is the Content-Type of an object uploaded from stdin without --content-type: there is no
-	// file name to guess one from.
+	// file name to guess one from. --no-guess-mime-type sends none instead, as a file's upload does (S3's default).
 	stdinContentType = "application/octet-stream"
 )
 
@@ -315,7 +315,7 @@ func (cp *BucketCopier) copyStdinToS3() {
 	input.Key = aws.String(key)
 	input.Body = body
 	input.ContentType = cp.template.ContentType
-	if input.ContentType == nil {
+	if input.ContentType == nil && !cp.noGuessMimeType {
 		input.ContentType = aws.String(stdinContentType)
 	}
 	input.IfNoneMatch = cp.ifNoneMatch() // on the PutObject, or the CompleteMultipartUpload
