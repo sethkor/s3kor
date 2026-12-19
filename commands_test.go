@@ -514,8 +514,8 @@ type fakeBucket struct {
 }
 
 // page is the listing of prefix with delimiter ("" for none) of the keys after startAfter ("" for all), from token (""
-// for the first page), of at most maxKeys entries (0 for b's page size, as S3's 1,000 when max-keys isn't given).
-func (b *fakeBucket) page(prefix, delimiter, startAfter, token string, maxKeys int) (*s3.ListObjectsV2Output, error) {
+// for the first page).
+func (b *fakeBucket) page(prefix, delimiter, startAfter, token string) (*s3.ListObjectsV2Output, error) {
 	l := prefix + "|" + delimiter + "|" + token
 	if startAfter != "" {
 		l += "|after=" + startAfter
@@ -545,11 +545,7 @@ func (b *fakeBucket) page(prefix, delimiter, startAfter, token string, maxKeys i
 	if token != "" {
 		start, _ = strconv.Atoi(token)
 	}
-	size := b.pageSize
-	if maxKeys > 0 {
-		size = min(size, maxKeys)
-	}
-	end := min(start+size, len(entries))
+	end := min(start+b.pageSize, len(entries))
 	out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(end < len(entries))}
 	if end < len(entries) {
 		out.NextContinuationToken = aws.String(strconv.Itoa(end))
@@ -570,7 +566,7 @@ func (b *fakeBucket) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inpu
 		return nil, err // as a cancelled request fails
 	}
 	return b.page(aws.ToString(in.Prefix), aws.ToString(in.Delimiter), aws.ToString(in.StartAfter),
-		aws.ToString(in.ContinuationToken), int(aws.ToInt32(in.MaxKeys)))
+		aws.ToString(in.ContinuationToken))
 }
 
 func (b *fakeBucket) answer(r *http.Request) (int, http.Header, string) {
@@ -578,8 +574,7 @@ func (b *fakeBucket) answer(r *http.Request) (int, http.Header, string) {
 	if q.Get("list-type") != "2" {
 		return 501, nil, s3Error("NotImplemented")
 	}
-	maxKeys, _ := strconv.Atoi(q.Get("max-keys"))
-	out, err := b.page(q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"), maxKeys)
+	out, err := b.page(q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"))
 	if err != nil {
 		return 403, nil, s3Error("AccessDenied")
 	}

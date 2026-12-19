@@ -481,8 +481,8 @@ already finish in none. How s3kor decides:
 - It lists the first page of 1,000 keys. If that is the whole listing, or its keys fall in more than 4 folders one
   level down (many small folders, where a request per folder would cost more than it saves), or in none, it carries on
   one page at a time, as before.
-- Otherwise it lists that level once with `/` as the delimiter (a first page of 100 entries, so the folders start
-  sooner, then pages of 1,000), gives the level's own keys, and lists each folder in full. The level's keys and its folders together are every key under the prefix, so nothing is missed or listed
+- Otherwise it lists that level once with `/` as the delimiter, gives the level's own keys, and lists each folder in
+  full. The level's keys and its folders together are every key under the prefix, so nothing is missed or listed
   twice. The first page is listed again: one extra request.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
   gone down into, up to 4 levels, each checked with its own first page as above.

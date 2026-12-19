@@ -586,12 +586,6 @@ func firstLevelFolders(objects []types.Object, prefix string, limit int) int {
 	return len(folders)
 }
 
-// firstLevelPageKeys is the most entries (keys and folders) the first page of a level's delimited listing asks for;
-// later pages are full ones (1,000). A level is judged on its first minFoldersToJudge folders, so a small first page
-// is enough to start the folders and judge them, and comes back sooner: on the mixed layout of s3kor issue 199 the
-// first delimited page of 1,000 folders cost about a second.
-const firstLevelPageKeys = 100
-
 // smallFolderKeys is the size under which a folder listed in one page counts as small: listing it with its own request
 // costs about as much as the serial listing would spend on several hundred such folders.
 const smallFolderKeys = 100
@@ -776,7 +770,7 @@ func listFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 }
 
 // listLevel lists prefix with Delimiter "/", giving the keys at that level to emit, a page at a time, and sending
-// each of its folders to the pool. Its first page is a small one (firstLevelPageKeys).
+// each of its folders to the pool.
 //
 // With descend, a level of a single folder sends none and returns that folder, for the caller to list a level
 // further down. Once the pool's folders are mostly small, it sends no more and returns the folder it stopped at, stop,
@@ -805,7 +799,6 @@ func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.List
 	level := input
 	level.Prefix = aws.String(prefix)
 	level.Delimiter = aws.String("/")
-	level.MaxKeys = aws.Int32(firstLevelPageKeys)
 	var held string // with descend, the level's first folder, sent once a second one shows there are several
 	sent := 0
 	pages := newPager(api, level)
@@ -814,7 +807,6 @@ func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.List
 		if err != nil {
 			return "", "", err
 		}
-		pages.input.MaxKeys = nil // the pages after the first are full ones
 		for _, cp := range page.CommonPrefixes {
 			folder := aws.ToString(cp.Prefix)
 			if len(folder) <= len(prefix) || !strings.HasPrefix(folder, prefix) {
