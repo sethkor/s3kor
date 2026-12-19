@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"time"
 
@@ -107,20 +108,65 @@ func setUpLogger() (*zap.Logger, string, func()) {
 	return logger, path, closer
 }
 
-// retryMaxAttempts is every client's attempts per request: 30 retries, as with aws-sdk-go v1's MaxRetries 30.
+// retryMaxAttempts is every client's attempts per request that the server throttles (retryThrottles): 30 retries, as
+// with aws-sdk-go v1's MaxRetries 30, backing off up to v1's 300 s.
 const retryMaxAttempts = 31
 
-// withRetries gives every client aws-sdk-go v1's retry behaviour: retryMaxAttempts, backoff up to v1's 300 s, and no
+// retryMaxAttemptsOther is the attempts per request for any other retryable error: a 500 InternalError, a 502 or 504,
+// a dropped connection. The SDK backs these off from 50 ms, doubling each retry, so 10 attempts back off at most 25.6 s
+// in all (about 13 s on average; the attempts' own time comes on top) before the error is reported. The count is the
+// request's, throttled attempts included: a request throttled 10 times or more ends at its first other error. With retryMaxAttempts for these too, a request backed off
+// up to 300 s before each of its last 17 retries, about 46 minutes in all on average, so a server that failed every
+// write (out of space: 500 InternalError) left cp and sync running silently for what looked like ever
+// (sethkor/s3kor#161).
+const retryMaxAttemptsOther = 10
+
+// withRetries gives every client s3kor's retryer (newRetryer).
+func withRetries() config.LoadOptionsFunc {
+	return config.WithRetryer(newRetryer)
+}
+
+// newRetryer is aws-sdk-go v1's retry behaviour for throttling: retryMaxAttempts, backoff up to v1's 300 s, and no
 // client-side retry quota. v2's standard retryer has a quota (500 tokens, 5 to 14 a retry) shared by every request of a
 // client, so a burst of errors across s3kor's many parallel transfers would leave later requests no retries at all.
-func withRetries() config.LoadOptionsFunc {
-	return config.WithRetryer(func() aws.Retryer {
-		return retry.NewStandard(func(o *retry.StandardOptions) {
+// Other retryable errors get retryMaxAttemptsOther attempts.
+func newRetryer() aws.Retryer {
+	return boundedRetryer{
+		Standard: retry.NewStandard(func(o *retry.StandardOptions) {
 			o.MaxAttempts = retryMaxAttempts
 			o.MaxBackoff = 300 * time.Second
 			o.RateLimiter = ratelimit.None
-		})
-	})
+		}),
+		throttle: retryThrottles,
+	}
+}
+
+// retryThrottles is what gets retryMaxAttempts: the SDK's throttle errors (SlowDown among them), any 503, which is how
+// S3 says slow down, and MinIO's SlowDownWrite and SlowDownRead.
+var retryThrottles = retry.IsErrorThrottles(append([]retry.IsErrorThrottle{
+	retry.ThrottleErrorCode{Codes: map[string]struct{}{"SlowDownWrite": {}, "SlowDownRead": {}}},
+	retry.IsErrorThrottleFunc(func(err error) aws.Ternary {
+		var status interface{ HTTPStatusCode() int }
+		if errors.As(err, &status) && status.HTTPStatusCode() == http.StatusServiceUnavailable {
+			return aws.TrueTernary
+		}
+		return aws.UnknownTernary
+	}),
+}, retry.DefaultThrottles...))
+
+// boundedRetryer is retry.Standard that stops retrying an error that isn't throttling after retryMaxAttemptsOther
+// attempts. The SDK asks RetryDelay before every retry, with the attempt that failed, and an error from it ends the
+// request with that error.
+type boundedRetryer struct {
+	*retry.Standard
+	throttle retry.IsErrorThrottle
+}
+
+func (r boundedRetryer) RetryDelay(attempt int, err error) (time.Duration, error) {
+	if attempt >= retryMaxAttemptsOther && r.throttle.IsErrorThrottle(err) != aws.TrueTernary {
+		return 0, &retry.MaxAttemptsError{Attempt: attempt, Err: err}
+	}
+	return r.Standard.RetryDelay(attempt, err)
 }
 
 // awsSession is what an aws-sdk-go v1 session was to s3kor: the loaded AWS config, plus the S3 client options that
@@ -227,15 +273,15 @@ func getAwsSession(rep reporter) (*awsSession, error) {
 // PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Transfer sizes"), or the part size
 // and threshold of --part-size and --multipart-threshold (sizes). Downloads use
 // ranged GETs of a part's size, as s3manager did, whatever parts the object was uploaded in. It sends checksums as
-// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default.
-func newTransferManager(svc *s3.Client, sizes transferSizes) *transfermanager.Client {
-	return transfermanager.New(svc, func(o *transfermanager.Options) {
+// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default. optFns apply after.
+func newTransferManager(svc *s3.Client, sizes transferSizes, optFns ...func(*transfermanager.Options)) *transfermanager.Client {
+	return transfermanager.New(svc, append([]func(*transfermanager.Options){func(o *transfermanager.Options) {
 		o.PartSizeBytes = sizes.partSize()
 		o.MultipartUploadThreshold = sizes.multipartThreshold() + 1 // the transfer manager's is the size that goes in parts
 		o.Concurrency = transferConcurrency
 		o.GetObjectType = tmtypes.GetObjectRanges
 		o.RequestChecksumCalculation = svc.Options().RequestChecksumCalculation
-	})
+	}}, optFns...)...)
 }
 
 // transferConcurrentHelp is cp's and sync's --concurrent help.

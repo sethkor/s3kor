@@ -91,11 +91,12 @@ func TestUploadContentTypeTemplateWins(t *testing.T) {
 // extension.
 func TestUploadSendsContentType(t *testing.T) {
 	sizes := map[string]int64{
-		"page.HTML":    10,                   // PutObject
-		"style.css":    transferPartSize + 1, // CreateMultipartUpload
-		"data.json":    20,
-		"video.mp4":    transferPartSize*2 + 1,
-		"no-extension": 30,
+		"page.HTML":           10,                   // PutObject
+		"style.css":           transferPartSize + 1, // CreateMultipartUpload
+		"data.json":           20,
+		"video.mp4":           transferPartSize*2 + 1,
+		"no-extension":        30,
+		"notes.s3kor-unknown": 40, // an extension nothing knows
 	}
 	want := map[string]string{
 		"page.HTML": "text/html; charset=utf-8",
@@ -137,8 +138,8 @@ func TestUploadSendsContentType(t *testing.T) {
 				}
 				if w, known := want[name]; known && got != w {
 					t.Errorf("%s: Content-Type %q, want %q", name, got, w)
-				} else if !known && got != "" && got != "application/octet-stream" {
-					// The SDK may send its own default for a body with no type; s3kor guesses none.
+				} else if !known && got != "" {
+					// None at all, not the SDK's application/octet-stream (issue 160), so S3 stores its default.
 					t.Errorf("%s: Content-Type %q, want none", name, got)
 				}
 			}

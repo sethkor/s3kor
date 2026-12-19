@@ -1070,7 +1070,7 @@ func TestIntegrationObjectProps(t *testing.T) {
 	}
 
 	// --no-guess-mime-type isn't checked here: SeaweedFS guesses a Content-Type itself for an upload without one.
-	// TestNoGuessMimeType checks that s3kor sends none, and TestIntegrationComboNoGuessMimeType the result on moto.
+	// TestUploadNoGuessSendsNoType checks that s3kor sends none, and TestIntegrationComboNoGuessMimeType the result on moto.
 
 	t.Run("S3 to S3", func(t *testing.T) {
 		res := runS3kor(t, nil, "cp", "-r", "--cache-control", "no-cache", "s3://"+bucket+"/up/", "s3://"+bucket+"/refused")
@@ -1505,6 +1505,45 @@ func TestIntegrationDryRun(t *testing.T) {
 	res = s3kor(t, "--dry-run", "rm", "s3://"+bucket+"/keep/a.txt")
 	if w := writes(res.reqs); len(w) != 0 {
 		t.Errorf("rm --dry-run of one key sent %v", w)
+	}
+	checkObjects(t, bucket, "keep/")
+
+	// https://github.com/sethkor/s3kor/issues/146: each command's own dry-run return, one case each.
+	file := filepath.Join(src, "a.txt")
+	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", file, "s3://"+bucket+"/one/"))
+	if got := keys(t, bucket, "one/"); len(got) != 0 {
+		t.Errorf("single-file cp --dry-run wrote %q", got)
+	}
+	into := t.TempDir() // a download's folder must exist, dry run or not
+	checkNoTransfers(t, s3kor(t, "--dry-run", "cp", "s3://"+bucket+"/keep/a.txt", into))
+	if entries, err := os.ReadDir(into); err != nil || len(entries) != 0 {
+		t.Errorf("single-object cp --dry-run wrote into %s: %v %v", into, entries, err)
+	}
+	other := newBucket(t, false)
+	checkNoTransfers(t, s3korEnv(t, itDestProfileEnv(t), "--dry-run", "cp", "-r", "--dest-profile", "dest",
+		"s3://"+bucket+"/keep/", "s3://"+other+"/p/"))
+	if got := keys(t, other, ""); len(got) != 0 {
+		t.Errorf("cp --dest-profile --dry-run wrote %q", got)
+	}
+	versioned := newBucket(t, true)
+	putObject(t, versioned, "v.txt", []byte("1\n"))
+	putObject(t, versioned, "v.txt", []byte("2\n"))
+	res = s3kor(t, "--dry-run", "rm", "-r", "--all-versions", "s3://"+versioned+"/")
+	if w, d := writes(res.reqs), deleteCalls(res.reqs); len(w) != 0 || len(d) != 0 {
+		t.Errorf("rm --all-versions --dry-run sent %v and %v", w, d)
+	}
+	if v := versions(t, versioned); len(v.Versions) != 2 || len(v.DeleteMarkers) != 0 {
+		t.Errorf("after rm --all-versions --dry-run: %+v, want both versions and no delete marker", v)
+	}
+	awsCLI(t, "s3api", "create-multipart-upload", "--bucket", bucket, "--key", "pending.bin")
+	res = s3kor(t, "--dry-run", "rm", "-r", "--multi-part", "s3://"+bucket+"/")
+	if w, d := writes(res.reqs), deleteCalls(res.reqs); len(w) != 0 || len(d) != 0 {
+		t.Errorf("rm --multi-part --dry-run sent %v and %v", w, d)
+	}
+	var uploads struct{ Uploads []struct{ Key string } }
+	awsJSON(t, &uploads, "s3api", "list-multipart-uploads", "--bucket", bucket)
+	if len(uploads.Uploads) != 1 {
+		t.Errorf("uploads after rm --multi-part --dry-run: %+v, want pending.bin's", uploads.Uploads)
 	}
 	checkObjects(t, bucket, "keep/")
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
@@ -146,25 +145,30 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 	var err error
 
 	if ok {
-		_, err = rp.destSvc.CompleteMultipartUpload(context.Background(), &s3.CompleteMultipartUploadInput{
-			MultipartUpload: &cmu,
-			Bucket:          bucket,
-			Key:             key,
-			UploadId:        uploadID,
-			IfNoneMatch:     rp.ifNoneMatch(), // --no-clobber: no fallback here for an endpoint without it
+		// Under --no-clobber, writeOnce sends If-None-Match: * on the Complete, sends it again without the condition to
+		// an endpoint that answers 501, and counts a 412 with the destination there as kept.
+		var kept bool
+		kept, err = rp.writeOnce(aws.ToString(key), func(ifNoneMatch *string) error {
+			_, err := rp.destSvc.CompleteMultipartUpload(context.Background(), &s3.CompleteMultipartUploadInput{
+				MultipartUpload: &cmu,
+				Bucket:          bucket,
+				Key:             key,
+				UploadId:        uploadID,
+				IfNoneMatch:     ifNoneMatch,
+			})
+			return err
 		})
-		if err != nil {
-			// A failed Complete leaves the upload and its parts: abort it, or they're stored (and billed) for good.
+		if err != nil || kept {
+			// A Complete that failed or was refused leaves the upload and its parts: abort it, or they're stored (and
+			// billed) for good.
 			_, _ = rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
 				Bucket: bucket, Key: key, UploadId: uploadID})
 		}
-		if rp.overwrite.noClobber && isPreconditionFailed(err) {
-			if exists, headErr := rp.keepObject(aws.ToString(key), 0, time.Time{}); headErr == nil && exists {
-				size := aws.ToInt64(object.Size)
-				rp.rep.done(objectEvent{op: opKept, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
-					dst: s3URI(rp.dest.Host, aws.ToString(key)), bytes: size, reported: size})
-				return
-			}
+		if kept {
+			size := aws.ToInt64(object.Size)
+			rp.rep.done(objectEvent{op: opKept, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
+				dst: s3URI(rp.dest.Host, aws.ToString(key)), bytes: size, reported: size})
+			return
 		}
 
 	} else {

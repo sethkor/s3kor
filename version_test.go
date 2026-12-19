@@ -211,3 +211,33 @@ func TestDeleteVersion(t *testing.T) {
 		t.Errorf("reported as %+v", got)
 	}
 }
+
+// An empty --version-id is refused, not read as no flag: rm would delete the current object, and cp copy it with every
+// key it prefixes. Without the flag the value stays empty.
+func TestVersionIDEmptyRefused(t *testing.T) {
+	cpID, rmID, catID, headID, raw := *cpVersionID, *rmVersionID, *catVersionID, *headVersionID, cpRawArgs
+	defer func() {
+		*cpVersionID, *rmVersionID, *catVersionID, *headVersionID, cpRawArgs = cpID, rmID, catID, headID, raw
+	}()
+	for _, args := range [][]string{
+		{"rm", "--version-id", "", "s3://b/k"},
+		{"rm", "--version-id=", "s3://b/k"},
+		{"cp", "--version-id", "", "s3://b/k", "s3://c/"},
+		{"cat", "--version-id", "", "s3://b/k"},
+		{"head", "--version-id", "", "s3://b/k"},
+	} {
+		*cpVersionID, *rmVersionID, *catVersionID, *headVersionID = "", "", "", ""
+		cpRawArgs = func() []string { return args }
+		if _, err := app.Parse(args); err == nil || !strings.Contains(err.Error(), "given empty") {
+			t.Errorf("%q: error %v, want an empty --version-id refused", args, err)
+		}
+	}
+	*rmVersionID = ""
+	if _, err := app.Parse([]string{"rm", "--version-id", "v1", "s3://b/k"}); err != nil || *rmVersionID != "v1" {
+		t.Errorf("rm --version-id v1: %v, value %q", err, *rmVersionID)
+	}
+	*rmVersionID = ""
+	if _, err := app.Parse([]string{"rm", "s3://b/k"}); err != nil || *rmVersionID != "" {
+		t.Errorf("rm without --version-id: %v, value %q", err, *rmVersionID)
+	}
+}

@@ -45,8 +45,8 @@ var (
 		"instead of a folder. No destination argument then.").PlaceHolder("FILE"))
 	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
 			PlaceHolder("FILE"))
-	cpVersionID = cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
-		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID").String()
+	cpVersionID = versionIDFlag(cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
+		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID"))
 	cpExpectedSize = sizeFlag(cp, "expected-size", "With - as the source: stdin's size, or more, e.g. 200GiB. "+
 		"Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, "+
 		"64MiB for stdin by default: 625 GiB).")
