@@ -50,7 +50,8 @@ func TestAccelerateAppliesToDestinationOnly(t *testing.T) {
 		}
 	})
 
-	// Same credentials: the copy runs server-side through the source's client, which stays unaccelerated.
+	// Same credentials: the copy runs server-side through the destination's client (only the source's HEAD and tagging
+	// read use the source's), and neither is accelerated.
 	t.Run("s3 to s3", func(t *testing.T) {
 		cp, err := NewBucketCopier(false, "s3://src/prefix", "s3://dest/prefix", 2, nil, offlineSession(t), uploadTemplate(), "", true, true)
 		if err != nil {
