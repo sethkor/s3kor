@@ -123,8 +123,7 @@ func TestIntegrationComboPartsNoClobber(t *testing.T) {
 			args := append([]string{"cp", "--no-clobber"}, tc.flags...)
 			var env []string
 			key := prefix + "big.bin"
-			if tc.remote {
-				key = prefix + "orig/big.bin" // a single-object S3 source keeps its key under the destination
+			if tc.remote { // into a prefix, a single-object S3 source keeps only its name, as aws s3 cp does
 				env = profile
 				args = append(args, "--dest-profile", "dest", "s3://"+src+"/orig/big.bin", "s3://"+dest+"/"+prefix)
 			} else {
@@ -300,8 +299,8 @@ func TestIntegrationComboMv(t *testing.T) {
 		bucket := newBucket(t, false)
 		putObjectWithHeaders(t, bucket, "from/a.png", []byte("png"))
 		s3kor(t, "mv", "--tags", "team=mv", "s3://"+bucket+"/from/a.png", "s3://"+bucket+"/to/")
-		checkHeaders(t, bucket, "to/from/a.png") // a single-object source keeps its key under the destination
-		if got := objectTags(t, bucket, "to/from/a.png"); !maps.Equal(got, map[string]string{"team": "mv"}) {
+		checkHeaders(t, bucket, "to/a.png") // into a prefix, a single-object source keeps only its name
+		if got := objectTags(t, bucket, "to/a.png"); !maps.Equal(got, map[string]string{"team": "mv"}) {
 			t.Errorf("tags %v, want team=mv", got)
 		}
 		gone(t, bucket, "from/")
@@ -523,21 +522,21 @@ func TestIntegrationComboNoClobberRace(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		profile  bool
-		key      string // the destination key, under the case's prefix
+		key      string // the destination key (a single-object source into the bucket keeps only its name)
 		refused  string // the write that gets 412: PUT (PutObject, CopyObject) or POST (CompleteMultipartUpload)
 		skipMoto string // why moto can't run the case, if it can't
 		args     func(prefix string) []string
 	}{
 		{"upload, one PutObject", false, "small.txt", http.MethodPut, "", func(p string) []string { return []string{small, p} }},
 		{"upload in parts", false, "big.bin", http.MethodPost, "", func(p string) []string { return []string{"--part-size", "6MiB", bigFile, p} }},
-		{"S3 to S3, CopyObject", false, "orig/small.txt", http.MethodPut,
+		{"S3 to S3, CopyObject", false, "small.txt", http.MethodPut,
 			"it ignores If-None-Match on CopyObject and overwrites the object", func(p string) []string {
 				return []string{"s3://" + src + "/orig/small.txt", p}
 			}},
-		{"dest-profile, one PutObject", true, "orig/small.txt", http.MethodPut, "", func(p string) []string {
+		{"dest-profile, one PutObject", true, "small.txt", http.MethodPut, "", func(p string) []string {
 			return []string{"--dest-profile", "dest", "s3://" + src + "/orig/small.txt", p}
 		}},
-		{"dest-profile in parts", true, "orig/big.bin", http.MethodPost, "", func(p string) []string {
+		{"dest-profile in parts", true, "big.bin", http.MethodPost, "", func(p string) []string {
 			return []string{"--dest-profile", "dest", "--part-size", "6MiB", "s3://" + src + "/orig/big.bin", p}
 		}},
 		// From stdin (a source of -, whose body is small or big as the key says). The object flags only show that they

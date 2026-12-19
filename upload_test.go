@@ -257,7 +257,8 @@ func TestUploadPathsKeys(t *testing.T) {
 		wantLocal string
 		wantKey   string
 	}{
-		{"/prefix", false, "", src, "prefix/src"},
+		{"/prefix", false, "", src, "prefix"}, // one file, to its own name, as aws s3 cp writes it
+		{"/a/b.txt", false, "", src, "a/b.txt"},
 		{"/prefix/", false, "", src, "prefix/src"},
 		{"/", false, "", src, "src"},
 		{"", false, "", src, "src"},
@@ -273,6 +274,7 @@ func TestUploadPathsKeys(t *testing.T) {
 			dest:      url.URL{Scheme: "s3", Host: "b", Path: tt.dest},
 			recursive: tt.recursive,
 		}
+		cp.single, cp.toName = singleCopy(cp.source, cp.dest, tt.recursive) // as NewBucketCopier sets them
 		local, key := cp.uploadPaths(fileJob{path: filepath.FromSlash(tt.walked)})
 		if local != tt.wantLocal || key != tt.wantKey {
 			t.Errorf("dest %q, recursive %v, walked %q: got %q, %q; want %q, %q",

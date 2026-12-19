@@ -94,6 +94,42 @@ func TestIntegrationMv(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/143: as aws s3 mv, a key not ending in / names the moved object, and
+	// naming the source's own key is still refused.
+	t.Run("one key to another: renamed", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		putObject(t, bucket, "dir/x.txt", []byte("x\n"))
+		s3kor(t, "mv", "s3://"+bucket+"/dir/x.txt", "s3://"+bucket+"/y.txt")
+		if got, want := keys(t, bucket, ""), []string{"y.txt"}; !slices.Equal(got, want) {
+			t.Errorf("keys %q, want %q", got, want)
+		}
+	})
+
+	t.Run("onto its own key: kept, exit 1", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		putObject(t, bucket, "dir/k.txt", []byte("k\n"))
+		res := runS3kor(t, nil, "mv", "s3://"+bucket+"/dir/k.txt", "s3://"+bucket+"/dir/k.txt")
+		if res.code != exitFailed || !strings.Contains(res.stderr, "onto itself") {
+			t.Errorf("exit %d, want %d and onto itself\nstderr: %s", res.code, exitFailed, res.stderr)
+		}
+		if got := string(getObject(t, bucket, "dir/k.txt")); got != "k\n" {
+			t.Errorf("dir/k.txt is %q", got)
+		}
+	})
+
+	t.Run("download to a file name", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		putObject(t, bucket, "dir/d.txt", []byte("d\n"))
+		out := filepath.Join(t.TempDir(), "named.txt")
+		s3kor(t, "mv", "s3://"+bucket+"/dir/d.txt", out)
+		if data, err := os.ReadFile(out); err != nil || string(data) != "d\n" {
+			t.Errorf("%s: %q, %v", out, data, err)
+		}
+		if got := keys(t, bucket, ""); len(got) != 0 {
+			t.Errorf("objects left: %q", got)
+		}
+	})
+
 	t.Run("versioned source: the old version stays", func(t *testing.T) {
 		bucket := newBucket(t, true)
 		putObject(t, bucket, "v.txt", []byte("v\n"))

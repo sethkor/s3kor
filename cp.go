@@ -9,10 +9,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+// destinationHelp is cp's and mv's help on where a single source goes (https://github.com/sethkor/s3kor/issues/143).
+const destinationHelp = "Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder."
+
 // cp's flags and arguments, in the order --help lists them; cp itself is made in the command table (commands.go).
 var (
 	cpSource      = cp.Arg("source", "file or s3 location, or - for stdin").Required().String()
-	cpDestination = cp.Arg("destination", "file or s3 location, or - for stdout (none with --tar)").Default("").String()
+	cpDestination = cp.Arg("destination", "file or s3 location, or - for stdout (none with --tar). "+
+		destinationHelp).Default("").String()
 	cpQuiet       = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
@@ -114,6 +118,9 @@ func runCp(sess *awsSession, rep reporter) error {
 	if err == nil {
 		copier.dryRun = *pDryRun
 		err = copier.copy()
+	}
+	if err == nil && copier.toName {
+		err = missingKey(copier, "copied")
 	}
 	return err
 }

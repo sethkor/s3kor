@@ -422,16 +422,25 @@ func TestNewBucketDeleterLiteralURI(t *testing.T) {
 // A one-key mv whose key the listing didn't find fails, as aws s3 mv does.
 func TestMissingKey(t *testing.T) {
 	cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b", Path: "/k"}, srcLister: &BucketLister{onlyKey: "k"}}
-	if err := missingKey(cp); err == nil || !strings.Contains(err.Error(), "s3://b/k: no such object") {
+	if err := missingKey(cp, "moved"); err == nil || !strings.Contains(err.Error(), "s3://b/k: no such object") {
 		t.Errorf("not found: %v, want an error", err)
 	}
 	cp.srcLister.onlyKeyFound.Store(true)
-	if err := missingKey(cp); err != nil {
+	if err := missingKey(cp, "moved"); err != nil {
 		t.Errorf("found: %v", err)
 	}
 	for _, other := range []*BucketCopier{{}, {srcLister: &BucketLister{}}} { // a local source; mv -r
-		if err := missingKey(other); err != nil {
+		if err := missingKey(other, "moved"); err != nil {
 			t.Errorf("%+v: %v", other.srcLister, err)
 		}
+	}
+	// cp to the copy's own name says copied; with --version-id the listing itself fails a missing version.
+	cp = &BucketCopier{source: url.URL{Scheme: "s3", Host: "b", Path: "/k"}, srcLister: &BucketLister{onlyKey: "k"}}
+	if err := missingKey(cp, "copied"); err == nil || !strings.Contains(err.Error(), "no such object, nothing copied") {
+		t.Errorf("cp, not found: %v, want an error", err)
+	}
+	cp.srcLister.versionID = "v1"
+	if err := missingKey(cp, "copied"); err != nil {
+		t.Errorf("cp --version-id: %v, want none (listVersion's to report)", err)
 	}
 }
