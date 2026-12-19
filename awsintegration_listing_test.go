@@ -53,7 +53,7 @@ func TestAWSParallelListing(t *testing.T) {
 	t.Run("cp -r: every key once", func(t *testing.T) {
 		dst := t.TempDir()
 		s3korAWS(t, "cp", "-r", "-q", s3uri(awsMain, p), dst)
-		if got := awsFiles(t, dst); !slices.Equal(got, want) {
+		if got := awsFiles(t, downloaded(dst, p)); !slices.Equal(got, want) { // under the key's whole path
 			t.Errorf("copied %d files, want the prefix's %d keys", len(got), len(want))
 		}
 	})
