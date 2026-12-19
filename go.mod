@@ -12,7 +12,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.9
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	github.com/aws/smithy-go v1.31.2
-	github.com/iafan/cwalk v0.0.0-20191125092548-dd7f505d2f66
+	github.com/iafan/cwalk v0.0.0-20210125030640-586a8832a711
 	github.com/vbauerster/mpb/v8 v8.17.0
 	go.uber.org/zap v1.28.0
 	golang.org/x/sys v0.51.0
