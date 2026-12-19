@@ -18,9 +18,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
 )
 
 // collect lists bucket b (named bucket) under prefix through listAllObjects with workers, and returns the keys it gave,
@@ -582,42 +579,6 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 	}
 	if fanned < 30 || resumed < 5 {
 		t.Errorf("%d layouts listed by folder, %d switched part way: want the layouts to reach both", fanned, resumed)
-	}
-}
-
-func TestTraceListing(t *testing.T) {
-	b := &fakeBucket{keys: folderKeys("", []string{"a", "b"}, 30), pageSize: 10}
-	if got := traceListing(b, zap.NewNop().Sugar()); got != s3.ListObjectsV2APIClient(b) {
-		t.Errorf("traceListing without debug gave %T; want the client itself", got)
-	}
-	core, logs := observer.New(zapcore.DebugLevel)
-	api := traceListing(b, zap.New(core).Sugar())
-	n := 0
-	err := listAllObjects(context.Background(), api, "bkt", "", 4, func(objects []types.Object) {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range logs.FilterMessage("list request").All() {
-		n++
-		f := e.ContextMap()
-		for _, k := range []string{"at_ms", "ms", "prefix", "delimiter", "start_after", "continued", "keys", "folders",
-			"truncated"} {
-			if _, ok := f[k]; !ok {
-				t.Errorf("trace line %v has no %s", f, k)
-			}
-		}
-	}
-	if n == 0 || n != len(b.lists) {
-		t.Errorf("%d trace lines for %d listings %v; want one each", n, len(b.lists), b.lists)
-	}
-	b.failPrefix = "b/"
-	logs.TakeAll()
-	if err := listAllObjects(context.Background(), api, "bkt", "", 4, func([]types.Object) {}); err == nil {
-		t.Fatal("want b/'s failure")
-	}
-	failed := logs.FilterMessage("list request").FilterField(zap.String("prefix", "b/")).All()
-	if len(failed) == 0 || failed[0].ContextMap()["error"] == nil {
-		t.Errorf("trace of b/'s listing %v; want its error", failed)
 	}
 }
 

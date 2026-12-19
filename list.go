@@ -15,7 +15,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 // objectCounter stores the total object count ans sum of object sizes returned in a listObjects page.  This is useful
@@ -474,7 +473,6 @@ func isDirectoryBucket(bucket string) bool {
 // On the first failure the rest of the listing is cancelled. A cancel of ctx ends the listing with ctx's error.
 func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, workers int,
 	emit func([]types.Object)) error {
-	api = traceListing(api, zap.S())
 	input := s3.ListObjectsV2Input{Bucket: aws.String(bucket)}
 	if prefix != "" {
 		input.Prefix = aws.String(prefix)
@@ -487,43 +485,6 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 		return listSerially(ctx, api, input, first, emit)
 	}
 	return listFolders(ctx, api, input, workers, emit)
-}
-
-// traceListing is api, logging each listing request to log at debug level when log writes debug: what it asked for,
-// what came back, when it started (ms since the listing began) and how long it took. The listing benchmark reads these
-// lines from du --debug (CONTRIBUTING.md, "Listing benchmark") to show where a layout's time goes. Without debug it is
-// api itself, so a listing pays nothing for it.
-func traceListing(api s3.ListObjectsV2APIClient, log *zap.SugaredLogger) s3.ListObjectsV2APIClient {
-	if !log.Desugar().Core().Enabled(zapcore.DebugLevel) {
-		return api
-	}
-	return tracedLister{api: api, log: log, start: time.Now()}
-}
-
-// tracedLister is traceListing's api that logs.
-type tracedLister struct {
-	api   s3.ListObjectsV2APIClient
-	log   *zap.SugaredLogger
-	start time.Time
-}
-
-func (t tracedLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
-	*s3.ListObjectsV2Output, error) {
-	began := time.Now()
-	out, err := t.api.ListObjectsV2(ctx, in, opts...)
-	fields := []any{
-		"at_ms", began.Sub(t.start).Milliseconds(), "ms", time.Since(began).Milliseconds(),
-		"prefix", aws.ToString(in.Prefix), "delimiter", aws.ToString(in.Delimiter),
-		"start_after", aws.ToString(in.StartAfter), "continued", in.ContinuationToken != nil,
-	}
-	if err != nil {
-		fields = append(fields, "error", err.Error())
-	} else {
-		fields = append(fields, "keys", len(out.Contents), "folders", len(out.CommonPrefixes),
-			"truncated", aws.ToBool(out.IsTruncated))
-	}
-	t.log.Debugw("list request", fields...)
-	return out, err
 }
 
 // fewBigFolders says whether first, the first page of a listing of prefix without a delimiter, is worth listing by
