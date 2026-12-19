@@ -234,19 +234,63 @@ func TestRmMultiPartRefusesSize(t *testing.T) {
 	}
 }
 
-// sync --delete with the date filters, S3 to S3: a destination object they leave out is kept, and so is the copy of
-// a source object they leave out, though that copy's own date passes them; only what the source doesn't have and
-// the filters select is deleted.
+// sync --delete with the date filters, S3 to S3, from a source folder and from a prefix: a destination object they
+// leave out is kept, and so is the copy of a source object they leave out, though that copy's own date passes them;
+// only what the source doesn't have and the filters select is deleted.
 func TestSyncDeleteS3ToS3AttrFilters(t *testing.T) {
 	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	for _, tc := range []struct{ source, at string }{{"s3://src/p/", "mirror/"}, {"s3://src/p", "mirror/p/"}} {
+		t.Run(tc.source, func(t *testing.T) {
+			stub := &bucketsStub{buckets: map[string][]stubObject{
+				"src": {{"p/old", old}, {"p/recent", newer}},
+				"dst": {{tc.at + "old", newer}, {tc.at + "recent", old}, {tc.at + "gone-old", old},
+					{tc.at + "gone-new", newer}},
+			}}
+			sf := &selectFlags{attrs: attrFilter{older: time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)}}
+			rec := &recordingReporter{}
+			sy, err := NewSync(false, tc.source, "s3://dst/mirror", 4, rec, offlineSessionWith(t, stub.client()),
+				uploadTemplate(), "", false, withSelection(sf))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.withDelete(-1)
+			waitOrFail(t, func() { err = sy.sync() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec.check(t)
+			if want := []string{"dst/" + tc.at + "gone-old"}; len(stub.copied) != 0 || !slices.Equal(stub.deleted, want) {
+				t.Errorf("copied %q, deleted %q; want nothing copied, only %q deleted", stub.copied, stub.deleted, want)
+			}
+		})
+	}
+}
+
+// sync --delete with the date filters, a local folder to S3: the copy of a file they leave out is kept, though its
+// own date passes them, and so is a destination object they leave out.
+func TestSyncDeleteUploadAttrFilters(t *testing.T) {
+	src := t.TempDir()
+	oldTime := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, mtime := range map[string]time.Time{"recent": time.Now(), filepath.Join("sub", "old"): oldTime} {
+		path := filepath.Join(src, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil { // 1 byte, as the stub's objects
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
 	stub := &bucketsStub{buckets: map[string][]stubObject{
-		"src": {{"p/old", old}, {"p/recent", newer}},
-		"dst": {{"mirror/old", newer}, {"mirror/recent", old}, {"mirror/gone-old", old}, {"mirror/gone-new", newer}},
+		"dst": {{"m/recent", newer}, {"m/sub/old", newer}, {"m/gone", newer}, {"m/gone-old", old}},
 	}}
-	sf := &selectFlags{attrs: attrFilter{older: time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)}}
+	sf := &selectFlags{attrs: attrFilter{newer: time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)}}
 	rec := &recordingReporter{}
-	sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, rec, offlineSessionWith(t, stub.client()),
-		uploadTemplate(), "", false, withSelection(sf))
+	sy, err := NewSync(false, src, "s3://dst/m/", 4, rec, offlineSessionWith(t, stub.client()), uploadTemplate(), "",
+		false, withSelection(sf))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,8 +300,9 @@ func TestSyncDeleteS3ToS3AttrFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec.check(t)
-	if len(stub.copied) != 0 || !slices.Equal(stub.deleted, []string{"dst/mirror/gone-old"}) {
-		t.Errorf("copied %q, deleted %q; want nothing copied, only dst/mirror/gone-old deleted", stub.copied, stub.deleted)
+	if want := []string{"dst/m/gone"}; !slices.Equal(stub.deleted, want) {
+		t.Errorf("deleted %q, want only %q: m/sub/old is sub/old's copy, m/gone-old is older than --newer-than",
+			stub.deleted, want)
 	}
 }
 
@@ -290,5 +335,83 @@ func TestSyncDeleteDownloadAttrFilters(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(dest, "big")); err != nil || info.Size() != 5 {
 		t.Errorf("big: %v, %v; want the 5-byte file left as it was (the source's is over --max-size)", info, err)
+	}
+}
+
+// The copy of a source key the size filters leave out is kept when the local file's name differs only in case, as a
+// case-insensitive file system (macOS, Windows) may store it.
+func TestSyncDeleteDownloadAttrFiltersCase(t *testing.T) {
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "readme.txt"), make([]byte, 5), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sf := &selectFlags{attrs: attrFilter{maxSize: 50, hasMax: true}}
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://bucket/", dest, 2, rec,
+		offlineSessionWith(t, sizedObjectsStub(map[string]int64{"README.txt": 60})), uploadTemplate(), "", false,
+		withSelection(sf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	if err := sy.sync(); err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	if !exists(filepath.Join(dest, "readme.txt")) {
+		t.Error("readme.txt: deleted, want kept: the source's README.txt, over --max-size, may be stored as it")
+	}
+}
+
+// rm without -r reads its one object with a HeadObject: kept, it is deleted; left out, or not there, it isn't, with a
+// note; any other failure fails the rm. --version-id is sent with the HeadObject.
+func TestRmOneKeyAttrFilters(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		size       string
+		wantDelete bool
+		wantNote   string
+		wantErr    bool
+	}{
+		{"kept", 200, "100", true, "", false},
+		{"left out", 200, "1", false, "left out by --min-size", false},
+		{"not there", 404, "", false, "not there", false},
+		{"denied", 403, "", false, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotVersion string
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				switch r.Method {
+				case http.MethodHead:
+					gotVersion = r.URL.Query().Get("versionId")
+					h := http.Header{"Last-Modified": {"Sat, 01 Jan 2000 00:00:00 GMT"}}
+					if tc.size != "" {
+						h.Set("Content-Length", tc.size)
+					}
+					return tc.status, h, ""
+				case http.MethodDelete:
+					return 204, nil, ""
+				}
+				return 500, nil, ""
+			}}
+			sel := &selection{attrs: attrFilter{minSize: 10, hasMin: true}}
+			rec := &recordingReporter{}
+			bd := newBucketDeleterWithSvc(url.URL{Scheme: "s3", Host: "b", Path: "/k"}, sel, rec, 2, false, false, false,
+				offlineSessionWith(t, fake).s3Client())
+			bd.versionID = "v1"
+			err := bd.delete()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err %v, want an error: %v", err, tc.wantErr)
+			}
+			deleted := slices.ContainsFunc(fake.calls, func(c string) bool { return strings.HasPrefix(c, "DELETE ") })
+			if deleted != tc.wantDelete || gotVersion != "v1" {
+				t.Errorf("deleted %v (calls %q), HeadObject version %q; want deleted %v, version v1", deleted, fake.calls,
+					gotVersion, tc.wantDelete)
+			}
+			if tc.wantNote != "" && (len(rec.notes) != 1 || !strings.Contains(rec.notes[0], tc.wantNote)) {
+				t.Errorf("notes %q, want one with %q", rec.notes, tc.wantNote)
+			}
+		})
 	}
 }

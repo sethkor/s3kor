@@ -1149,7 +1149,8 @@ name can't be worked out exactly (`w//x.gz`, which no copy writes) is kept.
 
 The size and date filters apply to the destination by its own size and date: `sync --delete --older-than 30d` deletes
 only destination objects over 30 days old that the source doesn't have. The copy of a source object or file they
-leave out is never deleted, whatever its own size and date: the source still has it, so `sync --delete --max-size
+leave out is never deleted, whatever its own size and date (and, at a local folder, whatever case or Unicode form
+the file system gives its name): the source still has it, so `sync --delete --max-size
 1GB` keeps `m/x` though the source's `x` has grown past 1 GiB and the copy hasn't.
 
 The safety rules:
@@ -1378,13 +1379,14 @@ s3kor ls --max-size 128KiB s3://bucket/archive/                   # objects that
 s3kor rm -r --multi-part --older-than 7d s3://bucket/tmp/          # objects and uploads over a week old
 ```
 
-`rm` without `-r` reads its one object's size and date with a HeadObject first; an object that isn't there is left
-alone, with a note. `--all-versions` compares each version's own size and date, and a delete marker's date (its size
-is 0). `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
+`rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it; an
+object that isn't there is left alone, with a note. `--all-versions` compares each version's own size and date, and a
+delete marker's date (its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it
+current again. `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
 started; `--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's
 objects or files, and `--delete` applies them to the destination too (below). An object or file they leave out is
-left out of the summary, as one `--include`/`--exclude` leaves out is; a single one named (`cp` or `mv` without `-r`,
-`rm` without `-r`) gets a note.
+left out of the summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file,
+`mv` of one key, `cp --version-id`, `rm` without `-r`) gets a note.
 
 **`?`, `#` and `%` in keys.** An `s3://` URI's key is everything after the bucket's `/`, as typed: `#` and `%` are
 plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket

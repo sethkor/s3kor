@@ -272,8 +272,17 @@ func TestIntegrationSizeAndDateFilters(t *testing.T) {
 		t.Errorf("sync --max-size 1KB: %q, want u/tiny alone", got)
 	}
 
+	// --delete: the copy of big, which --max-size leaves out, is kept; a key the source doesn't have is deleted.
+	putObject(t, up, "u/big", []byte("stale"))
+	putObject(t, up, "u/gone", []byte("g"))
+	s3kor(t, "sync", "--delete", "--max-size", "1KB", out, "s3://"+up+"/u/")
+	if got := keys(t, up, ""); !slices.Equal(got, []string{"u/big", "u/tiny"}) {
+		t.Errorf("sync --delete --max-size 1KB: %q, want u/big kept and u/gone deleted", got)
+	}
+
+	s3kor(t, "rm", "--min-size", "1KB", "s3://"+bucket+"/p/small")
 	s3kor(t, "rm", "-r", "--min-size", "1KB", "s3://"+bucket+"/p/")
 	if got := keys(t, bucket, ""); !slices.Equal(got, []string{"p/small"}) {
-		t.Errorf("rm -r --min-size 1KB left %q, want p/small", got)
+		t.Errorf("rm --min-size 1KB left %q, want p/small", got)
 	}
 }

@@ -19,7 +19,7 @@ import (
 
 // attrFilter is a command's size and date filters; the zero value keeps everything.
 type attrFilter struct {
-	minSize, maxSize int64 // bytes, inclusive; -1 (or 0 for minSize) when not given
+	minSize, maxSize int64 // bytes, inclusive; used only when hasMin, hasMax
 	hasMin, hasMax   bool
 	newer, older     time.Time // strictly after newer and strictly before older; zero when not given
 }
@@ -135,11 +135,15 @@ func (f attrSizeFlag) Set(s string) error {
 
 func (f attrSizeFlag) String() string { return "" }
 
+// attrNow is the "now" every duration counts back from, taken once, so --newer-than 1h --older-than 1h is the empty
+// window check refuses rather than a few microseconds.
+var attrNow = time.Now()
+
 // whenFlag is --newer-than's or --older-than's value.
 type whenFlag struct{ t *time.Time }
 
 func (f whenFlag) Set(s string) error {
-	t, err := parseWhen(s, time.Now())
+	t, err := parseWhen(s, attrNow)
 	if err != nil {
 		return err
 	}

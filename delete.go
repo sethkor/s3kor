@@ -222,8 +222,9 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 }
 
 // oneKeyAttrsKept reports whether the size and date filters keep the one object rm names (at bd.versionID, if given),
-// read with a HeadObject. An object that isn't there is left out: it has no size or date to match.
-func (bd *BucketDeleter) oneKeyAttrsKept(key string) (bool, error) {
+// read with a HeadObject. found is false for an object that isn't there (or whose current version is a delete
+// marker): it has no size or date to match.
+func (bd *BucketDeleter) oneKeyAttrsKept(key string) (keep, found bool, err error) {
 	in := &s3.HeadObjectInput{Bucket: aws.String(bd.source.Host), Key: aws.String(key)}
 	if bd.versionID != "" {
 		in.VersionId = aws.String(bd.versionID)
@@ -232,11 +233,11 @@ func (bd *BucketDeleter) oneKeyAttrsKept(key string) (bool, error) {
 	if err != nil {
 		var nf *types.NotFound
 		if errors.As(err, &nf) {
-			return false, nil
+			return false, false, nil
 		}
-		return false, err
+		return false, false, err
 	}
-	return bd.sel.keepAttrs(key, aws.ToInt64(h.ContentLength), aws.ToTime(h.LastModified)), nil
+	return bd.sel.keepAttrs(key, aws.ToInt64(h.ContentLength), aws.ToTime(h.LastModified)), true, nil
 }
 
 func (bd *BucketDeleter) delete() error {
@@ -257,10 +258,15 @@ func (bd *BucketDeleter) deleteAll() error {
 			return nil
 		}
 		if bd.sel.hasAttrs() {
-			keep, err := bd.oneKeyAttrsKept(key)
+			keep, found, err := bd.oneKeyAttrsKept(key)
 			if err != nil {
 				bd.rep.failed(objectError{err: err, src: s3URI(bd.source.Host, key), versionID: bd.versionID})
 				return err
+			}
+			if !found {
+				bd.rep.note(s3URI(bd.source.Host, key) + ": not there (or a delete marker), so it has no size or " +
+					"date to match and nothing is deleted")
+				return nil
 			}
 			if !keep {
 				bd.rep.note(attrOutNote(s3URI(bd.source.Host, key), "deleted"))

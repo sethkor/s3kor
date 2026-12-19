@@ -49,7 +49,7 @@ type BucketLister struct {
 	// onlyKeyFound is set once listObjects has found onlyKey (mv: a key that doesn't exist is a failure).
 	onlyKeyFound atomic.Bool
 	// filteredOut is set when the one key of a single-key listing (onlyKey, versionID) is there but --include/--exclude
-	// leave it out, so the copier can say why nothing was copied (filteredOutNote).
+	// or the size and date filters leave it out, so the copier can say why nothing was copied (filteredOutNote).
 	filteredOut atomic.Bool
 	// attrOut is set with filteredOut when the key filters kept the key and the size and date filters left it out.
 	attrOut atomic.Bool
@@ -352,7 +352,7 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	return err
 }
 
-// filteredOutNote is the note for a single-key listing whose key --include/--exclude left out (filteredOut), as a
+// filteredOutNote is the note for a single-key listing whose key the filters left out (filteredOut), as a
 // local single-file cp and rm give one; "" otherwise.
 func (bl *BucketLister) filteredOutNote() string {
 	if bl == nil || !bl.filteredOut.Load() {

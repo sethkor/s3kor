@@ -209,6 +209,13 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		for k := range sy.seen {
 			folded[strings.ToLower(k)] = true
 		}
+		// What --delete keeps for the source (excludedAt) is matched as loosely as what it has (seen): a file
+		// system that ignores case, or stores another Unicode form, may hold it under another name.
+		sy.excludedMu.Lock()
+		for k := range sy.excludedAt {
+			folded[strings.ToLower(k)] = true
+		}
+		sy.excludedMu.Unlock()
 	}
 	var out []string
 	for k := range sy.destMap {
@@ -265,6 +272,13 @@ func (sy *BucketSyncer) keepSameFiles(candidates []string) []string {
 			lookups = append(lookups, rel)
 		}
 	}
+	sy.excludedMu.Lock()
+	for rel := range sy.excludedAt { // kept for the source too (attrOutSource, excludedSource)
+		if _, found := sy.destMap[rel]; !found && nonASCII(rel) {
+			lookups = append(lookups, rel)
+		}
+	}
+	sy.excludedMu.Unlock()
 	if len(lookups) == 0 {
 		return candidates
 	}
