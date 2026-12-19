@@ -40,7 +40,7 @@ func TestCpFiltersNeedFolder(t *testing.T) {
 		fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 403, nil, s3Error("AccessDenied") }}
 		var err error
 		waitOrFail(t, func() { err = runCp(offlineSessionWith(t, fake), nil) })
-		refused := err != nil && strings.Contains(err.Error(), "cp without -r copies every key")
+		refused := err != nil && strings.Contains(err.Error(), "cp without -r into a folder copies every key")
 		if refused != tc.refused || (refused && (exitCode(err) != exitUsage || len(fake.calls) != 0)) {
 			t.Errorf("cp %s (--version-id %q) with a filter: %v, %d requests; want refused before any request: %v",
 				tc.source, tc.versionID, err, len(fake.calls), tc.refused)

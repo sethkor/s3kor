@@ -182,7 +182,8 @@ func TestRecursiveUploadKeepsSubfolders(t *testing.T) {
 	}
 }
 
-// sethkor/s3kor#54: a single file keeps its base name, and cp -q finishes rather than waiting forever.
+// sethkor/s3kor#54: cp -q of a single file finishes rather than waiting forever. Without -r the destination key names
+// the object (https://github.com/sethkor/s3kor/issues/143); cp -r of a file keeps its base name under it.
 func TestSingleFileUpload(t *testing.T) {
 	for _, tt := range []struct{ quiet, recursive bool }{
 		{true, false},
@@ -200,7 +201,11 @@ func TestSingleFileUpload(t *testing.T) {
 		if err := within(t, "cp of a single file", cp.copy); err != nil {
 			t.Errorf("%+v: copy: %v", tt, err)
 		}
-		checkPuts(t, puts(), map[string]string{"prefix/file.txt": "single"})
+		want := "prefix"
+		if tt.recursive {
+			want = "prefix/file.txt"
+		}
+		checkPuts(t, puts(), map[string]string{want: "single"})
 	}
 }
 
@@ -215,7 +220,7 @@ func TestSingleFileSymlinkUpload(t *testing.T) {
 	}
 	httpClient, puts := stubS3(t)
 	rec := &recordingReporter{}
-	cp, err := NewBucketCopier(false, link, "s3://bucket/prefix", 4, rec, offlineSessionWith(t, httpClient), uploadTemplate(), "", false, false)
+	cp, err := NewBucketCopier(false, link, "s3://bucket/prefix/", 4, rec, offlineSessionWith(t, httpClient), uploadTemplate(), "", false, false)
 	if err != nil {
 		t.Fatalf("NewBucketCopier: %v", err)
 	}

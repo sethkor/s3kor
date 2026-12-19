@@ -95,16 +95,22 @@ func TestNewSyncCreatesMissingLocalDestination(t *testing.T) {
 	}
 }
 
-// sethkor/s3kor#73: cp -r from S3 to a local folder that doesn't exist yet is accepted (copyS3ToFile creates it);
-// without -r a missing destination is still an error.
+// sethkor/s3kor#73: cp -r from S3 to a local folder that doesn't exist yet is accepted (copyS3ToFile creates it).
+// Without -r, a missing destination names the file to write (https://github.com/sethkor/s3kor/issues/143), and one
+// ending in a separator, a folder, is still an error.
 func TestNewBucketCopierMissingLocalDestination(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "not", "there")
 	if _, err := NewBucketCopier(false, "s3://bucket/prefix", dest, 2, nil, offlineSession(t), uploadTemplate(), "", true, false); err != nil {
 		t.Errorf("recursive: %v", err)
 	}
-	_, err := NewBucketCopier(false, "s3://bucket/key", dest, 2, nil, offlineSession(t), uploadTemplate(), "", false, false)
+	cp, err := NewBucketCopier(false, "s3://bucket/key", dest, 2, nil, offlineSession(t), uploadTemplate(), "", false, false)
+	if err != nil || !cp.toName {
+		t.Errorf("not recursive, to a file name: %v (toName %v), want accepted as the file's name", err, cp != nil && cp.toName)
+	}
+	_, err = NewBucketCopier(false, "s3://bucket/key", dest+string(filepath.Separator), 2, nil, offlineSession(t),
+		uploadTemplate(), "", false, false)
 	if err == nil || !strings.Contains(err.Error(), "does not exist") {
-		t.Errorf("not recursive: %v, want a does not exist error", err)
+		t.Errorf("not recursive, to a folder: %v, want a does not exist error", err)
 	}
 }
 

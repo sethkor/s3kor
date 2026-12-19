@@ -363,7 +363,10 @@ Flags:
 
 Args:
   <source>         file or s3 location, or - for stdin
-  [<destination>]  file or s3 location, or - for stdout (none with --tar)
+  [<destination>]  file or s3 location, or - for stdout (none with --tar).
+                   Without -r, one object or file is written to this name,
+                   or into it under its own name if it is a bucket, ends in / or
+                   is an existing folder.
 
 === s3kor cat --help
 usage: s3kor cat [<flags>] <S3Uri>
@@ -837,7 +840,9 @@ Flags:
 
 Args:
   <source>       file or s3 location
-  <destination>  file or s3 location
+  <destination>  file or s3 location. Without -r, one object or file is written
+                 to this name, or into it under its own name if it is a bucket,
+                 ends in / or is an existing folder.
 
 === s3kor presign --help
 usage: s3kor presign [<flags>] <S3Uri>
