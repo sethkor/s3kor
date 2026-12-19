@@ -94,7 +94,10 @@ Then the Scoop manifest goes to the same repository as `bucket/s3kor.json`. Last
 wrote (`dist/winget/manifests/s/sethkor/s3kor/<version>/`, three files) is pushed as one commit, on microsoft's
 `master`, to a branch `s3kor-<version>` of the fork of microsoft/winget-pkgs that the account named in the `release`
 environment's variable `WINGET_FORK_OWNER` owns (the fork's own `master` is never used), and a pull request to
-microsoft/winget-pkgs is opened from it ("New package" the first time, then "New version"). Microsoft's checks take
+microsoft/winget-pkgs is opened from it ("New package" the first time, then "New version"), its description
+winget-pkgs' pull request template with only the boxes that are true ticked (the manifest isn't run through `winget
+validate`, which needs Windows); a re-run that finds this version's pull request open moves it to the new commit and
+leaves its description. Microsoft's checks take
 hours to days; `winget install sethkor.s3kor` gets the version once it merges. Until Microsoft has accepted the
 package, a release whose "New package" pull request would sit beside another version's still-open one opens none (a notice says so): the first
 release after Microsoft accepts the package brings winget up to date. Until the variable and the secret
@@ -114,7 +117,7 @@ replaces it (or write it by hand from the previous one, with this version, its U
 logging the manifests (other than on its amd64/arm64 check, which means they're wrong), copy its three manifests from
 the step's log into `manifests/s/sethkor/s3kor/<version>/` on a branch of the fork made from microsoft's `master`
 (the fork's own is never synced), push it as the bot account, and open the pull request to microsoft/winget-pkgs
-from it. If it didn't run, its log has none: write them by hand from the previous version's (in
+from it, its description copied from the step's log (or winget-pkgs' template, with only the true boxes ticked). If it didn't run, its log has none: write them by hand from the previous version's (in
 microsoft/winget-pkgs, or the last log), with this version, its URLs and the hashes from `checksums.txt`, or leave
 it, and the next release's pull request brings winget up to date.
 
