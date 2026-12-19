@@ -24,6 +24,10 @@ type BucketSyncer struct {
 	deleteExtra bool
 	maxDelete   int
 	seen        map[string]struct{}
+	// excludedAt holds, S3 to local, the paths of source keys the selection leaves out whose download path isn't the
+	// key (excludedSource); the listing adds to it in its own goroutine, under excludedMu.
+	excludedAt map[string]struct{}
+	excludedMu sync.Mutex
 
 	// How it decides what to copy (synccompare.go): mode, and with --checksum the checker that compares content.
 	mode    compareMode
