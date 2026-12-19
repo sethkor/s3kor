@@ -48,10 +48,20 @@ func newObjDateSize(modified time.Time, size int64) objDateSize {
 	return objDateSize{modifiedNanos(modified), size}
 }
 
-// modifiedNanos is t in Unix nanoseconds; a missing time (zero) is older than any other, so it never skips a copy.
+// The times UnixNano can give: about 1678 to 2262. Outside them it wraps.
+var minNanoTime, maxNanoTime = time.Unix(0, math.MinInt64+1), time.Unix(0, math.MaxInt64)
+
+// modifiedNanos is t in Unix nanoseconds. A missing time (zero) is older than any other, so it never skips a copy, and
+// a time UnixNano can't hold is clamped to its range, so it keeps its order rather than wrapping: two such times
+// compare equal, and an equal time copies.
 func modifiedNanos(t time.Time) int64 {
-	if t.IsZero() {
+	switch {
+	case t.IsZero():
 		return math.MinInt64
+	case t.Before(minNanoTime):
+		return math.MinInt64 + 1
+	case t.After(maxNanoTime):
+		return math.MaxInt64
 	}
 	return t.UnixNano()
 }

@@ -58,6 +58,11 @@ func TestQuickVerdict(t *testing.T) {
 		{"default: destination newer, same size", compareTimeAndSize, dest(now, 5), older, 5, verdictSkip},
 		{"default: source newer (a touch)", compareTimeAndSize, dest(now, 5), newer, 5, verdictCopy},
 		{"default: same time", compareTimeAndSize, dest(now, 5), now, 5, verdictCopy},
+		// UnixNano wraps outside about 1678 to 2262: a destination dated before that is still older, and one after it
+		// still newer.
+		{"default: destination in 1500", compareTimeAndSize, dest(time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC), 5), now, 5, verdictCopy},
+		{"default: destination in 2500", compareTimeAndSize, dest(time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC), 5), now, 5, verdictSkip},
+		{"default: source in 2500", compareTimeAndSize, dest(now, 5), time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC), 5, verdictCopy},
 		{"default: size differs", compareTimeAndSize, dest(now, 6), older, 5, verdictCopy},
 		{"size-only: same size, source newer", compareSizeOnly, dest(now, 5), newer, 5, verdictSkip},
 		{"size-only: same size, destination newer", compareSizeOnly, dest(now, 5), older, 5, verdictSkip},
