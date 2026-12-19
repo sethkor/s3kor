@@ -991,7 +991,7 @@ func (cp *BucketCopier) copyS3ToFile() {
 	if !cp.toName {
 		if cp.recursive {
 			// Like aws s3 cp --recursive, a local destination folder that doesn't exist yet is created
-			// (sethkor/s3kor#73); not by a --dry-run, which changes nothing.
+			// (https://github.com/sethkor/s3kor/issues/73); not by a --dry-run, which changes nothing.
 			if !cp.dryRun {
 				err = os.MkdirAll(cp.dest.Path, 0o755)
 			}

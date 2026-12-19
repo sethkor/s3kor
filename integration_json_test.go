@@ -100,11 +100,6 @@ func TestIntegrationJSONOutput(t *testing.T) {
 				t.Errorf("record %+v, want a kept record without dry_run", rec)
 			}
 		}
-		for _, line := range strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n") {
-			if strings.Contains(line, `"op":"kept"`) && strings.Contains(line, "dry_run") {
-				t.Errorf("kept record %s has dry_run", line)
-			}
-		}
 	})
 
 	t.Run("mv", func(t *testing.T) {

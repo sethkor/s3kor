@@ -132,8 +132,8 @@ func runCp(sess *awsSession, rep reporter) error {
 // logs.txt alike) and matches the filters from the bucket's folder above it, so an --exclude 'secret/*' written for
 // the folder logs/ would protect nothing. A wildcard, a source ending in /, a whole bucket and a local source are
 // fine; runCp leaves out --version-id (one exact key), --tar (always -r) and a stream destination (-, which takes no
-// filters at all). A destination naming the copy lists only
-// that key, but is refused the same way, so the rule doesn't depend on the destination. Checked before any request.
+// filters at all). A destination naming the copy lists only that key, but is refused the same way, so the rule
+// doesn't depend on the destination. Checked before any request.
 func cpFiltersNeedFolder(source string, sf *selectFlags, recursive bool) error {
 	u, err := parseLocation(source)
 	if err != nil || recursive || u.Scheme != "s3" || sf == nil || len(sf.rules) == 0 {
