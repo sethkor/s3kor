@@ -220,8 +220,10 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 // (os.SameFile) as a path the source has but the walk didn't find under that name: on HFS+, which stores é as e and
 // an accent, the walk gives the stored name while the key (and seen) has the other form, and a lookup by either name
 // reaches the one file, the one the download just wrote. Without golang.org/x/text the names can't be normalised, so
-// the file system is asked instead. Only the source's paths missing from destMap are looked up, and only when there
-// are candidates; a path that can't be looked up (a dry run's new key) matches nothing.
+// the file system is asked instead. Only the source's paths missing from destMap with a byte over 0x7f are looked up
+// (normalisation changes only non-ASCII names; case is folded already), and only when there are candidates, so a
+// first sync of many plain names costs no lookups; a path that can't be looked up (a dry run's new key) matches
+// nothing.
 func (sy *BucketSyncer) keepSameFiles(candidates []string) []string {
 	if len(candidates) == 0 {
 		return candidates
@@ -241,7 +243,7 @@ func (sy *BucketSyncer) keepSameFiles(candidates []string) []string {
 	}
 	var same []os.FileInfo
 	for rel := range sy.seen {
-		if _, found := sy.destMap[rel]; found {
+		if _, found := sy.destMap[rel]; found || !nonASCII(rel) {
 			continue
 		}
 		info, err := os.Lstat(filepath.Join(sy.dest.Path, filepath.FromSlash(rel)))
@@ -370,4 +372,14 @@ func (sy *BucketSyncer) removableFile(rel string) (string, error) {
 		}
 	}
 	return path, nil
+}
+
+// nonASCII reports whether s has a byte over 0x7f: only such a name has another Unicode normalisation form.
+func nonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > 0x7f {
+			return true
+		}
+	}
+	return false
 }

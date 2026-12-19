@@ -597,13 +597,21 @@ func TestDeleteCandidatesSameFile(t *testing.T) {
 	}
 	write("stored")
 	write("extra")
-	if err := os.Link(filepath.Join(dest, "stored"), filepath.Join(dest, "key")); err != nil {
+	if err := os.Link(filepath.Join(dest, "stored"), filepath.Join(dest, "kéy")); err != nil {
 		t.Skipf("no hard links here: %v", err)
 	}
-	// The walk found stored and extra; the source has key, which the walk didn't give under that name.
-	sy := syncerFor(t, "s3://src", dest, []string{"stored", "extra"}, []string{"key", "missing"})
+	// The walk found stored and extra; the source has kéy, which the walk didn't give under that name.
+	sy := syncerFor(t, "s3://src", dest, []string{"stored", "extra"}, []string{"kéy", "missing"})
 	if got, want := sy.deleteCandidates(), []string{"extra"}; !slices.Equal(got, want) {
-		t.Errorf("deleteCandidates = %q, want %q: stored is the same file as key", got, want)
+		t.Errorf("deleteCandidates = %q, want %q: stored is the same file as kéy", got, want)
+	}
+	// An ASCII name has no other normalisation form, so it isn't looked up.
+	if err := os.Link(filepath.Join(dest, "extra"), filepath.Join(dest, "plain")); err != nil {
+		t.Fatal(err)
+	}
+	sy = syncerFor(t, "s3://src", dest, []string{"stored", "extra"}, []string{"kéy", "plain"})
+	if got, want := sy.deleteCandidates(), []string{"extra"}; !slices.Equal(got, want) {
+		t.Errorf("deleteCandidates = %q, want %q: plain is ASCII, so not compared", got, want)
 	}
 }
 
