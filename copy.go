@@ -72,10 +72,14 @@ type BucketCopier struct {
 	downloadManager *transfermanager.Client
 	svc             *s3.Client
 	destSvc         *s3.Client
-	wg              sync.WaitGroup
-	ewg             sync.WaitGroup
-	files           chan fileJob
-	fileCounter     chan int64
+	// serverSide: an S3 to S3 copy with one set of credentials (no --dest-profile), which runs inside S3
+	// (CopyObject, UploadPartCopy) through destSvc, whichever Region each bucket is in. Otherwise each object is
+	// downloaded through svc and uploaded through destSvc (remoteCopy).
+	serverSide  bool
+	wg          sync.WaitGroup
+	ewg         sync.WaitGroup
+	files       chan fileJob
+	fileCounter chan int64
 	//versions is not impleented yet
 	//versions        chan []types.ObjectIdentifier
 	srcObjects chan []types.Object
@@ -777,7 +781,7 @@ func replaceHeaders(in *s3.CopyObjectInput, h objectHeaders) {
 func (cp *BucketCopier) copyObjects() func(object types.Object) {
 
 	copyTemplate := copyObjectTemplate(cp.template, cp.dest.Host)
-	cm := NewCopyerWithClient(cp.svc)
+	cm := NewCopyerWithClient(cp.destSvc) // a multipart copy's requests go to the destination's Region
 
 	return func(object types.Object) {
 		defer cp.threads.release(1)
@@ -936,8 +940,7 @@ func (cp *BucketCopier) copyS3ToS3() {
 	// List Objects
 	go listObjectsReported(cp.srcLister, true, "source")
 
-	//check to see if src and dest bucket are using the same credentials
-	if cp.destSvc == cp.svc {
+	if cp.serverSide {
 		cp.threads = make(semaphore, serverSideCopies(cp.srcLister.threads))
 		cp.copyAllObjects()
 	} else {
@@ -1254,14 +1257,13 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.svc = destSvc
 	}
 
+	// Every request about the destination goes to the destination bucket's own client, in its Region: a copy is
+	// sent to the destination's Region, wherever the source is (sethkor/s3kor#196). With the same credentials, the
+	// two clients differ only in Region, and the copy still runs server-side.
 	if cp.dest.Scheme == "s3" {
-		if destProfile != "" {
-			cp.uploadManager = newTransferManager(destSvc, cp.sizes, cp.putOptions)
-			cp.destSvc = destSvc
-		} else {
-			cp.uploadManager = newTransferManager(cp.svc, cp.sizes, cp.putOptions)
-			cp.destSvc = cp.svc
-		}
+		cp.uploadManager = newTransferManager(destSvc, cp.sizes, cp.putOptions)
+		cp.destSvc = destSvc
+		cp.serverSide = cp.source.Scheme == "s3" && destProfile == ""
 	}
 
 	if cp.source.Scheme == "s3" {

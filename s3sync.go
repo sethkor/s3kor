@@ -76,7 +76,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 
 	copyObjectsFunc := sy.copyObjects()
 
-	if sy.destSvc == sy.svc {
+	if sy.serverSide {
 		sy.threads = make(semaphore, serverSideCopies(sy.srcLister.threads))
 	}
 
@@ -108,7 +108,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 				},
 				func() {
 					sy.threads.acquire(1)
-					if sy.destSvc == sy.svc {
+					if sy.serverSide {
 						go copyObjectsFunc(object)
 					} else {
 						go rp.remoteCopyObject(object)
