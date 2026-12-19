@@ -486,9 +486,9 @@ already finish in none. How s3kor decides:
   twice. The first page is listed again: one extra request.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
   gone down into, up to 4 levels, each checked with its own first page as above.
-- Once at least 32 of a level's folders have been listed and 3 in 4 of them were small (one page of under 100 keys),
-  it lists no more of them one by one: after the folders already started, it lists the rest of the level one page at
-  a time, starting after the greatest key the level has given so far.
+- Once at least 8 of a level's folders have been listed and 3 in 4 of them were small (one page of under 100 keys),
+  it lists no more of them one by one: it lists the rest of the level one page at a time from the next folder, while
+  the folders already started finish.
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`) and S3 Express One Zone
 directory buckets (`--x-s3`) always list one page at a time, and so does `ls`, to keep its output in key order

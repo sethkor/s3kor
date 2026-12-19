@@ -208,12 +208,64 @@ func TestListAllObjects(t *testing.T) {
 
 	t.Run("a resume key outside the level is an error, never a listing", func(t *testing.T) {
 		p := &folderPool{lastSent: "data/s031/", lastLevelKey: "readme.txt"}
-		if after, err := p.resumeAfter("data/"); err == nil {
-			t.Errorf("resumeAfter gave %q; want an error for a key outside data/", after)
+		if after, err := p.restAfter("data/", "data/s032/"); err == nil {
+			t.Errorf("restAfter gave %q; want an error for a key outside data/", after)
 		}
 		p.lastLevelKey = "data/s031"
-		if after, err := p.resumeAfter("data/"); err != nil || after != "data/s031/" {
-			t.Errorf("resumeAfter gave %q, %v; want data/s031/", after, err)
+		if after, err := p.restAfter("data/", "data/s032/"); err != nil || after != "data/s031/" {
+			t.Errorf("restAfter gave %q, %v; want data/s031/", after, err)
+		}
+		if after, err := p.restAfter("data/", "data/s030/"); err == nil {
+			t.Errorf("restAfter gave %q; want an error for a start past the folder stopped at", after)
+		}
+		if after, err := (&folderPool{}).restAfter("data/", "data/s032/"); err == nil {
+			t.Errorf("restAfter gave %q; want an error with nothing sent or given", after)
+		}
+	})
+
+	t.Run("mixed: one big folder, then thousands of one-key folders", func(t *testing.T) {
+		// The benchmark's listing/mixed/ shape (s3kor issue 199): big/ of 2,000 keys, then 3,000 one-key folders,
+		// pages of 1,000. Serially that is 5 pages; by folder it must stay close to that, and the serial listing of the
+		// rest must start without waiting for the folders still being listed.
+		const workers = 16
+		keys := folderKeys("mixed/", []string{"big"}, 2000)
+		for i := range 3000 {
+			keys = append(keys, fmt.Sprintf("mixed/s%04d/x", i))
+		}
+		b := &tailFirst{fakeBucket: &fakeBucket{keys: keys, pageSize: 1000}, free: minFoldersToJudge,
+			tail: make(chan struct{})}
+		var (
+			mu  sync.Mutex
+			got []string
+		)
+		err := listAllObjects(context.Background(), b, "bkt", "mixed/", workers, func(objects []types.Object) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, o := range objects {
+				got = append(got, aws.ToString(o.Key))
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, keys) {
+			t.Fatalf("listed %d keys, want %d, each once", len(got), len(keys))
+		}
+		folders, tail := 0, 0
+		for _, l := range b.lists {
+			switch {
+			case strings.Contains(l, "|after="):
+				tail++
+			case strings.HasPrefix(l, "mixed/s"):
+				folders++
+			}
+		}
+		// 1 first page, 1 delimited page, big/'s 2 pages, the one-key folders judged and those in flight, and the
+		// rest (under 3,000 keys) in 3 pages.
+		if b.delimited() != 1 || tail > 3 || folders > minFoldersToJudge+workers || len(b.lists) > 4+folders+tail {
+			t.Errorf("%d listings (%d one-key folders, %d pages of the rest); want 1 delimited page, at most %d "+
+				"folders and 3 pages of the rest", len(b.lists), folders, tail, minFoldersToJudge+workers)
 		}
 	})
 
@@ -528,6 +580,40 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 	if fanned < 30 || resumed < 5 {
 		t.Errorf("%d layouts listed by folder, %d switched part way: want the layouts to reach both", fanned, resumed)
 	}
+}
+
+// tailFirst is a bucket whose one-key folder listings (prefixes containing "/s") after the first free wait for a
+// StartAfter listing, the serial listing of the rest of a level, to start: a listing that waits for the folders in
+// flight before listing the rest fails after 5 s instead of hanging.
+type tailFirst struct {
+	*fakeBucket
+	free  int // one-key folder listings that don't wait
+	smu   sync.Mutex
+	small int
+	tail  chan struct{}
+	once  sync.Once
+}
+
+func (b *tailFirst) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if aws.ToString(in.StartAfter) != "" {
+		b.once.Do(func() { close(b.tail) })
+	} else if in.Delimiter == nil && strings.Contains(aws.ToString(in.Prefix), "/s") {
+		b.smu.Lock()
+		b.small++
+		wait := b.small > b.free
+		b.smu.Unlock()
+		if wait {
+			select {
+			case <-b.tail:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(5 * time.Second):
+				return nil, errors.New("a folder listing waited 5 s for the serial listing of the rest to start")
+			}
+		}
+	}
+	return b.fakeBucket.ListObjectsV2(ctx, in, opts...)
 }
 
 // brokenTokens is a bucket whose listing of prefix breaks its pages' tokens: a truncated page with none, or with the
