@@ -57,6 +57,9 @@ type BucketLister struct {
 	// sel, when set, is the source's wildcards and filters: the listing asks for its prefix and gives only the keys it
 	// selects (match.go).
 	sel *selection
+	// onExcluded, when set (sync --delete to a local folder), is called with each listed key sel leaves out, from the
+	// listing's goroutine.
+	onExcluded func(key string)
 }
 
 // stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
@@ -309,7 +312,15 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		}
 		if bl.sel != nil {
 			listed := len(contents)
-			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return !bl.sel.matchKey(aws.ToString(o.Key)) })
+			contents = slices.DeleteFunc(contents, func(o types.Object) bool {
+				if bl.sel.matchKey(aws.ToString(o.Key)) {
+					return false
+				}
+				if bl.onExcluded != nil {
+					bl.onExcluded(aws.ToString(o.Key))
+				}
+				return true
+			})
 			if bl.onlyKey != "" && listed > 0 && len(contents) == 0 {
 				bl.filteredOut.Store(true)
 			}
