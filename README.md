@@ -1123,12 +1123,16 @@ The safety rules:
 - Symbolic links in a local source are neither uploaded (the walk takes regular files only) nor kept from a delete:
   a key at the destination that only a link in the source matches is deleted.
 - A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
-  Windows by default) it is the file the download just wrote. Names are compared as they are, not Unicode-normalised:
-  a file whose file system stores its name in another form than its key (HFS+ decomposes `é` into `e` and an accent)
-  doesn't match its key, so each sync downloads it again and `--delete` then deletes it. APFS keeps names as written,
-  but its lookups ignore the form, so a local file already there under another form of a key's name (made by another
-  tool, or copied from HFS+) is overwritten through that name and then deleted, as on HFS+. ext4 and NTFS keep names
-  as written.
+  Windows by default) it is the file the download just wrote. So is a local file that is the same file as a source
+  key's path under another name: names aren't Unicode-normalised, so a file whose file system stores its name in
+  another form than its key (HFS+ decomposes `é` into `e` and an accent, and APFS finds a file by either form) doesn't
+  match its key by name, and `--delete` asks the file system whether the two names reach one file before deleting it.
+  The comparison still misses, so each sync downloads such a file again.
+- To a local folder, a source key that a download writes under a cleaner path (`a//b` and `a/./b` both go to `a/b`)
+  and that `--include`/`--exclude` or a wildcard leaves out of the listing keeps the file at that path:
+  `sync --delete --exclude 'a//b'` never deletes `a/b`. A key outside the prefix a wildcard source lists isn't seen
+  at all, so it keeps nothing: with `s3://b/a/b*`, the key `a//bx` (listed from `a/b`, so never listed) doesn't keep
+  a local `a/bx`, which is deleted.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 
