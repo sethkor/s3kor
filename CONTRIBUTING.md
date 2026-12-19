@@ -91,7 +91,7 @@ GitHub's OIDC token for the `aws-integration` environment, that may use only the
 `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which only secrets
 are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in buckets of
 its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group only limits
-cost, one push or nightly run at a time, and a release's run has a group of its own, which no push can cancel. A run
+cost, one push, nightly or by-hand run at a time, and a release's run has a group of its own, which no push can cancel. A run
 first checks that staging holds the golden set.
 
 Five buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
@@ -110,7 +110,9 @@ whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
 (`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. Every run also removes any `sethkor-s3kor-mb-*` bucket more
-than a day old, which only a run that died can have left: no run lasts an hour. The build tag `awsintegration` keeps the tests out of
+than a day old, which only a run that died can have left (no run lasts an hour); failing to remove one is only a
+warning in the log, so a stuck leftover never turns a run, or a release, red. `S3KOR_AWS_RUN`, when set, mustn't end in
+`-all`. The build tag `awsintegration` keeps the tests out of
 `go test ./...`; CI's test job only compiles them (`go vet -tags awsintegration`). To run them yourself, with
 credentials for the test account in the environment and the aws CLI:
 

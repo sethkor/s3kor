@@ -92,8 +92,10 @@ func runAWS(m *testing.M) (code int, err error) {
 		_, _ = rand.Read(suffix)
 		awsRun = "local-" + hex.EncodeToString(suffix)
 	}
-	if !awsRunPattern.MatchString(awsRun) {
-		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens", awsRun)
+	if !awsRunPattern.MatchString(awsRun) || strings.HasSuffix(awsRun, "-all") {
+		// Not ending in -all: run X's whole-bucket bucket, mb-X-all, would be run X-all's mb bucket.
+		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens, not ending in -all",
+			awsRun)
 	}
 	account, err := awsOut(nil, "sts", "get-caller-identity", "--query", "Account", "--output", "text")
 	if err != nil {
@@ -153,27 +155,36 @@ func awsCleanup() error {
 		awsEmpty(awsPayer, awsRun+"/", awsRegion),
 		awsEmpty(awsXReg, awsRun+"/", awsXRegion),
 	}
-	out, err := awsOut(nil, "s3api", "list-buckets", "--region", awsRegion, "--query",
-		"Buckets[?starts_with(Name, '"+awsMbPrefix+"')]")
-	var buckets []struct {
-		Name, BucketRegion string
-		CreationDate       time.Time
+	// This run's own buckets whether or not they're listed yet (bucket listing is eventually consistent): gone is no
+	// error, so a run that never made them, or removed them itself, finds nothing to do.
+	for _, b := range []struct{ name, region string }{{awsMbName, awsXRegion}, {awsMbAll, awsRegion}} {
+		errs = append(errs, awsRemoveBucket(b.name, b.region))
+	}
+	// Leftovers of runs that died, over awsMbMaxAge old. A failure to remove one is only a warning: it isn't this
+	// run's, and a run that went red over it would block every run, a release's included, until someone removed it.
+	out, err := awsOut(nil, "s3api", "list-buckets", "--region", awsRegion, "--prefix", awsMbPrefix)
+	var list struct {
+		Buckets []struct {
+			Name, BucketRegion string
+			CreationDate       time.Time
+		}
 	}
 	if err == nil && len(bytes.TrimSpace(out)) > 0 {
-		err = json.Unmarshal(out, &buckets)
+		err = json.Unmarshal(out, &list)
 	}
 	if err != nil {
-		return errors.Join(append(errs, fmt.Errorf("listing the mb buckets: %w", err))...)
+		fmt.Fprintf(os.Stderr, "aws integration: warning: listing the mb buckets for leftovers: %v\n", err)
 	}
-	for _, b := range buckets {
-		if b.CreationDate.IsZero() { // no age to go by: leave it, rather than remove a live run's bucket
-			errs = append(errs, fmt.Errorf("%s: listed with no CreationDate", b.Name))
-			continue
+	for _, b := range list.Buckets {
+		if b.Name == awsMbName || b.Name == awsMbAll {
+			continue // removed above
 		}
-		if b.Name != awsMbName && b.Name != awsMbAll && time.Since(b.CreationDate) < awsMbMaxAge {
-			continue // another run's, which may still be going
+		if b.CreationDate.IsZero() || time.Since(b.CreationDate) < awsMbMaxAge {
+			continue // another run's, which may still be going, or no age to go by
 		}
-		errs = append(errs, awsRemoveBucket(b.Name, b.BucketRegion))
+		if err := awsRemoveBucket(b.Name, b.BucketRegion); err != nil {
+			fmt.Fprintf(os.Stderr, "aws integration: warning: removing %s, a leftover: %v\n", b.Name, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -181,7 +192,7 @@ func awsCleanup() error {
 // awsRemoveBucket empties a bucket, every version and multipart upload, and deletes it. A bucket already gone (just
 // removed, but still listed) is no error.
 func awsRemoveBucket(bucket, region string) error {
-	if region == "" { // an aws CLI too old to list each bucket's Region
+	if region == "" { // the Region not listed
 		out, err := awsOut(nil, "s3api", "get-bucket-location", "--region", awsXRegion, "--bucket", bucket)
 		if err != nil {
 			return awsGone(err)
@@ -1157,18 +1168,24 @@ func TestAWSScratch(t *testing.T) {
 		awsCLI(t, "s3api", "put-bucket-versioning", "--bucket", awsMbAll,
 			"--versioning-configuration", "Status=Enabled")
 		s3korAWS(t, "cp", "-r", s3uri(awsScratch, p+"sync/"), bucket+"sync/")
-		// Older versions and a delete marker, if versioning has taken effect (S3 can take a while after enabling it).
-		for _, body := range []string{"one\n", "two\n"} {
-			runOK(t, runS3korAWS(t, []byte(body), "cp", "-", bucket+"versions.txt"))
+		// An older version and a delete marker. Versioning just enabled can take a while to take effect, so write
+		// again until a key has two versions.
+		var vers struct{ Versions, DeleteMarkers []struct{ Key string } }
+		for try := 0; ; try++ {
+			runOK(t, runS3korAWS(t, []byte(fmt.Sprintf("version %d\n", try)), "cp", "-", bucket+"versions.txt"))
+			vers.Versions = nil
+			awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMbAll, "--prefix", "versions.txt")
+			if len(vers.Versions) >= 2 {
+				break
+			}
+			if try == 30 {
+				t.Fatalf("versioning not in effect after %d writes: %d versions of versions.txt", try+1, len(vers.Versions))
+			}
+			time.Sleep(4 * time.Second)
 		}
 		awsCLI(t, "s3api", "delete-object", "--bucket", awsMbAll, "--key", "versions.txt")
 		for _, k := range []string{"open/one.bin", "open/two.bin"} {
 			awsCLI(t, "s3api", "create-multipart-upload", "--bucket", awsMbAll, "--key", k)
-		}
-		var vers struct{ Versions, DeleteMarkers []struct{ Key string } }
-		awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMbAll)
-		if len(vers.DeleteMarkers) == 0 {
-			t.Logf("versioning not yet in effect: %d versions, no delete marker", len(vers.Versions))
 		}
 		s3korAWS(t, "rm", "-r", "--all-versions", "--multi-part", bucket)
 		vers.Versions, vers.DeleteMarkers = nil, nil
