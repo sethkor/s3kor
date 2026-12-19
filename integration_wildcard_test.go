@@ -259,8 +259,8 @@ func TestIntegrationSizeAndDateFilters(t *testing.T) {
 
 	out := t.TempDir()
 	s3kor(t, "cp", "-r", "--min-size", "1KB", "--exclude", "*.tmp", "s3://"+bucket+"/p/", out)
-	if got := localFiles(t, out); !slices.Equal(got, []string{"big"}) {
-		t.Errorf("cp -r --min-size 1KB: %q, want big alone", got)
+	if got := localFiles(t, out); !slices.Equal(got, []string{"p/big"}) { // a download keeps the key's whole path
+		t.Errorf("cp -r --min-size 1KB: %q, want p/big alone", got)
 	}
 
 	up := newBucket(t, false)
@@ -272,12 +272,12 @@ func TestIntegrationSizeAndDateFilters(t *testing.T) {
 		t.Errorf("sync --max-size 1KB: %q, want u/tiny alone", got)
 	}
 
-	// --delete: the copy of big, which --max-size leaves out, is kept; a key the source doesn't have is deleted.
-	putObject(t, up, "u/big", []byte("stale"))
+	// --delete: the copy of p/big, which --max-size leaves out, is kept; a key the source doesn't have is deleted.
+	putObject(t, up, "u/p/big", []byte("stale"))
 	putObject(t, up, "u/gone", []byte("g"))
 	s3kor(t, "sync", "--delete", "--max-size", "1KB", out, "s3://"+up+"/u/")
-	if got := keys(t, up, ""); !slices.Equal(got, []string{"u/big", "u/tiny"}) {
-		t.Errorf("sync --delete --max-size 1KB: %q, want u/big kept and u/gone deleted", got)
+	if got := keys(t, up, ""); !slices.Equal(got, []string{"u/p/big", "u/tiny"}) {
+		t.Errorf("sync --delete --max-size 1KB: %q, want u/p/big kept and u/gone deleted", got)
 	}
 
 	s3kor(t, "rm", "--min-size", "1KB", "s3://"+bucket+"/p/small")
