@@ -222,3 +222,67 @@ func TestIntegrationWildcards(t *testing.T) {
 		}
 	})
 }
+
+// https://github.com/sethkor/s3kor/issues/191: --min-size, --max-size, --newer-than and --older-than select by an
+// object's size and LastModified (a local file's size and modification time), after the key filters.
+func TestIntegrationSizeAndDateFilters(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	bucket := newBucket(t, false)
+	putObject(t, bucket, "p/small", []byte("s"))
+	putObject(t, bucket, "p/big", make([]byte, 2048))
+	putObject(t, bucket, "p/big.tmp", make([]byte, 2048))
+	ls := func(args ...string) []string {
+		t.Helper()
+		res := s3kor(t, append(append([]string{"ls"}, args...), "s3://"+bucket+"/p/")...)
+		out := strings.Fields(res.stdout)
+		slices.Sort(out)
+		return out
+	}
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--min-size", "1KB"}, []string{"p/big", "p/big.tmp"}},
+		{[]string{"--min-size", "1KB", "--exclude", "*.tmp"}, []string{"p/big"}},
+		{[]string{"--max-size", "1"}, []string{"p/small"}},
+		{[]string{"--newer-than", "1h"}, []string{"p/big", "p/big.tmp", "p/small"}},
+		{[]string{"--older-than", "1h"}, nil},
+	} {
+		if got := ls(tc.args...); !slices.Equal(got, tc.want) {
+			t.Errorf("ls %q: %q, want %q", tc.args, got, tc.want)
+		}
+	}
+	if res := s3kor(t, "du", "--max-size", "1KB", "s3://"+bucket+"/p/"); !strings.HasPrefix(res.stdout, "Total Objects: 1\n") {
+		t.Errorf("du --max-size 1KB: %q, want 1 object", res.stdout)
+	}
+
+	out := t.TempDir()
+	s3kor(t, "cp", "-r", "--min-size", "1KB", "--exclude", "*.tmp", "s3://"+bucket+"/p/", out)
+	if got := localFiles(t, out); !slices.Equal(got, []string{"p/big"}) { // a download keeps the key's whole path
+		t.Errorf("cp -r --min-size 1KB: %q, want p/big alone", got)
+	}
+
+	up := newBucket(t, false)
+	if err := os.WriteFile(filepath.Join(out, "tiny"), []byte("t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s3kor(t, "sync", "--max-size", "1KB", out, "s3://"+up+"/u/")
+	if got := keys(t, up, ""); !slices.Equal(got, []string{"u/tiny"}) {
+		t.Errorf("sync --max-size 1KB: %q, want u/tiny alone", got)
+	}
+
+	// --delete: the copy of p/big, which --max-size leaves out, is kept; a key the source doesn't have is deleted.
+	putObject(t, up, "u/p/big", []byte("stale"))
+	putObject(t, up, "u/gone", []byte("g"))
+	s3kor(t, "sync", "--delete", "--max-size", "1KB", out, "s3://"+up+"/u/")
+	if got := keys(t, up, ""); !slices.Equal(got, []string{"u/p/big", "u/tiny"}) {
+		t.Errorf("sync --delete --max-size 1KB: %q, want u/p/big kept and u/gone deleted", got)
+	}
+
+	s3kor(t, "rm", "--min-size", "1KB", "s3://"+bucket+"/p/small")
+	s3kor(t, "rm", "-r", "--min-size", "1KB", "s3://"+bucket+"/p/")
+	if got := keys(t, bucket, ""); !slices.Equal(got, []string{"p/small"}) {
+		t.Errorf("rm --min-size 1KB left %q, want p/small", got)
+	}
+}

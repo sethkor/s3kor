@@ -45,6 +45,31 @@ func (sy *BucketSyncer) withDelete(maxDelete int) {
 	if sy.source.Scheme == "s3" && sy.dest.Scheme != "s3" && sy.srcLister != nil {
 		sy.srcLister.onExcluded = sy.excludedSource
 	}
+	if sy.sel.hasAttrs() {
+		sy.sel.onAttrOut = sy.attrOutSource
+	}
+}
+
+// attrOutSource records, for --delete, where a source key (or local file, by its path relative to the source folder)
+// that the size and date filters leave out would be copied: the source still has it, so its copy at the destination
+// is kept, whatever that copy's own size and date. The listing or walk calls it, in its own goroutines.
+func (sy *BucketSyncer) attrOutSource(name string) {
+	var at string
+	switch {
+	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
+		at = sy.s3DestKey(name)
+	case sy.dest.Scheme == "s3":
+		_, at = sy.uploadPaths(fileJob{path: filepath.FromSlash(name)})
+	default:
+		rel, ok := sy.localRel(name)
+		if !ok {
+			return
+		}
+		at = rel
+	}
+	sy.excludedMu.Lock()
+	sy.excludedAt[at] = struct{}{}
+	sy.excludedMu.Unlock()
 }
 
 // excludedSource records, for --delete to a local folder, a source key the selection leaves out whose download would
@@ -172,6 +197,8 @@ func (sy *BucketSyncer) checkDelete() error {
 //   - what the source's wildcards and --include/--exclude don't select (selectedAtDest), or, S3 to local, a file a
 //     key they leave out maps to (excludedSource): the listing and the walk leave it out of seen, so it must be left
 //     out here too.
+//   - what the size and date filters leave out, by the destination's own size and date, and the copy of each source
+//     key or file they leave out (attrOutSource), which the source still has.
 //   - S3 to local, a file that is the same file as a path the source has (keepSameFiles): a file system that stores
 //     names in another Unicode form than the key's (HFS+) gives the walk a name that doesn't match the key's.
 func (sy *BucketSyncer) deleteCandidates() []string {
@@ -182,6 +209,13 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		for k := range sy.seen {
 			folded[strings.ToLower(k)] = true
 		}
+		// What --delete keeps for the source (excludedAt) is matched as loosely as what it has (seen): a file
+		// system that ignores case, or stores another Unicode form, may hold it under another name.
+		sy.excludedMu.Lock()
+		for k := range sy.excludedAt {
+			folded[strings.ToLower(k)] = true
+		}
+		sy.excludedMu.Unlock()
 	}
 	var out []string
 	for k := range sy.destMap {
@@ -200,7 +234,10 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		if !sy.selectedAtDest(k) {
 			continue
 		}
-		if sy.excludedAt != nil && sy.dest.Scheme != "s3" {
+		if d := sy.destMap[k]; sy.sel.hasAttrs() && !sy.sel.attrs.keep(aws.ToInt64(d.size), aws.ToTime(d.lastModified)) {
+			continue
+		}
+		if sy.excludedAt != nil {
 			sy.excludedMu.Lock()
 			_, excluded := sy.excludedAt[k]
 			sy.excludedMu.Unlock()
@@ -235,6 +272,13 @@ func (sy *BucketSyncer) keepSameFiles(candidates []string) []string {
 			lookups = append(lookups, rel)
 		}
 	}
+	sy.excludedMu.Lock()
+	for rel := range sy.excludedAt { // kept for the source too (attrOutSource, excludedSource)
+		if _, found := sy.destMap[rel]; !found && nonASCII(rel) {
+			lookups = append(lookups, rel)
+		}
+	}
+	sy.excludedMu.Unlock()
 	if len(lookups) == 0 {
 		return candidates
 	}

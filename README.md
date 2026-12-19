@@ -48,7 +48,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
   (with `-r` or `--all-versions`) aborts the unfinished multipart uploads under the prefix.
 - **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `ls` and `du`: `*`, `**` and `?` in an S3 source, `aws s3`'s
-  repeatable `--include`/`--exclude`, and `--raw` for keys with `*` or `?` in them. Keys with spaces, `#`, `%` and any
+  repeatable `--include`/`--exclude`, `--raw` for keys with `*` or `?` in them, and `--min-size`, `--max-size`,
+  `--newer-than` and `--older-than` by size and age. Keys with spaces, `#`, `%` and any
   Unicode are taken exactly as typed ([Wildcards and filters](#wildcards-and-filters)).
 - **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
@@ -535,6 +536,10 @@ Please raise an issue if theres a specific feature you. would like considered or
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE           Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE           Work only on objects or files of at most SIZE.
+      --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN         Work only on objects or files modified before WHEN.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -790,6 +795,10 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE           Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE           Work only on objects or files of at most SIZE.
+      --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN         Work only on objects or files modified before WHEN.
       --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
       --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
@@ -871,6 +880,10 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE       Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE       Work only on objects or files of at most SIZE.
+      --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN     Work only on objects or files modified before WHEN.
 
 Args:
   <S3Uri>  S3 URL
@@ -912,6 +925,10 @@ You can list all versions if you like, the version id is outputted first:
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE       Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE       Work only on objects or files of at most SIZE.
+      --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN     Work only on objects or files modified before WHEN.
 
 Args:
   <S3Uri>  S3 URL
@@ -958,6 +975,10 @@ Total Objects: 3
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE       Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE       Work only on objects or files of at most SIZE.
+      --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN     Work only on objects or files modified before WHEN.
 
 Args:
   <S3Uri>  s3://bucket or s3://bucket/prefix
@@ -1054,6 +1075,10 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE           Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE           Work only on objects or files of at most SIZE.
+      --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN         Work only on objects or files modified before WHEN.
       --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
@@ -1125,6 +1150,12 @@ copied from. So `sync --delete --exclude '*.tmp' dir s3://bucket/m/` never delet
 `sync --delete 's3://a/logs/*.gz' s3://b/w/` deletes only `.gz` keys in `w/` (and, as `sync` works as with `-r`,
 anything in a folder named like `x.gz/`). A destination key whose source
 name can't be worked out exactly (`w//x.gz`, which no copy writes) is kept.
+
+The size and date filters apply to the destination by its own size and date: `sync --delete --older-than 30d` deletes
+only destination objects over 30 days old that the source doesn't have. The copy of a source object or file they
+leave out is never deleted, whatever its own size and date (and, at a local folder, whatever case or Unicode form
+the file system gives its name): the source still has it, so `sync --delete --max-size
+1GB` keeps `m/x` though the source's `x` has grown past 1 GiB and the copy hasn't.
 
 The safety rules:
 
@@ -1330,6 +1361,36 @@ s3kor rm -r --exclude '*' --include '2023-*' s3://bucket/logs/             # log
 
 They apply to every key the command would list, to `rm`'s one key without `-r` (an excluded key is left alone, with a
 note), to `--multi-part`'s uploads, and to `sync --delete`'s deletes ([Deleting with --delete](#deleting-with---delete)).
+
+**Size and date: `--min-size`, `--max-size`, `--newer-than` and `--older-than`**
+(https://github.com/sethkor/s3kor/issues/191) select by an object's size and `LastModified`, or a local file's size
+and modification time, after the wildcards and `--include`/`--exclude` have selected by key. They cost no extra
+requests: the listing already gives both.
+
+- `--min-size SIZE` and `--max-size SIZE` keep what is at least or at most SIZE (both inclusive): bytes, or with
+  `KB`, `MB`, `GB` or `TB`, 1024-based as `--part-size` reads them (`100MB` and `100MiB` are both 104,857,600 bytes).
+- `--newer-than WHEN` and `--older-than WHEN` keep what was modified strictly after or before WHEN: a duration back
+  from when the command started (`30d`, `2w`, `12h`, `90m`, `1h30m`; a day is 24 hours) or an RFC 3339 time
+  (`2026-12-01T00:00:00Z`).
+- Bounds that select nothing (`--min-size` over `--max-size`, `--newer-than` not before `--older-than`) are refused
+  (exit 2).
+
+```
+s3kor cp -r --min-size 100MB s3://bucket/videos/ ./big            # only objects of 100 MiB or more
+s3kor rm -r --older-than 30d --exclude '*' --include '*.tmp' s3://bucket/scratch/  # .tmp keys over 30 days old
+s3kor sync --newer-than 7d ./site s3://bucket/site/               # only files changed this week
+s3kor ls --max-size 128KiB s3://bucket/archive/                   # objects that cost more in IA than in STANDARD
+s3kor rm -r --multi-part --older-than 7d s3://bucket/tmp/          # objects and uploads over a week old
+```
+
+`rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it; an
+object that isn't there is left alone, with a note. `--all-versions` compares each version's own size and date, and a
+delete marker's date (its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it
+current again. `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
+started; `--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's
+objects or files, and `--delete` applies them to the destination too (below). An object or file they leave out is
+left out of the summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file,
+`mv` of one key, `cp --version-id`, `rm` without `-r`) gets a note.
 
 **`?`, `#` and `%` in keys.** An `s3://` URI's key is everything after the bucket's `/`, as typed: `#` and `%` are
 plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket

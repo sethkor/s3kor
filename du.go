@@ -104,7 +104,8 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 				return nil, fmt.Errorf("listing versions in s3://%s: %w", bucket, err)
 			}
 			for _, v := range page.Versions {
-				if !sel.matchKey(aws.ToString(v.Key)) {
+				if !sel.matchKey(aws.ToString(v.Key)) ||
+					!sel.keepAttrs(aws.ToString(v.Key), aws.ToInt64(v.Size), aws.ToTime(v.LastModified)) {
 					continue
 				}
 				t.add(aws.ToInt64(v.Size), string(v.StorageClass))
@@ -119,7 +120,8 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 			return nil, fmt.Errorf("listing s3://%s: %w", bucket, err)
 		}
 		for _, o := range page.Contents {
-			if !sel.matchKey(aws.ToString(o.Key)) {
+			if !sel.matchKey(aws.ToString(o.Key)) ||
+				!sel.keepAttrs(aws.ToString(o.Key), aws.ToInt64(o.Size), aws.ToTime(o.LastModified)) {
 				continue
 			}
 			t.add(aws.ToInt64(o.Size), string(o.StorageClass))

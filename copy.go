@@ -985,8 +985,10 @@ func (cp *BucketCopier) copyFileToS3() {
 		info, err := os.Stat(cp.source.Path)
 		if err != nil {
 			cp.errors <- copyError{error: err}
-		} else if !fileSelected(cp.sel, cp.source.Path, "") {
+		} else if !fileSelected(cp.sel, cp.source.Path, "", nil) {
 			cp.rep.note(cp.source.Path + ": left out by --include/--exclude, so nothing is copied")
+		} else if !fileAttrsKept(cp.sel, cp.source.Path, info) {
+			cp.rep.note(attrOutNote(cp.source.Path, "copied"))
 		} else {
 			cp.rep.found(1, info.Size())
 			cp.copyFile(fileJob{
@@ -1183,7 +1185,8 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 			return nil, errors.New("- is one stream, of one object: it takes no wildcards (give --raw if * or ? " +
 				"are part of the key)")
 		}
-		return nil, errors.New("- is one stream, of one object: --include and --exclude have no use with it")
+		return nil, errors.New("- is one stream, of one object: --include, --exclude and the size and date filters " +
+			"have no use with it")
 	}
 
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later
