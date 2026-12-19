@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
@@ -517,5 +518,50 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 	}
 	if fanned < 30 || resumed < 5 {
 		t.Errorf("%d layouts listed by folder, %d switched part way: want the layouts to reach both", fanned, resumed)
+	}
+}
+
+// brokenTokens is a bucket whose listing of prefix breaks its pages' tokens: a truncated page with none, or with the
+// one it was asked with.
+type brokenTokens struct {
+	*fakeBucket
+	prefix string
+	repeat bool // the same token again, rather than none
+}
+
+func (b brokenTokens) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	out, err := b.fakeBucket.ListObjectsV2(ctx, in, opts...)
+	if err != nil || aws.ToString(in.Prefix) != b.prefix || !aws.ToBool(out.IsTruncated) {
+		return out, err
+	}
+	switch {
+	case !b.repeat:
+		out.NextContinuationToken = nil
+	case in.ContinuationToken != nil: // a later page: give back the token it was asked with
+		out.NextContinuationToken = in.ContinuationToken
+	}
+	return out, err
+}
+
+func TestListAllObjectsBrokenContinuation(t *testing.T) {
+	keys := append(folderKeys("", []string{"a", "b", "c"}, 25), "top")
+	for _, c := range []struct {
+		name, prefix string
+		workers      int
+		repeat       bool
+	}{
+		{"serial, the first page", "", 1, false},
+		{"serial, a token repeated", "", 1, true},
+		{"a folder listed on its own", "b/", 4, false},
+		{"a folder, a token repeated", "b/", 4, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := brokenTokens{fakeBucket: &fakeBucket{keys: keys, pageSize: 10}, prefix: c.prefix, repeat: c.repeat}
+			err := listAllObjects(context.Background(), b, "bkt", "", c.workers, func([]types.Object) {})
+			if !errors.Is(err, errNoContinuation) {
+				t.Errorf("error %v; want errNoContinuation, never a listing that ends early without one", err)
+			}
+		})
 	}
 }

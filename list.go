@@ -504,20 +504,62 @@ func listSerially(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.L
 	if len(first.Contents) > 0 {
 		emit(first.Contents)
 	}
-	if !aws.ToBool(first.IsTruncated) || aws.ToString(first.NextContinuationToken) == "" {
+	if !aws.ToBool(first.IsTruncated) {
 		return nil
+	}
+	if aws.ToString(first.NextContinuationToken) == "" {
+		return fmt.Errorf("%w (prefix %q)", errNoContinuation, aws.ToString(input.Prefix))
 	}
 	input.ContinuationToken = first.NextContinuationToken
 	return listPages(ctx, api, input, emit)
+}
+
+// errNoContinuation is a listing page that says more follow but gives no new token to list them with. The SDK's
+// paginator ends the listing there without an error; for a listing that copies, deletes or syncs, the keys after it
+// would be missed without a word, so it is a failure.
+var errNoContinuation = errors.New("a listing page said more follow but gave no new continuation token")
+
+// pager lists input's pages one at a time, from its ContinuationToken if it has one, as the SDK's paginator does,
+// but a truncated page without a new token is errNoContinuation, not the end.
+type pager struct {
+	api   s3.ListObjectsV2APIClient
+	input s3.ListObjectsV2Input
+	done  bool
+}
+
+func newPager(api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input) *pager {
+	return &pager{api: api, input: input}
+}
+
+// more says whether there is a page left to list.
+func (p *pager) more() bool { return !p.done }
+
+// next lists the next page.
+func (p *pager) next(ctx context.Context) (*s3.ListObjectsV2Output, error) {
+	page, err := p.api.ListObjectsV2(ctx, &p.input)
+	if err != nil {
+		return nil, err
+	}
+	if !aws.ToBool(page.IsTruncated) {
+		p.done = true
+		return page, nil
+	}
+	token := aws.ToString(page.NextContinuationToken)
+	if token == "" || token == aws.ToString(p.input.ContinuationToken) {
+		p.done = true
+		return nil, fmt.Errorf("%w (prefix %q)", errNoContinuation, aws.ToString(p.input.Prefix))
+	}
+	p.input.ContinuationToken = aws.String(token)
+	return page, nil
 }
 
 // listPages lists input's pages one at a time, from its ContinuationToken if it has one, giving each page's objects to
 // emit.
 func listPages(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	emit func([]types.Object)) error {
-	pages := s3.NewListObjectsV2Paginator(api, &input)
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+	pages := newPager(api, input)
+	for pages.more() {
+		page, err := pages.next(ctx)
 		if err != nil {
 			return err
 		}
@@ -604,11 +646,11 @@ func (p *folderPool) resumeAfter(prefix string) (string, error) {
 func (p *folderPool) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	folder string, emit func([]types.Object)) error {
 	input.Prefix = aws.String(folder)
-	pages := s3.NewListObjectsV2Paginator(api, &input)
+	pages := newPager(api, input)
 	n, listed := 0, 0
 	last := ""
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+	for pages.more() {
+		page, err := pages.next(ctx)
 		if err != nil {
 			return err
 		}
@@ -748,9 +790,9 @@ func listLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.List
 	level.Delimiter = aws.String("/")
 	var held string // with descend, the level's first folder, sent once a second one shows there are several
 	sent := 0
-	pages := s3.NewListObjectsV2Paginator(api, &level)
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+	pages := newPager(api, level)
+	for pages.more() {
+		page, err := pages.next(ctx)
 		if err != nil {
 			return "", false, err
 		}
