@@ -720,20 +720,25 @@ func (r *race) sift(keys []types.Object) (give []types.Object, after string, err
 // errKeyOrder is a listing whose keys don't come in ascending order.
 var errKeyOrder = errors.New("the listing's keys aren't in ascending order")
 
-// serial lists input's pages one at a time from first, giving the keys in no folder taken to emit, and going on past
-// a run of folders taken and listed with StartAfter instead of the continuation token. It never waits for the
-// folders: one that is taken but not yet listed is paged through, its keys dropped.
+// serial lists input's pages one at a time after first, whose keys listWithFolders has already given, giving the
+// keys in no folder taken to emit, and going on past a run of folders taken and listed with StartAfter instead of
+// the continuation token. It never waits for the folders: one that is taken but not yet listed is paged through, its
+// keys dropped.
 func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, emit func([]types.Object)) error {
 	page := first
 	var pages *pager
 	for {
-		give, after, err := r.sift(page.Contents)
-		if err != nil {
-			return err
-		}
-		if len(give) > 0 {
-			emit(give)
+		after := ""
+		if page != first {
+			give, a, err := r.sift(page.Contents)
+			if err != nil {
+				return err
+			}
+			if len(give) > 0 {
+				emit(give)
+			}
+			after = a
 		}
 		if !aws.ToBool(page.IsTruncated) {
 			return nil
@@ -751,9 +756,11 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 			in.ContinuationToken = first.NextContinuationToken
 			pages = newPager(api, in)
 		}
-		if page, err = pages.next(ctx); err != nil {
+		next, err := pages.next(ctx)
+		if err != nil {
 			return err
 		}
+		page = next
 	}
 }
 
@@ -798,6 +805,14 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 	}
 
 	r := &race{taken: map[string]*taken{}, next: map[string]string{}}
+	// The first page's keys first, before any folder can be taken: the folder they are in is the serial listing's.
+	give, _, err := r.sift(first.Contents)
+	if err != nil {
+		return err
+	}
+	if len(give) > 0 {
+		emit(give)
+	}
 	feedCtx, stopFeed := context.WithCancel(ctx) // ends the delimited listing once the serial listing is done
 	defer stopFeed()
 	folders := make(chan string)
