@@ -190,6 +190,10 @@ type Copyer struct {
 	// PartCopied, if set, is called with each part's size as the part is copied, from the part's goroutine, so a
 	// progress bar can follow a multipart copy.
 	PartCopied func(bytes int64)
+
+	// TagsRequired, when set (mv), reads the source's tags with requiredSourceTagging: even when its HeadObject gave no
+	// tag count, failing the copy, before its upload is created, if they can't be read.
+	TagsRequired bool
 }
 
 // CopyAPIClient is the S3 API the Copyer uses (aws-sdk-go v1's s3iface.S3API, which v2 doesn't have).
@@ -508,7 +512,11 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 		headersFromHead(u.head).toMultipart(params)
 	}
 	if u.in.Input.TaggingDirective != types.TaggingDirectiveReplace {
-		tagging, err := sourceTagging(u.ctx, u.cfg.source(), aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount,
+		read := sourceTagging
+		if u.cfg.TagsRequired {
+			read = requiredSourceTagging
+		}
+		tagging, err := read(u.ctx, u.cfg.source(), aws.ToString(u.in.Bucket), aws.ToString(u.in.Key), u.head.TagCount,
 			u.cfg.RequestOptions...)
 		if err != nil {
 			return nil, err
