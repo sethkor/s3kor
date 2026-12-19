@@ -9,12 +9,16 @@
 //   - staging: the golden set (internal/stagingset), read-only to the tests.
 //   - main: versioned, ap-southeast-2. Each run works under its own prefix, the run ID (S3KOR_AWS_RUN), and starts by
 //     copying staging's golden/ there server-side (the reset). Each test works under <run>/<test name>/.
-//   - scratch: versioned, emptied at the start of a run: only TestAWSScratch uses it, since it removes everything in it.
+//   - scratch: versioned, ap-southeast-2: TestAWSScratch's S3 to S3 copies, under <run>/TestAWSScratch/.
 //   - payer: Requester Pays. xregion: us-east-1.
 //
+// and two buckets of each run's own, which the tests make and remove: sethkor-s3kor-mb-<run> (us-east-1, mb and rb)
+// and sethkor-s3kor-mb-<run>-all (ap-southeast-2, rm of a whole bucket).
+//
 // Each run removes what it made, every version, in TestMain once the tests end; integration-aws.yml's cleanup step
-// does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. Runs must not overlap (scratch), which integration-aws.yml's concurrency group sees
-// to. The tests check results with the aws CLI, not s3kor.
+// does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
+// may overlap: only sethkor-s3kor-mb-* buckets over a day old, which no live run can own, are removed as leftovers.
+// The tests check results with the aws CLI, not s3kor.
 package main
 
 import (
@@ -57,12 +61,15 @@ var (
 	awsScratch string
 	awsPayer   string
 	awsXReg    string
-	awsMbName  string // this run's mb test bucket
+	awsMbName  string // this run's mb and rb test bucket, in us-east-1
+	awsMbAll   string // this run's bucket for rm of a whole bucket, in ap-southeast-2
+)
 
-	// awsUseScratch: whether this run may empty and use the scratch bucket. Only in CI, whose runs never overlap
-	// (integration-aws.yml's concurrency group), unless S3KOR_AWS_SCRATCH=1 says no CI run is going: a run on a
-	// laptop would otherwise empty scratch under a CI run.
-	awsUseScratch = os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("S3KOR_AWS_SCRATCH") == "1"
+const (
+	awsMbPrefix = "sethkor-s3kor-mb-"
+	// awsMbMaxAge: an mb bucket older than this is a leftover of a run that died, never a live run's (a run's job
+	// ends within an hour), so any run removes it.
+	awsMbMaxAge = 24 * time.Hour
 )
 
 var awsRunPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$`)
@@ -85,8 +92,10 @@ func runAWS(m *testing.M) (code int, err error) {
 		_, _ = rand.Read(suffix)
 		awsRun = "local-" + hex.EncodeToString(suffix)
 	}
-	if !awsRunPattern.MatchString(awsRun) {
-		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens", awsRun)
+	if !awsRunPattern.MatchString(awsRun) || strings.HasSuffix(awsRun, "-all") {
+		// Not ending in -all: run X's whole-bucket bucket, mb-X-all, would be run X-all's mb bucket.
+		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens, not ending in -all",
+			awsRun)
 	}
 	account, err := awsOut(nil, "sts", "get-caller-identity", "--query", "Account", "--output", "text")
 	if err != nil {
@@ -97,7 +106,8 @@ func runAWS(m *testing.M) (code int, err error) {
 	}
 	awsStaging, awsMain, awsScratch = bucket("staging"), bucket("main"), bucket("scratch")
 	awsPayer, awsXReg = bucket("payer"), bucket("xregion")
-	awsMbName = "sethkor-s3kor-mb-" + awsRun
+	awsMbName = awsMbPrefix + awsRun
+	awsMbAll = awsMbName + "-all"
 
 	// integration-aws.yml's cleanup step: only remove what the run named S3KOR_AWS_RUN made, in case the tests died
 	// before their own cleanup (a -timeout panic skips TestMain's deferred functions).
@@ -123,14 +133,9 @@ func runAWS(m *testing.M) (code int, err error) {
 			err = errors.Join(err, fmt.Errorf("cleanup: %w", cerr))
 		}
 	}()
-	// The reset: scratch empty (a run that died may have left objects), and the golden set copied into this run's
-	// prefix of main by server-side copy, with the aws CLI. Only golden/: never the archived object, which S3 refuses
-	// to copy (https://github.com/sethkor/s3kor/issues/187), nor the big one, which TestAWSBigCopy copies itself.
-	if awsUseScratch {
-		if err = awsEmpty(awsScratch, "", awsRegion); err != nil {
-			return 0, err
-		}
-	}
+	// The reset: the golden set copied into this run's prefix of main by server-side copy, with the aws CLI. Only
+	// golden/: never the archived object, which S3 refuses to copy (https://github.com/sethkor/s3kor/issues/187), nor
+	// the big one, which TestAWSBigCopy copies itself.
 	if err = awsCheckStaging(); err != nil {
 		return 0, err
 	}
@@ -141,47 +146,81 @@ func runAWS(m *testing.M) (code int, err error) {
 	return m.Run(), nil
 }
 
-// awsCleanup removes everything this run made: its prefix in main, payer and xregion, all of scratch, and its mb
-// bucket, every version and multipart upload.
+// awsCleanup removes everything this run made: its prefix in main, scratch, payer and xregion, every version and
+// multipart upload, and its mb buckets; and any mb bucket over awsMbMaxAge old, left by a run that died.
 func awsCleanup() error {
 	errs := []error{
 		awsEmpty(awsMain, awsRun+"/", awsRegion),
+		awsEmpty(awsScratch, awsRun+"/", awsRegion),
 		awsEmpty(awsPayer, awsRun+"/", awsRegion),
 		awsEmpty(awsXReg, awsRun+"/", awsXRegion),
 	}
-	if awsUseScratch {
-		errs = append(errs, awsEmpty(awsScratch, "", awsRegion))
+	// This run's own buckets whether or not they're listed yet (bucket listing is eventually consistent): gone is no
+	// error, so a run that never made them, or removed them itself, finds nothing to do.
+	for _, b := range []struct{ name, region string }{{awsMbName, awsXRegion}, {awsMbAll, awsRegion}} {
+		errs = append(errs, awsRemoveBucket(b.name, b.region))
 	}
-	// This run's mb bucket. In CI, where runs never overlap, any other mb bucket too: one left by a run whose own
-	// cleanup died, which nothing else would remove (mb buckets have no lifecycle rule).
-	mbs := []string{awsMbName}
-	if awsUseScratch {
-		out, err := awsOut(nil, "s3api", "list-buckets", "--query",
-			"Buckets[?starts_with(Name, 'sethkor-s3kor-mb-')].Name")
-		var names []string
-		if err == nil && len(bytes.TrimSpace(out)) > 0 {
-			err = json.Unmarshal(out, &names)
-		}
-		errs = append(errs, err)
-		for _, n := range names {
-			// Not a local run's (S3KOR_AWS_RUN unset: local-...), which may still be going.
-			if n != awsMbName && !strings.HasPrefix(n, "sethkor-s3kor-mb-local-") {
-				mbs = append(mbs, n)
-			}
+	// Leftovers of runs that died, over awsMbMaxAge old. A failure to remove one is only a warning: it isn't this
+	// run's, and a run that went red over it would block every run, a release's included, until someone removed it.
+	out, err := awsOut(nil, "s3api", "list-buckets", "--region", awsRegion, "--prefix", awsMbPrefix)
+	var list struct {
+		Buckets []struct {
+			Name, BucketRegion string
+			CreationDate       time.Time
 		}
 	}
-	for _, mb := range mbs {
-		if _, err := awsOut(nil, "s3api", "head-bucket", "--region", awsXRegion, "--bucket", mb); err != nil {
-			if !strings.Contains(err.Error(), "Not Found") && !strings.Contains(err.Error(), "404") {
-				errs = append(errs, err) // not "gone, or never made": a bucket may be left, so say so
-			}
-			continue
+	if err == nil && len(bytes.TrimSpace(out)) > 0 {
+		err = json.Unmarshal(out, &list)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "aws integration: warning: listing the mb buckets for leftovers: %v\n", err)
+	}
+	for _, b := range list.Buckets {
+		if b.Name == awsMbName || b.Name == awsMbAll {
+			continue // removed above
 		}
-		errs = append(errs, awsEmpty(mb, "", awsXRegion))
-		_, err := awsOut(nil, "s3api", "delete-bucket", "--region", awsXRegion, "--bucket", mb)
-		errs = append(errs, err)
+		if b.CreationDate.IsZero() || time.Since(b.CreationDate) < awsMbMaxAge {
+			continue // another run's, which may still be going, or no age to go by
+		}
+		if err := awsRemoveBucket(b.Name, b.BucketRegion); err != nil {
+			fmt.Fprintf(os.Stderr, "aws integration: warning: removing %s, a leftover: %v\n", b.Name, err)
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// awsRemoveBucket empties a bucket, every version and multipart upload, and deletes it. A bucket already gone (just
+// removed, but still listed) is no error.
+func awsRemoveBucket(bucket, region string) error {
+	if region == "" { // the Region not listed
+		out, err := awsOut(nil, "s3api", "get-bucket-location", "--region", awsXRegion, "--bucket", bucket)
+		if err != nil {
+			return awsGone(err)
+		}
+		var loc struct{ LocationConstraint *string }
+		if len(bytes.TrimSpace(out)) > 0 {
+			if err = json.Unmarshal(out, &loc); err != nil {
+				return err
+			}
+		}
+		region = awsXRegion // what S3 says, as an empty constraint, for us-east-1
+		if loc.LocationConstraint != nil && *loc.LocationConstraint != "" {
+			region = *loc.LocationConstraint
+		}
+	}
+	if err := awsEmpty(bucket, "", region); err != nil {
+		return awsGone(err)
+	}
+	_, err := awsOut(nil, "s3api", "delete-bucket", "--region", region, "--bucket", bucket)
+	return awsGone(err)
+}
+
+// awsGone is err, or nil if it says the bucket doesn't exist.
+func awsGone(err error) error {
+	if err != nil && strings.Contains(err.Error(), "NoSuchBucket") {
+		return nil
+	}
+	return err
 }
 
 // awsCheckStaging fails unless the staging bucket's golden/ holds the golden set's keys and sizes: a bucket not yet
@@ -1081,61 +1120,83 @@ func TestAWSBigCopy(t *testing.T) {
 	}
 }
 
-// TestAWSScratch: S3 to S3 cp, sync and mv from main and staging into scratch, sync --delete and --max-delete, then
-// rm of the whole bucket, every version and the multipart uploads left open on purpose. Nothing else uses scratch.
+// TestAWSScratch: S3 to S3 cp, sync and mv from main and staging into scratch, under the test's own prefix, and
+// sync --delete and --max-delete; then rm of a whole bucket of the run's own, every version, delete marker and
+// multipart upload left open on purpose, and rb.
 func TestAWSScratch(t *testing.T) {
 	needAWS(t)
-	if !awsUseScratch {
-		t.Skip("scratch is CI's alone: S3KOR_AWS_SCRATCH=1 if no CI run is going")
-	}
+	p := testPrefix(t)
 	t.Run("cp from main", func(t *testing.T) {
-		s3korAWS(t, "cp", "-r", s3uri(awsMain, golden(stagingset.GoldenPrefix)), s3uri(awsScratch, "copy/"))
-		checkCopies(t, awsScratch, "copy/", stagingset.GoldenPrefix)
+		s3korAWS(t, "cp", "-r", s3uri(awsMain, golden(stagingset.GoldenPrefix)), s3uri(awsScratch, p+"copy/"))
+		checkCopies(t, awsScratch, p+"copy/", stagingset.GoldenPrefix)
 	})
 	t.Run("sync from staging", func(t *testing.T) {
 		src := s3uri(awsStaging, stagingset.GoldenPrefix)
-		s3korAWS(t, "sync", src, s3uri(awsScratch, "sync/"))
-		checkCopies(t, awsScratch, "sync/", stagingset.GoldenPrefix)
-		if s := summary(t, s3korAWS(t, "sync", "--output", "json", src, s3uri(awsScratch, "sync/"))); count(s.Objects) != 0 {
+		s3korAWS(t, "sync", src, s3uri(awsScratch, p+"sync/"))
+		checkCopies(t, awsScratch, p+"sync/", stagingset.GoldenPrefix)
+		if s := summary(t, s3korAWS(t, "sync", "--output", "json", src, s3uri(awsScratch, p+"sync/"))); count(s.Objects) != 0 {
 			t.Errorf("a repeat sync copied %d objects, want 0", count(s.Objects))
 		}
 	})
 	t.Run("mv within scratch", func(t *testing.T) {
-		s3korAWS(t, "mv", "-r", s3uri(awsScratch, "copy/tree/"), s3uri(awsScratch, "moved/"))
-		if left := listKeys(t, awsScratch, "copy/tree/"); len(left) != 0 {
+		s3korAWS(t, "mv", "-r", s3uri(awsScratch, p+"copy/tree/"), s3uri(awsScratch, p+"moved/"))
+		if left := listKeys(t, awsScratch, p+"copy/tree/"); len(left) != 0 {
 			t.Errorf("mv left %q", left)
 		}
-		checkCopies(t, awsScratch, "moved/", stagingset.GoldenPrefix+"tree/")
+		checkCopies(t, awsScratch, p+"moved/", stagingset.GoldenPrefix+"tree/")
 	})
 	t.Run("sync --delete", func(t *testing.T) {
-		src, dst := s3uri(awsStaging, stagingset.GoldenPrefix+"tree/"), s3uri(awsScratch, "sync/tree/")
+		src, dst := s3uri(awsStaging, stagingset.GoldenPrefix+"tree/"), s3uri(awsScratch, p+"sync/tree/")
 		for _, k := range []string{"extra1.txt", "extra2.txt"} {
 			runOK(t, runS3korAWS(t, []byte("extra\n"), "cp", "-", dst+k))
 		}
 		if res := runS3korAWS(t, nil, "sync", "--delete", "--max-delete", "1", src, dst); res.code != 1 {
 			t.Errorf("--max-delete 1 with 2 to delete: exit %d, want 1\nstderr: %s", res.code, res.stderr)
 		}
-		if got := listKeys(t, awsScratch, "sync/tree/"); !slices.Contains(got, "extra1.txt") {
+		if got := listKeys(t, awsScratch, p+"sync/tree/"); !slices.Contains(got, "extra1.txt") {
 			t.Errorf("--max-delete deleted anyway: %q", got)
 		}
 		s3korAWS(t, "sync", "--delete", src, dst)
-		if got, want := listKeys(t, awsScratch, "sync/tree/"), goldenUnder(stagingset.GoldenPrefix+"tree/"); !slices.Equal(got, want) {
+		if got, want := listKeys(t, awsScratch, p+"sync/tree/"), goldenUnder(stagingset.GoldenPrefix+"tree/"); !slices.Equal(got, want) {
 			t.Errorf("after sync --delete: %q, want %q", got, want)
 		}
 	})
-	t.Run("rm the whole bucket", func(t *testing.T) {
-		for _, k := range []string{"open/one.bin", "open/two.bin"} {
-			awsCLI(t, "s3api", "create-multipart-upload", "--bucket", awsScratch, "--key", k)
-		}
-		s3korAWS(t, "rm", "-r", "--all-versions", "--multi-part", s3uri(awsScratch, ""))
+	// In a bucket of the run's own, never a shared one, which another run may be using.
+	t.Run("rm a whole bucket", func(t *testing.T) {
+		bucket := s3uri(awsMbAll, "")
+		s3korAWS(t, "mb", bucket)
+		awsCLI(t, "s3api", "put-bucket-versioning", "--bucket", awsMbAll,
+			"--versioning-configuration", "Status=Enabled")
+		s3korAWS(t, "cp", "-r", s3uri(awsScratch, p+"sync/"), bucket+"sync/")
+		// An older version and a delete marker. Versioning just enabled can take a while to take effect, so write
+		// again until a key has two versions.
 		var vers struct{ Versions, DeleteMarkers []struct{ Key string } }
-		awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsScratch)
+		for try := 0; ; try++ {
+			runOK(t, runS3korAWS(t, []byte(fmt.Sprintf("version %d\n", try)), "cp", "-", bucket+"versions.txt"))
+			vers.Versions = nil
+			awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMbAll, "--prefix", "versions.txt")
+			if len(vers.Versions) >= 2 {
+				break
+			}
+			if try == 30 {
+				t.Fatalf("versioning not in effect after %d writes: %d versions of versions.txt", try+1, len(vers.Versions))
+			}
+			time.Sleep(4 * time.Second)
+		}
+		awsCLI(t, "s3api", "delete-object", "--bucket", awsMbAll, "--key", "versions.txt")
+		for _, k := range []string{"open/one.bin", "open/two.bin"} {
+			awsCLI(t, "s3api", "create-multipart-upload", "--bucket", awsMbAll, "--key", k)
+		}
+		s3korAWS(t, "rm", "-r", "--all-versions", "--multi-part", bucket)
+		vers.Versions, vers.DeleteMarkers = nil, nil
+		awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMbAll)
 		var uploads struct{ Uploads []struct{ Key string } }
-		awsJSON(t, &uploads, "s3api", "list-multipart-uploads", "--bucket", awsScratch)
+		awsJSON(t, &uploads, "s3api", "list-multipart-uploads", "--bucket", awsMbAll)
 		if len(vers.Versions)+len(vers.DeleteMarkers)+len(uploads.Uploads) != 0 {
-			t.Errorf("left %d versions, %d delete markers and %d uploads", len(vers.Versions), len(vers.DeleteMarkers),
+			t.Fatalf("left %d versions, %d delete markers and %d uploads", len(vers.Versions), len(vers.DeleteMarkers),
 				len(uploads.Uploads))
 		}
+		s3korAWS(t, "rb", bucket) // without --force: fails unless the bucket is empty
 	})
 }
 

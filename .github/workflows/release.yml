@@ -1,11 +1,12 @@
 # Release: only by the repository owner, only from master: Actions → Release → Run workflow on master, with a version
 # such as v0.1.0 (works from the GitHub mobile app too). Never on a pushed tag: the README's verify pins
 # --source-ref refs/heads/master, which a tag-push release's provenance (refs/tags/…) wouldn't match.
-# The CI checks run again on that commit, then the workflow tags it and GoReleaser builds the binaries, archives and checksums, and
-# makes a draft release with notes generated from the merged pull requests (.github/release.yml). A signed build
-# provenance attestation of every archive goes to GitHub's attestation store and is attached as s3kor.sigstore.json
-# (OpenSSF Scorecard's Signed-Releases looks for it); then the draft is published, after which immutable releases keep
-# it as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
+# The CI checks run again on that commit, then the real-S3 integration tests (integration-aws.yml); only if both pass
+# does the workflow tag it, and GoReleaser build the binaries, archives and checksums, and make a draft release with
+# notes generated from the merged pull requests (.github/release.yml). A signed build provenance attestation of
+# every archive goes to GitHub's attestation store and is attached as s3kor.sigstore.json (OpenSSF
+# Scorecard's Signed-Releases looks for it); then the draft is published, after which immutable releases keep it as it
+# is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
 # (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the
 # Scoop manifest as bucket/s3kor.json in the same repository, and last the winget manifest, pushed to a fork of
 # microsoft/winget-pkgs with a pull request to microsoft/winget-pkgs.
@@ -69,8 +70,19 @@ jobs:
     # $/: the self-repository form, which can't load a file changed at runtime (zizmor self-repository)
     uses: $/.github/workflows/ci.yml
 
-  release:
+  # The real-S3 tests, on the commit being released: only they show what the emulators can't (CONTRIBUTING.md,
+  # "Real-S3 integration tests"). After the checks, so a red unit test costs no AWS requests.
+  integration-aws:
     needs: [version, checks]
+    permissions:
+      contents: read
+      id-token: write # the called job's OIDC token, which its role trusts
+    uses: $/.github/workflows/integration-aws.yml
+    with:
+      release: true
+
+  release:
+    needs: [version, checks, integration-aws]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: release

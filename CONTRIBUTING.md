@@ -85,12 +85,14 @@ The emulators above can't show some of what real S3 does (composite checksums on
 CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions), so `awsintegration_test.go` runs every command
 against real S3 buckets in a test account. CI runs it in
 [integration-aws.yml](.github/workflows/integration-aws.yml) on every push to a branch (Markdown-only pushes and
-Dependabot's excepted), nightly on `master`, and by hand, never on a pull request: it assumes a role, through
+Dependabot's excepted), nightly on `master`, by hand, and in every release (below), never on a pull request: it
+assumes a role, through
 GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets. The environment's
 `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which only secrets
-are masked for in the public logs). CI runs never overlap (its `concurrency` group), since each one
-empties the scratch bucket; a run outside CI leaves scratch alone and skips `TestAWSScratch`, unless
-`S3KOR_AWS_SCRATCH=1` says no CI run is going. A run first checks that staging holds the golden set.
+are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in buckets of
+its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group only limits
+cost, one push, nightly or by-hand run at a time, and a release's run has a group of its own, which no push can cancel. A run
+first checks that staging holds the golden set.
 
 Five buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
@@ -98,13 +100,19 @@ Five buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 |---|---|---|
 | `staging` | ap-southeast-2 | read the golden set (below); the role can't write to it |
 | `main` | ap-southeast-2 | versioned: each run copies the golden set into its own prefix (`S3KOR_AWS_RUN`) by server-side copy, the reset, and each test works under `RUN/TestName/` |
-| `scratch` | ap-southeast-2 | versioned, emptied at the start of each run: S3 to S3 copies from main and staging, `sync --delete`, and `rm` of the whole bucket (`TestAWSScratch` alone) |
+| `scratch` | ap-southeast-2 | versioned: S3 to S3 copies from main and staging and `sync --delete` (`TestAWSScratch`, under `RUN/TestAWSScratch/`) |
 | `payer` | ap-southeast-2 | Requester Pays: `--request-payer requester` on every command |
-| `xregion` | us-east-1 | `--detect-region`, a copy across Regions, and `mb`/`rb` of a `sethkor-s3kor-mb-RUN` bucket |
+| `xregion` | us-east-1 | `--detect-region`, and copies, `sync` and `mv` across Regions |
+
+Each run also makes, and removes, two buckets of its own: `sethkor-s3kor-mb-RUN` in us-east-1 (`mb` and `rb`), and
+`sethkor-s3kor-mb-RUN-all` in ap-southeast-2, where `TestAWSScratch` runs `rm -r --all-versions --multi-part` on the
+whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
-(`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first, and removes any `sethkor-s3kor-mb-*` bucket an earlier run
-left (not a run outside CI's, `sethkor-s3kor-mb-local-*`, which may still be going). The build tag `awsintegration` keeps the tests out of
+(`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. Every run also removes any `sethkor-s3kor-mb-*` bucket more
+than a day old, which only a run that died can have left (no run lasts an hour); failing to remove one is only a
+warning in the log, so a stuck leftover never turns a run, or a release, red. `S3KOR_AWS_RUN`, when set, mustn't end in
+`-all`. The build tag `awsintegration` keeps the tests out of
 `go test ./...`; CI's test job only compiles them (`go vet -tags awsintegration`). To run them yourself, with
 credentials for the test account in the environment and the aws CLI:
 
@@ -190,7 +198,8 @@ A run makes about 1,500 LIST requests, under US$0.01.
 Releases come only from `master`, and only the repository owner makes one: **Actions → Release → Run workflow** on
 `master` with a version such as `v0.1.0`. A tag push on its own releases nothing, and the workflow refuses anyone
 else, any other branch, or a version that isn't above the last tag. It runs the CI checks again on that commit, then
-the workflow tags it and GoReleaser builds the binaries, archives and `checksums.txt`, writes the release notes from the merged
+the real-S3 integration tests (above; `integration-aws.yml`, called from `release.yml`), and only if both pass does
+the workflow tag it. GoReleaser then builds the binaries, archives and `checksums.txt`, writes the release notes from the merged
 pull requests' titles (grouped by `.github/release.yml`). A signed build provenance attestation is attached as
 `s3kor.sigstore.json` (README.md, "Verifying a download", says how to check it), the release is published, and only
 then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homebrew-tap) updated. While the tap still has the old

@@ -2,10 +2,13 @@
 # against S3 buckets in a test account, as a role that may use only those buckets. Its credentials come from GitHub's
 # OIDC token for the aws-integration environment; there are no stored keys.
 #
-# On a push to any branch (not Dependabot's, which gets no token), nightly on master, and by hand. Never on
-# pull_request or pull_request_target: the role trusts any job that names aws-integration, and a fork's pull request
-# must never get one. A pull_request_target or workflow_run job naming aws-integration would run in this repo's
-# context and get the role, so none may be added.
+# On a push to any branch (not Dependabot's, which gets no token), nightly on master, by hand, and called by
+# release.yml before it tags anything. Never on pull_request or pull_request_target: the role trusts any job that
+# names aws-integration, and a fork's pull request must never get one. A pull_request_target or workflow_run job
+# naming aws-integration, or calling this workflow, would run in this repo's context and get the role, so none may be
+# added.
+#
+# Every run works only in its own prefixes and buckets (awsintegration_test.go), so runs don't depend on one another.
 name: Integration (AWS)
 
 on:
@@ -15,20 +18,26 @@ on:
   schedule:
     - cron: "17 16 * * *" # 16:17 UTC
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: "Called by release.yml: run in the release's own concurrency group"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-
-concurrency:
-  # One run at a time, across branches: every run empties the scratch bucket and works in it. GitHub keeps at most
-  # one run waiting; a newer one replaces it.
-  group: integration-aws
-  cancel-in-progress: false
 
 jobs:
   integration-aws:
     runs-on: ubuntu-latest
     environment: aws-integration
+    # A cost limit only: one push, nightly or by-hand run at a time. GitHub keeps one run waiting per group and a newer
+    # one cancels it, so a release's run has a group of its own (release.yml lets one release run at a time), which
+    # no push can cancel. At job level, which a called workflow keeps reliably.
+    concurrency:
+      group: integration-aws${{ inputs.release && '-release' || '' }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write # the OIDC token the role trusts
