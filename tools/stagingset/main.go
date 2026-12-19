@@ -2,8 +2,9 @@
 // it, and checks the bucket against it (internal/stagingset; CONTRIBUTING.md, "Real-S3 integration tests").
 //
 //	go run ./tools/stagingset manifest > internal/stagingset/manifest.json
-//	go run ./tools/stagingset seed -bucket BUCKET
+//	go run ./tools/stagingset seed -bucket BUCKET [-key KEY | -listing]
 //	go run ./tools/stagingset verify -bucket BUCKET
+//	go run ./tools/stagingset layouts
 //
 // seed and verify run the aws CLI with the environment's credentials (AWS_PROFILE): an identity that may write to the
 // staging bucket, which the tests' own role may not.
@@ -41,6 +42,8 @@ func main() {
 		err = withBucket(cmd, args, seed)
 	case "verify":
 		err = withBucket(cmd, args, verify)
+	case "layouts":
+		layouts()
 	default:
 		usage()
 	}
@@ -51,25 +54,37 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: stagingset manifest | seed -bucket BUCKET [-key KEY] | verify -bucket BUCKET")
+	fmt.Fprintln(os.Stderr, "usage: stagingset manifest | seed -bucket BUCKET [-key KEY | -listing] | verify -bucket BUCKET | layouts")
 	os.Exit(2)
 }
 
 func manifest() error {
-	objs, err := stagingset.Manifest()
+	m, err := stagingset.Manifest()
 	if err != nil {
 		return err
 	}
-	return stagingset.WriteManifest(os.Stdout, objs)
+	return stagingset.WriteManifest(os.Stdout, m)
+}
+
+// layouts prints the listing set's layouts for the listing benchmark (tools/benchlisting.sh), a line each: its
+// prefix, its key count and what the parallel listing should do with it, separated by tabs.
+func layouts() {
+	for _, l := range stagingset.Layouts() {
+		fmt.Printf("%s\t%d\t%s\n", l.Prefix(), len(l.Keys()), l.Expect)
+	}
 }
 
 func withBucket(cmd string, args []string, run func(bucket, only string) error) error {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	bucket := fs.String("bucket", "", "the staging bucket")
 	only := fs.String("key", "", "seed only this key (seed)")
+	listing := fs.Bool("listing", false, "seed only the listing set (seed)")
 	_ = fs.Parse(args)
-	if *bucket == "" || fs.NArg() != 0 || (cmd == "verify" && *only != "") {
+	if *bucket == "" || fs.NArg() != 0 || (cmd == "verify" && (*only != "" || *listing)) || (*only != "" && *listing) {
 		usage()
+	}
+	if *listing {
+		return seedListing(*bucket)
 	}
 	return run(*bucket, *only)
 }
@@ -100,8 +115,8 @@ func escapeKey(key string) string {
 	return strings.Join(segs, "/")
 }
 
-// seed uploads every object of the set (or only the one named), over any object of that key.
-// The big object is composed in the bucket from the 64 MiB block (put).
+// seed uploads every object of the golden set (or only the one named), over any object of that key, then the listing
+// set (seedListing) unless one was named. The big object is composed in the bucket from the 64 MiB block (put).
 func seed(bucket, only string) error {
 	done := false
 	for _, o := range stagingset.Objects() {
@@ -122,6 +137,39 @@ func seed(bucket, only string) error {
 	}
 	if !done {
 		return fmt.Errorf("no object %q in the set", only)
+	}
+	if only == "" {
+		return seedListing(bucket)
+	}
+	return nil
+}
+
+// seedListing makes the listing set's 1-byte objects in a local folder and syncs it to ListingPrefix with the aws CLI,
+// which uploads them several at once. --size-only uploads only the keys not there yet, so a seed run again costs only
+// a listing, and --delete removes any key under ListingPrefix the set no longer has.
+func seedListing(bucket string) error {
+	dir, err := os.MkdirTemp("", "stagingset-listing-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	keys := stagingset.ListingKeys()
+	for _, k := range keys {
+		name := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(k, stagingset.ListingPrefix)))
+		if err = os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return err
+		}
+		if err = os.WriteFile(name, []byte(stagingset.ListingContent), 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(os.Stderr, "seeding the %d keys of %s (only those not there yet)\n", len(keys), uri(bucket, stagingset.ListingPrefix))
+	cmd := exec.Command("aws", "s3", "sync", "--size-only", "--delete", "--only-show-errors",
+		"--content-type", "text/plain", dir, uri(bucket, stagingset.ListingPrefix))
+	cmd.Env = append(os.Environ(), "AWS_REQUEST_CHECKSUM_CALCULATION=when_required")
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err = cmd.Run(); err != nil {
+		return fmt.Errorf("aws s3 sync: %w", err)
 	}
 	return nil
 }
@@ -299,33 +347,58 @@ type head struct {
 
 // verify checks that the bucket holds the set and nothing else: each object's size, headers, metadata, tags, storage
 // class, part count and checksum algorithm, and the SHA-256 of every object up to 64 MiB (downloaded) against the
-// committed manifest.
+// committed manifest; and under ListingPrefix, the listing set's keys (their count and checksum), each of 1 byte.
 func verify(bucket, _ string) error {
-	committed, err := stagingset.Committed()
+	m, err := stagingset.CommittedFile()
 	if err != nil {
 		return err
 	}
+	committed := m.Objects
 	want := map[string]stagingset.Object{}
 	for _, o := range committed {
 		want[o.Key] = o
 	}
-	out, err := aws(nil, "s3api", "list-objects-v2", "--bucket", bucket)
+	// Key and size only: the listing set makes this listing large.
+	out, err := aws(nil, "s3api", "list-objects-v2", "--bucket", bucket, "--query", "Contents[].[Key,Size]")
 	if err != nil {
 		return err
 	}
-	var listing struct{ Contents []struct{ Key string } }
-	if len(bytes.TrimSpace(out)) > 0 {
-		if err = json.Unmarshal(out, &listing); err != nil {
+	var contents [][2]json.RawMessage
+	if t := bytes.TrimSpace(out); len(t) > 0 && !bytes.Equal(t, []byte("null")) {
+		if err = json.Unmarshal(t, &contents); err != nil {
 			return err
 		}
 	}
 	var problems []string
 	found := map[string]bool{}
-	for _, c := range listing.Contents {
-		found[c.Key] = true
-		if _, ok := want[c.Key]; !ok {
-			problems = append(problems, c.Key+": not in the set")
+	var listingKeys []string
+	wrongSize := 0
+	for _, c := range contents {
+		var key string
+		var size int64
+		if err = errors.Join(json.Unmarshal(c[0], &key), json.Unmarshal(c[1], &size)); err != nil {
+			return err
 		}
+		if strings.HasPrefix(key, stagingset.ListingPrefix) {
+			listingKeys = append(listingKeys, key) // in key order, as S3 lists them
+			if size != int64(len(stagingset.ListingContent)) {
+				if wrongSize++; wrongSize <= 10 { // the first few, not up to the whole set
+					problems = append(problems, fmt.Sprintf("%s: size %d, want %d", key, size, len(stagingset.ListingContent)))
+				}
+			}
+			continue
+		}
+		found[key] = true
+		if _, ok := want[key]; !ok {
+			problems = append(problems, key+": not in the set")
+		}
+	}
+	if wrongSize > 10 {
+		problems = append(problems, fmt.Sprintf("%s: %d objects of the wrong size in all", stagingset.ListingPrefix, wrongSize))
+	}
+	if got := stagingset.ListingSummary(listingKeys); got != m.Listing {
+		problems = append(problems, fmt.Sprintf("%s: %d keys with checksum %s, want %d with %s (seed -listing)",
+			stagingset.ListingPrefix, got.Keys, got.SHA256, m.Listing.Keys, m.Listing.SHA256))
 	}
 	for _, o := range committed {
 		if !found[o.Key] {
@@ -337,7 +410,8 @@ func verify(bucket, _ string) error {
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "\n"))
 	}
-	fmt.Fprintf(os.Stderr, "%s holds the %d objects of the set, as the manifest says\n", bucket, len(committed))
+	fmt.Fprintf(os.Stderr, "%s holds the %d objects of the set and the %d keys of the listing set, as the manifest says\n",
+		bucket, len(committed), m.Listing.Keys)
 	return nil
 }
 
