@@ -1186,8 +1186,8 @@ to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writ
 - `--no-clobber` never overwrites. s3kor heads the destination first (so an existing object costs no transfer), then
   writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if
   the object appeared in between, so nothing is overwritten even by a copy running at the same time. An S3-compatible
-  endpoint that answers 501 Not Implemented to the condition gets the write again without it, so only the check before
-  it protects the object there; an endpoint that ignores the header is the same. S3's 409
+  endpoint that answers 501 Not Implemented to the condition gets the destination headed again and, if it isn't there,
+  the write again without the condition, so only that check protects the object there; an endpoint that ignores the header is the same. S3's 409
   ConditionalRequestConflict (another write of the key in flight at the same moment) fails the object, and the
   message says so. A local file is created with `O_EXCL`, so it is never truncated; one whose download fails is
   removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
@@ -1196,9 +1196,13 @@ to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writ
   object's Last-Modified).
 
 The check before the write is a HeadObject, which needs `s3:GetObject` on the destination; without `s3:ListBucket`
-too, S3 answers 403 rather than 404 for an object that isn't there, and the copy of it fails. Given together, each
-must allow the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
-costs one HeadObject more.
+too, S3 answers 403 rather than 404 for an object that isn't there. Under `--no-clobber` that 403 is taken as
+unknown and the write's `If-None-Match` decides: a missing object is written, and one that exists but can't be
+headed fails with the write's 412 rather than counting as kept. On an endpoint that answers 501 to the condition, the
+object fails rather than being written without knowing, though `--dry-run` counts it as written.
+`--if-size-differ` and `--if-source-newer` need the answer, so the copy of it fails. Given together, each must allow
+the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
+costs one HeadObject more (two on an endpoint that answers 501 to `If-None-Match`).
 
 ## Wildcards and filters
 
