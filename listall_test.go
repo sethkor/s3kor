@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/url"
 	"slices"
 	"strings"
@@ -436,5 +437,85 @@ func TestCountObjectsParallel(t *testing.T) {
 	}
 	if tot.total != (duCount{75, 75}) || b.delimited() != 1 {
 		t.Errorf("got %+v in listings %v; want 75 objects of 1 byte, by folder", tot.total, b.lists)
+	}
+}
+
+// TestListAllObjectsRandomLayouts lists random layouts, with a fixed seed, and checks each gives every key under its
+// prefix exactly once: going down levels, fanning out, and switching to a serial listing part way through a level,
+// with keys of awkward shapes (markers ending in /, //, multi-byte UTF-8, keys between folders and beside them).
+func TestListAllObjectsRandomLayouts(t *testing.T) {
+	rng := rand.New(rand.NewPCG(188, 1))
+	segs := []string{"a", "b", "d", "x", "0", "z", ".", "é", "日", "-"}
+	seg := func() string {
+		var sb strings.Builder
+		for range 1 + rng.IntN(2) {
+			sb.WriteString(segs[rng.IntN(len(segs))])
+		}
+		return sb.String()
+	}
+	fanned, resumed := 0, 0
+	for run := range 300 {
+		set := map[string]bool{}
+		base := []string{"", "d/", "d/sub/"}[rng.IntN(3)]
+		if rng.IntN(2) == 0 { // a big folder first, so the listing fans out
+			for i := range 20 + rng.IntN(40) {
+				set[fmt.Sprintf("%sbig/%03d", base, i)] = true
+			}
+		}
+		for range rng.IntN(120) { // small folders, often enough to switch
+			set[fmt.Sprintf("%ss%s%02d/x", base, seg(), rng.IntN(100))] = true
+		}
+		for range 5 + rng.IntN(60) {
+			k := base
+			for range 1 + rng.IntN(3) {
+				k += seg() + []string{"/", "/", "//"}[rng.IntN(3)]
+			}
+			if rng.IntN(4) != 0 {
+				k = strings.TrimSuffix(k, "/") + seg() // most keys aren't folder markers
+			}
+			set[k] = true
+		}
+		for range rng.IntN(4) { // keys beside base, before and after it
+			set[seg()] = true
+		}
+		b := &fakeBucket{pageSize: 2 + rng.IntN(9)}
+		for k := range set {
+			b.keys = append(b.keys, k)
+		}
+		slices.Sort(b.keys)
+		prefixes := []string{"", strings.TrimSuffix(base, "/"), base}
+		if k := b.keys[rng.IntN(len(b.keys))]; len(k) > 1 {
+			prefixes = append(prefixes, k[:1+rng.IntN(len(k)-1)]) // may end mid-name, or mid-rune
+		}
+		prefix := prefixes[rng.IntN(len(prefixes))]
+		workers := 1 + rng.IntN(16)
+		var (
+			mu  sync.Mutex
+			got []string
+		)
+		err := listAllObjects(context.Background(), b, "bkt", prefix, workers, func(objects []types.Object) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, o := range objects {
+				got = append(got, aws.ToString(o.Key))
+			}
+		})
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		slices.Sort(got)
+		if want := wantUnder(b, prefix); !slices.Equal(got, want) {
+			t.Fatalf("run %d, prefix %q, %d workers, pages of %d: listed %d keys, want %d, each once\nkeys %q",
+				run, prefix, workers, b.pageSize, len(got), len(want), b.keys)
+		}
+		if b.delimited() > 0 {
+			fanned++
+		}
+		if b.resumed() {
+			resumed++
+		}
+	}
+	if fanned < 30 || resumed < 5 {
+		t.Errorf("%d layouts listed by folder, %d switched part way: want the layouts to reach both", fanned, resumed)
 	}
 }
