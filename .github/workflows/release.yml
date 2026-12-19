@@ -77,12 +77,12 @@ jobs:
     permissions:
       contents: read
       id-token: write # the called job's OIDC token, which its role trusts
-    uses: $/.github/workflows/integration-aws.yml # zizmor: ignore[secrets-inherit]
-    # The role's ARN is an aws-integration environment secret, and a called job sees its environment's secrets only
-    # when the caller inherits them; with: can't pass one (the caller has no environment to read it from). Without
-    # this the called job's "Check the role is set" step fails. The called workflow is this repository's own and reads
-    # only that secret.
-    secrets: inherit
+    uses: $/.github/workflows/integration-aws.yml
+    # The role's ARN is an aws-integration environment secret. A called job reads its environment's secrets only when
+    # the caller passes them, by name even if the secret exists only in the environment; one not passed is empty
+    # (GitHub's "Reuse workflows", environment secrets).
+    secrets:
+      S3KOR_INTEGRATION_ROLE_ARN: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
     with:
       release: true
 
