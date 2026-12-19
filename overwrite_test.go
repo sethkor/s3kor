@@ -47,11 +47,12 @@ func TestOverwritePolicyKeep(t *testing.T) {
 	}
 }
 
-// condStub is an S3 endpoint for writeOnce: HEAD answers exists (200, 3 bytes) or 404, and PUT answers put, after
-// recording its If-None-Match header.
+// condStub is an S3 endpoint for writeOnce: HEAD answers exists (200, 3 bytes) or 404, or 403 if forbidden, and PUT
+// answers put, after recording its If-None-Match header.
 type condStub struct {
-	exists bool
-	put    int
+	exists    bool
+	forbidden bool // HEAD answers 403, as S3 does without s3:ListBucket
+	put       int
 
 	mu          sync.Mutex
 	ifNoneMatch []string
@@ -65,7 +66,10 @@ func (s *condStub) Do(r *http.Request) (*http.Response, error) {
 	body := ""
 	switch r.Method {
 	case http.MethodHead:
-		if !s.exists {
+		switch {
+		case s.forbidden:
+			status = http.StatusForbidden
+		case !s.exists:
 			status = http.StatusNotFound
 		}
 	case http.MethodPut:
@@ -124,6 +128,35 @@ func TestKeepObject(t *testing.T) {
 	if got, err := condCopier(t, stub, overwritePolicy{noClobber: true}).keepObject("k", 3, src); err != nil || got {
 		t.Errorf("missing destination: %v, %v; want false", got, err)
 	}
+
+	// https://github.com/sethkor/s3kor/issues/140: a HEAD refused with 403 (no s3:ListBucket) is unknown under
+	// --no-clobber, left to If-None-Match; the other two flags need the HEAD's answer, so it fails them.
+	stub.forbidden = true
+	for _, p := range []overwritePolicy{{noClobber: true}, {noClobber: true, ifSizeDiffer: true}} {
+		if got, err := condCopier(t, stub, p).keepObject("k", 3, src); err != nil || got {
+			t.Errorf("%+v, HEAD 403: %v, %v; want not kept, no error", p, got, err)
+		}
+	}
+	for _, p := range []overwritePolicy{{ifSizeDiffer: true}, {ifSourceNewer: true}} {
+		if got, err := condCopier(t, stub, p).keepObject("k", 3, src); err == nil || got {
+			t.Errorf("%+v, HEAD 403: %v, %v; want the 403", p, got, err)
+		}
+	}
+	// A custom endpoint may ignore If-None-Match, so there a 403 still fails the object.
+	custom := condCopier(t, stub, overwritePolicy{noClobber: true})
+	custom.destSvc = s3.NewFromConfig(offlineSessionWith(t, stub).cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String("http://s3.example.test")
+		o.UsePathStyle = true
+	})
+	if got, err := custom.keepObject("k", 3, src); !isForbidden(err) || got {
+		t.Errorf("--no-clobber, custom endpoint, HEAD 403: %v, %v; want the 403", got, err)
+	}
+	// A dry run sends no write for If-None-Match to decide, so a 403 fails the object, saying what a real run does.
+	dry := condCopier(t, stub, overwritePolicy{noClobber: true})
+	dry.dryRun = true
+	if got, err := dry.keepObject("k", 3, src); !isForbidden(err) || got || !strings.Contains(err.Error(), "only if it doesn't") {
+		t.Errorf("--no-clobber --dry-run, HEAD 403: %v, %v; want the 403, saying a real run decides", got, err)
+	}
 }
 
 func TestWriteOnce(t *testing.T) {
@@ -137,38 +170,77 @@ func TestWriteOnce(t *testing.T) {
 	t.Run("without --no-clobber, no condition", func(t *testing.T) {
 		stub := &condStub{put: http.StatusOK}
 		cp := condCopier(t, stub, overwritePolicy{ifSizeDiffer: true})
-		if kept, err := cp.writeOnce("k", put(cp)); kept || err != nil || stub.ifNoneMatch[0] != "" {
+		if kept, err := cp.writeOnce("k", true, put(cp)); kept || err != nil || stub.ifNoneMatch[0] != "" {
 			t.Errorf("kept %v, err %v, If-None-Match %q", kept, err, stub.ifNoneMatch)
 		}
 	})
 	t.Run("412 for an object made meanwhile: kept", func(t *testing.T) {
 		stub := &condStub{put: http.StatusPreconditionFailed, exists: true}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		if kept, err := cp.writeOnce("k", put(cp)); !kept || err != nil || stub.ifNoneMatch[0] != "*" {
+		if kept, err := cp.writeOnce("k", true, put(cp)); !kept || err != nil || stub.ifNoneMatch[0] != "*" {
 			t.Errorf("kept %v, err %v, If-None-Match %q", kept, err, stub.ifNoneMatch)
 		}
 	})
 	t.Run("412 with no object there: a failure", func(t *testing.T) {
 		stub := &condStub{put: http.StatusPreconditionFailed}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		if kept, err := cp.writeOnce("k", put(cp)); kept || err == nil {
+		if kept, err := cp.writeOnce("k", true, put(cp)); kept || err == nil {
 			t.Errorf("kept %v, err %v; want the 412", kept, err)
 		}
 	})
 	t.Run("501: written again without the condition", func(t *testing.T) {
 		stub := &condStub{put: http.StatusNotImplemented}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		if kept, err := cp.writeOnce("k", put(cp)); kept || err != nil {
+		if kept, err := cp.writeOnce("k", true, put(cp)); kept || err != nil {
 			t.Errorf("kept %v, err %v; want written", kept, err)
 		}
 		if len(stub.ifNoneMatch) != 2 || stub.ifNoneMatch[0] != "*" || stub.ifNoneMatch[1] != "" {
 			t.Errorf("If-None-Match per PUT %q, want * then none", stub.ifNoneMatch)
 		}
 	})
+	t.Run("501 with the destination there now: kept, not written again", func(t *testing.T) {
+		stub := &condStub{put: http.StatusNotImplemented, exists: true}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		if kept, err := cp.writeOnce("k", true, put(cp)); !kept || err != nil || len(stub.ifNoneMatch) != 1 {
+			t.Errorf("kept %v, err %v, If-None-Match per PUT %q; want kept after the one PUT", kept, err, stub.ifNoneMatch)
+		}
+	})
+	t.Run("501 with HEAD refused (403): a failure, not written without the condition", func(t *testing.T) {
+		stub := &condStub{put: http.StatusNotImplemented, forbidden: true}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		kept, err := cp.writeOnce("k", true, put(cp))
+		if kept || err == nil || !strings.Contains(err.Error(), "whether it exists is unknown") {
+			t.Errorf("kept %v, err %v; want a failure saying the destination is unknown", kept, err)
+		}
+		if len(stub.ifNoneMatch) != 1 || stub.ifNoneMatch[0] != "*" {
+			t.Errorf("If-None-Match per PUT %q, want only the one with *", stub.ifNoneMatch)
+		}
+	})
+	t.Run("412 with HEAD refused (403), with a source condition: a failure, not kept", func(t *testing.T) {
+		stub := &condStub{put: http.StatusPreconditionFailed, forbidden: true}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		if kept, err := cp.writeOnce("k", true, put(cp)); kept || !isPreconditionFailed(err) || len(stub.ifNoneMatch) != 1 {
+			t.Errorf("kept %v, err %v, If-None-Match per PUT %q; want the 412 after the one PUT", kept, err, stub.ifNoneMatch)
+		}
+	})
+	t.Run("412 with HEAD refused (403), no source condition: kept", func(t *testing.T) {
+		stub := &condStub{put: http.StatusPreconditionFailed, forbidden: true}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		if kept, err := cp.writeOnce("k", false, put(cp)); !kept || err != nil || len(stub.ifNoneMatch) != 1 {
+			t.Errorf("kept %v, err %v, If-None-Match per PUT %q; want kept after the one PUT", kept, err, stub.ifNoneMatch)
+		}
+	})
+	t.Run("412 with no object there, no source condition: still a failure", func(t *testing.T) {
+		stub := &condStub{put: http.StatusPreconditionFailed}
+		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
+		if kept, err := cp.writeOnce("k", false, put(cp)); kept || !isPreconditionFailed(err) {
+			t.Errorf("kept %v, err %v; want the 412", kept, err)
+		}
+	})
 	t.Run("409 ConditionalRequestConflict: a failure that says so", func(t *testing.T) {
 		stub := &condStub{put: http.StatusConflict}
 		cp := condCopier(t, stub, overwritePolicy{noClobber: true})
-		kept, err := cp.writeOnce("k", put(cp))
+		kept, err := cp.writeOnce("k", true, put(cp))
 		if kept || err == nil || !strings.Contains(err.Error(), "in flight at the same time") ||
 			!strings.Contains(err.Error(), "ConditionalRequestConflict") {
 			t.Errorf("kept %v, err %v; want a failure naming the conflict", kept, err)
@@ -209,11 +281,12 @@ func TestTarRefusesOverwriteFlags(t *testing.T) {
 }
 
 // completeStub is an S3 endpoint for a --dest-profile multipart copy's CompleteMultipartUpload: each Complete answers
-// the next status of complete (200 once they run out), HEAD answers exists or 404, and it records each Complete's
-// If-None-Match and each AbortMultipartUpload.
+// the next status of complete (200 once they run out), HEAD answers exists or 404 (403 if forbidden), and it records
+// each Complete's If-None-Match and each AbortMultipartUpload.
 type completeStub struct {
-	complete []int
-	exists   bool
+	complete  []int
+	exists    bool
+	forbidden bool
 
 	mu          sync.Mutex
 	ifNoneMatch []string
@@ -230,7 +303,10 @@ func (s *completeStub) Do(r *http.Request) (*http.Response, error) {
 	resp := okResponse("")
 	switch {
 	case r.Method == http.MethodHead:
-		if !s.exists {
+		switch {
+		case s.forbidden:
+			resp.StatusCode = http.StatusForbidden
+		case !s.exists:
 			resp.StatusCode = http.StatusNotFound
 		}
 	case r.Method == http.MethodPost && q.Has("uploadId"):
@@ -257,9 +333,10 @@ func (s *completeStub) Do(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// A --dest-profile multipart copy under --no-clobber sends If-None-Match: * on its CompleteMultipartUpload, sends it
-// again without the condition to an endpoint that answers 501, counts a 412 with the destination there as kept, and
-// aborts the upload of a Complete that failed or was refused.
+// A --dest-profile multipart copy under --no-clobber sends If-None-Match: * on its CompleteMultipartUpload; to an
+// endpoint that answers 501 it sends it again without the condition only when the extra HEAD answers 404. It counts a
+// 412 with the destination there, or with its HEAD refused (403), as kept, and aborts the upload of a Complete that
+// failed or was refused.
 func TestDestProfileCompleteNoClobber(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -273,6 +350,9 @@ func TestDestProfileCompleteNoClobber(t *testing.T) {
 		{"412 with nothing there: a failure", &completeStub{complete: []int{412}}, []string{"*"}, 1, ""},
 		{"a failed Complete: aborted", &completeStub{complete: []int{400}}, []string{"*"}, 1, ""},
 		{"501: sent again without the condition", &completeStub{complete: []int{501}}, []string{"*", ""}, 0, opCopy},
+		{"501 with the destination there now: kept", &completeStub{complete: []int{501}, exists: true}, []string{"*"}, 1, opKept},
+		{"501 with HEAD refused (403): a failure", &completeStub{complete: []int{501}, forbidden: true}, []string{"*"}, 1, ""},
+		{"412 with HEAD refused (403): kept", &completeStub{complete: []int{412}, forbidden: true}, []string{"*"}, 1, opKept},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			src, err := parseLocation("s3://src/")
@@ -344,11 +424,12 @@ func TestKeptInSummary(t *testing.T) {
 	}
 }
 
-// writeStub is an S3 endpoint for --no-clobber's real write paths: nothing exists (HEAD 404), and it records the
-// If-None-Match header and body size of each PutObject and CompleteMultipartUpload. The first PutObject answers
-// firstPut (200 if 0).
+// writeStub is an S3 endpoint for --no-clobber's real write paths: nothing exists (HEAD answers head, 404 if 0), and it
+// records the If-None-Match header and body size of each PutObject and CompleteMultipartUpload. The first PutObject
+// answers firstPut (200 if 0).
 type writeStub struct {
 	firstPut int
+	head     int
 
 	mu       sync.Mutex
 	puts     []string // If-None-Match of each PutObject
@@ -363,6 +444,9 @@ func (s *writeStub) Do(r *http.Request) (*http.Response, error) {
 	case r.Method == http.MethodHead && key != "": // the objects; the bucket (HeadBucket) is there
 		resp := okResponse("")
 		resp.StatusCode = http.StatusNotFound
+		if s.head != 0 {
+			resp.StatusCode = s.head
+		}
 		return resp, nil
 	case r.Method == http.MethodPost && q.Has("uploads"):
 		return okResponse("<InitiateMultipartUploadResult><UploadId>up</UploadId></InitiateMultipartUploadResult>"), nil
@@ -420,6 +504,25 @@ func TestNoClobberUploadSendsCondition(t *testing.T) {
 	}
 	if len(stub.puts) != 1 || stub.puts[0] != "*" || len(stub.complete) != 1 || stub.complete[0] != "*" {
 		t.Errorf("PutObject If-None-Match %q, CompleteMultipartUpload %q; want * on each", stub.puts, stub.complete)
+	}
+}
+
+// cp --no-clobber with credentials whose HeadObject answers 403 (no s3:ListBucket) still uploads, with If-None-Match: *
+// deciding (https://github.com/sethkor/s3kor/issues/140).
+func TestNoClobberUploadHead403(t *testing.T) {
+	src := t.TempDir()
+	sparseFiles(t, src, map[string]int64{"small": 10})
+	stub := &writeStub{head: http.StatusForbidden}
+	cp, err := NewBucketCopier(false, src, "s3://bucket/p", 1, nil, offlineSessionWith(t, stub), uploadTemplate(), "",
+		true, false, withOverwrite(noClobberFlags()))
+	if err == nil {
+		waitOrFail(t, func() { err = cp.copy() })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.puts) != 1 || stub.puts[0] != "*" {
+		t.Errorf("PutObject If-None-Match %q, want one with *", stub.puts)
 	}
 }
 

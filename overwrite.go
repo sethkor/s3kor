@@ -92,20 +92,46 @@ func conditionalConflict(err error) bool {
 	return errors.As(err, &ae) && ae.ErrorCode() == "ConditionalRequestConflict"
 }
 
-// keepObject reports whether the destination object key is kept under cp.overwrite, for a source of srcSize bytes
-// modified at srcTime: it heads the object (false when it doesn't exist). Without an overwrite flag it sends nothing.
-func (cp *BucketCopier) keepObject(key string, srcSize int64, srcTime time.Time) (bool, error) {
-	if !cp.overwrite.checks() {
-		return false, nil
-	}
+// isForbidden reports whether err is a 403: from a HeadObject, what S3 answers without s3:ListBucket for an object
+// that isn't there, as well as for one that is but can't be read.
+func isForbidden(err error) bool {
+	var re *awshttp.ResponseError
+	return errors.As(err, &re) && re.HTTPStatusCode() == http.StatusForbidden
+}
+
+// headDest heads the destination object key: nil, with no error, when it doesn't exist (404).
+func (cp *BucketCopier) headDest(key string) (*s3.HeadObjectOutput, error) {
 	head, err := cp.destSvc.HeadObject(destinationRead(context.Background()), &s3.HeadObjectInput{
 		Bucket: aws.String(cp.dest.Host),
 		Key:    aws.String(key),
 	})
 	if isNotFound(err) {
+		return nil, nil
+	}
+	return head, err
+}
+
+// keepObject reports whether the destination object key is kept under cp.overwrite, for a source of srcSize bytes
+// modified at srcTime: it heads the object (false when it doesn't exist). Without an overwrite flag it sends nothing.
+// Under --no-clobber, on AWS S3 itself (no custom endpoint), a HEAD refused with 403 (no s3:ListBucket) is taken as
+// unknown, not kept: the write's If-None-Match, which AWS S3 honours, decides (writeOnce), and the other two flags
+// never matter beside --no-clobber. One that exists but can't be headed (its s3:GetObject denied) then fails with the
+// write's 412, which counts as kept unless a copy's source condition may have sent it (writeOnce). A custom endpoint
+// may ignore the condition, so a 403 there still fails the object. A dry run sends no write to decide, so there the
+// 403 fails the object too, saying what a real run would do, rather than report a write that may not happen.
+func (cp *BucketCopier) keepObject(key string, srcSize int64, srcTime time.Time) (bool, error) {
+	if !cp.overwrite.checks() {
 		return false, nil
 	}
-	if err != nil {
+	head, err := cp.headDest(key)
+	if cp.overwrite.noClobber && isForbidden(err) && cp.destSvc.Options().BaseEndpoint == nil {
+		if cp.dryRun {
+			return false, fmt.Errorf("whether the destination exists is unknown (its HeadObject is refused, 403); "+
+				"a real run writes it only if it doesn't (If-None-Match): %w", err)
+		}
+		return false, nil
+	}
+	if err != nil || head == nil {
 		return false, err
 	}
 	return cp.overwrite.keep(srcSize, srcTime, aws.ToInt64(head.ContentLength), aws.ToTime(head.LastModified)), nil
@@ -132,11 +158,16 @@ func (cp *BucketCopier) keepFile(path string, srcSize int64, srcTime time.Time) 
 
 // writeOnce runs write, a write of the destination object key, with If-None-Match: * under --no-clobber (nil
 // otherwise), so that an object created since keepObject's check is never overwritten: S3 refuses the write with 412,
-// and the object is kept. A 412 can also be a source precondition (the listed version is gone), so the destination is
-// headed again, and only a destination that exists now means kept. An endpoint that doesn't implement the condition
-// (501) gets the write again without it: keepObject's check, just before, is then all there is. A 409
+// and the object is kept. sourceCondition says whether write also carries a source precondition (CopySourceIfMatch on
+// a copy), so that a 412 may be the source's (the listed version is gone): the destination is then headed again, and
+// only a destination that exists now means kept. Without one (an upload, or a --dest-profile Complete), a 412 can only
+// be the destination's, so a HEAD refused with 403 (what keepObject lets through as unknown on AWS S3) counts as kept
+// too. An endpoint that doesn't implement the condition (501) gets the destination headed again and, only if it isn't
+// there, the write again without the condition: that HEAD keeps an object made since keepObject's check, and it is
+// then all the protection there is, so a 403 there fails the object rather than write without knowing. A 409
 // ConditionalRequestConflict (another write of the key in flight at once) fails the object, with a message saying so.
-func (cp *BucketCopier) writeOnce(key string, write func(ifNoneMatch *string) error) (kept bool, err error) {
+func (cp *BucketCopier) writeOnce(key string, sourceCondition bool, write func(ifNoneMatch *string) error) (kept bool,
+	err error) {
 	if !cp.overwrite.noClobber {
 		return false, write(nil)
 	}
@@ -145,11 +176,23 @@ func (cp *BucketCopier) writeOnce(key string, write func(ifNoneMatch *string) er
 	case err == nil:
 		return false, nil
 	case isPreconditionFailed(err):
-		if exists, headErr := cp.keepObject(key, 0, time.Time{}); headErr == nil && exists {
+		head, headErr := cp.headDest(key)
+		if (headErr == nil && head != nil) || (!sourceCondition && isForbidden(headErr)) {
 			return true, nil
 		}
 		return false, err
 	case conditionalUnsupported(err):
+		head, headErr := cp.headDest(key)
+		switch {
+		case isForbidden(headErr):
+			return false, fmt.Errorf("not written: the endpoint doesn't implement If-None-Match (501), and "+
+				"its HeadObject of the destination is refused (403; s3:ListBucket is needed to tell a missing "+
+				"object), so whether it exists is unknown: %w", headErr)
+		case headErr != nil:
+			return false, headErr
+		case head != nil:
+			return true, nil
+		}
 		return false, write(nil)
 	case conditionalConflict(err):
 		return false, fmt.Errorf("not written: another write of this key was in flight at the same time, "+
