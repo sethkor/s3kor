@@ -151,6 +151,12 @@ func TestKeepObject(t *testing.T) {
 	if got, err := custom.keepObject("k", 3, src); !isForbidden(err) || got {
 		t.Errorf("--no-clobber, custom endpoint, HEAD 403: %v, %v; want the 403", got, err)
 	}
+	// A dry run sends no write for If-None-Match to decide, so a 403 fails the object, saying what a real run does.
+	dry := condCopier(t, stub, overwritePolicy{noClobber: true})
+	dry.dryRun = true
+	if got, err := dry.keepObject("k", 3, src); !isForbidden(err) || got || !strings.Contains(err.Error(), "only if it doesn't") {
+		t.Errorf("--no-clobber --dry-run, HEAD 403: %v, %v; want the 403, saying a real run decides", got, err)
+	}
 }
 
 func TestWriteOnce(t *testing.T) {

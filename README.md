@@ -1199,8 +1199,9 @@ to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writ
 The check before the write is a HeadObject, which needs `s3:GetObject` on the destination; without `s3:ListBucket`
 too, S3 answers 403 rather than 404 for an object that isn't there. Under `--no-clobber`, on AWS S3 itself, that 403
 is taken as unknown and the write's `If-None-Match` decides: a missing object is written, and one that exists but
-can't be headed is refused with 412 and counts as kept, except for an S3-to-S3 copy, whose 412 may be its source's
-(the source changed since it was listed), so it fails. With a custom endpoint
+can't be headed is refused with 412 and counts as kept, except for an S3-to-S3 copy without `--dest-profile`, whose
+412 may be its source's (the source changed since it was listed), so it fails. A `--dry-run` sends no write to decide,
+so it reports such an object as a failure whose message says so. With a custom endpoint
 (`--custom-endpoint-url` or a profile's `endpoint_url`), which may ignore the condition, a 403 fails the object.
 `--if-size-differ` and `--if-source-newer` need the answer, so the copy of it fails. Given together, each must allow
 the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
