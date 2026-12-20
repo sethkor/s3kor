@@ -24,6 +24,7 @@ var (
 	compareConcurrent  = concurrentFlag(compareCmd, DefaultConcurrent, "Maximum number of objects to work on at once; --checksum compares at most 16 at once.")
 	compareDestProfile = compareCmd.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	compareChecksumOn  = compareCmd.Flag("checksum", "Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone").Default("false").Bool()
+	compareStrict      = compareCmd.Flag("strict", "With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone").Default("false").Bool()
 	compareSelect      = selectFlagsFor(compareCmd)
 )
 
@@ -38,6 +39,9 @@ func runCompare(sess *awsSession, rep reporter) error {
 		mode = compareChecksum
 	}
 	out := newCompareReporter(rep, os.Stdout, os.Stderr, *pVerbose)
+	if err := checkStrict(*compareStrict, *compareChecksumOn); err != nil {
+		return out.setupFailed(err)
+	}
 	if err := compareLocations(*compareSource, *compareDestination); err != nil {
 		return out.setupFailed(err)
 	}
@@ -47,7 +51,16 @@ func runCompare(sess *awsSession, rep reporter) error {
 		return out.setupFailed(err)
 	}
 	sy.withCompare(mode)
+	sy.strict = *compareStrict
 	return sy.compare()
+}
+
+// checkStrict refuses --strict without --checksum, where it would have nothing to do: pairs are compared by size alone.
+func checkStrict(strict, checksum bool) error {
+	if strict && !checksum {
+		return errors.New("compare: --strict needs --checksum: without it, pairs are compared by size alone")
+	}
+	return nil
 }
 
 // compareLocations refuses two local folders, which NewSync would refuse with sync's usage line.
@@ -69,7 +82,9 @@ func compareLocations(source, dest string) error {
 // compare reports every key as the same, differing, or only on one side, then returns differencesFound if any
 // differ. A failure (a listing, a walk, or with --checksum a HeadObject or a local file that can't be read) returns
 // the failures, which exit 2, and then nothing is reported as only in the destination: an incomplete source would
-// make that list wrong.
+// make that list wrong. A key a download would refuse (S3 to a local folder) is such a failure too. With --strict, a
+// pair that can't be compared by content is a failure as well, but one that leaves the list right, so it is still
+// reported.
 func (sy *BucketSyncer) compare() error {
 	if err := sy.checkCompareSource(); err != nil {
 		if c, ok := sy.rep.(*compareReporter); ok {
@@ -95,7 +110,8 @@ func (sy *BucketSyncer) compare() error {
 	sy.wg.Wait()
 	sy.ewg.Wait()
 
-	if len(sy.errorList.errorList) > 0 || len(listingErrors(sy.srcLister, sy.destLister)) > 0 {
+	// A pair --strict couldn't compare (uncomparable) leaves the listings complete: only other failures stop it.
+	if int64(len(sy.errorList.errorList)) > sy.uncomparable.Load() || len(listingErrors(sy.srcLister, sy.destLister)) > 0 {
 		sy.rep.note("compare: what only the destination has isn't reported, as there were failures")
 	} else {
 		for _, k := range sy.deleteCandidates() {
@@ -148,8 +164,8 @@ func (sy *BucketSyncer) verdicts(found bool, src, dst string, size, destSize int
 	return differs, same
 }
 
-// downloadPath is where a key's download goes below the local destination folder, or the key itself if a download
-// refuses it (localPath).
+// downloadPath is where a key's download goes below the local destination folder. compare reports a key a download
+// refuses (localPath) as a failure before asking, so the key itself, returned then, is only a fallback.
 func (sy *BucketSyncer) downloadPath(key string) string {
 	if path, err := localPath(sy.dest.Path, key); err == nil {
 		return path

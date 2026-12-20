@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -39,6 +41,11 @@ type BucketSyncer struct {
 	// reportOnly is compare (compare.go): each source is reported as the same, differing or only in the source, and
 	// nothing is copied.
 	reportOnly bool
+	// strict is compare --strict: with --checksum, a pair that can't be compared by content is a failure (exit 2),
+	// not the same by size alone. uncomparable counts those failures, which don't stop compare reporting what only
+	// the destination has: the source was listed in full.
+	strict       bool
+	uncomparable atomic.Int64
 }
 
 // objDateSize stores mod time and sizes to use when checking if a file or object should by synced. It holds values,
@@ -228,6 +235,19 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 		for _, object := range item {
 			key := aws.ToString(object.Key)
 			src := s3URI(sy.source.Host, key)
+			if sy.reportOnly {
+				// compare: a key a download refuses is a failure, exit 2, with sync's error, not a key only in the
+				// source (https://github.com/sethkor/s3kor/issues/219): one that would land outside the folder
+				// (localPath), or one that doesn't end in a file name and isn't a folder marker (namesFile).
+				if _, err := localPath(sy.dest.Path, key); err != nil {
+					sy.errors <- copyError{error: err}
+					continue
+				}
+				if !isFolderMarker(object) && !namesFile(key) {
+					sy.errors <- copyError{error: fmt.Errorf("%s: not copied, its key doesn't end in a file name", key)}
+					continue
+				}
+			}
 			skip := func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) }
 			if isFolderMarker(object) {
 				upToDate := sy.markerUpToDate(object)
