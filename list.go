@@ -847,6 +847,12 @@ func (r *race) sift(keys []types.Object) (give []types.Object, after string, err
 	return give, after, nil
 }
 
+// errFeedListing is a failed request of the delimited listing that finds the folders to list alongside.
+type errFeedListing struct{ err error }
+
+func (e errFeedListing) Error() string { return e.err.Error() }
+func (e errFeedListing) Unwrap() error { return e.err }
+
 // errKeyOrder is a listing whose keys don't come in ascending order.
 var errKeyOrder = errors.New("the listing's keys aren't in ascending order")
 
@@ -966,10 +972,16 @@ func listWithFolders(ctx context.Context, api, serial s3.ListObjectsV2APIClient,
 			fail(err)
 		}
 	})
-	// A failure of the delimited listing once the serial listing is done fails nothing: every key has been given or is
-	// being given by a folder already taken.
+	// A failed request of the delimited listing (an IAM policy that refuses a delimiter, a server that doesn't take one)
+	// only stops the folders being listed alongside: the serial listing gives the keys of every folder not taken, and
+	// each folder taken is listed in full. Anything else wrong with it (a folder outside the level) fails the listing,
+	// as does any failure of a folder taken.
 	if err := r.feed(feedCtx, api, input, folders); err != nil && feedCtx.Err() == nil && !r.done() {
-		fail(err)
+		if fe := (errFeedListing{}); errors.As(err, &fe) {
+			zap.S().Debugf("listing %q: no more folders listed alongside: %v", aws.ToString(input.Prefix), fe.err)
+		} else {
+			fail(err)
+		}
 	}
 	close(folders)
 	wg.Wait()
@@ -1058,7 +1070,7 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 	for pages.more() {
 		page, err := pages.next(ctx)
 		if err != nil {
-			return "", err
+			return "", errFeedListing{err}
 		}
 		for _, e := range levelEntries(page) {
 			if e.folder && (len(e.name) <= len(prefix) || !strings.HasPrefix(e.name, prefix) ||

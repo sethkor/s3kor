@@ -281,6 +281,30 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("a refused delimited listing only stops the folders listed alongside", func(t *testing.T) {
+		// An IAM policy can refuse s3:ListBucket with a delimiter: the serial listing still gives every key.
+		b := noDelimiter{&fakeBucket{keys: folderKeys("", []string{"a", "b", "c"}, 30), pageSize: 10}}
+		var (
+			mu  sync.Mutex
+			got []string
+		)
+		err := listAllObjects(context.Background(), b, "bkt", "", 4, func(objects []types.Object) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, o := range objects {
+				got = append(got, aws.ToString(o.Key))
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, b.keys) || b.delimitedTried == 0 {
+			t.Errorf("listed %d keys (%d delimited listings tried), want all %d, each once", len(got),
+				b.delimitedTried, len(b.keys))
+		}
+	})
+
 	t.Run("exactly 4 folders in the first page fan out", func(t *testing.T) {
 		b := &fakeBucket{keys: folderKeys("", []string{"a", "b", "c", "d", "e"}, 2), pageSize: 8}
 		got, err := collect(t, b, "bkt", "", 4)
@@ -613,6 +637,22 @@ func (b *serialFirst) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inp
 		b.once.Do(func() { close(b.end) })
 	}
 	return out, err
+}
+
+// noDelimiter is a bucket that refuses every listing with a delimiter, as an IAM policy on s3:delimiter can.
+type noDelimiter struct {
+	*fakeBucket
+}
+
+func (b noDelimiter) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if in.Delimiter != nil {
+		b.mu.Lock()
+		b.delimitedTried++
+		b.mu.Unlock()
+		return nil, errors.New("AccessDenied")
+	}
+	return b.fakeBucket.ListObjectsV2(ctx, in, opts...)
 }
 
 // unordered is a bucket whose listings without a delimiter give their first two keys the wrong way round, as no S3

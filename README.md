@@ -603,7 +603,7 @@ limit, and say so; raising the limit itself differs between operating systems an
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
 
-**Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides) and `du` list a large prefix by folder,
+**Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder,
 up to 16 folders at once (fewer if `-c` is lower). Their objects then arrive in no particular order, as transfers
 already finish in none. How s3kor decides:
 
@@ -622,9 +622,12 @@ already finish in none. How s3kor decides:
   100 keys), no more are: a small folder listed on its own costs a request and saves nothing.
 - Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
   twice.
+- The listing one page at a time has an HTTP connection of its own, so it never waits for a new one, nor lands on one
+  that has carried only small replies and is still slow to send a full page.
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
-`--start-after` or `--stop-at`, and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
+`--start-after` or `--stop-at` (but for `sync --delete` to a local folder, which lists every key and keeps the range
+itself), and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
 ([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
 one page for each folder being listed, up to 16, and one for the serial listing), so a bucket of millions of keys
 isn't held in memory while they catch up. Splitting a flat key space by key range comes later

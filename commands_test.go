@@ -517,6 +517,8 @@ type fakeBucket struct {
 	lists       []string
 	serial      string // the prefix of the first listing without a delimiter
 	serialSet   bool
+	// delimitedTried counts the listings with a delimiter that a wrapper (noDelimiter) refused before they got here.
+	delimitedTried int
 }
 
 // page is the listing of prefix with delimiter ("" for none) of the keys after startAfter ("" for all), from token (""
