@@ -185,8 +185,16 @@ func (cp *BucketCopier) skipIfArchived(err copyError) bool {
 	if what == "" { // the error's own text names the object
 		what = err.Error()
 	}
-	cp.rep.note(what + ": skipped: archived, so S3 won't read it until it's restored (--skip-archived)")
-	cp.rep.done(objectEvent{op: opSkip, src: src, reason: reasonArchived})
+	class, tier := archivedTier(err)
+	why := class
+	switch {
+	case class == "": // an S3-compatible store that doesn't say
+		why = "archived"
+	case tier != "":
+		why += " (" + tier + ")"
+	}
+	cp.rep.note(what + ": skipped: " + why + ", so S3 won't read it until it's restored (--skip-archived)")
+	cp.rep.done(objectEvent{op: opSkip, src: src, reason: reasonArchived, storageClass: class})
 	return true
 }
 

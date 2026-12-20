@@ -203,9 +203,9 @@ func (r *restorer) restoreListed() error {
 	return <-listed
 }
 
-// archivedClass reports whether objects of the storage class (as a listing or HeadObject gives it; "" is STANDARD)
+// restorableClass reports whether objects of the storage class (as a listing or HeadObject gives it; "" is STANDARD)
 // may need a restore before they can be read. GLACIER_IR is read at once, like the other classes.
-func archivedClass(class string) bool {
+func restorableClass(class string) bool {
 	switch types.StorageClass(class) {
 	case types.StorageClassGlacier, types.StorageClassDeepArchive, types.StorageClassIntelligentTiering:
 		return true
@@ -229,8 +229,8 @@ func (r *restorer) restoreObject(key, versionID, class string, size int64) {
 		class = string(types.StorageClassStandard)
 	}
 	uri := s3URI(r.source.Host, key)
-	ev := objectEvent{op: opRestore, src: uri, versionID: versionID, bytes: size, class: class}
-	if !archivedClass(class) {
+	ev := objectEvent{op: opRestore, src: uri, versionID: versionID, bytes: size, storageClass: class}
+	if !restorableClass(class) {
 		ev.op, ev.reason = opSkip, reasonNotArchived
 		r.rep.done(ev)
 		return

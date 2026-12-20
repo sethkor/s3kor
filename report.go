@@ -76,8 +76,9 @@ type objectEvent struct {
 	// reasonNotArchived; or on an opRestore, a restore S3 had already: reasonAlreadyRestored, reasonInProgress. Empty
 	// otherwise.
 	reason string
-	// class is the object's storage class, in restore's events; empty otherwise.
-	class string
+	// storageClass is an archived skip's storage class (archivedTier's, without the access tier), where S3's error
+	// gave it, or the object's storage class in restore's events; empty otherwise.
+	storageClass string
 }
 
 // reasonArchived is a skip's reason under --skip-archived: S3 refused to read the source because it's archived
@@ -563,7 +564,7 @@ func (j *jsonReporter) progress(int64)     {}
 func (j *jsonReporter) done(ev objectEvent) {
 	j.t.add(ev)
 	rec := jsonRecord{Op: string(ev.op), Src: ev.src, Dst: ev.dst, VersionID: ev.versionID, DryRun: ev.dryRun,
-		Reason: ev.reason, StorageClass: ev.class}
+		Reason: ev.reason, StorageClass: ev.storageClass}
 	// A delete doesn't know the size (a kept object's is the source's), nor does an archived skip: it comes from the
 	// error.
 	if ev.op != opDelete && ev.reason != reasonArchived {

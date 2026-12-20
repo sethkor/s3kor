@@ -1146,7 +1146,8 @@ func TestAWSFilters(t *testing.T) {
 
 // TestAWSArchived: an archived (DEEP_ARCHIVE) source, which S3 won't read until it's restored
 // (https://github.com/sethkor/s3kor/issues/187): each command fails it (exit 1, not hanging), naming S3's
-// InvalidObjectState and saying it's archived and to restore it first; head still works.
+// InvalidObjectState and saying it's archived (DEEP_ARCHIVE, from the error's StorageClass) and to restore it first;
+// head still works.
 func TestAWSArchived(t *testing.T) {
 	needAWS(t)
 	src := s3uri(awsStaging, stagingset.ArchiveKey)
@@ -1163,8 +1164,9 @@ func TestAWSArchived(t *testing.T) {
 	} {
 		res := runS3korAWS(t, nil, args...)
 		if res.code != exitFailed || !strings.Contains(res.stderr, "InvalidObjectState") ||
-			!strings.Contains(res.stderr, "s3kor: 1 object is archived") {
-			t.Errorf("s3kor %s: exit %d, want 1, naming InvalidObjectState and that 1 object is archived\nstderr: %s",
+			!strings.Contains(res.stderr, "s3kor: 1 object is archived (DEEP_ARCHIVE)") {
+			t.Errorf("s3kor %s: exit %d, want 1, naming InvalidObjectState and that 1 object is archived "+
+				"(DEEP_ARCHIVE)\nstderr: %s",
 				strings.Join(args, " "), res.code, res.stderr)
 		}
 	}
@@ -1175,8 +1177,8 @@ func TestAWSArchived(t *testing.T) {
 		{"cp", "-r", "--skip-archived", s3uri(awsStaging, "archive/"), s3uri(awsMain, testPrefix(t)+"skipped/")},
 	} {
 		res := runS3korAWS(t, nil, args...)
-		if res.code != exitOK || !strings.Contains(res.stderr, src+": skipped: archived") {
-			t.Errorf("s3kor %s: exit %d, want 0, with a note that %s was skipped\nstderr: %s",
+		if res.code != exitOK || !strings.Contains(res.stderr, src+": skipped: DEEP_ARCHIVE,") {
+			t.Errorf("s3kor %s: exit %d, want 0, with a note that %s was skipped as DEEP_ARCHIVE\nstderr: %s",
 				strings.Join(args, " "), res.code, src, res.stderr)
 		}
 	}

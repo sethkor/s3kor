@@ -154,16 +154,16 @@ func TestRestoreRequests(t *testing.T) {
 	}
 	evs := eventsByKey(rec)
 	for k, want := range map[string]objectEvent{
-		"g":   {op: opRestore, class: "GLACIER"},
-		"d":   {op: opRestore, class: "DEEP_ARCHIVE"},
-		"it":  {op: opRestore, class: "INTELLIGENT_TIERING"},
-		"std": {op: opSkip, reason: reasonNotArchived, class: "STANDARD"},
-		"ia":  {op: opSkip, reason: reasonNotArchived, class: "STANDARD_IA"},
-		"ir":  {op: opSkip, reason: reasonNotArchived, class: "GLACIER_IR"},
+		"g":   {op: opRestore, storageClass: "GLACIER"},
+		"d":   {op: opRestore, storageClass: "DEEP_ARCHIVE"},
+		"it":  {op: opRestore, storageClass: "INTELLIGENT_TIERING"},
+		"std": {op: opSkip, reason: reasonNotArchived, storageClass: "STANDARD"},
+		"ia":  {op: opSkip, reason: reasonNotArchived, storageClass: "STANDARD_IA"},
+		"ir":  {op: opSkip, reason: reasonNotArchived, storageClass: "GLACIER_IR"},
 	} {
 		ev := evs[k]
-		if ev.op != want.op || ev.reason != want.reason || ev.class != want.class || ev.src != "s3://bucket/"+k {
-			t.Errorf("%s: event %+v, want op %s, reason %q, class %s", k, ev, want.op, want.reason, want.class)
+		if ev.op != want.op || ev.reason != want.reason || ev.storageClass != want.storageClass || ev.src != "s3://bucket/"+k {
+			t.Errorf("%s: event %+v, want op %s, reason %q, class %s", k, ev, want.op, want.reason, want.storageClass)
 		}
 	}
 	if len(rec.failures) != 0 {
@@ -266,7 +266,7 @@ func TestRestoreOneVersion(t *testing.T) {
 	if got := s.restored(); !slices.Equal(got, []string{"cold"}) || s.versions["cold"] != "v1" {
 		t.Fatalf("RestoreObject for %v at version %q, want cold at v1", got, s.versions["cold"])
 	}
-	if ev := eventsByKey(rec)["cold"]; ev.op != opRestore || ev.versionID != "v1" || ev.class != "DEEP_ARCHIVE" {
+	if ev := eventsByKey(rec)["cold"]; ev.op != opRestore || ev.versionID != "v1" || ev.storageClass != "DEEP_ARCHIVE" {
 		t.Errorf("event %+v, want a restore of version v1, DEEP_ARCHIVE", ev)
 	}
 
