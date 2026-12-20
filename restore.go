@@ -590,8 +590,8 @@ func (r *restorer) restorePlanned(p *restorePlan) {
 }
 
 // restoreObject sends one RestoreObject, and reports it. A restore that another got to first since the plan read the
-// object is reported as in progress, or as expiry_extended (S3 moved the restored copy's expiry), not failed. SlowDown is retried, as every request is
-// (newRetryer).
+// object is reported as in progress, or as expiry_extended (S3 moved the restored copy's expiry), not failed.
+// SlowDown is retried, as every request is (newRetryer).
 func (r *restorer) restoreObject(it restoreItem, ev objectEvent) {
 	in := &s3.RestoreObjectInput{Bucket: aws.String(r.source.Host), Key: aws.String(it.key),
 		RestoreRequest: r.restoreRequest(it.class)}

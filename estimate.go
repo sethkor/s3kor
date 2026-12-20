@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -54,7 +55,23 @@ func newPricingClient(sess *awsSession, region string) productsAPI {
 	return pricing.NewFromConfig(sess.cfg, func(o *pricing.Options) {
 		o.Region = pricingRegion(region)
 		if sess.insecure {
-			o.HTTPClient = awshttp.NewBuildableClient()
+			o.HTTPClient = verifyingHTTPClient(sess.cfg.HTTPClient)
+		}
+	})
+}
+
+// verifyingHTTPClient is c, when it's the SDK's BuildableClient, but verifying TLS certificates: it keeps c's proxy,
+// timeouts and RootCAs (AWS_CA_BUNDLE or a profile's ca_bundle, for a TLS-intercepting proxy), and only turns
+// InsecureSkipVerify off. WithTransportOptions works on a copy of c's transport and its TLS config, so c is unchanged.
+// Any other client gets a new BuildableClient.
+func verifyingHTTPClient(c aws.HTTPClient) aws.HTTPClient {
+	b, ok := c.(*awshttp.BuildableClient)
+	if !ok {
+		return awshttp.NewBuildableClient()
+	}
+	return b.WithTransportOptions(func(tr *http.Transport) {
+		if tr.TLSClientConfig != nil {
+			tr.TLSClientConfig.InsecureSkipVerify = false
 		}
 	})
 }

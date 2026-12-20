@@ -528,7 +528,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
-| `requested`, `already_restored`, `expiry_extended`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, expiry extended (S3 answered the restore with a 200), a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
+| `requested`, `already_restored`, `expiry_extended`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, expiry extended (S3 answered the restore with a 200), a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested` and `expiry_extended`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
 | `seconds` | `summary` | Time taken |
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
@@ -1206,7 +1206,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`. The
   plan keeps only the archived objects in memory, and counts the rest, so a `-r` over a bucket of mostly other classes
   stays small, while one over millions of archived keys still needs memory in proportion (narrow it with a prefix or
-  filters); it prints nothing until the walk ends.
+  filters). The listing isn't held back for the HeadObjects, though: on a bucket with many archived objects it can
+  run ahead of them, holding listed pages in memory until they're read. It prints nothing until the walk ends.
 - **The question** is `Restore N objects (X GiB) at tier T? [y/N]`, on stderr; `y` or `yes` restores, anything else
   restores nothing (exit `2`). `--yes` skips it. When stdin isn't a terminal (a script, cron), `restore` refuses at
   once, before the walk (exit `2`), unless `--yes` is given: it never assumes yes. With nothing to restore it asks
@@ -1255,17 +1256,20 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   ```
 - **s3kor doesn't wait** for the restore. **`--status`** reads each matching object as the plan does and reports how
   many are restored (with the earliest expiry), in progress, not started and not archived; `-v` adds a line per
-  archived object, and `--output=json` a `status` record per archived object (those not archived are only counted). It restores nothing and asks nothing, so run it
-  until everything is restored, then copy.
+  archived object, and `--output=json` a `status` record per archived object (those not archived are only
+  counted). It restores nothing and asks nothing, so run it until everything is restored, then copy.
 - **What it reports:** a restore that another got to first, after the plan read the object, is counted as in
   progress (`409 RestoreAlreadyInProgress`), not as a failure; one restored since then, whose `RestoreObject` S3
-  answers `200 OK` by moving that copy's expiry to `--days`, is counted as `expiry extended`. An object that can't be read for
-  the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed listing
-  restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a `restore`
-  record per restore requested and a `skip` record, with its reason, for each archived object that needed none
-  (already restored, in progress or expiry extended, or not archived for an Intelligent-Tiering object that left its
-  archive tier since the plan); objects not archived get no record each, only their count in
-  the `plan` and `summary` ([JSON output](#json-output)).
+  answers `200 OK` by moving that copy's expiry to `--days`, is counted as `expiry extended`. An object that can't be
+  read for the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed
+  listing restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a
+  `restore` record per restore requested and a `skip` record, with its reason, for each archived object that needed
+  none (already restored, in progress or expiry extended, or not archived for an Intelligent-Tiering object that left
+  its archive tier since the plan); objects not archived get no record each, only their count in the `plan` and
+  `summary` ([JSON output](#json-output)). Both changed after v0.14.1, which reported a `200 OK` as
+  `already_restored` and gave a `skip` record, `not_archived`, for every object not archived; `schema` is still `1`,
+  since no field was removed and `already_restored` still means a restored copy the plan found: the `200 OK` case
+  has a value and a summary field of its own.
 
 ```
   -q, --[no-]quiet          Print nothing but errors and the question: --output=silent.
