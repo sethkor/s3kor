@@ -1485,6 +1485,107 @@ The safety rules:
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 
+### Moving between providers
+
+`sync --dest-profile` moves a bucket from one S3-compatible provider to another: each side has a profile of its own,
+with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
+
+1. Give each provider a profile with its `endpoint_url` and its own region in `~/.aws/config`, and its keys in
+   `~/.aws/credentials`. Use the region the provider gives you, not `us-east-1` as is: Backblaze B2's, for example,
+   must match its endpoint (`us-west-004` for `https://s3.us-west-004.backblazeb2.com`). Unset `AWS_ENDPOINT_URL`
+   and `AWS_ENDPOINT_URL_S3`, which would apply to both sides.
+
+   `~/.aws/config`:
+
+   ```
+   [profile old]
+   region = us-east-1
+   endpoint_url = https://s3.old-provider.example
+
+   [profile new]
+   region = us-west-004
+   endpoint_url = https://s3.us-west-004.backblazeb2.com
+   ```
+
+   `~/.aws/credentials` (no `profile` before the name here):
+
+   ```
+   [old]
+   aws_access_key_id = <old provider's key ID>
+   aws_secret_access_key = <old provider's secret key>
+
+   [new]
+   aws_access_key_id = <new provider's key ID>
+   aws_secret_access_key = <new provider's secret key>
+   ```
+
+   Then create the destination bucket, if it doesn't exist yet
+   ([Make and remove a bucket](#make-and-remove-a-bucket---mb-rb)):
+
+   ```
+   s3kor --profile new mb s3://new-bucket
+   ```
+
+2. Copy while the old bucket is still in use, as often as you like: each run copies only what is new or changed.
+
+   ```
+   s3kor --profile old sync s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   ```
+
+3. Cutover. From here until step 4's `compare` exits `0`, nothing may write to either bucket: stop every app that
+   writes to the old one, and don't point anything at the new one yet. Then run the sync again with `--delete`, so
+   that the new bucket has only what the old one has ([Deleting with --delete](#deleting-with---delete)). `--delete`
+   removes anything in the new bucket that the old one lacks, including anything an app has already written there.
+   `--max-delete N` stops it if there is more to delete than you expect.
+
+   ```
+   s3kor --profile old sync --delete --max-delete 100 s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   ```
+
+   If both buckets have the same name, `sync --delete` is refused (exit `2`): its overlap check compares bucket names
+   only, even with `--dest-profile`. Run the sync without `--delete`, then `compare` (step 4), which has no such
+   check: each `only in destination: s3://bucket/key` line is a key the old bucket lacks. Delete each one with
+   `s3kor --profile new rm --raw 's3://bucket/key'` ([Remove](#remove---rm)). The `--raw` and the quotes matter:
+   without them a key containing `*` or `?` is a pattern that deletes every key it matches, and the shell splits a
+   key containing a space.
+4. Finish with a `--checksum` pass, which compares same-sized pairs by content rather than by modification time
+   ([Comparing with --checksum](#comparing-with---checksum)), then check with `compare`, which exits `0` when the two
+   match. Move your apps to the new bucket only once it does.
+
+   ```
+   s3kor --profile old sync --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   s3kor --profile old compare --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   ```
+
+   Watch stderr. A pair can't be compared by content when the two sides share no checksum and their ETags aren't
+   both MD5s (SSE-KMS or SSE-C objects, or a provider whose ETags aren't MD5s), or when they were uploaded in parts
+   of different sizes. Such a pair falls back, with a warning, to the date rule in `sync` and to size alone in
+   `compare`. A copy with `--dest-profile` uploads large objects in 5 MiB parts ([Supports different AWS account
+   credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so an object the
+   source holds in parts of another size is usually checked by size alone. In `compare`, a HeadObject that fails is
+   a failure (exit `2`), not a fallback; `sync` falls back for it, as for any pair it can't compare.
+
+Before you start:
+
+- There is no server-side copy between providers: every byte is downloaded to the machine running s3kor and uploaded
+  again ([Supports different AWS account
+  credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so run it close to
+  the data.
+- Check the source provider's egress pricing, and any free allowance, first.
+- `sync` holds the destination's listing in memory, which grows with its object count: at millions of objects, see
+  https://github.com/sethkor/s3kor/issues/211.
+- Only each object's current version is copied: older versions and delete markers stay behind.
+- Bucket settings aren't copied: set up versioning, lifecycle rules, the bucket policy and CORS on the new bucket
+  yourself.
+- Every upload sends an ACL, server-side encryption and a storage class: `--acl` (default `private`), `--sse`
+  (default `AES256`) and `--storage-class` (default `STANDARD`). The source object's own ACL, encryption and class
+  aren't kept. You can pick other values from each flag's list, but not leave them out, so a provider that rejects
+  one of them fails every upload, and one that ignores them applies its own.
+- s3kor is untested against Backblaze B2 (endpoint `https://s3.<region>.backblazeb2.com`) and every provider but AWS
+  S3 and the stores CI runs against, SeaweedFS and moto (https://github.com/sethkor/s3kor/issues/214). A feature a
+  provider doesn't support may fail, such as object tags, which a copy sends whenever the source object has them; an
+  issue saying what worked helps others.
+
 ## Compare - compare
 
 `compare SOURCE DESTINATION` reports what differs between two locations without copying anything: a local folder and
@@ -1751,14 +1852,15 @@ s3kor rm -r --multi-part --older-than 7d s3://bucket/tmp/          # objects and
 
 `rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it, or
 `s3:GetObjectVersion` with `--version-id`; an object that isn't there is left alone, with a note. A `--version-id`
-that names a delete marker is matched by the marker's date, with a size of 0, as `--all-versions` matches one. `restore` without `-r` reads its one object with a HeadObject too
-(for its storage class as well), but an object that isn't there fails (exit 1). `--all-versions` compares each version's own size and date, and a
-delete marker's date (its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it
-current again. `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
-started; `--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's
-objects or files, and `--delete` applies them to the destination too (below). An object or file they leave out is
-left out of the summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file,
-`mv` of one key, `cp --version-id`, `rm` or `restore` without `-r`) gets a note.
+that names a delete marker is matched by the marker's date, with a size of 0, as `--all-versions` matches one.
+`restore` without `-r` reads its one object with a HeadObject too (for its storage class as well), but an object that
+isn't there fails (exit 1). `--all-versions` compares each version's own size and date, and a delete marker's date
+(its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it current again.
+`--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each started;
+`--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's objects or
+files, and `--delete` applies them to the destination too (below). An object or file they leave out is left out of the
+summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file, `mv` of one key,
+`cp --version-id`, `rm` or `restore` without `-r`) gets a note.
 
 **Key range: `--start-after` and `--stop-at`** (https://github.com/sethkor/s3kor/issues/190) bound a command to
 the keys after one key and up to another: to resume a large job that stopped part way, or to split one across
@@ -1769,10 +1871,10 @@ several machines or terminals.
   are never listed.
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
   That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
-  One Zone, a name ending in `--x-s3`) doesn't, so there the whole prefix is listed and `--start-after` isn't sent to
-  S3; the range still keeps the same keys. On an S3-compatible store that doesn't sort, the listing no longer stops
-  early from the first key out of order on, but it can still stop before one shows: there the range is exact only if
-  the store lists in key order.
+  One Zone, a name ending in `--x-s3`, or an access point alias for one, ending in `--xa-s3`) doesn't, so there the
+  whole prefix is listed and `--start-after` isn't sent to S3; the range still keeps the same keys. On an
+  S3-compatible store that doesn't sort, the listing no longer stops early from the first key out of order on, but it
+  can still stop before one shows: there the range is exact only if the store lists in key order.
 - KEY is a whole S3 key, the source's folder included (`logs/2024-06/`, not `2024-06/`), or for a local source a
   file's path below the source folder, with `/` (a single local file source: its name). Keys compare byte by byte (UTF-8's binary order), the order a
   general purpose bucket lists them in: `a.txt` sorts before `a/b`.
