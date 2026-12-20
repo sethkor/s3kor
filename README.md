@@ -47,7 +47,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   stay in `STANDARD` where the cheaper class would cost more, with no lifecycle transitions to pay for.
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
   (with `-r` or `--all-versions`) aborts the unfinished multipart uploads under the prefix.
-- **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `ls` and `du`: `*`, `**` and `?` in an S3 source, `aws s3`'s
+- **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `ls`, `du` and `compare`: `*`, `**` and `?` in an S3 source, `aws s3`'s
   repeatable `--include`/`--exclude`, `--raw` for keys with `*` or `?` in them, `--min-size`, `--max-size`,
   `--newer-than` and `--older-than` by size and age, and `--start-after`/`--stop-at` to resume or split a job by key
   range. Keys with spaces, `#`, `%` and any
@@ -194,6 +194,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Object metadata - head
 - [X] Presigned URLs - presign
 - [X] Move - mv
+- [X] Compare two locations - compare
 
 Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above; the groups `cp`, `mv` and `sync` share are under [Flag groups for cp, mv and sync](#flag-groups-for-cp-mv-and-sync).
 
@@ -210,7 +211,7 @@ Flags:
       --profile=PROFILE     AWS credentials/config file profile to use
       --region=REGION       AWS region
       --[no-]detect-region  Auto detect region for the buckets
-  -v, --[no-]verbose        For cp, mv, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given
+  -v, --[no-]verbose        For cp, mv, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given; for compare, a line for each key that is the same too
       --[no-]debug          Write a debug-level log: to --log-file if given, otherwise to stderr
       --log-file=PATH       Write a log to this file (appended to; debug level with --debug, info level without)
       --request-payer=requester
@@ -218,7 +219,7 @@ Flags:
       --[no-]no-sign-request
                             Send requests unsigned, without credentials, as for a public bucket.
       --[no-]no-verify-ssl  Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).
-      --output=MODE         What cp, mv, sync, rm, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.
+      --output=MODE         What cp, mv, sync, rm, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm, ls and compare only). -q is silent, -v chatty.
       --[no-]dry-run        For cp (not with - or --tar), sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing
       --[no-]version        Show application version.
 
@@ -240,6 +241,9 @@ cat [<flags>] <S3Uri>
 
 sync [<flags>] <source> <destination>
     sync
+
+compare [<flags>] <source> <destination>
+    Report what differs between two locations, S3 or local, copying nothing: exit 0 if they match, 1 if they differ
 
 mb <S3Uri>
     Make a bucket, in --region (or the profile's region)
@@ -292,10 +296,13 @@ bucket transfers nothing if the destination bucket can't be listed, since there 
 from a bucket also counts errors walking the local destination folder as failures. `sync --delete` deletes nothing
 after any failure ([Deleting with --delete](#deleting-with---delete)).
 
+`compare` has its own meaning for them: `0` when the two locations match, `1` when they differ, and `2` for any
+error, a failed listing included ([Compare](#compare---compare)).
+
 ### Output
 
 `--output` chooses what `cp`, `mv`, `sync`, `rm` and `rb --force` print on stdout (`ls` prints its listing, or with
-`--output=json` its records; `mb`, `rb`, `du`, `head` and `presign` print their result as described under each, and
+`--output=json` its records; `compare` its differences, or with `--output=json` their records ([Compare](#compare---compare)); `mb`, `rb`, `du`, `head` and `presign` print their result as described under each, and
 refuse `--output=json`):
 
 ![pretty, chatty, summary and silent output, recorded against a local S3 server](docs/output-demo.gif)
@@ -1201,6 +1208,71 @@ The safety rules:
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 
+## Compare - compare
+
+`compare SOURCE DESTINATION` reports what differs between two locations without copying anything: a local folder and
+a bucket, either way round, or two buckets (with `--dest-profile` for the destination's credentials). It lists both
+sides as `sync` does, maps each source key onto the destination as `sync` would copy it, and reports each key as:
+
+- only in the source,
+- only in the destination: what `sync --delete` would delete, within the part of the destination the source maps
+  onto,
+- differing: a different size, or with `--checksum` different content, compared as [`sync
+  --checksum`](#comparing-with---checksum) compares it (an S3 checksum or ETag, reading local files),
+- the same: counted, and printed only with `-v`.
+
+Modification times are never compared: with `--checksum`, a same-sized pair that can't be compared by content (an
+SSE-KMS or SSE-C object with no additional checksum, objects in parts of different sizes, a part size the server
+won't give) is the same by size alone, with a warning on stderr, where `sync` would fall back to size and
+modification time. A HeadObject that fails, or a local file that can't be read, is a failure (exit `2`), not a pair
+called the same. The
+exit code is `0` when the two match, `1` when they differ and `2` for any
+error, so a script can use it as a gate after a migration or a restore:
+
+```
+s3kor compare -q photos s3://bucket/photos || echo "photos and the bucket differ, or compare failed"
+```
+
+It prints a line for each difference in every text mode (summary, pretty and chatty: no progress bars), then a
+summary:
+
+```
+differs: photos/a.jpg and s3://bucket/photos/a.jpg (size 4096, 2048)
+only in source: photos/new.jpg
+only in destination: s3://bucket/photos/old.jpg
+Compared 120 keys in 1.2s: 117 the same, 1 differ (4.0 KiB), 1 only in source (3.1 KiB), 1 only in destination (2.0 KiB)
+```
+
+`-q` prints nothing on stdout; errors and warnings, such as `--checksum`'s fallback, still go to stderr. `--output=json` gives a record for each difference (`op` `differs`, `only_source` or
+`only_dest`; with `-v`, `same` too), with `size` (a pair's is the source's) and, for `differs`, `dst_size`, then a
+summary: the fields every summary has (`objects` and `bytes` count every key compared; `skipped`, `kept` and
+`deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
+Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
+for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
+nothing is reported as only in the destination, since the source may not have been listed in full. `--dry-run` is
+refused: `compare` changes nothing.
+
+```
+  -q, --[no-]quiet              Print nothing but errors: --output=silent. The exit code still says whether they match.
+  -c, --concurrent=30           Maximum number of objects to work on at once; --checksum compares at most 16 at once.
+      --dest-profile=DEST-PROFILE
+                                Destination bucket AWS credentials/config file profile to use if different from --profile
+      --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone
+      --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE           Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE           Work only on objects or files of at most SIZE.
+      --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN         Work only on objects or files modified before WHEN.
+      --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+
+Args:
+  <source>       file or s3 location
+  <destination>  file or s3 location
+```
+
 ## Flag groups for cp, mv and sync
 Flags that `cp`, `mv` and `sync` share come in groups, each added to a command as one.
 
@@ -1318,7 +1390,7 @@ another writer creating the object at the same moment.
 
 ## Wildcards and filters
 
-`cp`, `mv`, `sync`, `rm`, `ls` and `du` select keys by pattern as well as by prefix
+`cp`, `mv`, `sync`, `rm`, `ls`, `du` and `compare` select keys by pattern as well as by prefix
 (https://github.com/sethkor/s3kor/issues/114). Quote a pattern, so the shell leaves it alone.
 
 **Wildcards in an S3 source.** In the key of an `s3://` source:

@@ -40,6 +40,13 @@ func syncDeleteLimit(deleteExtra bool, maxDelete int, maxSet bool) (int, error) 
 func (sy *BucketSyncer) withDelete(maxDelete int) {
 	sy.deleteExtra = true
 	sy.maxDelete = maxDelete
+	sy.trackSource()
+}
+
+// trackSource records what the source has (seen) and what its selection leaves out (excludedAt), so that
+// deleteCandidates can tell what only the destination has: --delete's deletes, and compare's "only in the
+// destination".
+func (sy *BucketSyncer) trackSource() {
 	sy.seen = make(map[string]struct{})
 	sy.excludedAt = make(map[string]struct{})
 	if sy.source.Scheme == "s3" && sy.dest.Scheme != "s3" && sy.srcLister != nil {

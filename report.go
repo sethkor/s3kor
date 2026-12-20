@@ -37,6 +37,12 @@ const (
 	opSkip     op = "skip" // sync: the destination is already up to date
 	opKept     op = "kept" // cp: the destination exists, and --no-clobber or --if-* kept it
 	opList     op = "list" // ls, in the json output only
+
+	// compare's (compare.go): a key only one side has, a pair that differs, and a pair that is the same.
+	opOnlySource op = "only_source"
+	opOnlyDest   op = "only_dest"
+	opDiffers    op = "differs"
+	opSame       op = "same"
 )
 
 // objectEvent is one object done: copied, deleted or skipped.
@@ -62,6 +68,8 @@ type objectEvent struct {
 	// etag is the ETag of the S3 source's version that a download or S3 to S3 copy read, so mv deletes the source only
 	// while it is still that version (removeSource's If-Match); empty otherwise, or when the source had none.
 	etag string
+	// dstBytes is the destination's size, in compare's differs event.
+	dstBytes int64
 }
 
 // layout is what the progress bars show: an object count, and a byte count where the totals are known.
@@ -407,9 +415,10 @@ type jsonRecord struct {
 	// Key is the object's key, in a list record: src's key without the bucket.
 	Key          string `json:"key,omitempty"`
 	VersionID    string `json:"version_id,omitempty"`
-	Size         *int64 `json:"size,omitempty"`  // bytes; left out for a delete and a delete marker
-	Mtime        string `json:"mtime,omitempty"` // RFC 3339, UTC
-	ETag         string `json:"etag,omitempty"`  // without S3's quotes
+	Size         *int64 `json:"size,omitempty"`     // bytes; left out for a delete and a delete marker
+	DstSize      *int64 `json:"dst_size,omitempty"` // compare's differs: the destination's size (size is the source's)
+	Mtime        string `json:"mtime,omitempty"`    // RFC 3339, UTC
+	ETag         string `json:"etag,omitempty"`     // without S3's quotes
 	StorageClass string `json:"storage_class,omitempty"`
 	// IsLatest and DeleteMarker are ls --all-versions': whether this is the key's current version, and a delete marker.
 	IsLatest     *bool  `json:"is_latest,omitempty"`
@@ -425,6 +434,17 @@ type jsonRecord struct {
 	Deleted *int64   `json:"deleted,omitempty"`
 	Failed  *int64   `json:"failed,omitempty"`
 	Seconds *float64 `json:"seconds,omitempty"`
+
+	// compare's summary: how many keys, and their bytes, were the same, differed or were only on one side (a pair's
+	// bytes are the source's).
+	Same            *int64 `json:"same,omitempty"`
+	Differs         *int64 `json:"differs,omitempty"`
+	OnlySource      *int64 `json:"only_source,omitempty"`
+	OnlyDest        *int64 `json:"only_dest,omitempty"`
+	SameBytes       *int64 `json:"same_bytes,omitempty"`
+	DiffersBytes    *int64 `json:"differs_bytes,omitempty"`
+	OnlySourceBytes *int64 `json:"only_source_bytes,omitempty"`
+	OnlyDestBytes   *int64 `json:"only_dest_bytes,omitempty"`
 }
 
 // jsonReporter is --output=json: a JSON object per line on stdout for every object done, skipped or listed and every
@@ -519,20 +539,27 @@ func (j *jsonReporter) note(msg string) {
 }
 
 func (j *jsonReporter) finish() {
+	objects, bytes, skipped, kept, deleted, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(),
+		j.t.kept.Load(), j.t.deleted.Load(), j.t.failures.Load()
+	j.finishWith(jsonRecord{Objects: &objects, Bytes: &bytes, Skipped: &skipped, Kept: &kept, Deleted: &deleted,
+		Failed: &failed, DryRun: j.t.dryRun.Load()})
+}
+
+// finishWith writes rec, with the time taken, as the summary line, unless there is one already: finish's, or
+// compare's own (compareReporter).
+func (j *jsonReporter) finishWith(rec jsonRecord) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.finished {
 		return
 	}
 	j.finished = true
-	objects, bytes, skipped, kept, deleted, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(),
-		j.t.kept.Load(), j.t.deleted.Load(), j.t.failures.Load()
 	var seconds float64
 	if !j.t.started.IsZero() {
 		seconds = time.Since(j.t.started).Round(time.Millisecond).Seconds()
 	}
-	_ = j.enc.Encode(jsonRecord{Schema: jsonSchema, Op: "summary", Objects: &objects, Bytes: &bytes, Skipped: &skipped,
-		Kept: &kept, Deleted: &deleted, Failed: &failed, Seconds: &seconds, DryRun: j.t.dryRun.Load()})
+	rec.Schema, rec.Op, rec.Seconds = jsonSchema, "summary", &seconds
+	_ = j.enc.Encode(rec)
 }
 
 // end closes the stream for a command that returned err, so it always ends with a summary: a command stopped before
