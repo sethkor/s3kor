@@ -31,8 +31,8 @@ When they do open:
 - **A new AWS call is in the IAM table:** a change that makes a new SDK call, or an existing one from a new command or
   flag, updates README.md's [IAM permissions](README.md#iam-permissions) table (and its example policies, if the
   call is one they cover) in the same PR.
-- **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint and govulncheck are required to merge to
-  `master`, and the integration tests run too; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run.
+- **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint, govulncheck, the integration tests, CodeQL
+  (`analyze`) and zizmor (on the workflows) are required to merge to `master`; OpenSSF Scorecard also runs.
   A pull request that changes only Markdown skips the tests, lint, govulncheck and the integration tests, whose
   checks still report green. Locally: `make test`, `make lint` and `make vuln`.
 - **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
