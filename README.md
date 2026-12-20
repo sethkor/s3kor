@@ -1434,6 +1434,55 @@ The safety rules:
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 
+### Moving between providers
+
+`sync --dest-profile` moves a bucket from one S3-compatible provider to another: each side has a profile of its own,
+with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
+
+1. Give each provider a profile with its `endpoint_url` in `~/.aws/config` (and its keys in `~/.aws/credentials`), and
+   unset `AWS_ENDPOINT_URL` and `AWS_ENDPOINT_URL_S3`, which would apply to both sides:
+
+   ```
+   [profile old]
+   region = us-east-1
+   endpoint_url = https://s3.old-provider.example
+
+   [profile new]
+   region = us-east-1
+   endpoint_url = https://s3.new-provider.example
+   ```
+
+2. Copy while the old bucket is still in use, as often as you like: each run copies only what is new or changed.
+
+   ```
+   s3kor --profile old sync s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   ```
+
+3. At cutover, once nothing writes to the old bucket, run it again with `--delete`, so that the new bucket has only
+   what the old one has ([Deleting with --delete](#deleting-with---delete)); `--max-delete N` stops it if there is more
+   to delete than you expect.
+4. Finish with a `--checksum` pass, which compares same-sized pairs by content rather than by modification time
+   ([Comparing with --checksum](#comparing-with---checksum)), then check with `compare`, which exits `0` when the two
+   match:
+
+   ```
+   s3kor --profile old sync --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   s3kor --profile old compare --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   ```
+
+Before you start:
+
+- There is no server-side copy between providers: every byte is downloaded to the machine running s3kor and uploaded
+  again ([Supports different AWS account credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)),
+  so run it close to the data.
+- Check the source provider's egress pricing, and any free allowance, first.
+- `sync` holds the destination's listing in memory, which grows with its object count: at millions of objects, see
+  https://github.com/sethkor/s3kor/issues/211.
+- s3kor is untested against Backblaze B2 (endpoint `https://s3.<region>.backblazeb2.com`) and every provider but AWS
+  S3 and the stores CI runs against, SeaweedFS and moto (https://github.com/sethkor/s3kor/issues/214). A feature a
+  provider doesn't support, such as object tags or conditional writes, may fail; an issue saying what worked helps
+  others.
+
 ## Compare - compare
 
 `compare SOURCE DESTINATION` reports what differs between two locations without copying anything: a local folder and
@@ -1696,14 +1745,15 @@ s3kor rm -r --multi-part --older-than 7d s3://bucket/tmp/          # objects and
 
 `rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it, or
 `s3:GetObjectVersion` with `--version-id`; an object that isn't there is left alone, with a note. A `--version-id`
-that names a delete marker is matched by the marker's date, with a size of 0, as `--all-versions` matches one. `restore` without `-r` reads its one object with a HeadObject too
-(for its storage class as well), but an object that isn't there fails (exit 1). `--all-versions` compares each version's own size and date, and a
-delete marker's date (its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it
-current again. `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
-started; `--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's
-objects or files, and `--delete` applies them to the destination too (below). An object or file they leave out is
-left out of the summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file,
-`mv` of one key, `cp --version-id`, `rm` or `restore` without `-r`) gets a note.
+that names a delete marker is matched by the marker's date, with a size of 0, as `--all-versions` matches one.
+`restore` without `-r` reads its one object with a HeadObject too (for its storage class as well), but an object that
+isn't there fails (exit 1). `--all-versions` compares each version's own size and date, and a delete marker's date
+(its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it current again.
+`--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each started;
+`--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's objects or
+files, and `--delete` applies them to the destination too (below). An object or file they leave out is left out of the
+summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file, `mv` of one key,
+`cp --version-id`, `rm` or `restore` without `-r`) gets a note.
 
 **Key range: `--start-after` and `--stop-at`** (https://github.com/sethkor/s3kor/issues/190) bound a command to
 the keys after one key and up to another: to resume a large job that stopped part way, or to split one across
@@ -1714,7 +1764,7 @@ several machines or terminals.
   are never listed.
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
   That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
-  One Zone, a name ending in `--x-s3`) doesn't, so there the whole prefix is listed and `--start-after` isn't sent to
+  One Zone, a name ending in `--x-s3`, or an access point alias for one, ending in `--xa-s3`) doesn't, so there the whole prefix is listed and `--start-after` isn't sent to
   S3; the range still keeps the same keys. On an S3-compatible store that doesn't sort, the listing no longer stops
   early from the first key out of order on, but it can still stop before one shows: there the range is exact only if
   the store lists in key order.
