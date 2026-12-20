@@ -306,10 +306,11 @@ archived. Restore them first (`aws s3api restore-object`; a restore takes hours)
 works on an archived object.
 
 `--skip-archived` on `cp`, `mv` and `sync` skips such an object instead: a note on stderr for each one (`s3kor:
-s3://bucket/key: skipped: archived, ...`), no new file or object is left for it, and it isn't a failure, so the exit
-is `0` if nothing else failed and `sync --delete` still runs. `mv` keeps its source. The summary counts it (`1 skipped
-(archived)`; in `--output=json`, a `skip` record with `"reason":"archived"` and the summary's `archived`). It lets a
-copy of a bucket that holds a few archived objects succeed.
+s3://bucket/key: skipped: archived, ...`), and nothing written for it (a local file it would have replaced is left as
+it was), and it isn't a failure, so the exit is `0` if nothing else failed and `sync --delete` still runs. `mv` keeps
+its source. The summary counts it (`1 skipped (archived)`; in `--output=json`, a `skip` record with
+`"reason":"archived"` and the summary's `archived`). It lets a copy of a bucket that holds a few archived objects
+succeed. It doesn't apply to `cp s3://... -`: an empty stream would pass for an empty object.
 
 ### Output
 
@@ -682,7 +683,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   objects: on a link faster than 20 connections fill, the folder download is quicker.
 - **Failures:** an object that fails before its entry starts is left out and reported (exit 1); the rest are archived.
   That includes a large object that can be headed but not read (GLACIER without a restore, SSE-KMS without
-  `kms:Decrypt`): its first part is fetched before its entry starts.
+  `kms:Decrypt`): its first part is fetched before its entry starts. With `--skip-archived`, an archived one is
+  skipped instead (no failure).
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
   itself can't be written (a full disk), s3kor stops downloading and listing, and reports that once. A pipe

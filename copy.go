@@ -173,7 +173,8 @@ func (cp *BucketCopier) collectErrors() {
 // so it doesn't set the exit code or stop sync --delete, and mv keeps the source (moveReporter). Any other error is
 // left to the caller (false).
 func (cp *BucketCopier) skipIfArchived(err copyError) bool {
-	if archivedCount(err) == 0 {
+	// Not to stdout (cp s3://... -): an empty stream with exit 0 would pass for an empty object.
+	if cp.stdout != nil || archivedCount(err) == 0 {
 		return false
 	}
 	src := err.src
@@ -545,15 +546,19 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 		kept, err := cp.keepFile(theFilePath, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
 		var theFile *os.File
-		// newFile: the file didn't exist before this download made it. Looked at only for --skip-archived, which
-		// removes such a file again when the object turns out to be archived, rather than leave it empty.
-		var newFile bool
+		// Under --skip-archived (without --no-clobber, whose file is always new), a file that exists is opened without
+		// truncating it, and truncated to the object's size only once the download has succeeded: an archived
+		// object is refused before anything is written, so the file it would have replaced is left as it was, and
+		// one this download created (newFile) is removed again (skipIfArchived).
+		var newFile, truncateAfter bool
 		if err == nil && !kept {
-			if cp.skipArchived {
+			if cp.skipArchived && !cp.overwrite.noClobber {
 				_, statErr := os.Lstat(theFilePath)
-				newFile = errors.Is(statErr, fs.ErrNotExist)
+				newFile, truncateAfter = errors.Is(statErr, fs.ErrNotExist), true
+				theFile, err = os.OpenFile(theFilePath, os.O_RDWR|os.O_CREATE, 0o666)
+			} else {
+				theFile, err = cp.createFile(theFilePath)
 			}
-			theFile, err = cp.createFile(theFilePath)
 			kept = errors.Is(err, os.ErrExist) // --no-clobber: one made since keepFile looked
 		}
 		if kept {
@@ -583,7 +588,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
 			if cp.overwrite.noClobber || (newFile && archivedCount(err) > 0) {
 				// The file was made for this download (O_EXCL): left partial, a re-run with --no-clobber would keep it.
-				// Or --skip-archived skips the object: no file of it is left, as for one never copied.
+				// Or --skip-archived skips the object: no new file of it is left, as for one never copied.
 				_ = os.Remove(theFilePath)
 			}
 			cp.errors <- copyError{
@@ -593,7 +598,12 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 
-		err = theFile.Close()
+		if truncateAfter {
+			err = theFile.Truncate(size) // the end of a longer file that was there before
+		}
+		if closeErr := theFile.Close(); err == nil {
+			err = closeErr
+		}
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
