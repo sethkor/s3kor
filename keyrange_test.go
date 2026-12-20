@@ -367,3 +367,64 @@ func TestListKeyRangeUnsorted(t *testing.T) {
 		t.Errorf("du: %d objects in %d requests, want 3 in 2", tot.total.objects, len(fake.calls)-2)
 	}
 }
+
+// A directory bucket's listing, through the SDK: ls, cp, rm and du send no start-after, and list on past the page
+// that ends beyond --stop-at; the range still keeps only its keys.
+func TestListKeyRangeDirectoryBucket(t *testing.T) {
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		if r.URL.Query().Has("session") { // S3 Express's CreateSession, before the listing
+			return 200, nil, `<CreateSessionResult><Credentials><SessionToken>t</SessionToken>` +
+				`<SecretAccessKey>s</SecretAccessKey><AccessKeyId>a</AccessKeyId>` +
+				`<Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></CreateSessionResult>`
+		}
+		if r.URL.Query().Get("continuation-token") == "" {
+			return 200, nil, `<ListBucketResult><IsTruncated>true</IsTruncated>` +
+				`<NextContinuationToken>t2</NextContinuationToken>` +
+				`<Contents><Key>p/b</Key><Size>1</Size></Contents><Contents><Key>p/z</Key><Size>1</Size></Contents>` +
+				`</ListBucketResult>`
+		}
+		return 200, nil, `<ListBucketResult><IsTruncated>false</IsTruncated>` +
+			`<Contents><Key>p/a</Key><Size>1</Size></Contents><Contents><Key>p/c</Key><Size>1</Size></Contents>` +
+			`</ListBucketResult>`
+	}}
+	const bucket = "b--use1-az4--x-s3"
+	svc := offlineSessionWith(t, fake).s3Client()
+	u, _ := parseLocation("s3://" + bucket + "/p/")
+	sel, err := resolveSelection(u, &selectFlags{keys: keyRange{startAfter: "p/a", stopAt: "p/d"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl := NewBucketListerWithSvc(*u, sel, false, 2, svc)
+	bl.objects = make(chan []types.Object, 4)
+	if err := bl.listObjects(false); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for page := range bl.objects {
+		for _, o := range page {
+			got = append(got, aws.ToString(o.Key))
+		}
+	}
+	slices.Sort(got)
+	listCalls := func() (n int) {
+		for _, c := range fake.calls {
+			if strings.Contains(c, "start-after") {
+				t.Errorf("request %q: want no start-after for a directory bucket", c)
+			}
+			if strings.Contains(c, "list-type=2") {
+				n++
+			}
+		}
+		return n
+	}
+	if !slices.Equal(got, []string{"p/b", "p/c"}) || listCalls() != 2 {
+		t.Errorf("listed %q in requests %q, want p/b and p/c in 2 listing requests", got, fake.calls)
+	}
+	tot, err := countObjects(t.Context(), svc, bucket, "p/", sel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tot.total.objects != 2 || listCalls() != 4 {
+		t.Errorf("du: %d objects, requests %q; want 2 objects in 2 more listing requests", tot.total.objects, fake.calls)
+	}
+}

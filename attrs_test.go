@@ -419,7 +419,8 @@ func TestRmOneKeyAttrFilters(t *testing.T) {
 // rm --version-id naming a delete marker, without -r: S3 answers its HeadObject with 405 and the marker's
 // Last-Modified (https://github.com/sethkor/s3kor/issues/159). The marker is there, matched by that date with a size of
 // 0, as --all-versions matches one: a date filter that keeps it deletes it, one that doesn't leaves it with a note, and
-// a size filter leaves it out. A 405 with no date to match fails the rm, as before.
+// a size filter leaves it out. A 405 with no date to match, or without x-amz-delete-marker: true, fails the rm, as
+// before.
 func TestRmOneKeyDeleteMarkerVersion(t *testing.T) {
 	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -429,19 +430,26 @@ func TestRmOneKeyDeleteMarkerVersion(t *testing.T) {
 		wantDelete bool
 		wantNote   string
 		wantErr    bool
+		marker     bool // the 405 says x-amz-delete-marker: true
 	}{
-		{"older-than keeps it", attrFilter{older: old.AddDate(1, 0, 0)}, "Sat, 01 Jan 2000 00:00:00 GMT", true, "", false},
+		{"older-than keeps it", attrFilter{older: old.AddDate(1, 0, 0)}, "Sat, 01 Jan 2000 00:00:00 GMT", true, "", false,
+			true},
 		{"newer-than leaves it", attrFilter{newer: old.AddDate(1, 0, 0)}, "Sat, 01 Jan 2000 00:00:00 GMT", false,
-			"left out by", false},
+			"left out by", false, true},
 		{"min-size leaves it", attrFilter{minSize: 1, hasMin: true}, "Sat, 01 Jan 2000 00:00:00 GMT", false,
-			"left out by --min-size", false},
-		{"no date", attrFilter{older: old.AddDate(1, 0, 0)}, "", false, "", true},
+			"left out by --min-size", false, true},
+		{"no date", attrFilter{older: old.AddDate(1, 0, 0)}, "", false, "", true, true},
+		{"405 not a delete marker", attrFilter{older: old.AddDate(1, 0, 0)}, "Sat, 01 Jan 2000 00:00:00 GMT", false, "",
+			true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
 				switch r.Method {
 				case http.MethodHead:
-					h := http.Header{"X-Amz-Delete-Marker": {"true"}}
+					h := http.Header{}
+					if tc.marker {
+						h.Set("X-Amz-Delete-Marker", "true")
+					}
 					if tc.modified != "" {
 						h.Set("Last-Modified", tc.modified)
 					}

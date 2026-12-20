@@ -59,16 +59,18 @@ func (s *selection) pastRange(key string) bool {
 }
 
 // isDirectoryBucket reports whether bucket is an S3 directory bucket (S3 Express One Zone), whose name ends in
-// --x-s3. A directory bucket doesn't list its keys in order, and its ListObjectsV2 takes no StartAfter.
+// --x-s3, or an access point alias for one, ending in --xa-s3. A directory bucket doesn't list its keys in order, and
+// its ListObjectsV2 takes no StartAfter.
 func isDirectoryBucket(bucket string) bool {
-	return strings.HasSuffix(bucket, "--x-s3")
+	return strings.HasSuffix(bucket, "--x-s3") || strings.HasSuffix(bucket, "--xa-s3")
 }
 
 // rangeListing applies --start-after and --stop-at to one S3 listing of bucket. Stopping early at --stop-at trusts
 // the listing to give keys in order, as a general purpose bucket does. A directory bucket doesn't, and an S3-compatible
 // store might not, so there it lists every key and matchKey alone keeps the range
 // (https://github.com/sethkor/s3kor/issues/217): it never stops early for a directory bucket, nor for the rest of a
-// listing once a page's keys have come out of order.
+// listing once a key has come out of order. The check sees only the pages listed so far: a store that doesn't sort
+// can still stop at a page that ends past --stop-at before any key out of order has shown.
 type rangeListing struct {
 	sel       *selection
 	directory bool   // a directory bucket: no StartAfter

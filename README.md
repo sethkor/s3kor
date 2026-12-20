@@ -1631,8 +1631,9 @@ several machines or terminals.
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
   That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
   One Zone, a name ending in `--x-s3`) doesn't, so there the whole prefix is listed and `--start-after` isn't sent to
-  S3; the range still keeps the same keys. A listing whose keys come out of order (some S3-compatible stores) stops
-  early no more from then on.
+  S3; the range still keeps the same keys. On an S3-compatible store that doesn't sort, the listing no longer stops
+  early from the first key out of order on, but it can still stop before one shows: there the range is exact only if
+  the store lists in key order.
 - KEY is a whole S3 key, the source's folder included (`logs/2024-06/`, not `2024-06/`), or for a local source a
   file's path below the source folder, with `/` (a single local file source: its name). Keys compare byte by byte (UTF-8's binary order), the order a
   general purpose bucket lists them in: `a.txt` sorts before `a/b`.
