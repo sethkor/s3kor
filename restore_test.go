@@ -718,7 +718,7 @@ func TestRestoreRefusesNullStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer null.Close()
+	defer func() { _ = null.Close() }()
 	stdin, yes, status, dryRun, daysSet := os.Stdin, *restoreYes, *restoreStatus, *pDryRun, restoreDaysSet
 	t.Cleanup(func() {
 		os.Stdin, *restoreYes, *restoreStatus, *pDryRun, restoreDaysSet = stdin, yes, status, dryRun, daysSet
