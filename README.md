@@ -1233,12 +1233,12 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   [AWS Price List Query API](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html)
   (`GetProducts`, no charge) for the bucket's region, through the nearest Region that serves it (`us-east-1`,
   `eu-central-1` or `ap-south-1`), so no price in s3kor goes stale. It needs `pricing:GetProducts` in your IAM
-  policy, and credentials: with `--no-sign-request` there's no estimate. `--no-verify-ssl` applies to the Price List endpoints too, so with it
-  anyone on the path could change the prices the estimate shows. It's an estimate: it can't see discounts, credits, Savings Plans or private pricing, data transfer, or the
+  policy, and credentials: with `--no-sign-request` there's no estimate. It's an estimate: it can't see discounts, credits, Savings Plans or private pricing, data transfer, or the
   plan's own HeadObjects. A lookup that fails, or a price the Price List doesn't carry, prints `no estimate (reason)`
   for the estimate or that part, and the total becomes `at least` the parts it could price; it never stops a restore
   or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
-  `-Tier5`), so that part always says `no estimate`; see the pricing page for it.
+  `-Tier5`), so that part always says `no estimate`; see the pricing page for it. `--no-verify-ssl` applies to the Price
+  List endpoints too, so with it anyone on the path could change the prices the estimate shows.
 
   ```
   Estimate at list price, USD, ap-southeast-2: at least 0.04, with parts unpriced
