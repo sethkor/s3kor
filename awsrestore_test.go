@@ -35,9 +35,12 @@ const (
 	// The nightly run's start drifts by minutes, so a little over 6 days makes it weekly; the bucket's expiry (about
 	// 7 days) removes the old ones.
 	restoreSeedEvery = 6*24*time.Hour + 12*time.Hour
-	// restorePendingMax: a DEEP_ARCHIVE object whose Standard restore (up to 12 hours) hasn't finished, and been
-	// checked, after this fails the test.
+	// restorePendingMax: a DEEP_ARCHIVE object whose Standard restore (up to 12 hours) is still in progress this long
+	// after upload fails the test.
 	restorePendingMax = 3 * 24 * time.Hour
+	// restoreAskWithin: a pending object with no restore asked for, younger than this, is one whose run died before
+	// asking, so a later run asks; an older one had its restored copy expire before any run checked it.
+	restoreAskWithin = 24 * time.Hour
 	// restoreWait caps TestAWSRestore's wait for an Expedited restore (1 to 5 minutes).
 	restoreWait = 15 * time.Minute
 	// restoreCheckedTag marks a pending object a run has dealt with: checked, or failed for taking too long. The
@@ -112,6 +115,16 @@ func wantRestore(t *testing.T, what string, res awsResult, requested, restored, 
 	}
 }
 
+// skipIfNoRestoreAccess skips the test if S3 refused res's restore with AccessDenied: the restore bucket can be made
+// before the role is allowed s3:RestoreObject on it.
+func skipIfNoRestoreAccess(t *testing.T, res awsResult) {
+	t.Helper()
+	if res.code != exitOK && strings.Contains(res.stdout+res.stderr, "AccessDenied") {
+		t.Skip("the role may not restore in the restore bucket yet (s3:RestoreObject; " +
+			"https://github.com/sethkor/s3kor/issues/229)")
+	}
+}
+
 // wantContent downloads src with s3kor and checks it holds body.
 func wantContent(t *testing.T, src string, body []byte) {
 	t.Helper()
@@ -156,6 +169,8 @@ func TestAWSRestore(t *testing.T) {
 	// a skip, not a failure; TestAWSRestorePending covers the slow path.
 	restore := []string{"--yes", "--tier", "Expedited", "--days", "1", src}
 	res, _ = restoreRecords(t, restore...)
+	skipIfNoRestoreAccess(t, res)
+	// s3kor doesn't retry it (noRetryCodes), so this is quick.
 	if res.code != exitOK && strings.Contains(res.stdout+res.stderr, "GlacierExpeditedRetrievalNotAvailable") {
 		t.Skip("S3 has no Expedited capacity now (GlacierExpeditedRetrievalNotAvailable); TestAWSRestorePending covers " +
 			"the Standard tier")
@@ -228,39 +243,58 @@ func TestAWSRestorePending(t *testing.T) {
 	putArchived(t, key, "DEEP_ARCHIVE", restoreBody(key))
 	// --days 2: the restored copy is still there for the next nightly run, a day later, after up to 12 hours' restore.
 	res, _ := restoreRecords(t, "--yes", "--tier", "Standard", "--days", "2", s3uri(awsRestore, key))
+	skipIfNoRestoreAccess(t, res)
 	wantRestore(t, "restore of a new DEEP_ARCHIVE object", res, 1, 0, 0)
 	t.Logf("uploaded %s and asked for its restore; a later run checks it", key)
 }
 
 // checkPending checks one DEEP_ARCHIVE object under restorePending, uploaded age ago: once restored, it's read back
-// and restore finds it already restored; one still not restored after restorePendingMax fails. Either way it's then
-// tagged as dealt with, so no later run checks or fails it again.
+// and restore finds it already restored; one whose restore is still in progress after restorePendingMax fails. Once
+// dealt with, passed or failed, it's tagged, so no later run checks or fails it again.
 func checkPending(t *testing.T, key string, age time.Duration) {
 	src := s3uri(awsRestore, key)
-	state := awsRestoreState(t, src)
-	switch {
-	case state == "already_restored":
+	done := true
+	defer func() {
+		// Deferred, so a check that stops the test with t.Fatal tags it too.
+		if !done {
+			return
+		}
+		result := "ok"
+		if t.Failed() {
+			result = "failed"
+		}
+		if _, err := awsOut(nil, "s3api", "put-object-tagging", "--region", awsRegion, "--bucket", awsRestore,
+			"--key", key, "--tagging", fmt.Sprintf(`{"TagSet":[{"Key":%q,"Value":%q}]}`, restoreCheckedTag,
+				result)); err != nil {
+			t.Error(err)
+		}
+	}()
+	switch state := awsRestoreState(t, src); state {
+	case "already_restored":
 		wantContent(t, src, restoreBody(key))
 		res, _ := restoreRecords(t, "--yes", "--tier", "Standard", "--days", "2", src)
 		wantRestore(t, "restore once restored", res, 0, 1, 0)
-	case age > restorePendingMax:
-		t.Errorf("%s: %s %s after upload, want restored within %s", src, state, age.Round(time.Hour),
-			restorePendingMax)
-	case state == "not_started":
-		// The run that uploaded it died before asking for its restore.
-		res, _ := restoreRecords(t, "--yes", "--tier", "Standard", "--days", "2", src)
-		wantRestore(t, "restore of a pending object with none asked for", res, 1, 0, 0)
-		return
-	case state == "in_progress":
+	case "in_progress":
+		if age > restorePendingMax {
+			t.Errorf("%s: restore still in progress %s after upload, want it done within %s", src,
+				age.Round(time.Hour), restorePendingMax)
+			return
+		}
 		t.Logf("%s: in progress, %s after upload", src, age.Round(time.Minute))
-		return
+		done = false
+	case "not_started":
+		if age > restoreAskWithin {
+			// Its restored copy expired before any run checked it (nights missed): nothing to check, and no fault
+			// of restore's.
+			t.Logf("%s: no restore and no restored copy %s after upload; left unchecked", src, age.Round(time.Hour))
+			return
+		}
+		// The run that uploaded it died before asking for its restore. A later run checks it.
+		done = false
+		res, _ := restoreRecords(t, "--yes", "--tier", "Standard", "--days", "2", src)
+		skipIfNoRestoreAccess(t, res)
+		wantRestore(t, "restore of a pending object with none asked for", res, 1, 0, 0)
 	default:
 		t.Errorf("%s: %s, want a DEEP_ARCHIVE object", src, state)
 	}
-	result := "ok"
-	if t.Failed() {
-		result = "failed"
-	}
-	awsCLI(t, "s3api", "put-object-tagging", "--bucket", awsRestore, "--key", key,
-		"--tagging", fmt.Sprintf(`{"TagSet":[{"Key":%q,"Value":%q}]}`, restoreCheckedTag, result))
 }

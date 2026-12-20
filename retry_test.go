@@ -66,6 +66,30 @@ func TestRetryerBoundsOtherErrors(t *testing.T) {
 	}
 }
 
+// GlacierExpeditedRetrievalNotAvailable comes with a 503, but no retry soon fixes it: it's not retried at all, rather
+// than for up to an hour as throttling (https://github.com/sethkor/s3kor/issues/229).
+func TestRetryerNoExpeditedCapacity(t *testing.T) {
+	r, ok := newRetryer().(aws.RetryerV2)
+	if !ok {
+		t.Fatal("newRetryer is not an aws.RetryerV2")
+	}
+	noCapacity := &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 503}},
+		Err: &smithy.GenericAPIError{Code: "GlacierExpeditedRetrievalNotAvailable",
+			Message: "Glacier expedited retrievals are currently not available, please try again later"}}
+	if r.IsErrorRetryable(noCapacity) {
+		t.Error("GlacierExpeditedRetrievalNotAvailable: want not retryable")
+	}
+	if got := retryThrottles.IsErrorThrottle(noCapacity); got == aws.TrueTernary {
+		t.Error("GlacierExpeditedRetrievalNotAvailable: want not throttling")
+	}
+	// Any other 503 still is both.
+	other := &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 503}},
+		Err: &smithy.GenericAPIError{Code: "ServiceUnavailable"}}
+	if !r.IsErrorRetryable(other) || retryThrottles.IsErrorThrottle(other) != aws.TrueTernary {
+		t.Error("ServiceUnavailable: want retryable, as throttling")
+	}
+}
+
 // failingWrites is an HTTP client for offlineSessionWith standing in for a server that has run out of room: every
 // PutObject and UploadPart gets 500 InternalError, as SeaweedFS answered (sethkor/s3kor#161). Listings and the bucket
 // check succeed, CreateMultipartUpload starts an upload and AbortMultipartUpload succeeds. It counts each request by
