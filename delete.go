@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -223,7 +226,9 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 
 // oneKeyAttrsKept reports whether the size and date filters keep the one object rm names (at bd.versionID, if given),
 // read with a HeadObject. found is false for an object that isn't there (or whose current version is a delete
-// marker): it has no size or date to match.
+// marker): it has no size or date to match. A --version-id naming a delete marker is there: S3 answers its HeadObject
+// with 405 Method Not Allowed, x-amz-delete-marker: true and the marker's Last-Modified, and it is matched as --all-versions matches a delete
+// marker, by that date with a size of 0 (https://github.com/sethkor/s3kor/issues/159).
 func (bd *BucketDeleter) oneKeyAttrsKept(key string) (keep, found bool, err error) {
 	in := &s3.HeadObjectInput{Bucket: aws.String(bd.source.Host), Key: aws.String(key)}
 	if bd.versionID != "" {
@@ -234,6 +239,11 @@ func (bd *BucketDeleter) oneKeyAttrsKept(key string) (keep, found bool, err erro
 		var nf *types.NotFound
 		if errors.As(err, &nf) {
 			return false, false, nil
+		}
+		if bd.versionID != "" {
+			if modified, ok := deleteMarkerModified(err); ok {
+				return bd.sel.keepAttrs(key, 0, modified), true, nil
+			}
 		}
 		return false, false, err
 	}
@@ -402,4 +412,18 @@ func newBucketDeleterWithSvc(source url.URL, sel *selection, rep reporter, threa
 		bd.lister.objects = bd.objects
 	}
 	return bd
+}
+
+// deleteMarkerModified reads a delete marker's Last-Modified from err, a HeadObject's failure for a version: S3
+// answers a delete marker's version with 405 Method Not Allowed, x-amz-delete-marker: true and the marker's date. ok
+// is false for any other failure: a 405 without that header (a store refusing the request for its own reason, which
+// must not read as a size of 0 and let a delete through), or without a date to match.
+func deleteMarkerModified(err error) (modified time.Time, ok bool) {
+	var re *awshttp.ResponseError
+	if !errors.As(err, &re) || re.HTTPStatusCode() != http.StatusMethodNotAllowed || re.Response == nil ||
+		re.Response.Header.Get("X-Amz-Delete-Marker") != "true" {
+		return time.Time{}, false
+	}
+	modified, perr := http.ParseTime(re.Response.Header.Get("Last-Modified"))
+	return modified, perr == nil
 }

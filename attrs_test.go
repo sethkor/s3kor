@@ -415,3 +415,68 @@ func TestRmOneKeyAttrFilters(t *testing.T) {
 		})
 	}
 }
+
+// rm --version-id naming a delete marker, without -r: S3 answers its HeadObject with 405 and the marker's
+// Last-Modified (https://github.com/sethkor/s3kor/issues/159). The marker is there, matched by that date with a size of
+// 0, as --all-versions matches one: a date filter that keeps it deletes it, one that doesn't leaves it with a note, and
+// a size filter leaves it out. A 405 with no date to match, or without x-amz-delete-marker: true, fails the rm, as
+// before.
+func TestRmOneKeyDeleteMarkerVersion(t *testing.T) {
+	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		attrs      attrFilter
+		modified   string
+		wantDelete bool
+		wantNote   string
+		wantErr    bool
+		marker     bool // the 405 says x-amz-delete-marker: true
+	}{
+		{"older-than keeps it", attrFilter{older: old.AddDate(1, 0, 0)}, "Sat, 01 Jan 2000 00:00:00 GMT", true, "", false,
+			true},
+		{"newer-than leaves it", attrFilter{newer: old.AddDate(1, 0, 0)}, "Sat, 01 Jan 2000 00:00:00 GMT", false,
+			"left out by", false, true},
+		{"min-size leaves it", attrFilter{minSize: 1, hasMin: true}, "Sat, 01 Jan 2000 00:00:00 GMT", false,
+			"left out by --min-size", false, true},
+		{"no date", attrFilter{older: old.AddDate(1, 0, 0)}, "", false, "", true, true},
+		{"405 not a delete marker", attrFilter{older: old.AddDate(1, 0, 0)}, "Sat, 01 Jan 2000 00:00:00 GMT", false, "",
+			true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				switch r.Method {
+				case http.MethodHead:
+					h := http.Header{}
+					if tc.marker {
+						h.Set("X-Amz-Delete-Marker", "true")
+					}
+					if tc.modified != "" {
+						h.Set("Last-Modified", tc.modified)
+					}
+					return http.StatusMethodNotAllowed, h, ""
+				case http.MethodDelete:
+					if r.URL.Query().Get("versionId") != "marker" {
+						return 500, nil, ""
+					}
+					return 204, nil, ""
+				}
+				return 500, nil, ""
+			}}
+			rec := &recordingReporter{}
+			bd := newBucketDeleterWithSvc(url.URL{Scheme: "s3", Host: "b", Path: "/k"}, &selection{attrs: tc.attrs}, rec,
+				2, false, false, false, offlineSessionWith(t, fake).s3Client())
+			bd.versionID = "marker"
+			err := bd.delete()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err %v, want an error: %v", err, tc.wantErr)
+			}
+			deleted := slices.ContainsFunc(fake.calls, func(c string) bool { return strings.HasPrefix(c, "DELETE ") })
+			if deleted != tc.wantDelete {
+				t.Errorf("deleted %v (calls %q), want %v", deleted, fake.calls, tc.wantDelete)
+			}
+			if tc.wantNote != "" && (len(rec.notes) != 1 || !strings.Contains(rec.notes[0], tc.wantNote)) {
+				t.Errorf("notes %q, want one with %q", rec.notes, tc.wantNote)
+			}
+		})
+	}
+}

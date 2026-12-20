@@ -285,6 +285,84 @@ side only, so a public bucket can be copied into one of your own. `--no-verify-s
 of the endpoint (both sides), for an S3-compatible endpoint with a self-signed certificate; anyone on the path can then
 read and change what is sent, so s3kor prints a warning on stderr every time it is used.
 
+### IAM permissions
+
+What the credentials must allow, by command, from the S3 calls s3kor makes. Unless the table says otherwise, an object action
+(`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and the rest) is on the objects (`arn:aws:s3:::bucket/*`), and
+`s3:ListBucket`, `s3:ListBucketVersions`, `s3:ListBucketMultipartUploads`, `s3:GetBucketLocation`,
+`s3:GetBucketVersioning`, `s3:CreateBucket` and `s3:DeleteBucket` are on the bucket (`arn:aws:s3:::bucket`).
+
+| Command or flag | IAM actions |
+|---|---|
+| Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket` |
+| `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
+| Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
+| `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
+| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
+| Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
+| S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
+| `mv` | Those of `cp`, plus `s3:DeleteObject` on the source and `s3:GetObject` on an S3 destination (each copy is checked before its source goes) |
+| `rm`, `sync --delete` | `s3:DeleteObject`; `rm` of one key with a size or date filter, `s3:GetObject` too |
+| `rm --multi-part` | `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload` |
+| `--version-id` | `s3:GetObjectVersion` (`cp`, `cat`, `head`, `restore`, and `rm`'s filters), `s3:GetObjectVersionTagging` (`head`, and `cp` of a version with tags), `s3:DeleteObjectVersion` (`rm`) |
+| `rm --all-versions` | `s3:ListBucketVersions` and `s3:DeleteObjectVersion` |
+| `mb`, `rb` | `s3:CreateBucket`, `s3:DeleteBucket`. `rb --force` empties the bucket first: those of `rm -r --multi-part`, plus `s3:GetBucketVersioning`, and `--all-versions`' unless the bucket has never had versioning; they're needed too when its versioning can't be read |
+| `restore` | `s3:ListBucket` (with `-r` or a wildcard), `s3:GetObject` (the plan's `HeadObject`s), `s3:RestoreObject`. `--estimate` adds `pricing:GetProducts` (on `*`) |
+| `presign` | None to make the URL, which works only if the identity that signed it has the action itself (`s3:GetObject`, or `s3:PutObject` for `--put`) |
+| SSE-KMS (a bucket whose default encryption is SSE-KMS, or `--sse-kms-key-id`) | On the KMS key: `kms:Decrypt` to read; `kms:GenerateDataKey` to write, and `kms:Decrypt` too for a multipart upload or copy |
+| `--dest-profile` | The source profile needs the reading actions above on the source, and the destination profile the writing ones on the destination, since s3kor downloads with one and uploads with the other (`compare` only reads, with both) |
+| Transfer Acceleration (`--accelerate`), `--request-payer` | None of their own |
+
+Two examples, for one bucket (replace `my-bucket`). Read only (`ls`, `du`, `cat`, `head`, `compare`, and `cp` or `sync`
+from it):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::my-bucket"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:GetObjectTagging"],
+      "Resource": "arn:aws:s3:::my-bucket/*"
+    }
+  ]
+}
+```
+
+Read and write, without creating or deleting the bucket (adds `cp`, `sync`, `mv` and `rm` into it, `rm --multi-part`
+and `sync --delete`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"],
+      "Resource": "arn:aws:s3:::my-bucket"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject", "s3:GetObjectTagging",
+        "s3:PutObject", "s3:PutObjectAcl", "s3:PutObjectTagging",
+        "s3:DeleteObject", "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::my-bucket/*"
+    }
+  ]
+}
+```
+
+Add the `*Version` actions for `--version-id` and `--all-versions`, `s3:RestoreObject`
+for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
+
 ### Errors and exit codes
 
 Errors go to stderr. The exit code is:
@@ -441,7 +519,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `not_archived` (it can be read as it is), `already_restored` (a restored copy is there to read) or `in_progress` (a restore is under way). On a `status` record, the object's state: one of those three, or `not_started` |
+| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `not_archived` (it can be read as it is), `already_restored` (a restored copy is there to read; also an object restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`) or `in_progress` (a restore is under way). On a `status` record, the object's state: one of those three, or `not_started` |
 | `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
 | `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
@@ -808,7 +886,7 @@ If you ever need to copy objects to an account which you don't own and need a se
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
 
 ### ACL
-Sets the ACL for the object when the command is performed. If you use this parameter you must have the "s3:PutObjectAcl" permission included in the list of actions for your IAM policy.  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
+Sets the ACL for the object when the command is performed. Every upload and copy sends one, `private` unless this says otherwise, so the IAM policy needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
 
 Defaults to `private`
 
@@ -1125,7 +1203,9 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   a restore in progress. The rest are broken down by storage class (Intelligent-Tiering's by archive tier), in
   objects and bytes, with the tier and `--days` that would be used. Only those are billed, and only those are
   restored: the restore sends exactly what the plan showed, with no second walk. So a re-run is safe, and restores
-  only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`.
+  only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`. The
+  plan holds every listed object in memory, not only the archived ones, and prints nothing until the walk ends, so a
+  `-r` over tens of millions of keys needs memory in proportion: narrow it with a prefix or filters.
 - **The question** is `Restore N objects (X GiB) at tier T? [y/N]`, on stderr; `y` or `yes` restores, anything else
   restores nothing (exit `2`). `--yes` skips it. When stdin isn't a terminal (a script, cron), `restore` refuses at
   once, before the walk (exit `2`), unless `--yes` is given: it never assumes yes. With nothing to restore it asks
@@ -1160,7 +1240,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   Plans or private pricing, data transfer, or the plan's own HeadObjects. A lookup that fails, or a price the Price List doesn't carry, prints `no estimate (reason)`
   for the estimate or that part, and the total becomes `at least` the parts it could price; it never stops a restore
   or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
-  `-Tier5`), so that part always says `no estimate`; see the pricing page for it.
+  `-Tier5`), so that part always says `no estimate`; see the pricing page for it. `--no-verify-ssl` applies to the Price
+  List endpoints too, so with it anyone on the path could change the prices the estimate shows.
 
   ```
   Estimate at list price, USD, ap-southeast-2: at least 0.04, with parts unpriced
@@ -1613,8 +1694,9 @@ s3kor ls --max-size 128KiB s3://bucket/archive/                   # objects that
 s3kor rm -r --multi-part --older-than 7d s3://bucket/tmp/          # objects and uploads over a week old
 ```
 
-`rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it; an
-object that isn't there is left alone, with a note. `restore` without `-r` reads its one object with a HeadObject too
+`rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it, or
+`s3:GetObjectVersion` with `--version-id`; an object that isn't there is left alone, with a note. A `--version-id`
+that names a delete marker is matched by the marker's date, with a size of 0, as `--all-versions` matches one. `restore` without `-r` reads its one object with a HeadObject too
 (for its storage class as well), but an object that isn't there fails (exit 1). `--all-versions` compares each version's own size and date, and a
 delete marker's date (its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it
 current again. `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
@@ -1631,6 +1713,11 @@ several machines or terminals.
   `ListObjectsV2`'s `StartAfter` (`ListObjectVersions`' `KeyMarker` with `--all-versions`), so the keys before it
   are never listed.
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
+  That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
+  One Zone, a name ending in `--x-s3`) doesn't, so there the whole prefix is listed and `--start-after` isn't sent to
+  S3; the range still keeps the same keys. On an S3-compatible store that doesn't sort, the listing no longer stops
+  early from the first key out of order on, but it can still stop before one shows: there the range is exact only if
+  the store lists in key order.
 - KEY is a whole S3 key, the source's folder included (`logs/2024-06/`, not `2024-06/`), or for a local source a
   file's path below the source folder, with `/` (a single local file source: its name). Keys compare byte by byte (UTF-8's binary order), the order a
   general purpose bucket lists them in: `a.txt` sorts before `a/b`.
