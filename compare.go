@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -37,13 +38,32 @@ func runCompare(sess *awsSession, rep reporter) error {
 		mode = compareChecksum
 	}
 	out := newCompareReporter(rep, os.Stdout, os.Stderr, *pVerbose)
+	if err := compareLocations(*compareSource, *compareDestination); err != nil {
+		return out.setupFailed(err)
+	}
 	sy, err := NewSync(*pDetectRegion, *compareSource, *compareDestination, *compareConcurrent, out, sess,
 		transfermanager.UploadObjectInput{}, *compareDestProfile, false, withSelection(compareSelect))
 	if err != nil {
-		return asSetupError(err)
+		return out.setupFailed(err)
 	}
 	sy.withCompare(mode)
 	return sy.compare()
+}
+
+// compareLocations refuses two local folders, which NewSync would refuse with sync's usage line.
+func compareLocations(source, dest string) error {
+	src, err := parseLocation(source)
+	if err != nil {
+		return err
+	}
+	dst, err := parseLocation(dest)
+	if err != nil {
+		return err
+	}
+	if src.Scheme != "s3" && dst.Scheme != "s3" {
+		return errors.New("usage: s3kor compare <LocalPath> <S3Uri> or <S3Uri> <LocalPath> or <S3Uri> <S3Uri>")
+	}
+	return nil
 }
 
 // compare reports every key as the same, differing, or only on one side, then returns differencesFound if any
@@ -51,6 +71,9 @@ func runCompare(sess *awsSession, rep reporter) error {
 // reported as only in the destination: an incomplete source would make that list wrong.
 func (sy *BucketSyncer) compare() error {
 	if err := sy.checkCompareSource(); err != nil {
+		if c, ok := sy.rep.(*compareReporter); ok {
+			return c.setupFailed(err)
+		}
 		return asSetupError(err)
 	}
 	sy.reportOnly = true
@@ -184,6 +207,18 @@ func (c *compareReporter) start(layout) {
 	if c.json != nil {
 		c.json.start(layoutCount)
 	}
+}
+
+// setupFailed ends the report for a setup error (exit 2), found before anything was listed: with --output=json, the
+// error's record and compare's summary, so the stream has compare's shape; nothing in the other modes, as for the
+// other commands.
+func (c *compareReporter) setupFailed(err error) error {
+	if c.json != nil {
+		c.start(layoutCount)
+		c.failed(err)
+		c.finish()
+	}
+	return asSetupError(err)
 }
 
 func (c *compareReporter) found(int64, int64) {}

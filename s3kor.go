@@ -343,6 +343,9 @@ func switchCommand(command string) (err error) {
 		if command == mbCmd.FullCommand() || command == rbCmd.FullCommand() || command == mvCmd.FullCommand() {
 			return asSetupError(fmt.Errorf("--dry-run can't be used with %s: it works with cp, sync and rm", command))
 		}
+		if command == compareCmd.FullCommand() { // it changes nothing anyway
+			return asSetupError(errors.New("--dry-run can't be used with compare, which changes nothing"))
+		}
 		if command == cp.FullCommand() && *cpTar != "" {
 			return asSetupError(errors.New("--dry-run can't be used with --tar"))
 		}
@@ -396,7 +399,7 @@ func main() {
 	logger, logPath, closeLog := setUpLogger()
 
 	err = switchCommand(command)
-	if err != nil && logPath != "" {
+	if err != nil && logPath != "" && !errors.As(err, new(differencesFound)) {
 		// reportError prints it on stderr; this keeps it in the log file. Without one (--debug alone logs to stderr) it
 		// would print the error twice.
 		logger.Warn("command failed", zap.Error(err))

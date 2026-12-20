@@ -124,11 +124,16 @@ func (c *contentChecker) wait() {
 	}
 }
 
-// fellBack says, once per run, that name (and perhaps others) couldn't be compared by content, and why.
-func (c *contentChecker) fellBack(name, why string) {
+// fellBack says, once per run, that name (and perhaps others) couldn't be compared by content, and why, and what
+// they are compared by instead: size and modification time (sync), or size alone (compare, sizeOnly).
+func (c *contentChecker) fellBack(name, why string, sizeOnly bool) {
+	instead := "size and modification time"
+	if sizeOnly {
+		instead = "size alone"
+	}
 	c.warn.Do(func() {
 		c.rep.note(fmt.Sprintf("--checksum: %s can't be compared by content (%s); it and any others like it are "+
-			"compared by size and modification time instead (README: Comparing with --checksum)", name, why))
+			"compared by %s instead (README: Comparing with --checksum)", name, why, instead))
 	})
 }
 
@@ -156,9 +161,11 @@ func (sy *BucketSyncer) decide(found bool, dest objDateSize, srcModified time.Ti
 	sy.checker.run(func() {
 		same, why := compare()
 		if same == contentUnknown {
-			sy.checker.fellBack(name, why)
+			// compare (reportOnly) never compares times: a pair it can't compare by content, the same size, is
+			// the same.
+			sy.checker.fellBack(name, why, sy.reportOnly)
 			same = contentDiffers
-			if newerAndSameSize(dest, srcModified, srcSize) {
+			if sy.reportOnly || newerAndSameSize(dest, srcModified, srcSize) {
 				same = contentSame
 			}
 		}

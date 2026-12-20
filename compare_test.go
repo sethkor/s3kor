@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,13 +22,25 @@ func init() {
 // returns what it printed on stdout and stderr, and its error.
 func runCompareTest(t *testing.T, source, dest string, stub httpClientFunc, verbose bool) (string, string, error) {
 	t.Helper()
+	return runCompareWith(t, source, dest, stub, verbose, compareSizeOnly, nil)
+}
+
+// runCompareWith is runCompareTest in mode (compareSizeOnly, or compareChecksum: --checksum), with the selection sf
+// (nil for none).
+func runCompareWith(t *testing.T, source, dest string, stub httpClientFunc, verbose bool, mode compareMode,
+	sf *selectFlags) (string, string, error) {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	rep := newCompareReporter(&chattyReporter{}, &out, &errOut, verbose)
-	sy, err := NewSync(false, source, dest, 4, rep, offlineSessionWith(t, stub), uploadTemplate(), "", false)
+	var opts []copierOption
+	if sf != nil {
+		opts = append(opts, withSelection(sf))
+	}
+	sy, err := NewSync(false, source, dest, 4, rep, offlineSessionWith(t, stub), uploadTemplate(), "", false, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sy.withCompare(compareSizeOnly)
+	sy.withCompare(mode)
 	waitOrFail(t, func() { err = sy.compare() })
 	return out.String(), errOut.String(), err
 }
@@ -107,11 +121,13 @@ func TestCompareUpload(t *testing.T) {
 // A bucket against a local folder that isn't there: everything is only in the source, and the folder isn't made.
 func TestCompareDownloadNoFolder(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "missing")
-	out, _, err := runCompareTest(t, "s3://bucket/", dest, sizedObjectsStub(map[string]int64{"a": 1, "b/c": 2}), false)
+	out, _, err := runCompareTest(t, "s3://bucket/", dest,
+		sizedObjectsStub(map[string]int64{"a": 1, "b/c": 2, "dir/": 0}), false)
 	if exitCode(err) != exitFailed {
 		t.Fatalf("error %v, want exit 1", err)
 	}
-	wantLines(t, out, "only in source: s3://bucket/a", "only in source: s3://bucket/b/c")
+	wantLines(t, out, "only in source: s3://bucket/a", "only in source: s3://bucket/b/c",
+		"only in source: s3://bucket/dir/") // a folder marker whose folder isn't there
 	if exists(dest) {
 		t.Error("compare made the destination folder")
 	}
@@ -125,11 +141,15 @@ func TestCompareDownload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, _, err := runCompareTest(t, "s3://bucket/", dest, sizedObjectsStub(map[string]int64{"a": 1, "b": 2}), true)
+	if err := os.Mkdir(filepath.Join(dest, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runCompareTest(t, "s3://bucket/", dest,
+		sizedObjectsStub(map[string]int64{"a": 1, "b": 2, "dir/": 0, "gone/": 0}), true)
 	if exitCode(err) != exitFailed {
 		t.Fatalf("error %v, want exit 1", err)
 	}
-	wantLines(t, out, "same: s3://bucket/a",
+	wantLines(t, out, "same: s3://bucket/a", "same: s3://bucket/dir/", "only in source: s3://bucket/gone/",
 		"differs: s3://bucket/b and "+filepath.Join(dest, "b")+" (size 2, 5)",
 		"only in destination: "+filepath.Join(dest, "extra"))
 }
@@ -160,6 +180,66 @@ func TestCompareLocalSourceNotFolder(t *testing.T) {
 	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "not a folder") {
 		t.Errorf("error %v, want a setup error: not a folder", err)
 	}
+}
+
+// --exclude leaves keys out on both sides: an excluded source key isn't reported, nor is the destination key it
+// would be copied to, so they match.
+func TestCompareExclude(t *testing.T) {
+	const when = "2020-01-01T00:00:00.000Z"
+	stub := &bucketsStub{buckets: map[string][]stubObject{
+		"src": {{"p/a", when}, {"p/x.tmp", when}},
+		"dst": {{"m/a", when}, {"m/y.tmp", when}},
+	}}
+	sf := &selectFlags{rules: []filterRule{{pattern: "*.tmp", glob: mustGlob(t, "*.tmp", true)}}}
+	out, _, err := runCompareWith(t, "s3://src/p/", "s3://dst/m/", stub.client(), true, compareSizeOnly, sf)
+	if err != nil {
+		t.Fatalf("error %v, want none: the .tmp keys are excluded\n%s", err, out)
+	}
+	wantLines(t, out, "same: s3://src/p/a")
+}
+
+// checksumStub serves the buckets src and dst (virtual-hosted), each with the 3-byte keys a and b, and a HeadObject
+// of each with an MD5 ETag: a's differ between the buckets, b's are the same.
+func checksumStub() httpClientFunc {
+	etags := map[string]string{
+		"src/a": "11111111111111111111111111111111", "dst/a": "22222222222222222222222222222222",
+		"src/b": "33333333333333333333333333333333", "dst/b": "33333333333333333333333333333333",
+	}
+	return func(r *http.Request) (*http.Response, error) {
+		bucket, _, _ := strings.Cut(r.URL.Host, ".")
+		if r.URL.Query().Get("list-type") == "2" {
+			return okResponse(`<ListBucketResult><Name>` + bucket + `</Name><IsTruncated>false</IsTruncated>` +
+				`<Contents><Key>a</Key><Size>3</Size></Contents><Contents><Key>b</Key><Size>3</Size></Contents>` +
+				`<KeyCount>2</KeyCount></ListBucketResult>`), nil
+		}
+		etag, ok := etags[bucket+r.URL.Path]
+		if r.Method != http.MethodHead || !ok {
+			return nil, fmt.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+		h := http.Header{}
+		h.Set("ETag", `"`+etag+`"`)
+		h.Set("Content-Length", "3")
+		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: http.NoBody, ContentLength: 3, Request: r}, nil
+	}
+}
+
+// --checksum: of two same-sized pairs, the one whose content differs is reported as differing (content), the other
+// as the same; without it both are the same.
+func TestCompareChecksum(t *testing.T) {
+	out, errOut, err := runCompareWith(t, "s3://src/", "s3://dst/", checksumStub(), true, compareChecksum, nil)
+	if exitCode(err) != exitFailed {
+		t.Fatalf("error %v, want exit 1\nstderr: %s", err, errOut)
+	}
+	if strings.Contains(errOut, "--checksum:") {
+		t.Errorf("fell back: %s", errOut)
+	}
+	wantLines(t, out, "differs: s3://src/a and s3://dst/a (content)", "same: s3://src/b")
+
+	out, _, err = runCompareWith(t, "s3://src/", "s3://dst/", checksumStub(), true, compareSizeOnly, nil)
+	if err != nil {
+		t.Fatalf("without --checksum: error %v, want none", err)
+	}
+	wantLines(t, out, "same: s3://src/a", "same: s3://src/b")
 }
 
 // differencesFound exits 1 and prints nothing more: compare has listed the differences.

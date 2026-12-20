@@ -38,6 +38,23 @@ func TestIntegrationCompare(t *testing.T) {
 		}
 	})
 
+	// A same-sized edit: only --checksum finds it.
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("ALPHA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("a same-sized edit", func(t *testing.T) {
+		s3kor(t, "compare", src, "s3://"+bucket) // exit 0: the sizes match
+		res := runS3kor(t, nil, "--output", "json", "compare", "--checksum", src, "s3://"+bucket)
+		noFallBack(t, res)
+		if res.code != exitFailed {
+			t.Fatalf("--checksum: exit %d, want 1\nstderr: %s", res.code, res.stderr)
+		}
+		recs, _ := jsonLines(t, res.stdout)
+		if len(recs) != 1 || recs[0].Op != "differs" || filepath.Base(recs[0].Src) != "a.txt" {
+			t.Errorf("--checksum: records %+v, want a.txt differing", recs)
+		}
+	})
+
 	// Each kind of difference: a file of another size, a file only the folder has, and an object only the bucket
 	// has.
 	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("a longer body\n"), 0o600); err != nil {

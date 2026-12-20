@@ -1221,14 +1221,18 @@ sides as `sync` does, maps each source key onto the destination as `sync` would 
   --checksum`](#comparing-with---checksum) compares it (an S3 checksum or ETag, reading local files),
 - the same: counted, and printed only with `-v`.
 
-Modification times are never compared. The exit code is `0` when the two match, `1` when they differ and `2` for any
+Modification times are never compared: with `--checksum`, a same-sized pair that can't be compared by content (an
+SSE-KMS or SSE-C object with no additional checksum, objects in parts of different sizes, a HeadObject that fails) is
+the same by size alone, with a warning on stderr, where `sync` would fall back to size and modification time. The
+exit code is `0` when the two match, `1` when they differ and `2` for any
 error, so a script can use it as a gate after a migration or a restore:
 
 ```
 s3kor compare -q photos s3://bucket/photos || echo "photos and the bucket differ, or compare failed"
 ```
 
-It prints a line for each difference, whatever the output mode, then a summary:
+It prints a line for each difference in every text mode (summary, pretty and chatty: no progress bars), then a
+summary:
 
 ```
 differs: photos/a.jpg and s3://bucket/photos/a.jpg (size 4096, 2048)
@@ -1242,7 +1246,8 @@ Compared 120 keys in 1.2s: 117 the same, 1 differ (4.0 KiB), 1 only in source (3
 summary with `same`, `differs`, `only_source` and `only_dest` and the bytes of each (`same_bytes` and so on).
 Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
 for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
-nothing is reported as only in the destination, since the source may not have been listed in full.
+nothing is reported as only in the destination, since the source may not have been listed in full. `--dry-run` is
+refused: `compare` changes nothing.
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent. The exit code still says whether they match.
