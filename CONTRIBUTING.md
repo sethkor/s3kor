@@ -30,7 +30,8 @@ When they do open:
   changed flag goes in README.md in the same PR.
 - **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint and govulncheck are required to merge to
   `master`, and the integration tests run too; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run.
-  Locally: `make test`, `make lint` and `make vuln`.
+  A pull request that changes only Markdown skips the tests, lint, govulncheck and the integration tests, whose
+  checks still report green. Locally: `make test`, `make lint` and `make vuln`.
 - **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
 - **A code owner review** ([.github/CODEOWNERS](.github/CODEOWNERS)).
 
