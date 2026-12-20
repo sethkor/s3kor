@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -681,4 +683,28 @@ func (b strayFolder) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inpu
 		out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String("y/")})
 	}
 	return out, err
+}
+
+func TestOwnConnection(t *testing.T) {
+	fake := &fakeBucket{}
+	if got := ownConnection(fake); got != s3.ListObjectsV2APIClient(fake) {
+		t.Errorf("ownConnection(a fake) = %T, want the fake itself", got)
+	}
+	shared := awshttp.NewBuildableClient()
+	c := s3.New(s3.Options{Region: "ap-southeast-2", HTTPClient: shared})
+	w, ok := ownConnection(c).(withOptions)
+	if !ok {
+		t.Fatalf("ownConnection(an S3 client on a BuildableClient) = %T, want withOptions", ownConnection(c))
+	}
+	var o s3.Options
+	w.opt(&o)
+	own, ok := o.HTTPClient.(*awshttp.BuildableClient)
+	if !ok || own == shared {
+		t.Errorf("the serial listing's HTTP client is %T (%v), want a BuildableClient of its own", o.HTTPClient,
+			own == shared)
+	}
+	other := s3.New(s3.Options{Region: "ap-southeast-2", HTTPClient: http.DefaultClient})
+	if got := ownConnection(other); got != s3.ListObjectsV2APIClient(other) {
+		t.Errorf("ownConnection(a client on another HTTP client) = %T, want the client itself", got)
+	}
 }

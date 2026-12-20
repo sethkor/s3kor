@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"go.uber.org/zap"
@@ -558,14 +560,50 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 	if prefix != "" {
 		input.Prefix = aws.String(prefix)
 	}
-	first, err := api.ListObjectsV2(ctx, &input)
+	serial := api
+	if workers >= 2 {
+		serial = ownConnection(api)
+	}
+	first, err := serial.ListObjectsV2(ctx, &input)
 	if err != nil {
 		return err
 	}
 	if workers < 2 || isDirectoryBucket(bucket) || !fewBigFolders(first, prefix) {
-		return listSerially(ctx, api, input, first, emit)
+		return listSerially(ctx, serial, input, first, emit)
 	}
-	return listWithFolders(ctx, api, input, first, workers, emit)
+	return listWithFolders(ctx, api, serial, input, first, workers, emit)
+}
+
+// ownConnection is api with an HTTP connection pool of its own, for the serial listing, when api is an S3 client on
+// the SDK's BuildableClient: the same client settings (proxy, TLS), but a separate http.Transport. Otherwise api.
+//
+// The serial listing goes one request at a time, so it keeps one connection, and that connection's TCP window grows
+// with its 1,000-key pages. Shared with the folders listed alongside, it can lose that connection to another request,
+// and wait for a new one (a TCP and TLS handshake) or land on one that has carried only small replies, whose window
+// is still small: on the listing benchmark's mixed layout (S3 about 250 ms away), a page then took about 1 s instead of
+// 250 ms, and du was 1.4 times master's time (PR 194).
+func ownConnection(api s3.ListObjectsV2APIClient) s3.ListObjectsV2APIClient {
+	c, ok := api.(*s3.Client)
+	if !ok {
+		return api
+	}
+	b, ok := c.Options().HTTPClient.(*awshttp.BuildableClient)
+	if !ok {
+		return api
+	}
+	own := b.WithTransportOptions(func(*http.Transport) {}) // a copy: its own transport, built on first use
+	return withOptions{api, func(o *s3.Options) { o.HTTPClient = own }}
+}
+
+// withOptions is an S3 listing client whose every call takes opt.
+type withOptions struct {
+	api s3.ListObjectsV2APIClient
+	opt func(*s3.Options)
+}
+
+func (w withOptions) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	return w.api.ListObjectsV2(ctx, in, append(opts, w.opt)...)
 }
 
 // fewBigFolders says whether first, the first page of a listing of prefix without a delimiter, is worth listing by
@@ -878,10 +916,10 @@ func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, in
 	return nil
 }
 
-// listWithFolders lists input's prefix serially from first (race.serial), and alongside it lists with up to workers
+// listWithFolders lists input's prefix serially from first (race.serial) through serial (ownConnection), and alongside it lists with up to workers
 // at once the folders of a level of it that the serial listing hasn't reached (race.feed). It returns the first
 // failure, after cancelling the rest; once the serial listing is done it waits only for the folders already taken.
-func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
+func listWithFolders(ctx context.Context, api, serial s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, workers int, emit func([]types.Object)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -921,7 +959,7 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 		})
 	}
 	wg.Go(func() {
-		err := r.serial(ctx, api, input, first, emit)
+		err := r.serial(ctx, serial, input, first, emit)
 		r.end()
 		stopFeed()
 		if err != nil {
