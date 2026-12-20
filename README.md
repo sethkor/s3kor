@@ -1205,7 +1205,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   restored: the restore sends exactly what the plan showed, with no second walk. So a re-run is safe, and restores
   only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`. The
   plan keeps only the archived objects in memory, and counts the rest, so a `-r` over a bucket of mostly other classes
-  stays small; it prints nothing until the walk ends.
+  stays small, while one over millions of archived keys still needs memory in proportion (narrow it with a prefix or
+  filters); it prints nothing until the walk ends.
 - **The question** is `Restore N objects (X GiB) at tier T? [y/N]`, on stderr; `y` or `yes` restores, anything else
   restores nothing (exit `2`). `--yes` skips it. When stdin isn't a terminal (a script, cron), `restore` refuses at
   once, before the walk (exit `2`), unless `--yes` is given: it never assumes yes. With nothing to restore it asks
@@ -1262,7 +1263,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed listing
   restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a `restore`
   record per restore requested and a `skip` record, with its reason, for each archived object that needed none
-  (already restored, in progress or expiry extended); objects not archived get no record each, only their count in
+  (already restored, in progress or expiry extended, or not archived for an Intelligent-Tiering object that left its
+  archive tier since the plan); objects not archived get no record each, only their count in
   the `plan` and `summary` ([JSON output](#json-output)).
 
 ```

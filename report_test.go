@@ -533,6 +533,20 @@ func TestPrettyReporter(t *testing.T) {
 	}
 }
 
+// restore's not-archived count reaches the pretty summary without an event each (restoreMarker).
+func TestPrettyRestoreNotArchived(t *testing.T) {
+	var out bytes.Buffer
+	p := newReporter(outputPretty, &out, io.Discard, false).(*prettyReporter)
+	p.markRestore()
+	p.start(layoutCount)
+	p.addNotArchived(5)
+	p.finish()
+	if !strings.Contains(out.String(), "Done: 0 objects restore requested in ") ||
+		!strings.Contains(out.String(), ", 5 not archived") {
+		t.Errorf("summary %q, want restore's, with 5 not archived", out.String())
+	}
+}
+
 // A count-only layout (sync, rm) has no size bar.
 func TestPrettyReporterCountOnly(t *testing.T) {
 	p := discardPretty().(*prettyReporter)

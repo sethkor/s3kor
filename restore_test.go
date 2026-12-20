@@ -716,9 +716,9 @@ func TestRestoreListingFails(t *testing.T) {
 }
 
 // A listing that fails after its first page gets no estimate: it would price part of a plan that isn't restored, and
-// the lookup can take up to estimateTimeout.
+// the lookup can take up to estimateTimeout. Its summary counts nothing of the partial plan, not archived included.
 func TestRestoreListingFailsNoEstimate(t *testing.T) {
-	s := &restoreStub{classes: map[string]string{"g": "GLACIER"}, listCode: "AccessDenied", listLater: true}
+	s := &restoreStub{classes: map[string]string{"g": "GLACIER", "std": ""}, listCode: "AccessDenied", listLater: true}
 	var out bytes.Buffer
 	r := testRestorer(t, s, &chattyReporter{out: &out, errOut: io.Discard}, "s3://bucket/",
 		restoreOptions{recursive: true, days: 7, estimate: true})
@@ -730,6 +730,9 @@ func TestRestoreListingFailsNoEstimate(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Plan: 1 object to restore") {
 		t.Errorf("output\n%s\nwant the plan of the first page's object", out.String())
+	}
+	if i := strings.Index(out.String(), "Done:"); i < 0 || strings.Contains(out.String()[i:], "not archived") {
+		t.Errorf("output\n%s\nwant a summary without the partial plan's not archived", out.String())
 	}
 	if prices.calls != 0 || strings.Contains(out.String(), "Estimate") {
 		t.Errorf("%d Price List calls, output\n%s\nwant no estimate after a failed listing", prices.calls, out.String())

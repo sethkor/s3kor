@@ -337,7 +337,6 @@ func (r *restorer) run() error {
 		// Restore nothing from part of a listing: the plan isn't all that was asked for.
 		r.rep.start(layoutCount)
 		r.rep.found(int64(len(plan.items)), 0)
-		r.reportNotArchived(plan)
 		r.fail(listErr)
 		r.reportPlanFailures(plan)
 		r.rep.finish()
@@ -591,7 +590,7 @@ func (r *restorer) restorePlanned(p *restorePlan) {
 }
 
 // restoreObject sends one RestoreObject, and reports it. A restore that another got to first since the plan read the
-// object is reported as in progress, or already restored, not failed. SlowDown is retried, as every request is
+// object is reported as in progress, or as expiry_extended (S3 moved the restored copy's expiry), not failed. SlowDown is retried, as every request is
 // (newRetryer).
 func (r *restorer) restoreObject(it restoreItem, ev objectEvent) {
 	in := &s3.RestoreObjectInput{Bucket: aws.String(r.source.Host), Key: aws.String(it.key),
