@@ -52,6 +52,12 @@ jobs:
       S3KOR_AWS_TEST: "1"
       # The run's prefix in the buckets, and its mb bucket's name: unique to the run and its attempt.
       S3KOR_AWS_RUN: r${{ github.run_id }}-${{ github.run_attempt }}
+      # Real restores (awsrestore_test.go), which cost money: a GLACIER cycle on every run but a push's, and the
+      # DEEP_ARCHIVE check across runs only on the nightly and by-hand runs, which this group runs one at a time (not
+      # a release's, which has a group of its own). A called workflow sees its caller's event, so a release's
+      # workflow_dispatch is told apart by inputs.release.
+      S3KOR_AWS_RESTORE: ${{ github.event_name != 'push' && '1' || '' }}
+      S3KOR_AWS_RESTORE_PENDING: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.release && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
