@@ -9,15 +9,16 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-// newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate, --tar, --version-id,
-// --no-clobber, --if-size-differ and --if-source-newer (opts are cp's, such as withTransferSizes), whose reporter
-// deletes each source once its copy is checked (moveReporter). Without -r an S3 source moves that one key, not the
+// newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate, --tar and --version-id (opts
+// are cp's, such as withTransferSizes and withOverwrite), whose reporter deletes each source once its copy is checked
+// (moveReporter); an object the overwrite flags keep is a failure, its source kept. Without -r an S3 source moves that one key, not the
 // keys it prefixes as cp's listing would: mv deletes what it lists. A recursive move within one bucket whose source
 // and destination prefixes overlap is refused: the listing could find the objects it has just written, and one
 // object could be copied over another still to be moved.
@@ -45,6 +46,7 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 	}
 	cp.rep = &moveReporter{reporter: rep, cp: cp}
 	cp.claim = destinationClaims()
+	cp.requireTags = true
 	return cp, nil
 }
 
@@ -134,7 +136,16 @@ type moveReporter struct {
 }
 
 func (m *moveReporter) done(ev objectEvent) {
-	if ev.op == opKept || ev.op == opSkip { // not copied (mv's flags never ask for either): a failure, source kept
+	if ev.op == opKept { // --no-clobber or an --if-* flag kept the destination: not copied, so a failure, source kept
+		m.cp.errors <- copyError{error: fmt.Errorf("%s: not moved: %s exists and was kept (--no-clobber, "+
+			"--if-size-differ or --if-source-newer), so the source is kept too", ev.src, ev.dst)}
+		return
+	}
+	if ev.op == opSkip && ev.reason == reasonArchived { // --skip-archived: not copied, not a failure, source kept
+		m.reporter.done(ev)
+		return
+	}
+	if ev.op == opSkip { // not copied (mv asks for no other skip): a failure, source kept
 		m.cp.errors <- copyError{error: fmt.Errorf("%s: not moved: it wasn't copied (%s), so the source is kept", ev.src, ev.op)}
 		return
 	}
@@ -194,6 +205,9 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	}
 
 	if bucket, key, ok := splitURI(ev.src); ok {
+		if err := m.checkNotSource(ctx, bucket, key, ev); err != nil {
+			return err
+		}
 		return m.deleteObject(ctx, bucket, key, ev)
 	}
 	if err := os.Remove(ev.src); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -234,6 +248,40 @@ func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev 
 			"so it is left as it is now: %w", ev.src, ev.dst, err)
 	}
 	return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
+}
+
+// checkNotSource refuses to delete an S3 source that an S3 to S3 copy into another bucket name may have overwritten:
+// a second name for the source's bucket, such as an access point alias, gets past the onto-itself checks, which
+// compare names as typed, so the copy can land on the source itself and the delete would then remove the only copy
+// (https://github.com/sethkor/s3kor/issues/142). ETags can't tell: a copy of the same content has the same one. So
+// the source is headed after the copy, and the move fails, keeping the source, when
+//   - its version is the one the copy made (destVersion; a versioned bucket), or
+//   - its LastModified is no longer the listed one (modTime), to the second, as a HEAD gives it: the copy, or another
+//     writer, has replaced it since it was listed.
+//
+// This fails closed: a source overwritten by anyone else in between is kept too, as the delete's If-Match would keep
+// most of those anyway. It can miss only in a bucket without versioning, for a copy made within the same second as
+// the source's own last write. Within one bucket name there is nothing to check (claimCopy has refused dst == src),
+// and nothing for a download, whose destination is a file. It costs one HeadObject of the source per object moved
+// between two bucket names.
+func (m *moveReporter) checkNotSource(ctx context.Context, bucket, key string, ev objectEvent) error {
+	dstBucket, _, ok := splitURI(ev.dst)
+	if !ok || dstBucket == bucket || ev.modTime.IsZero() {
+		return nil
+	}
+	h, err := m.cp.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		return fmt.Errorf("%s: copied to %s, but the source couldn't be checked, so it is kept: %w", ev.src, ev.dst, err)
+	}
+	if ev.destVersion != "" && ev.destVersion != "null" && aws.ToString(h.VersionId) == ev.destVersion {
+		return fmt.Errorf("%s: copied to %s, which is the source itself (another name for its bucket, such as an "+
+			"access point alias), so it is not deleted", ev.src, ev.dst)
+	}
+	if !aws.ToTime(h.LastModified).Equal(ev.modTime.Truncate(time.Second)) {
+		return fmt.Errorf("%s: copied to %s, but the source has been written since it was listed (by this copy, if %s "+
+			"is another name for its bucket, such as an access point alias), so it is not deleted", ev.src, ev.dst, ev.dst)
+	}
+	return nil
 }
 
 // missingKey is the error for a one-key mv (no -r), or a cp to the copy's own name (toName), whose key the listing

@@ -10,7 +10,7 @@
 
 **Up to 13 times faster than the aws CLI** on buckets of many small objects (11 times at the default settings; see [Performance](#performance)).
 
-Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3.  Also supported is copying or syncing to a destination bucket with a separate set of credentials which is not a feature of the aws cli.  It follows the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) commands (`cp`, `sync`, `rm`, `ls`) and their common flags, with a few new ones; see [Not supported yet](#not-supported-yet) for what it doesn't do.
+Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3 and S3-compatible storage.  Also supported is copying or syncing to a destination bucket with a separate set of credentials which is not a feature of the aws cli.  It follows the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) commands (`cp`, `sync`, `rm`, `ls`) and their common flags, with a few new ones; see [Not supported yet](#not-supported-yet) for what it doesn't do.
 
 ## Highlights
 
@@ -35,6 +35,10 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
   `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
   refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
+- **S3-compatible storage, not just AWS:** point s3kor at any S3 API with `--custom-endpoint-url`, a profile's
+  `endpoint_url` or `AWS_ENDPOINT_URL_S3`, addressed path-style; `--no-verify-ssl` accepts a self-signed certificate.
+  CI runs every command end to end against [SeaweedFS](https://github.com/seaweedfs/seaweedfs) and
+  [moto](https://github.com/getmoto/moto) through a custom endpoint.
 - **`--detect-region`** finds each bucket's region for you.
 - **Archive a bucket to one tar stream** (`cp -r --tar FILE|-`), with a SHA-256 manifest of every object.
 - **Pipelines:** `cp - s3://bucket/key` uploads stdin in parts as it arrives, and `cat` (or `cp s3://bucket/key -`)
@@ -43,8 +47,10 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   stay in `STANDARD` where the cheaper class would cost more, with no lifecycle transitions to pay for.
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
   (with `-r` or `--all-versions`) aborts the unfinished multipart uploads under the prefix.
-- **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `ls` and `du`: `*`, `**` and `?` in an S3 source, `aws s3`'s
-  repeatable `--include`/`--exclude`, and `--raw` for keys with `*` or `?` in them. Keys with spaces, `#`, `%` and any
+- **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `restore`, `ls`, `du` and `compare`: `*`, `**` and `?` in an S3 source, `aws s3`'s
+  repeatable `--include`/`--exclude`, `--raw` for keys with `*` or `?` in them, `--min-size`, `--max-size`,
+  `--newer-than` and `--older-than` by size and age, and `--start-after`/`--stop-at` to resume or split a job by key
+  range. Keys with spaces, `#`, `%` and any
   Unicode are taken exactly as typed ([Wildcards and filters](#wildcards-and-filters)).
 - **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
@@ -187,7 +193,9 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Disk usage - du
 - [X] Object metadata - head
 - [X] Presigned URLs - presign
+- [X] Restore archived objects - restore
 - [X] Move - mv
+- [X] Compare two locations - compare
 
 Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above; the groups `cp`, `mv` and `sync` share are under [Flag groups for cp, mv and sync](#flag-groups-for-cp-mv-and-sync).
 
@@ -204,7 +212,7 @@ Flags:
       --profile=PROFILE     AWS credentials/config file profile to use
       --region=REGION       AWS region
       --[no-]detect-region  Auto detect region for the buckets
-  -v, --[no-]verbose        For cp, mv, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given
+  -v, --[no-]verbose        For cp, mv, sync, rm, restore and rb --force, a line per object (chatty), unless --output or -q is given; for compare, a line for each key that is the same too
       --[no-]debug          Write a debug-level log: to --log-file if given, otherwise to stderr
       --log-file=PATH       Write a log to this file (appended to; debug level with --debug, info level without)
       --request-payer=requester
@@ -212,8 +220,8 @@ Flags:
       --[no-]no-sign-request
                             Send requests unsigned, without credentials, as for a public bucket.
       --[no-]no-verify-ssl  Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).
-      --output=MODE         What cp, mv, sync, rm, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm and ls only). -q is silent, -v chatty.
-      --[no-]dry-run        For cp (not with - or --tar), sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing
+      --output=MODE         What cp, mv, sync, rm, restore, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm, restore, ls and compare only). -q is silent, -v chatty.
+      --[no-]dry-run        For cp (not with - or --tar), sync, rm and restore, print what would be done (chatty marks each line (dryrun)) and change nothing
       --[no-]version        Show application version.
 
 Commands:
@@ -235,6 +243,9 @@ cat [<flags>] <S3Uri>
 sync [<flags>] <source> <destination>
     sync
 
+compare [<flags>] <source> <destination>
+    Report what differs between two locations, S3 or local, copying nothing: exit 0 if they match, 1 if they differ
+
 mb <S3Uri>
     Make a bucket, in --region (or the profile's region)
 
@@ -255,6 +266,10 @@ mv [<flags>] <source> <destination>
 presign [<flags>] <S3Uri>
     Print a presigned URL that downloads (GET) the object, or uploads it with
     --put
+
+restore [<flags>] <S3Uri>
+    Ask S3 to restore archived objects (GLACIER, DEEP_ARCHIVE,
+    Intelligent-Tiering archive tiers) so they can be read; it doesn't wait
 ```
 
 `--profile` will always look in the usual place for your aws `credentials` or `config` file. SSO (IAM Identity Center)
@@ -270,6 +285,89 @@ side only, so a public bucket can be copied into one of your own. `--no-verify-s
 of the endpoint (both sides), for an S3-compatible endpoint with a self-signed certificate; anyone on the path can then
 read and change what is sent, so s3kor prints a warning on stderr every time it is used.
 
+### IAM permissions
+
+What the credentials must allow, by command, from the S3 calls s3kor makes. Unless the table says otherwise, an object action
+(`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and the rest) is on the objects (`arn:aws:s3:::bucket/*`), and
+`s3:ListBucket`, `s3:ListBucketVersions`, `s3:ListBucketMultipartUploads`, `s3:GetBucketLocation`,
+`s3:GetBucketVersioning`, `s3:CreateBucket` and `s3:DeleteBucket` are on the bucket (`arn:aws:s3:::bucket`).
+
+| Command or flag | IAM actions |
+|---|---|
+| Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket` |
+| `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
+| Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
+| `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
+| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
+| Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
+| S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
+| `mv` | Those of `cp`, plus `s3:DeleteObject` on the source and `s3:GetObject` on an S3 destination (each copy is checked before its source goes) |
+| `rm`, `sync --delete` | `s3:DeleteObject`; `rm` of one key with a size or date filter, `s3:GetObject` too |
+| `rm --multi-part` | `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload` |
+| `--version-id` | `s3:GetObjectVersion` (`cp`, `cat`, `head`, `restore`, and `rm`'s filters), `s3:GetObjectVersionTagging` (`head`, and `cp` of a version with tags), `s3:DeleteObjectVersion` (`rm`) |
+| `rm --all-versions` | `s3:ListBucketVersions` and `s3:DeleteObjectVersion` |
+| `mb`, `rb` | `s3:CreateBucket`, `s3:DeleteBucket`. `rb --force` empties the bucket first: those of `rm -r --multi-part`, plus `s3:GetBucketVersioning`, and `--all-versions`' unless the bucket has never had versioning; they're needed too when its versioning can't be read |
+| `restore` | `s3:ListBucket` (with `-r` or a wildcard), `s3:GetObject` (the plan's `HeadObject`s), `s3:RestoreObject`. `--estimate` adds `pricing:GetProducts` (on `*`) |
+| `presign` | None to make the URL, which works only if the identity that signed it has the action itself (`s3:GetObject`, or `s3:PutObject` for `--put`) |
+| SSE-KMS (a bucket whose default encryption is SSE-KMS, or `--sse-kms-key-id`) | On the KMS key: `kms:Decrypt` to read; `kms:GenerateDataKey` to write, and `kms:Decrypt` too for a multipart upload or copy |
+| `--dest-profile` | The source profile needs the reading actions above on the source, and the destination profile the writing ones on the destination, since s3kor downloads with one and uploads with the other (`compare` only reads, with both) |
+| Transfer Acceleration (`--accelerate`), `--request-payer` | None of their own |
+
+Two examples, for one bucket (replace `my-bucket`). Read only (`ls`, `du`, `cat`, `head`, `compare`, and `cp` or `sync`
+from it):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::my-bucket"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:GetObjectTagging"],
+      "Resource": "arn:aws:s3:::my-bucket/*"
+    }
+  ]
+}
+```
+
+Read and write, without creating or deleting the bucket (adds `cp`, `sync`, `mv` and `rm` into it, `rm --multi-part`
+and `sync --delete`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"],
+      "Resource": "arn:aws:s3:::my-bucket"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject", "s3:GetObjectTagging",
+        "s3:PutObject", "s3:PutObjectAcl", "s3:PutObjectTagging",
+        "s3:DeleteObject", "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::my-bucket/*"
+    }
+  ]
+}
+```
+
+Add the `*Version` actions for `--version-id` and `--all-versions`, `s3:RestoreObject`
+for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
+
+The tests keep this section true to the code: `iam_test.go` lists every AWS API call s3kor makes with the IAM actions
+it can need, fails when the code makes a call that list lacks, and fails when this section leaves out an action from the
+list or names one that isn't in it. A pull request that changes only Markdown skips the tests, so a change to this
+section alone is checked by the next run that tests code (a code pull request, or the push to `master`).
+
 ### Errors and exit codes
 
 Errors go to stderr. The exit code is:
@@ -278,7 +376,8 @@ Errors go to stderr. The exit code is:
 - `1`: the command ran, but some or all objects failed (each failure is listed, then how many there were). A source
   file that can't be opened or read counts as a failed object.
 - `2`: a usage or setup error, found before any object was touched: bad arguments, an AWS profile that can't be
-  loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region. A failure
+  loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region; and
+  `restore`'s refusals after its plan, before any restore is requested (a missing `--days`, a declined question). A failure
   found later, such as a bucket listing refused or not found with `--region` given, exits `1`.
 
 A bucket listing that fails part way still copies what was listed before the failure, then exits `1`. `sync` to a
@@ -286,10 +385,30 @@ bucket transfers nothing if the destination bucket can't be listed, since there 
 from a bucket also counts errors walking the local destination folder as failures. `sync --delete` deletes nothing
 after any failure ([Deleting with --delete](#deleting-with---delete)).
 
+`compare` has its own meaning for them: `0` when the two locations match, `1` when they differ, and `2` for any
+error, a failed listing included ([Compare](#compare---compare)).
+
+An archived source object (`GLACIER`, `DEEP_ARCHIVE`, or an Intelligent-Tiering archive tier) can't be read until it's
+restored: S3 refuses it with `InvalidObjectState`. `cp`, `mv` and `sync` count it as a failed object and carry on with
+the rest, and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were archived and
+in which storage class, from S3's error (`s3kor: 2 objects are archived (DEEP_ARCHIVE: 1, GLACIER: 1) ...`; an
+Intelligent-Tiering object as `INTELLIGENT_TIERING (ARCHIVE_ACCESS)`). A store that doesn't give the class in its
+error gets the list of classes that can be archived instead; alongside known ones, it counts as `class not given`.
+Restore them first ([`s3kor restore`](#restore-archived-objects---restore); a restore takes hours), then run the
+command again. `head` works on an archived object.
+
+`--skip-archived` on `cp`, `mv` and `sync` skips such an object instead: a note on stderr for each one, naming its
+class where S3's error gives it (`s3kor: s3://bucket/key: skipped: DEEP_ARCHIVE, ...`, otherwise `skipped: archived,
+...`), and nothing written for it (a local file it would have replaced is left as it was), and it isn't a failure, so
+the exit is `0` if nothing else failed and `sync --delete` still runs. `mv` keeps its source. The summary counts it
+(`1 skipped (archived)`; in `--output=json`, a `skip` record with `"reason":"archived"`, its `storage_class` where
+known, and the summary's `archived`). It lets a copy of a bucket that holds a few archived objects succeed. It doesn't
+apply to `cp s3://... -`: an empty stream would pass for an empty object.
+
 ### Output
 
-`--output` chooses what `cp`, `mv`, `sync`, `rm` and `rb --force` print on stdout (`ls` prints its listing, or with
-`--output=json` its records; `mb`, `rb`, `du`, `head` and `presign` print their result as described under each, and
+`--output` chooses what `cp`, `mv`, `sync`, `rm`, `restore` and `rb --force` print on stdout (`ls` prints its listing, or with
+`--output=json` its records; `compare` its differences, or with `--output=json` their records ([Compare](#compare---compare)); `mb`, `rb`, `du`, `head` and `presign` print their result as described under each, and
 refuse `--output=json`):
 
 ![pretty, chatty, summary and silent output, recorded against a local S3 server](docs/output-demo.gif)
@@ -330,9 +449,13 @@ chatty's lines:
 upload: photos/a.jpg to s3://bucket/photos/a.jpg
 download: s3://bucket/photos/a.jpg to photos/a.jpg
 copy: s3://bucket/photos/a.jpg to s3://other/photos/a.jpg
+copy: s3://bucket/photos/a.jpg (version 3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY) to s3://other/photos/a.jpg
 delete: s3://bucket/photos/a.jpg
 delete: s3://bucket/photos/a.jpg (version 3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY)
 ```
+
+A line names the S3 source's version where one was given: the version `cp --version-id` copied or downloaded, or the
+one `rm --all-versions` or `--version-id` deleted.
 
 `sync` prints no line for an object already up to date, nor `cp` for one its `--no-clobber`, `--if-size-differ` or
 `--if-source-newer` kept. The summary, in summary, pretty and chatty alike, gives the objects copied, their size, the
@@ -345,8 +468,8 @@ Done: 1204 objects, 3.1 GiB in 42.17s (75.3 MiB/s), 3 deleted, 18 up to date, 2 
 
 #### --dry-run
 
-`--dry-run` (before or after the command) makes `cp`, `sync` and `rm` list, compare and report as usual, but copy,
-delete, abort and create nothing: not even a missing local destination folder. Chatty lines start `(dryrun)`, as the
+`--dry-run` (before or after the command) makes `cp`, `sync`, `rm` and `restore` list, compare and report as usual, but copy,
+delete, abort, restore and create nothing: not even a missing local destination folder. Chatty lines start `(dryrun)`, as the
 aws CLI's do, the summary starts `Dry run` instead of `Done`, says `to delete` for `deleted` and gives no speed, and a note on stderr says nothing will
 be changed. `rm --multi-part` names each upload it would abort on stderr. A dry run still checks what it can without
 changing anything (a key that would land outside a local folder still fails), but not what only the write would find,
@@ -370,7 +493,7 @@ failure with its own error, and exits `1`.
 #### JSON output
 
 `--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
-`sync`, `rm` and `ls`: one per object listed, copied, moved, skipped, kept or deleted (or, with `--dry-run` on `cp`, `sync` or `rm`, that would be), one per error, then a summary, always last. Nothing
+`sync`, `rm`, `restore` and `ls`: one per object listed, copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last; `restore` starts with a `plan` record, and `restore --status` gives a `status` record per object. Nothing
 else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
 stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
 
@@ -389,22 +512,28 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | Field | In | What |
 |---|---|---|
 | `schema` | every object | The schema's version, `1`. It goes up only if a field changes meaning or is removed; new fields and new `op` values can be added without it, so ignore what you don't know. |
-| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `list` (`ls`), `error` or `summary` |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
-| `version_id` | `delete`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), listed (`ls --all-versions`) or refused |
+| `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
 | `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
-| `storage_class` | `list` | `STANDARD`, `STANDARD_IA`, … as S3 gives it |
+| `storage_class` | `list`, `skip`, `restore`, `status` | `STANDARD`, `STANDARD_IA`, … as S3 gives it (on a `restore` or `status` record, or a `skip` with one of `restore`'s reasons, the object's: from its HeadObject for an archived class, else from the listing); on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `dry_run` | `upload`, `download`, `copy`, `delete`, `summary` | `true` under `--dry-run`: the object would be copied or deleted, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
-| `objects`, `bytes` | `summary` | Objects done (listed, for `ls`) and their bytes; skipped, kept and deleted ones not included |
+| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `not_archived` (it can be read as it is), `already_restored` (a restored copy is there to read; also an object restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`) or `in_progress` (a restore is under way). On a `status` record, the object's state: one of those three, or `not_started` |
+| `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
+| `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
+| `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
+| `estimate` | `plan` | `--estimate`'s: `{"currency":"USD","region":...,"total":...,"complete":...,"items":[...]}`. Each item has `storage_class` (and `archive_status`), `part` (`retrieval`, `requests` or `restored copy`), `quantity` (GB, or requests), `usage_type` (the one priced, as listed, or the one looked for), and either its `unit`, `price_per_unit` and `cost`, or `no_estimate` and why. `complete` is false when a part has no price, so `total` is a lower bound. Without an estimate at all: `no_estimate` and why, and no `total`. No `estimate` field after a failed listing, or for a restore it refuses (without `--dry-run`) |
+| `tier`, `days`, `days_needed`, `classes` | `plan` | `restore`'s plan: the tier and `--days` it would use (`days` left out when not given), how many of the objects need `--days`, and the objects to restore by class: `[{"storage_class":"GLACIER","objects":2,"bytes":128}]`, Intelligent-Tiering's with its `archive_status` |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
-| `skipped`, `kept`, `failed` | `summary` | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures |
+| `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
+| `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
+| `requested`, `already_restored`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
 | `seconds` | `summary` | Time taken |
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
@@ -432,9 +561,9 @@ bucket is then reached in its own region, and the copy still runs inside S3 (Cop
 elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway.
 
 ### Concurrency
-Every command (`cp`, `mv`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
-`sync` and 30 for `rm` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
-requests (each of up to 1,000 objects) at once. `ls` reads the listing one page at a time, so for it the value only sets
+Every command (`cp`, `mv`, `sync`, `rm`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
+`sync` and 30 for `rm`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
+requests (each of up to 1,000 objects) at once; for `restore`, the most RestoreObject requests at once. `ls` reads the listing one page at a time, so for it the value only sets
 how many pages are buffered. The other commands list a large prefix by folder in parallel (below).
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
@@ -496,8 +625,8 @@ already finish in none. How s3kor decides:
 - Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
   twice.
 
-`-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`) and S3 Express One Zone
-directory buckets (`--x-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
+`-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
+`--start-after` or `--stop-at`, and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
 ([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
 one page for each folder being listed, up to 16, and one for the serial listing), so a bucket of millions of keys
 isn't held in memory while they catch up. Splitting a flat key space by key range comes later
@@ -549,6 +678,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
@@ -556,6 +686,12 @@ Please raise an issue if theres a specific feature you. would like considered or
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE           Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE           Work only on objects or files of at most SIZE.
+      --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN         Work only on objects or files modified before WHEN.
+      --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -598,6 +734,8 @@ metadata and tags, a download's parts) asks for that version, so the credentials
 `s3:GetObjectVersion`, and `s3:GetObjectVersionTagging` too when the version has tags (with `--no-sign-request`, the
 bucket policy has to allow those to anonymous requests). A version that doesn't exist, or is a delete marker, fails
 the copy (exit 1). An empty ID (`--version-id ""`) is refused (exit 2). `--all-versions` for `cp` isn't there yet.
+`-v` names the version in each line (`copy: s3://bucket/k (version ID) to …`), and `--output=json` in each record's
+`version_id`.
 
 How fast this goes depends on `--concurrent` (see [Concurrency](#concurrency)), your bandwidth and the performance of the source drive.
 
@@ -671,7 +809,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   objects: on a link faster than 20 connections fill, the folder download is quicker.
 - **Failures:** an object that fails before its entry starts is left out and reported (exit 1); the rest are archived.
   That includes a large object that can be headed but not read (GLACIER without a restore, SSE-KMS without
-  `kms:Decrypt`): its first part is fetched before its entry starts.
+  `kms:Decrypt`): its first part is fetched before its entry starts. With `--skip-archived`, an archived one is
+  skipped instead (no failure).
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
   itself can't be written (a full disk), s3kor stops downloading and listing, and reports that once. A pipe
@@ -781,7 +920,7 @@ If you ever need to copy objects to an account which you don't own and need a se
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
 
 ### ACL
-Sets the ACL for the object when the command is performed. If you use this parameter you must have the "s3:PutObjectAcl" permission included in the list of actions for your IAM policy.  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
+Sets the ACL for the object when the command is performed. Every upload and copy sends one, `private` unless this says otherwise, so the IAM policy needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
 
 Defaults to `private`
 
@@ -809,6 +948,16 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE           Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE           Work only on objects or files of at most SIZE.
+      --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN         Work only on objects or files modified before WHEN.
+      --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
+      --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
+      --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
+      --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --version-id=VERSION-ID   Refused (exit 2): a move of one version would delete it for good. Run cp --version-id, then rm --version-id.
 
 Args:
@@ -816,7 +965,7 @@ Args:
   <destination>  file or s3 location. Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder.
 ```
 
-`mv` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold) and [object property](#object-properties---content-type---metadata---tags-and-more) flags.
+`mv` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold), [object property](#object-properties---content-type---metadata---tags-and-more) and [overwrite](#not-overwriting---no-clobber---if-size-differ---if-source-newer) flags.
 
 Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 
@@ -836,11 +985,17 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   nothing moves nothing and exits `0`.
 - An object that would be copied onto itself (`mv s3://bucket/k s3://bucket/`) is neither copied nor deleted: it's
   reported as a failure (exit 1), so flags that change the object (`--metadata-directive REPLACE`, `--metadata`,
-  `--tags`, `--storage-class`, `--sse`) don't rewrite it. This compares bucket names as typed: an access point alias
-  for the source's bucket isn't recognised as the same bucket.
+  `--tags`, `--storage-class`, `--sse`) don't rewrite it. This compares bucket names as typed, so an access point alias
+  for the source's bucket gets past it, and the copy is made. Then, for a move between two bucket names, mv heads the
+  source before deleting it, and keeps it (a failure, exit 1) if its version is the one the copy made (a versioned
+  bucket) or it has been written since it was listed (to the second): the copy landed on the source itself, or
+  someone else replaced it. In a bucket without versioning, a copy within the same second as the source's own last
+  write isn't caught. That check costs one HeadObject of the source per object moved between two bucket names.
 - An S3 to S3 move copies headers and tags as `cp` does, and an object changed during its copy fails (412) and is kept.
-  Without `s3:GetObjectTagging` on the source, tags are skipped silently, so the source is deleted and its tags are
-  lost: give mv that permission, or `--tags`, when the tags matter.
+  An object over 5 GiB is copied in parts, which carry its tags only if they can be read: S3 gives the tag count only
+  to a caller with `s3:GetObjectTagging` on the source, so mv reads the tags of every such object (one
+  GetObjectTagging more for an untagged one), and if that read is refused the object isn't copied and its source is
+  kept (a failure, exit 1). Give mv that permission, or `--tags`. An endpoint without tagging (501) has none to lose.
 - A recursive move, or one with wildcards, within one bucket whose source and destination prefixes overlap
   (`s3://bucket/a/` into `s3://bucket/a/sub/`, or into the bucket's root; for a pattern, its folder) is refused
   (exit 2) before anything is copied.
@@ -862,7 +1017,9 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   (in a versioned bucket it stays as an older version).
 - `--version-id` is refused (exit 2): a move of one version would copy it and then delete that version for good. Run
   `cp --version-id` to copy it, check the copy, then `rm --version-id` to delete it.
-- No `--dest-profile`, `--accelerate`, `--tar`, `--no-clobber`, `--if-size-differ` or `--if-source-newer`.
+- `--no-clobber`, `--if-size-differ` and `--if-source-newer` work as for `cp`, but an object they keep isn't moved:
+  it's reported as a failure (exit 1), naming the destination that was kept, and its source is kept too.
+- No `--dest-profile`, `--accelerate` or `--tar`.
 - With `--no-sign-request`, each delete is unsigned too: from a bucket that doesn't allow anonymous deletes, every
   object is copied and then kept, and mv exits 1.
 
@@ -879,6 +1036,12 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE       Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE       Work only on objects or files of at most SIZE.
+      --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN     Work only on objects or files modified before WHEN.
+      --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
 
 Args:
   <S3Uri>  S3 URL
@@ -922,6 +1085,12 @@ You can list all versions if you like, the version id is outputted first:
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE       Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE       Work only on objects or files of at most SIZE.
+      --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN     Work only on objects or files modified before WHEN.
+      --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
 
 Args:
   <S3Uri>  S3 URL
@@ -969,6 +1138,12 @@ Total Objects: 3
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE       Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE       Work only on objects or files of at most SIZE.
+      --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN     Work only on objects or files modified before WHEN.
+      --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
 
 Args:
   <S3Uri>  s3://bucket or s3://bucket/prefix
@@ -1034,6 +1209,121 @@ Args:
   <S3Uri>  s3://bucket/key
 ```
 
+## Restore archived objects - restore
+
+An object in `GLACIER` (Glacier Flexible Retrieval), `DEEP_ARCHIVE`, or an Intelligent-Tiering archive tier can't be
+read until it's restored ([Errors and exit codes](#errors-and-exit-codes)). `s3kor restore s3://bucket/key` asks S3 to
+restore it, as `aws s3api restore-object` does; with `-r`, every archived object under the prefix, `--concurrent` at a
+time, selected with the same wildcards and filters as `rm` ([Wildcards and filters](#wildcards-and-filters)).
+`--version-id` restores one version of one object.
+
+A restore costs money, and the cost grows with the data, so `restore` always plans first, in one walk, and asks before
+it sends any request:
+
+```
+$ s3kor restore -r -v --tier Bulk --days 7 s3://bucket/2019/
+Plan: 2 objects to restore, 3.9 GiB, at tier Bulk for 7 days
+  DEEP_ARCHIVE: 1 object, 3.5 GiB
+  GLACIER: 1 object, 400.0 MiB
+  Skipped: 12 not archived, 1 already restored (earliest expiry 2026-12-27 00:00 UTC), 1 in progress
+Restore 2 objects (3.9 GiB) at tier Bulk? [y/N] y
+restore: s3://bucket/2019/a.tar
+restore: s3://bucket/2019/b.tar
+Done: 2 objects restore requested, 3.9 GiB in 410ms, 1 already restored, 1 in progress, 12 not archived
+```
+
+Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
+
+- **The plan** lists and filters, then reads each archived object with a HeadObject (objects of other classes need
+  none) and skips what needs no restore: objects not archived (any other class, `GLACIER_IR` included, and
+  Intelligent-Tiering objects not in an archive tier), ones already restored (with the earliest expiry), and ones with
+  a restore in progress. The rest are broken down by storage class (Intelligent-Tiering's by archive tier), in
+  objects and bytes, with the tier and `--days` that would be used. Only those are billed, and only those are
+  restored: the restore sends exactly what the plan showed, with no second walk. So a re-run is safe, and restores
+  only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`. The
+  plan holds every listed object in memory, not only the archived ones, and prints nothing until the walk ends, so a
+  `-r` over tens of millions of keys needs memory in proportion: narrow it with a prefix or filters.
+- **The question** is `Restore N objects (X GiB) at tier T? [y/N]`, on stderr; `y` or `yes` restores, anything else
+  restores nothing (exit `2`). `--yes` skips it. When stdin isn't a terminal (a script, cron), `restore` refuses at
+  once, before the walk (exit `2`), unless `--yes` is given: it never assumes yes. With nothing to restore it asks
+  nothing.
+- **`--dry-run`** prints the same plan, a `(dryrun)` line per object with `-v`, and stops. It needs no `--days`, so you
+  can see the sizes before choosing one; the plan says what a restore would refuse, such as a missing `--days`.
+- **`--days N`** has no default: it's required whenever a `GLACIER` or `DEEP_ARCHIVE` object is to be restored, and a
+  restore without it is refused after the plan, before the question (exit `2`), naming how many objects need it. It
+  sets how long each restored copy stays readable, counted from when the restore finishes, and so how long you pay to
+  store it as `STANDARD`. Intelligent-Tiering takes no days, so none are sent, and the plan says so: its object moves
+  back to the Frequent Access tier for good.
+- **`--tier`**: in `Standard` (the default) a restore takes 3 to 5 hours for `GLACIER` and up to 12 for
+  `DEEP_ARCHIVE`; in `Bulk`, the cheapest, 5 to 12 hours for `GLACIER` and up to 48 for `DEEP_ARCHIVE`; `Expedited`,
+  1 to 5 minutes, only for `GLACIER` and Intelligent-Tiering's Archive Access tier. A plan with `--tier Expedited`
+  and any `DEEP_ARCHIVE` object (or one in Intelligent-Tiering's Deep Archive Access tier) is refused before anything
+  is sent (exit `2`).
+- **It costs money.** `GLACIER` and `DEEP_ARCHIVE` charge per GB retrieved and per request, by tier (`Bulk` is free for
+  `GLACIER`), and the restored copy is billed as `STANDARD` storage for `--days`, on top of the archived object. From
+  Intelligent-Tiering, `Standard` and `Bulk` are free. The plan's HeadObjects are billed as GET requests. See
+  [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/), or add `--estimate` (below).
+- **`--estimate`** adds what the restore would cost to the plan, at list price in USD, itemised by storage class:
+  the retrieval per GB, the restore requests, and storing the restored copy as `STANDARD` for `--days` (a month taken
+  as 30 days, at the first tier's price; none for Intelligent-Tiering, whose object moves back to Frequent Access).
+  The prices are looked up when it runs, from the
+  [AWS Price List Query API](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html)
+  (`GetProducts`, no charge) for the bucket's region, through the nearest Region that serves it (`us-east-1`,
+  `eu-central-1` or `ap-south-1`), so no price in s3kor goes stale. It needs `pricing:GetProducts` in your IAM
+  policy, and credentials: with `--no-sign-request` there's no estimate, nor for a bucket in GovCloud (US), a China
+  Region or another partition, whose credentials can't call it there; each prints `no estimate (reason)`. After a
+  failed listing, or for a restore it refuses (without `--dry-run`), the plan has no estimate line at all (and no
+  `estimate` field in JSON): nothing would be restored. It's an estimate: it can't see discounts, credits, Savings
+  Plans or private pricing, data transfer, or the plan's own HeadObjects. A lookup that fails, or a price the Price List doesn't carry, prints `no estimate (reason)`
+  for the estimate or that part, and the total becomes `at least` the parts it could price; it never stops a restore
+  or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
+  `-Tier5`), so that part always says `no estimate`; see the pricing page for it. `--no-verify-ssl` applies to the Price
+  List endpoints too, so with it anyone on the path could change the prices the estimate shows.
+
+  ```
+  Estimate at list price, USD, ap-southeast-2: at least 0.04, with parts unpriced
+    DEEP_ARCHIVE retrieval: 3.500 GB at 0.005/GB = 0.02
+    DEEP_ARCHIVE requests: no estimate (no Requests-GDA-Tier5 price in the Price List for ap-southeast-2)
+    DEEP_ARCHIVE restored copy: 3.500 GB as STANDARD for 7 days at 0.025/GB-month = 0.02
+    GLACIER retrieval: 0.391 GB at 0/GB = 0.00
+    ...
+    It can't see discounts, credits, private pricing or data transfer.
+  ```
+- **s3kor doesn't wait** for the restore. **`--status`** reads each matching object as the plan does and reports how
+  many are restored (with the earliest expiry), in progress, not started and not archived; `-v` adds a line per
+  archived object, `--output=json` a `status` record per object. It restores nothing and asks nothing, so run it
+  until everything is restored, then copy.
+- **What it reports:** a restore that another got to first, after the plan read the object, is counted as in
+  progress (`409 RestoreAlreadyInProgress`) or already restored, not as a failure. An object that can't be read for
+  the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed listing
+  restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a `restore`
+  record per restore requested and a `skip` record, with its reason, for each object that needed none
+  ([JSON output](#json-output)).
+
+```
+  -q, --[no-]quiet          Print nothing but errors and the question: --output=silent.
+  -r, --[no-]recursive      Restore every archived object under the prefix
+      --days=N              How many days a restored GLACIER or DEEP_ARCHIVE object stays readable (billed as STANDARD storage meanwhile); no default: required when any is to be restored. Not sent for Intelligent-Tiering, whose objects move back to its Frequent Access tier
+      --tier=Standard       Retrieval tier: Standard, Bulk (cheapest, slowest) or Expedited (not for DEEP_ARCHIVE)
+      --[no-]yes            Restore what the plan shows without asking; needed when stdin isn't a terminal
+      --[no-]status         Report how many objects are restored, in progress, not started or not archived, and restore nothing
+      --[no-]estimate       Add an estimate of the restore's cost at list price, in USD, to the plan, looked up from the AWS Price List (needs pricing:GetProducts); never stops the restore
+  -c, --concurrent=30       Maximum number of objects to work on at once.
+      --version-id=ID       Restore this version of the object; without -r
+      --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE       Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE       Work only on objects or files of at most SIZE.
+      --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN     Work only on objects or files modified before WHEN.
+      --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+
+Args:
+  <S3Uri>  s3://bucket/key, or with -r s3://bucket/prefix
+```
+
 ## Sync
 Features available:
 
@@ -1062,9 +1352,16 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
       --[no-]delete             Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.
       --[no-]size-only          Copy only what differs in size from its destination, whatever the modification times
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)
+      --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE           Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE           Work only on objects or files of at most SIZE.
+      --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN         Work only on objects or files modified before WHEN.
+      --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
       --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
@@ -1137,6 +1434,12 @@ copied from. So `sync --delete --exclude '*.tmp' dir s3://bucket/m/` never delet
 anything in a folder named like `x.gz/`). A destination key whose source
 name can't be worked out exactly (`w//x.gz`, which no copy writes) is kept.
 
+The size and date filters apply to the destination by its own size and date: `sync --delete --older-than 30d` deletes
+only destination objects over 30 days old that the source doesn't have. The copy of a source object or file they
+leave out is never deleted, whatever its own size and date (and, at a local folder, whatever case or Unicode form
+the file system gives its name): the source still has it, so `sync --delete --max-size
+1GB` keeps `m/x` though the source's `x` has grown past 1 GiB and the copy hasn't.
+
 The safety rules:
 
 - Deletes start only after every copy has ended, and only if nothing failed: a failed copy, a failed or partial
@@ -1167,6 +1470,75 @@ The safety rules:
   a local `a/bx`, which is deleted.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
+
+## Compare - compare
+
+`compare SOURCE DESTINATION` reports what differs between two locations without copying anything: a local folder and
+a bucket, either way round, or two buckets (with `--dest-profile` for the destination's credentials). It lists both
+sides as `sync` does, maps each source key onto the destination as `sync` would copy it, and reports each key as:
+
+- only in the source,
+- only in the destination: what `sync --delete` would delete, within the part of the destination the source maps
+  onto,
+- differing: a different size, or with `--checksum` different content, compared as [`sync
+  --checksum`](#comparing-with---checksum) compares it (an S3 checksum or ETag, reading local files),
+- the same: counted, and printed only with `-v`.
+
+Modification times are never compared: with `--checksum`, a same-sized pair that can't be compared by content (an
+SSE-KMS or SSE-C object with no additional checksum, objects in parts of different sizes, a part size the server
+won't give) is the same by size alone, with a warning on stderr, where `sync` would fall back to size and
+modification time. `--strict` (with `--checksum` only) makes each such pair a failure instead, named on stderr (exit
+`2`), for a gate that must see every pair's content: a plain `--checksum` stays usable on an SSE-KMS bucket. A
+HeadObject that fails, or a local file that can't be read, is a failure (exit `2`), not a pair called the same, and so
+is a key that a download would refuse, as `sync` reports it: one that would land outside the local folder (such as
+`../x`), or one that doesn't end in a file name (such as `a/..`). The
+exit code is `0` when the two match, `1` when they differ and `2` for any
+error, so a script can use it as a gate after a migration or a restore:
+
+```
+s3kor compare -q photos s3://bucket/photos || echo "photos and the bucket differ, or compare failed"
+```
+
+It prints a line for each difference in every text mode (summary, pretty and chatty: no progress bars), then a
+summary:
+
+```
+differs: photos/a.jpg and s3://bucket/photos/a.jpg (size 4096, 2048)
+only in source: photos/new.jpg
+only in destination: s3://bucket/photos/old.jpg
+Compared 120 keys in 1.2s: 117 the same, 1 differ (4.0 KiB), 1 only in source (3.1 KiB), 1 only in destination (2.0 KiB)
+```
+
+`-q` prints nothing on stdout; errors and warnings, such as `--checksum`'s fallback, still go to stderr. `--output=json` gives a record for each difference (`op` `differs`, `only_source` or
+`only_dest`; with `-v`, `same` too), with `size` (a pair's is the source's) and, for `differs`, `dst_size`, then a
+summary: the fields every summary has (`objects` and `bytes` count every key compared; `skipped`, `kept` and
+`deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
+Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
+for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
+other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been listed in full. `--dry-run` is
+refused: `compare` changes nothing.
+
+```
+  -q, --[no-]quiet              Print nothing but errors: --output=silent. The exit code still says whether they match.
+  -c, --concurrent=30           Maximum number of objects to work on at once; --checksum compares at most 16 at once.
+      --dest-profile=DEST-PROFILE
+                                Destination bucket AWS credentials/config file profile to use if different from --profile
+      --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone
+      --[no-]strict             With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone
+      --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
+      --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
+      --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
+      --min-size=SIZE           Work only on objects or files of at least SIZE: bytes, or with KB, MB, GB or TB (1024-based, as --part-size: 100MB, 5GiB).
+      --max-size=SIZE           Work only on objects or files of at most SIZE.
+      --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
+      --older-than=WHEN         Work only on objects or files modified before WHEN.
+      --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+
+Args:
+  <source>       file or s3 location
+  <destination>  file or s3 location
+```
 
 ## Flag groups for cp, mv and sync
 Flags that `cp`, `mv` and `sync` share come in groups, each added to a command as one.
@@ -1243,7 +1615,7 @@ Otherwise, without REPLACE (or with `COPY`, the default) the source's are kept, 
 ignore. `--tags` needs no directive: the copy gets those tags instead of the source's.
 
 ### Not overwriting (--no-clobber, --if-size-differ, --if-source-newer)
-`cp` only.
+`cp` and `mv` (where an object kept is a failure, its source kept: [Move](#move---mv)).
 
 ```
       --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
@@ -1278,9 +1650,14 @@ so it reports such an object as a failure whose message says so. With a custom e
 the overwrite. A destination that doesn't exist is always written. With any of them, each object to S3
 costs one HeadObject more (two on an endpoint that answers 501 to `If-None-Match`).
 
+One miscount is accepted: if a conditional write succeeds but its response is lost, the SDK retries it, S3 answers the
+retry 412 (the object now exists), and s3kor counts the object as "not overwritten" although it wrote it. The object
+is right; only the summary's count (and, for `mv`, a failure whose source is kept) is off. s3kor can't tell that from
+another writer creating the object at the same moment.
+
 ## Wildcards and filters
 
-`cp`, `mv`, `sync`, `rm`, `ls` and `du` select keys by pattern as well as by prefix
+`cp`, `mv`, `sync`, `rm`, `restore`, `ls`, `du` and `compare` select keys by pattern as well as by prefix
 (https://github.com/sethkor/s3kor/issues/114). Quote a pattern, so the shell leaves it alone.
 
 **Wildcards in an S3 source.** In the key of an `s3://` source:
@@ -1336,6 +1713,70 @@ s3kor rm -r --exclude '*' --include '2023-*' s3://bucket/logs/             # log
 
 They apply to every key the command would list, to `rm`'s one key without `-r` (an excluded key is left alone, with a
 note), to `--multi-part`'s uploads, and to `sync --delete`'s deletes ([Deleting with --delete](#deleting-with---delete)).
+
+**Size and date: `--min-size`, `--max-size`, `--newer-than` and `--older-than`**
+(https://github.com/sethkor/s3kor/issues/191) select by an object's size and `LastModified`, or a local file's size
+and modification time, after the wildcards and `--include`/`--exclude` have selected by key. They cost no extra
+requests: the listing already gives both.
+
+- `--min-size SIZE` and `--max-size SIZE` keep what is at least or at most SIZE (both inclusive): bytes, or with
+  `KB`, `MB`, `GB` or `TB`, 1024-based as `--part-size` reads them (`100MB` and `100MiB` are both 104,857,600 bytes).
+- `--newer-than WHEN` and `--older-than WHEN` keep what was modified strictly after or before WHEN: a duration back
+  from when the command started (`30d`, `2w`, `12h`, `90m`, `1h30m`; a day is 24 hours) or an RFC 3339 time
+  (`2026-12-01T00:00:00Z`).
+- Bounds that select nothing (`--min-size` over `--max-size`, `--newer-than` not before `--older-than`) are refused
+  (exit 2).
+
+```
+s3kor cp -r --min-size 100MB s3://bucket/videos/ ./big            # only objects of 100 MiB or more
+s3kor rm -r --older-than 30d --exclude '*' --include '*.tmp' s3://bucket/scratch/  # .tmp keys over 30 days old
+s3kor sync --newer-than 7d ./site s3://bucket/site/               # only files changed this week
+s3kor ls --max-size 128KiB s3://bucket/archive/                   # objects that cost more in IA than in STANDARD
+s3kor rm -r --multi-part --older-than 7d s3://bucket/tmp/          # objects and uploads over a week old
+```
+
+`rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it, or
+`s3:GetObjectVersion` with `--version-id`; an object that isn't there is left alone, with a note. A `--version-id`
+that names a delete marker is matched by the marker's date, with a size of 0, as `--all-versions` matches one. `restore` without `-r` reads its one object with a HeadObject too
+(for its storage class as well), but an object that isn't there fails (exit 1). `--all-versions` compares each version's own size and date, and a
+delete marker's date (its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it
+current again. `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
+started; `--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's
+objects or files, and `--delete` applies them to the destination too (below). An object or file they leave out is
+left out of the summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file,
+`mv` of one key, `cp --version-id`, `rm` or `restore` without `-r`) gets a note.
+
+**Key range: `--start-after` and `--stop-at`** (https://github.com/sethkor/s3kor/issues/190) bound a command to
+the keys after one key and up to another: to resume a large job that stopped part way, or to split one across
+several machines or terminals.
+
+- `--start-after KEY` keeps the keys after KEY, not KEY itself. For an S3 source it goes to the listing as
+  `ListObjectsV2`'s `StartAfter` (`ListObjectVersions`' `KeyMarker` with `--all-versions`), so the keys before it
+  are never listed.
+- `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
+  That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
+  One Zone, a name ending in `--x-s3`) doesn't, so there the whole prefix is listed and `--start-after` isn't sent to
+  S3; the range still keeps the same keys. On an S3-compatible store that doesn't sort, the listing no longer stops
+  early from the first key out of order on, but it can still stop before one shows: there the range is exact only if
+  the store lists in key order.
+- KEY is a whole S3 key, the source's folder included (`logs/2024-06/`, not `2024-06/`), or for a local source a
+  file's path below the source folder, with `/` (a single local file source: its name). Keys compare byte by byte (UTF-8's binary order), the order a
+  general purpose bucket lists them in: `a.txt` sorts before `a/b`.
+- The two together split a job with nothing done twice or missed: `--stop-at KEY` on one run, `--start-after KEY` on
+  the next. A `--stop-at` that isn't after `--start-after` selects nothing and is refused (exit 2).
+- They combine with the wildcards and the other filters (a key must pass all of them), and `sync --delete` deletes
+  only the destination objects or files whose source key is inside the range.
+
+```
+s3kor sync --stop-at logs/2024-06/ s3://bucket/logs/ s3://backup/logs/             # one machine: before June
+s3kor sync --start-after logs/2024-06/ s3://bucket/logs/ s3://backup/logs/         # another: June on
+s3kor cp -r --output=chatty s3://bucket/data/ ./data                               # dies part way: the last line
+s3kor cp -r --start-after data/part-01234 s3://bucket/data/ ./data                 #   names the key to resume after
+```
+
+Copies run in parallel and finish out of order, so keys just before the last one printed may not have finished:
+resume from a key a little before it. Copying a key again is harmless, and `sync` copies only what differs. The
+range bounds the source's listing; `sync` still lists the whole destination to compare it.
 
 **`?`, `#` and `%` in keys.** An `s3://` URI's key is everything after the bucket's `/`, as typed: `#` and `%` are
 plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket

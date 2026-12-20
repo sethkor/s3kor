@@ -21,7 +21,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # test, lint and govulncheck skip every step, not the job, on a pull request that changes only Markdown (changes,
+  # below): a matrix job skipped at job level reports as "test (${{ matrix.os }})", unexpanded, so the required
+  # checks' names would never arrive. Each still reports green, in a few seconds. If changes itself fails, they're
+  # skipped at job level and the pull request stays blocked by two things: the required integration check fails (it
+  # runs always() and wants changes to succeed), and test's required checks, expanded names of a matrix job, never
+  # arrive. lint and govulncheck, skipped at job level, would count as passed. Keep both, or give changes' failure
+  # another way to block.
   test:
+    needs: changes
     name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -30,29 +38,39 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go build ./...
-      - run: go vet ./...
+      - if: needs.changes.outputs.code == 'true'
+        run: go build ./...
+      - if: needs.changes.outputs.code == 'true'
+        run: go vet ./...
       # The real-S3 tests (integration-aws.yml) only compile here: they need AWS credentials to run.
-      - run: go vet -tags awsintegration ./...
-      - run: go test -race -count=1 ./...
+      - if: needs.changes.outputs.code == 'true'
+        run: go vet -tags awsintegration ./...
+      - if: needs.changes.outputs.code == 'true'
+        run: go test -race -count=1 ./...
 
   lint:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      - if: needs.changes.outputs.code == 'true'
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           # Dependabot bumps the action's SHA but not this input, nor govulncheck's version below: update both by hand
           # with release.yml's GoReleaser pin (latest: gh release view -R golangci/golangci-lint, and
@@ -60,20 +78,25 @@ jobs:
           version: v2.16.0
 
   govulncheck:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - if: needs.changes.outputs.code == 'true'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   changes:
     # Whether a pull request changes anything but Markdown: one that doesn't skips the integration tests (the
-    # integration check below still reports green). Any other event runs them.
+    # integration check below still reports green) and the steps of test, lint and govulncheck. Any other event (a
+    # push, the schedule, release.yml's call) runs everything.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

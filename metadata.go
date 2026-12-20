@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -117,6 +118,28 @@ func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, t
 		tags[aws.ToString(t.Key)] = aws.ToString(t.Value)
 	}
 	return encodeTags(tags), nil
+}
+
+// requiredSourceTagging is sourceTagging for mv's multipart copies (Copyer.TagsRequired): a source whose HeadObject
+// gave no tag count is asked for its tags anyway, and if they can't be read the copy fails, so mv keeps the source.
+// AWS gives the count only to a caller allowed s3:GetObjectTagging, so without that permission a multipart copy
+// would silently drop the tags, and mv would then delete the source and lose them
+// (https://github.com/sethkor/s3kor/issues/142). An endpoint that doesn't implement tagging (501) has no tags to lose,
+// so the copy goes ahead. It costs one GetObjectTagging per multipart copy of an untagged object. (A copy in one
+// CopyObject copies the tags itself, server-side.)
+func requiredSourceTagging(ctx context.Context, client taggingAPI, bucket, key string, tagCount *int32, opts ...func(*s3.Options)) (*string, error) {
+	if tagCount != nil {
+		return sourceTagging(ctx, client, bucket, key, tagCount, opts...)
+	}
+	tagging, err := sourceTagging(ctx, client, bucket, key, aws.Int32(1), opts...) // read them to find out
+	switch {
+	case err != nil && conditionalUnsupported(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("s3://%s/%s: its tags couldn't be read (a multipart move needs s3:GetObjectTagging on "+
+			"the source, or --tags), so it isn't moved, to keep them: %w", bucket, key, err)
+	}
+	return tagging, nil
 }
 
 // tagEscape query-escapes a tag key or value with a space as %20. url.QueryEscape writes a literal + as %2B, so every

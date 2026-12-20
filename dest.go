@@ -62,7 +62,7 @@ func (rp *remoteCopy) downloadChunks(object types.Object, part int64, chunks cha
 
 		if err != nil {
 			rp.chunkThreads.release(1)
-			rp.errors <- copyError{error: err}
+			rp.errors <- copyError{error: err, src: s3URI(rp.source.Host, aws.ToString(object.Key))}
 			return
 		}
 
@@ -204,7 +204,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 		func() error { buf.Reset(); return nil })
 
 	if err != nil {
-		rp.errors <- copyError{error: err}
+		rp.errors <- copyError{error: err, src: s3URI(rp.source.Host, aws.ToString(object.Key))}
 		return
 	}
 

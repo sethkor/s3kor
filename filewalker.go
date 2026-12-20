@@ -16,16 +16,18 @@ type fileJob struct {
 	info os.FileInfo
 }
 
-// fileSelected reports whether sel (--include and --exclude) keeps a walked file: path is its path relative to the
-// source folder (cwalk's), or "" when the source is the file itself, which is then matched by its name.
-func fileSelected(sel *selection, sourceDir, path string) bool {
+// fileSelected reports whether sel (--include and --exclude, then the size and date filters) keeps a walked file: path
+// is its path relative to the source folder (cwalk's), or "" when the source is the file itself, which is then matched
+// by its name. A nil info applies the key filters alone.
+func fileSelected(sel *selection, sourceDir, path string, info os.FileInfo) bool {
 	if sel == nil {
 		return true
 	}
 	if path == "" {
 		path = filepath.Base(sourceDir)
 	}
-	return sel.matchRel(filepath.ToSlash(path))
+	rel := filepath.ToSlash(path)
+	return sel.matchRel(rel) && (info == nil || sel.keepAttrs(rel, info.Size(), info.ModTime()))
 }
 
 // upLoadFile uses a channel in order to facilitate walking the file system and copying files in parallel which we can do
@@ -39,7 +41,7 @@ func upLoadFile(sourceDir string, sel *selection, files chan<- fileJob, fileSize
 		}
 
 		// We are only interested in regular files
-		if info.Mode().IsRegular() && fileSelected(sel, sourceDir, path) {
+		if info.Mode().IsRegular() && fileSelected(sel, sourceDir, path, info) {
 			fileSize <- info.Size()
 			files <- fileJob{
 				path: path,

@@ -48,8 +48,10 @@ type BucketLister struct {
 	// onlyKeyFound is set once listObjects has found onlyKey (mv: a key that doesn't exist is a failure).
 	onlyKeyFound atomic.Bool
 	// filteredOut is set when the one key of a single-key listing (onlyKey, versionID) is there but --include/--exclude
-	// leave it out, so the copier can say why nothing was copied (filteredOutNote).
+	// or the size and date filters leave it out, so the copier can say why nothing was copied (filteredOutNote).
 	filteredOut atomic.Bool
+	// attrOut is set with filteredOut when the key filters kept the key and the size and date filters left it out.
+	attrOut atomic.Bool
 	// versionID, when set (cp --version-id), makes listObjects give the one version of the source's object instead of
 	// listing its prefix: see listVersion.
 	versionID string
@@ -167,10 +169,17 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
 		listVersionsInput.Prefix = aws.String(prefix)
 	}
-
 	var exactMatchKey string
 	if exactMatch && !bl.sel.hasPattern() { // with wildcards, the pattern says which keys
 		exactMatchKey = strings.TrimPrefix(bl.source.Path, "/")
+	}
+	// The keys after it; matchKey keeps the range exact either way. Not for one exact key (rm --all-versions without
+	// -r), which deleteAll has already checked against the range, nor when every listed key out of range must be seen
+	// (onExcluded).
+	bounded := exactMatchKey == "" && bl.onExcluded == nil
+	rl := bl.sel.rangeListing(bl.source.Host)
+	if after := rl.startAfter(); after != "" && bounded {
+		listVersionsInput.KeyMarker = aws.String(after)
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
 
@@ -183,12 +192,20 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			break
 		}
 
+		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page of a listing in order has a
+		// key to keep.
+		rl.keys(len(result.Versions), func(i int) string { return aws.ToString(result.Versions[i].Key) })
+		rl.keys(len(result.DeleteMarkers), func(i int) string { return aws.ToString(result.DeleteMarkers[i].Key) })
+		past := bounded && rl.stop(aws.ToString(result.NextKeyMarker))
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
-				return !bl.sel.matchKey(aws.ToString(v.Key))
+				key := aws.ToString(v.Key)
+				return !bl.sel.matchKey(key) || !bl.sel.keepAttrs(key, aws.ToInt64(v.Size), aws.ToTime(v.LastModified))
 			})
+			// A delete marker has no content: its size is 0.
 			result.DeleteMarkers = slices.DeleteFunc(result.DeleteMarkers, func(m types.DeleteMarkerEntry) bool {
-				return !bl.sel.matchKey(aws.ToString(m.Key))
+				key := aws.ToString(m.Key)
+				return !bl.sel.matchKey(key) || !bl.sel.keepAttrs(key, 0, aws.ToTime(m.LastModified))
 			})
 		}
 		if bl.json != nil {
@@ -198,6 +215,9 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			// Handed on before the next page is listed: in key order, and the listing runs no further ahead of its
 			// consumer than the channel's buffer (listObjects).
 			processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
+		}
+		if past {
+			break
 		}
 	}
 
@@ -288,37 +308,50 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if bl.onlyKey != "" || bl.keyOrder {
 		workers = 1
 	}
+	// --start-after and --stop-at bound the listing, but not for a single key (mv without -r): before the range, it
+	// would look missing rather than left out. Nor for sync --delete to a local folder (onExcluded): a key outside the
+	// range can clean to a file path inside it (a//b to a/b), and that file must be kept, so every key is listed and
+	// matchKey keeps the range.
+	var ranged *selection
+	if bl.onlyKey == "" && bl.onExcluded == nil {
+		ranged = bl.sel
+	}
 	// emit is called from several listing goroutines at once: it touches only atomics, the channels and onExcluded.
 	prefix := bl.sel.listPrefix(bl.source)
-	err := listAllObjects(bl.ctx, bl.svc, bl.source.Host, prefix, workers, func(contents []types.Object) {
-		if bl.onlyKey != "" {
-			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
+	err := listRange(bl.ctx, bl.svc, bl.source.Host, prefix, ranged.rangeListing(bl.source.Host), workers,
+		func(contents []types.Object) {
+			if bl.onlyKey != "" {
+				contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
+				if len(contents) > 0 {
+					bl.onlyKeyFound.Store(true) // found, even if a filter then leaves it out
+				}
+			}
+			if bl.sel != nil {
+				listed := len(contents)
+				keyKept := 0
+				contents = slices.DeleteFunc(contents, func(o types.Object) bool {
+					key := aws.ToString(o.Key)
+					if !bl.sel.matchKey(key) {
+						if bl.onExcluded != nil {
+							bl.onExcluded(key)
+						}
+						return true
+					}
+					keyKept++
+					return !bl.sel.keepAttrs(key, aws.ToInt64(o.Size), aws.ToTime(o.LastModified))
+				})
+				if bl.onlyKey != "" && listed > 0 && len(contents) == 0 {
+					bl.filteredOut.Store(true)
+					bl.attrOut.Store(keyKept > 0)
+				}
+			}
 			if len(contents) > 0 {
-				bl.onlyKeyFound.Store(true) // found, even if a filter then leaves it out
+				// Handed on at once, from the goroutine that listed it: the listing waits while the consumer is behind
+				// (the channel holds -c pages), rather than keeping every page listed so far in a goroutine of its own. Each
+				// consumer reads to the channel's end, after a stop too.
+				processListObjectsOutputFunc(contents)
 			}
-		}
-		if bl.sel != nil {
-			listed := len(contents)
-			contents = slices.DeleteFunc(contents, func(o types.Object) bool {
-				if bl.sel.matchKey(aws.ToString(o.Key)) {
-					return false
-				}
-				if bl.onExcluded != nil {
-					bl.onExcluded(aws.ToString(o.Key))
-				}
-				return true
-			})
-			if bl.onlyKey != "" && listed > 0 && len(contents) == 0 {
-				bl.filteredOut.Store(true)
-			}
-		}
-		if len(contents) > 0 {
-			// Handed on at once, from the goroutine that listed it: the listing waits while the consumer is behind
-			// (the channel holds -c pages), rather than keeping every page listed so far in a goroutine of its own. Each
-			// consumer reads to the channel's end, after a stop too.
-			processListObjectsOutputFunc(contents)
-		}
-	})
+		})
 
 	if err != nil && bl.ctx.Err() != nil {
 		err = nil // stopped on purpose (stop)
@@ -330,7 +363,7 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	return err
 }
 
-// filteredOutNote is the note for a single-key listing whose key --include/--exclude left out (filteredOut), as a
+// filteredOutNote is the note for a single-key listing whose key the filters left out (filteredOut), as a
 // local single-file cp and rm give one; "" otherwise.
 func (bl *BucketLister) filteredOutNote() string {
 	if bl == nil || !bl.filteredOut.Load() {
@@ -340,7 +373,10 @@ func (bl *BucketLister) filteredOutNote() string {
 	if key == "" {
 		key = strings.TrimPrefix(bl.source.Path, "/")
 	}
-	return s3URI(bl.source.Host, key) + ": left out by --include/--exclude, so nothing is copied or moved"
+	if bl.attrOut.Load() {
+		return attrOutNote(s3URI(bl.source.Host, key), "copied or moved")
+	}
+	return s3URI(bl.source.Host, key) + ": left out by " + bl.sel.keyFilterNames() + ", so nothing is copied or moved"
 }
 
 // listVersion is listObjects for cp --version-id: the source's exact key (not keys it prefixes), at bl.versionID, read
@@ -360,6 +396,11 @@ func (bl *BucketLister) listVersion(withSize bool) error {
 		err = fmt.Errorf("%s version %s: %w", s3URI(bl.source.Host, key), bl.versionID, err)
 		bl.setListError(err)
 		return err
+	}
+	if !bl.sel.keepAttrs(key, aws.ToInt64(h.ContentLength), aws.ToTime(h.LastModified)) {
+		bl.filteredOut.Store(true)
+		bl.attrOut.Store(true)
+		return nil
 	}
 	bl.objects <- []types.Object{{
 		Key:          aws.String(key),
@@ -461,10 +502,42 @@ const maxDescend = 4
 // would cost more requests than the one listing saves.
 const maxFanOutFolders = 4
 
-// isDirectoryBucket says whether bucket is an S3 Express One Zone directory bucket, whose listings aren't in key order
-// and don't take a "/"-delimited listing below the bucket the same way: those list serially.
-func isDirectoryBucket(bucket string) bool {
-	return strings.HasSuffix(bucket, "--x-s3")
+// listRange lists bucket under prefix for a command, giving each page's objects to emit. A listing bounded by
+// --start-after or --stop-at (rl) is listed one page at a time, from --start-after, and stops once a page ends past
+// --stop-at: emit is called from one goroutine, in key order. Any other is listed by listAllObjects, with up to workers
+// listings at once. A bounded listing isn't listed by folder in parallel: it is the one a large job is split or resumed
+// by, so it is usually a part of a prefix already, and the folders listed alongside would have to keep to its range.
+func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, rl *rangeListing,
+	workers int, emit func([]types.Object)) error {
+	after := rl.startAfter()
+	if after == "" && !rl.mayStop() {
+		return listAllObjects(ctx, api, bucket, prefix, workers, emit)
+	}
+	input := s3.ListObjectsV2Input{Bucket: aws.String(bucket)}
+	if prefix != "" {
+		input.Prefix = aws.String(prefix)
+	}
+	if after != "" {
+		input.StartAfter = aws.String(after)
+	}
+	pages := newPager(api, input)
+	for pages.more() {
+		page, err := pages.next(ctx)
+		if err != nil {
+			return err
+		}
+		contents := page.Contents
+		// Once the page's last key is past --stop-at, no later page of a listing in order has one to keep.
+		rl.keys(len(contents), func(i int) string { return aws.ToString(contents[i].Key) })
+		past := len(contents) > 0 && rl.stop(aws.ToString(contents[len(contents)-1].Key))
+		if len(contents) > 0 {
+			emit(contents)
+		}
+		if past {
+			return nil
+		}
+	}
+	return nil
 }
 
 // listAllObjects lists every object in bucket under prefix ("" for all), giving each page's objects to emit, and

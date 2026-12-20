@@ -1108,3 +1108,24 @@ func TestNoJSON(t *testing.T) {
 		}
 	}
 }
+
+// https://github.com/sethkor/s3kor/issues/143: cp --version-id names the version copied, as rm names the one deleted,
+// in the chatty line and the JSON record; a local source gets none.
+func TestVersionReporter(t *testing.T) {
+	var out bytes.Buffer
+	v := versionReporter{reporter: &chattyReporter{out: &out, errOut: io.Discard}, versionID: "V1"}
+	v.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 1})
+	v.done(objectEvent{op: opDownload, src: "s3://b/k", dst: "k", bytes: 1})
+	v.done(objectEvent{op: opUpload, src: "k", dst: "s3://c/k", bytes: 1})
+	want := "copy: s3://b/k (version V1) to s3://c/k\ndownload: s3://b/k (version V1) to k\nupload: k to s3://c/k\n"
+	if out.String() != want {
+		t.Errorf("chatty printed %q, want %q", out.String(), want)
+	}
+
+	var js bytes.Buffer
+	j := versionReporter{reporter: &jsonReporter{enc: json.NewEncoder(&js), errOut: io.Discard}, versionID: "V1"}
+	j.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 1})
+	if !strings.Contains(js.String(), `"version_id":"V1"`) {
+		t.Errorf("json wrote %q, want version_id V1", js.String())
+	}
+}

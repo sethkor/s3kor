@@ -9,7 +9,7 @@ import (
 
 func init() {
 	wantFlags["cp"] = slices.Concat([]string{"recursive r False", "tar  ", "tar-manifest  ", "version-id  ", "expected-size  "}, uploadFlags,
-		transferSizeFlagNames, objectPropsFlagNames, overwriteFlagNames, selectFlagNames)
+		transferSizeFlagNames, objectPropsFlagNames, overwriteFlagNames, []string{"skip-archived  "}, selectFlagNames)
 }
 
 // https://github.com/sethkor/s3kor/issues/159: cp without -r lists every key its source prefixes, so runCp refuses
@@ -63,7 +63,7 @@ func TestCpFiltersNeedFolder(t *testing.T) {
 	fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 403, nil, s3Error("AccessDenied") }}
 	var err error
 	waitOrFail(t, func() { err = runCp(offlineSessionWith(t, fake), nil) })
-	if err == nil || !strings.Contains(err.Error(), "--include and --exclude have no use with it") ||
+	if err == nil || !strings.Contains(err.Error(), "the size and date filters, --start-after and --stop-at have no use with it") ||
 		exitCode(err) != exitUsage || len(fake.calls) != 0 {
 		t.Errorf("cp s3://b/logs - with a filter: %v, %d requests; want the stream's refusal before any request", err,
 			len(fake.calls))

@@ -28,9 +28,13 @@ When they do open:
   (`.golangci.yml`). Fix a warning rather than silencing it; a `//nolint` says why on the same line.
 - **Compatible with `aws s3`:** where s3kor mirrors an `aws s3` command, its flags and output stay the same. A new or
   changed flag goes in README.md in the same PR.
-- **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint and govulncheck are required to merge to
-  `master`, and the integration tests run too; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run.
-  Locally: `make test`, `make lint` and `make vuln`.
+- **A new AWS call is in the IAM table:** a change that makes a new SDK call, or an existing one from a new command or
+  flag, updates README.md's [IAM permissions](README.md#iam-permissions) table (and its example policies, if the
+  call is one they cover) in the same PR.
+- **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint, govulncheck, the integration tests, CodeQL
+  (`analyze`) and zizmor (on the workflows) are required to merge to `master`; OpenSSF Scorecard also runs.
+  A pull request that changes only Markdown skips the tests, lint, govulncheck and the integration tests, whose
+  checks still report green. Locally: `make test`, `make lint` and `make vuln`.
 - **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
 - **A code owner review** ([.github/CODEOWNERS](.github/CODEOWNERS)).
 
@@ -110,10 +114,11 @@ Each run also makes, and removes, two buckets of its own: `sethkor-s3kor-mb-RUN`
 whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
-(`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. Every run also removes any `sethkor-s3kor-mb-*` bucket more
-than a day old, which only a run that died can have left (no run lasts an hour); failing to remove one is only a
-warning in the log, so a stuck leftover never turns a run, or a release, red. `S3KOR_AWS_RUN`, when set, mustn't end in
-`-all`. The build tag `awsintegration` keeps the tests out of
+(`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes
+any `sethkor-s3kor-mb-*` bucket more than a day old, which only a run that died can have left (no run lasts an hour),
+and only once the staging check has passed, so only in the test account; a run on your own machine never does.
+Failing to remove one is only a warning in the log, so a stuck leftover never turns a run, or a release, red.
+`S3KOR_AWS_RUN`, when set, mustn't end in `-all`. The build tag `awsintegration` keeps the tests out of
 `go test ./...`; CI's test job only compiles them (`go vet -tags awsintegration`). To run them yourself, with
 credentials for the test account in the environment and the aws CLI:
 

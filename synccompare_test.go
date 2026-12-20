@@ -46,7 +46,7 @@ func TestSyncCompareMode(t *testing.T) {
 func TestQuickVerdict(t *testing.T) {
 	now := time.Now()
 	older, newer := now.Add(-time.Hour), now.Add(time.Hour)
-	dest := func(modified time.Time, size int64) objDateSize { return objDateSize{&modified, &size} }
+	dest := newObjDateSize
 	tests := []struct {
 		name        string
 		mode        compareMode
@@ -58,6 +58,11 @@ func TestQuickVerdict(t *testing.T) {
 		{"default: destination newer, same size", compareTimeAndSize, dest(now, 5), older, 5, verdictSkip},
 		{"default: source newer (a touch)", compareTimeAndSize, dest(now, 5), newer, 5, verdictCopy},
 		{"default: same time", compareTimeAndSize, dest(now, 5), now, 5, verdictCopy},
+		// UnixNano wraps outside about 1678 to 2262: a destination dated before that is still older, and one after it
+		// still newer.
+		{"default: destination in 1500", compareTimeAndSize, dest(time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC), 5), now, 5, verdictCopy},
+		{"default: destination in 2500", compareTimeAndSize, dest(time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC), 5), now, 5, verdictSkip},
+		{"default: source in 2500", compareTimeAndSize, dest(now, 5), time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC), 5, verdictCopy},
 		{"default: size differs", compareTimeAndSize, dest(now, 6), older, 5, verdictCopy},
 		{"size-only: same size, source newer", compareSizeOnly, dest(now, 5), newer, 5, verdictSkip},
 		{"size-only: same size, destination newer", compareSizeOnly, dest(now, 5), older, 5, verdictSkip},
@@ -317,8 +322,8 @@ func TestHeadRemote(t *testing.T) {
 func TestDecideChecksum(t *testing.T) {
 	now := time.Now()
 	size := int64(5)
-	destNewer := objDateSize{aws.Time(now.Add(time.Hour)), &size}
-	destOlder := objDateSize{aws.Time(now.Add(-time.Hour)), &size}
+	destNewer := newObjDateSize(now.Add(time.Hour), size)
+	destOlder := newObjDateSize(now.Add(-time.Hour), size)
 	rep := &recordingReporter{}
 	sy := &BucketSyncer{BucketCopier: &BucketCopier{threads: make(semaphore, 4), rep: rep}}
 	sy.withCompare(compareChecksum)
@@ -327,7 +332,7 @@ func TestDecideChecksum(t *testing.T) {
 	got := map[string]string{}
 	compared := 0
 	run := func(name string, found bool, dest objDateSize, srcSize int64, result sameContent) {
-		sy.decide(found, dest, now, srcSize, name, func() (sameContent, string) {
+		sy.decide(found, dest, now, srcSize, name, func() string { return "dst/" + name }, func() (sameContent, string) {
 			mu.Lock()
 			compared++
 			mu.Unlock()
@@ -371,12 +376,12 @@ func TestDecideChecksum(t *testing.T) {
 func TestDecideWithoutChecksum(t *testing.T) {
 	now := time.Now()
 	size := int64(5)
-	destOlder := objDateSize{aws.Time(now.Add(-time.Hour)), &size}
+	destOlder := newObjDateSize(now.Add(-time.Hour), size)
 	for _, mode := range []compareMode{compareTimeAndSize, compareSizeOnly} {
 		sy := &BucketSyncer{BucketCopier: &BucketCopier{threads: make(semaphore, 4), rep: &recordingReporter{}}}
 		sy.withCompare(mode)
 		var got string
-		sy.decide(true, destOlder, now, 5, "f", func() (sameContent, string) {
+		sy.decide(true, destOlder, now, 5, "f", func() string { return "dst/f" }, func() (sameContent, string) {
 			t.Errorf("mode %v compared content", mode)
 			return contentUnknown, ""
 		}, func() { got = "copy" }, func() { got = "skip" })
@@ -384,6 +389,26 @@ func TestDecideWithoutChecksum(t *testing.T) {
 		want := map[compareMode]string{compareTimeAndSize: "copy", compareSizeOnly: "skip"}[mode]
 		if got != want {
 			t.Errorf("mode %v, source newer and same size: %s, want %s", mode, got, want)
+		}
+	}
+}
+
+// An entry gives back the time it was made with (syncdelete's --newer-than and --older-than read it), the zero time
+// for none, and the end of the range for a time UnixNano can't hold.
+func TestObjDateSizeModTime(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name    string
+		in, out time.Time
+	}{
+		{"a time", now, now},
+		{"none", time.Time{}, time.Time{}},
+		{"before 1678", time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC), minNanoTime},
+		{"after 2262", time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC), maxNanoTime},
+	}
+	for _, tt := range tests {
+		if got := newObjDateSize(tt.in, 5).modTime(); !got.Equal(tt.out) {
+			t.Errorf("%s: modTime() = %v, want %v", tt.name, got, tt.out)
 		}
 	}
 }

@@ -14,7 +14,7 @@ import (
 )
 
 // selectFlagNames are selectFlagsFor's flags, for TestFlagsUnchanged's inventory.
-var selectFlagNames = []string{"include  ", "exclude  ", "raw  false"}
+var selectFlagNames = append(append([]string{"include  ", "exclude  ", "raw  false"}, attrFlagNames...), keyRangeFlagNames...)
 
 func mustGlob(t *testing.T, pattern string, filter bool) *glob {
 	t.Helper()
@@ -216,20 +216,20 @@ func TestSelectionFolders(t *testing.T) {
 // name.
 func TestFileSelected(t *testing.T) {
 	sel := &selection{rules: []filterRule{{pattern: "sub/*.tmp", glob: mustGlob(t, "sub/*.tmp", true)}}}
-	if fileSelected(sel, "src", filepath.Join("sub", "a.tmp")) {
+	if fileSelected(sel, "src", filepath.Join("sub", "a.tmp"), nil) {
 		t.Error("sub/a.tmp kept")
 	}
-	if !fileSelected(sel, "src", filepath.Join("other", "a.tmp")) {
+	if !fileSelected(sel, "src", filepath.Join("other", "a.tmp"), nil) {
 		t.Error("other/a.tmp left out")
 	}
-	if runtime.GOOS != "windows" && !fileSelected(sel, "src", `sub\a.tmp`) {
+	if runtime.GOOS != "windows" && !fileSelected(sel, "src", `sub\a.tmp`, nil) {
 		t.Error(`a file named sub\a.tmp (not in a folder) left out`)
 	}
 	sel = &selection{rules: []filterRule{{pattern: "*.tmp", glob: mustGlob(t, "*.tmp", true)}}}
-	if fileSelected(sel, filepath.Join("dir", "a.tmp"), "") || !fileSelected(sel, filepath.Join("dir", "a.txt"), "") {
+	if fileSelected(sel, filepath.Join("dir", "a.tmp"), "", nil) || !fileSelected(sel, filepath.Join("dir", "a.txt"), "", nil) {
 		t.Error("a single file isn't matched by its name")
 	}
-	if !fileSelected(nil, "src", "x") {
+	if !fileSelected(nil, "src", "x", nil) {
 		t.Error("no selection left a file out")
 	}
 }

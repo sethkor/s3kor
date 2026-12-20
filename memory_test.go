@@ -687,3 +687,93 @@ func TestPartSemaphoreNoPartialDeadlock(t *testing.T) {
 		t.Errorf("more than %d slots held at once", capacity)
 	}
 }
+
+// sdkPage is one ListObjectsV2 page of n objects from first, each field allocated on its own with new, as the SDK's
+// decoder (types.Object's Deserialize) allocates it.
+func sdkPage(first, n int, modified time.Time) []types.Object {
+	page := make([]types.Object, n)
+	for i := range page {
+		page[i] = types.Object{
+			Key:               aws.String(fmt.Sprintf("d%02d/obj-%07d", (first+i)%50, first+i)),
+			ETag:              aws.String(fmt.Sprintf(`"%032x"`, first+i)),
+			LastModified:      aws.Time(modified),
+			Size:              aws.Int64(int64(first + i)),
+			StorageClass:      types.ObjectStorageClassStandard,
+			ChecksumAlgorithm: []types.ChecksumAlgorithm{types.ChecksumAlgorithmCrc64nvme},
+			ChecksumType:      types.ChecksumTypeFullObject,
+		}
+	}
+	return page
+}
+
+// retainedHeap is the live heap, after a GC, that build adds and still holds when it returns, through what it returns.
+func retainedHeap(build func() any) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	kept := build()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(kept)
+	if after.HeapAlloc < before.HeapAlloc {
+		return 0
+	}
+	return after.HeapAlloc - before.HeapAlloc
+}
+
+// https://github.com/sethkor/s3kor/issues/211: sync's destination map held, per object, pointers to the time and size
+// the SDK allocated, two more small allocations each. It now holds them as values. The SDK allocates every field on its
+// own, so the pointers never kept a whole page alive: the saving is those allocations, measured against a control
+// that keeps the old pointer entries (in CI, with -race: 73 to 84 B against 139 B an object).
+func TestSyncDestMapMemoryBounded(t *testing.T) {
+	const objects, pageSize = 1_000_000, 1000
+	// Bytes: the key, its map slot and the value. Measured 73 B on Linux and macOS and 84 B on Windows (Go 1.26,
+	// -race); the test reads the whole process's heap, so goroutines earlier tests left running, or a newer Go's map
+	// growth, add some. 120 leaves that room and is still well under the old layout's 139 B; the ratio check against
+	// the control below is the sharper test.
+	const maxPerEntry = 120
+	modified := time.Now()
+
+	feed := func(pages chan<- []types.Object) {
+		for first := 0; first < objects; first += pageSize {
+			pages <- sdkPage(first, pageSize, modified)
+		}
+		close(pages)
+	}
+
+	got := retainedHeap(func() any {
+		sy := &BucketSyncer{destObjects: make(chan []types.Object, 1), destMap: make(map[string]objDateSize)}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go sy.obj2Map(&wg)
+		feed(sy.destObjects)
+		wg.Wait()
+		return sy.destMap
+	})
+
+	// The control: the old entry, two pointers to the SDK's own allocations.
+	type oldEntry struct {
+		lastModified *time.Time
+		size         *int64
+	}
+	control := retainedHeap(func() any {
+		m := make(map[string]oldEntry)
+		pages := make(chan []types.Object, 1)
+		go feed(pages)
+		for page := range pages {
+			for i := range page {
+				m[aws.ToString(page[i].Key)] = oldEntry{page[i].LastModified, page[i].Size}
+			}
+		}
+		return m
+	})
+
+	t.Logf("%d destination objects: %d MiB held (%d B each), old layout %d MiB (%d B each)",
+		objects, got>>20, got/objects, control>>20, control/objects)
+	if got/objects > maxPerEntry {
+		t.Errorf("destination map holds %d B per object (%d MiB), want at most %d", got/objects, got>>20, maxPerEntry)
+	}
+	if got*4 > control*3 {
+		t.Errorf("destination map holds %d MiB, want under three quarters of the old layout's %d MiB", got>>20, control>>20)
+	}
+}
