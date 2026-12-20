@@ -1508,7 +1508,9 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    If both buckets have the same name, `sync --delete` is refused (exit `2`): its overlap check compares bucket names
    only, even with `--dest-profile`. Run the sync without `--delete`, then `compare` (step 4), which has no such
    check: each `only in destination: s3://bucket/key` line is a key the old bucket lacks. Delete each one with
-   `s3kor --profile new rm s3://bucket/key` ([Remove](#remove---rm)).
+   `s3kor --profile new rm --raw 's3://bucket/key'` ([Remove](#remove---rm)). The `--raw` and the quotes matter:
+   without them a key containing `*` or `?` is a pattern that deletes every key it matches, and the shell splits a
+   key containing a space.
 4. Finish with a `--checksum` pass, which compares same-sized pairs by content rather than by modification time
    ([Comparing with --checksum](#comparing-with---checksum)), then check with `compare`, which exits `0` when the two
    match. Move your apps to the new bucket only once it does.
@@ -1523,8 +1525,8 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    of different sizes. Such a pair falls back, with a warning, to the date rule in `sync` and to size alone in
    `compare`. A copy with `--dest-profile` uploads large objects in 5 MiB parts ([Supports different AWS account
    credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so an object the
-   source holds in parts of another size is usually checked by size alone. A HeadObject that fails is a failure,
-   not a fallback.
+   source holds in parts of another size is usually checked by size alone. In `compare`, a HeadObject that fails is
+   a failure (exit `2`), not a fallback; `sync` falls back for it, as for any pair it can't compare.
 
 Before you start:
 
