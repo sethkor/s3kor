@@ -34,7 +34,7 @@ const (
 	opCopy     op = "copy"
 	opDelete   op = "delete"
 	opMove     op = "move" // mv: copied, checked and the source deleted
-	opSkip     op = "skip" // sync: the destination is already up to date
+	opSkip     op = "skip" // sync: the destination is already up to date; with reason, why else it was skipped
 	opKept     op = "kept" // cp: the destination exists, and --no-clobber or --if-* kept it
 	opList     op = "list" // ls, in the json output only
 
@@ -70,7 +70,13 @@ type objectEvent struct {
 	etag string
 	// dstBytes is the destination's size, in compare's differs event.
 	dstBytes int64
+	// reason is why an opSkip skipped an object other than being up to date: reasonArchived. Empty otherwise.
+	reason string
 }
+
+// reasonArchived is a skip's reason under --skip-archived: S3 refused to read the source because it's archived
+// (skipIfArchived).
+const reasonArchived = "archived"
 
 // layout is what the progress bars show: an object count, and a byte count where the totals are known.
 type layout int
@@ -167,6 +173,7 @@ type tally struct {
 	skipped  atomic.Int64
 	deleted  atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
 	kept     atomic.Int64
+	archived atomic.Int64 // skipped by --skip-archived; not in skipped, which counts objects up to date
 	failures atomic.Int64
 	dryRun   atomic.Bool // set by a --dry-run event, or up front (markDryRun)
 }
@@ -179,7 +186,11 @@ func (t *tally) add(ev objectEvent) {
 	}
 	switch ev.op {
 	case opSkip:
-		t.skipped.Add(1)
+		if ev.reason == reasonArchived {
+			t.archived.Add(1)
+		} else {
+			t.skipped.Add(1)
+		}
 		return
 	case opDelete:
 		t.deleted.Add(1)
@@ -193,9 +204,9 @@ func (t *tally) add(ev objectEvent) {
 }
 
 // summary is the closing line: objects and bytes done, the time taken and the average speed, then what was deleted,
-// up to date and failed, where there were any. Deletes alone (rm) are "N objects deleted". A --dry-run says "Dry run"
-// for "Done" and "to delete" for "deleted", and gives no speed: nothing moved. failed is coloured red and Done green
-// when color is set.
+// up to date, not overwritten, skipped as archived and failed, where there were any. Deletes alone (rm) are "N objects
+// deleted". A --dry-run says "Dry run" for "Done" and "to delete" for "deleted", and gives no speed: nothing moved.
+// failed is coloured red and Done green when color is set.
 func (t *tally) summary(elapsed time.Duration, color bool) string {
 	done := "Done"
 	if t.dryRun.Load() {
@@ -231,6 +242,9 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	}
 	if n := t.kept.Load(); n > 0 {
 		s += fmt.Sprintf(", %d not overwritten", n)
+	}
+	if n := t.archived.Load(); n > 0 {
+		s += fmt.Sprintf(", %d skipped (archived)", n)
 	}
 	if n := t.failures.Load(); n > 0 {
 		f := fmt.Sprintf("%d failed", n)
@@ -424,16 +438,20 @@ type jsonRecord struct {
 	IsLatest     *bool  `json:"is_latest,omitempty"`
 	DeleteMarker bool   `json:"delete_marker,omitempty"`
 	Error        string `json:"error,omitempty"`
-	DryRun       bool   `json:"dry_run,omitempty"` // --dry-run: an object event that would happen, and the summary
+	// Reason is why a skip record's object was skipped, where it wasn't up to date: "archived" (--skip-archived).
+	Reason string `json:"reason,omitempty"`
+	DryRun bool   `json:"dry_run,omitempty"` // --dry-run: an object event that would happen, and the summary
 
 	// The summary's.
-	Objects *int64   `json:"objects,omitempty"`
-	Bytes   *int64   `json:"bytes,omitempty"`
-	Skipped *int64   `json:"skipped,omitempty"`
-	Kept    *int64   `json:"kept,omitempty"`
-	Deleted *int64   `json:"deleted,omitempty"`
-	Failed  *int64   `json:"failed,omitempty"`
-	Seconds *float64 `json:"seconds,omitempty"`
+	Objects *int64 `json:"objects,omitempty"`
+	Bytes   *int64 `json:"bytes,omitempty"`
+	Skipped *int64 `json:"skipped,omitempty"`
+	Kept    *int64 `json:"kept,omitempty"`
+	// Archived is the objects --skip-archived skipped: given only where there were any, as the flag is new.
+	Archived *int64   `json:"archived,omitempty"`
+	Deleted  *int64   `json:"deleted,omitempty"`
+	Failed   *int64   `json:"failed,omitempty"`
+	Seconds  *float64 `json:"seconds,omitempty"`
 
 	// compare's summary: how many keys, and their bytes, were the same, differed or were only on one side (a pair's
 	// bytes are the source's).
@@ -464,8 +482,11 @@ func (j *jsonReporter) progress(int64)     {}
 
 func (j *jsonReporter) done(ev objectEvent) {
 	j.t.add(ev)
-	rec := jsonRecord{Op: string(ev.op), Src: ev.src, Dst: ev.dst, VersionID: ev.versionID, DryRun: ev.dryRun}
-	if ev.op != opDelete { // a delete doesn't know the size (a kept object's is the source's)
+	rec := jsonRecord{Op: string(ev.op), Src: ev.src, Dst: ev.dst, VersionID: ev.versionID, DryRun: ev.dryRun,
+		Reason: ev.reason}
+	// A delete doesn't know the size (a kept object's is the source's), nor does an archived skip: it comes from the
+	// error.
+	if ev.op != opDelete && ev.reason != reasonArchived {
 		rec.Size = &ev.bytes
 	}
 	j.write(rec)
@@ -542,7 +563,15 @@ func (j *jsonReporter) finish() {
 	objects, bytes, skipped, kept, deleted, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(),
 		j.t.kept.Load(), j.t.deleted.Load(), j.t.failures.Load()
 	j.finishWith(jsonRecord{Objects: &objects, Bytes: &bytes, Skipped: &skipped, Kept: &kept, Deleted: &deleted,
-		Failed: &failed, DryRun: j.t.dryRun.Load()})
+		Archived: nonZero(j.t.archived.Load()), Failed: &failed, DryRun: j.t.dryRun.Load()})
+}
+
+// nonZero is n, or nil for 0: a summary field left out when there's nothing to count.
+func nonZero(n int64) *int64 {
+	if n == 0 {
+		return nil
+	}
+	return &n
 }
 
 // finishWith writes rec, with the time taken, as the summary line, unless there is one already: finish's, or

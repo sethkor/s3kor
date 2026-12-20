@@ -389,6 +389,10 @@ Flags:
                                  size differs from the source's.
       --[no-]if-source-newer     Overwrite a destination that exists only if the
                                  source was modified after it.
+      --[no-]skip-archived       Skip a source object S3 won't read until it's
+                                 restored (GLACIER, DEEP_ARCHIVE, an
+                                 Intelligent-Tiering archive tier), with a note,
+                                 rather than failing it (exit 1).
       --tar=FILE                 With -r from S3: write the objects as one tar
                                  archive to FILE (- for stdout) instead of a
                                  folder. No destination argument then.
@@ -597,6 +601,10 @@ Flags:
                                  checksum or ETag, reading local files),
                                  not modification times (README: Comparing with
                                  --checksum)
+      --[no-]skip-archived       Skip a source object S3 won't read until it's
+                                 restored (GLACIER, DEEP_ARCHIVE, an
+                                 Intelligent-Tiering archive tier), with a note,
+                                 rather than failing it (exit 1).
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
@@ -1066,6 +1074,10 @@ Flags:
                                  size differs from the source's.
       --[no-]if-source-newer     Overwrite a destination that exists only if the
                                  source was modified after it.
+      --[no-]skip-archived       Skip a source object S3 won't read until it's
+                                 restored (GLACIER, DEEP_ARCHIVE, an
+                                 Intelligent-Tiering archive tier), with a note,
+                                 rather than failing it (exit 1).
       --version-id=VERSION-ID    Refused (exit 2): a move of one version would
                                  delete it for good. Run cp --version-id,
                                  then rm --version-id.

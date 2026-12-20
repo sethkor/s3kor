@@ -141,7 +141,11 @@ func (m *moveReporter) done(ev objectEvent) {
 			"--if-size-differ or --if-source-newer), so the source is kept too", ev.src, ev.dst)}
 		return
 	}
-	if ev.op == opSkip { // not copied (mv never asks for a skip): a failure, source kept
+	if ev.op == opSkip && ev.reason == reasonArchived { // --skip-archived: not copied, not a failure, source kept
+		m.reporter.done(ev)
+		return
+	}
+	if ev.op == opSkip { // not copied (mv asks for no other skip): a failure, source kept
 		m.cp.errors <- copyError{error: fmt.Errorf("%s: not moved: it wasn't copied (%s), so the source is kept", ev.src, ev.op)}
 		return
 	}
