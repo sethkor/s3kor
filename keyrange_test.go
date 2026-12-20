@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -178,5 +179,106 @@ func TestSyncDeleteKeyRange(t *testing.T) {
 	rec.check(t)
 	if want := []string{"dst/m/c"}; !slices.Equal(stub.deleted, want) {
 		t.Errorf("deleted %q, want only %q (m/a and m/z are outside the range)", stub.deleted, want)
+	}
+}
+
+// A versions listing (ls and rm with --all-versions) starts after --start-after with key-marker and stops once a page
+// ends past --stop-at; du counts only the range, with the same start and stop.
+func TestListVersionsAndDuKeyRange(t *testing.T) {
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		if r.URL.Query().Has("versions") {
+			return 200, nil, `<ListVersionsResult><IsTruncated>true</IsTruncated><NextKeyMarker>p/e</NextKeyMarker>` +
+				`<NextVersionIdMarker>v</NextVersionIdMarker>` +
+				`<Version><Key>p/a</Key><VersionId>1</VersionId><Size>1</Size></Version>` +
+				`<Version><Key>p/b</Key><VersionId>1</VersionId><Size>1</Size></Version>` +
+				`<DeleteMarker><Key>p/c</Key><VersionId>2</VersionId></DeleteMarker>` +
+				`<Version><Key>p/e</Key><VersionId>1</VersionId><Size>1</Size></Version></ListVersionsResult>`
+		}
+		return 200, nil, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken>` +
+			`<Contents><Key>p/a</Key><Size>1</Size></Contents><Contents><Key>p/b</Key><Size>2</Size></Contents>` +
+			`<Contents><Key>p/e</Key><Size>4</Size></Contents></ListBucketResult>`
+	}}
+	svc := offlineSessionWith(t, fake).s3Client()
+	u, _ := parseLocation("s3://b/p/")
+	sel, err := resolveSelection(u, &selectFlags{keys: keyRange{startAfter: "p/a", stopAt: "p/d"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl := NewBucketListerWithSvc(*u, sel, true, 2, svc)
+	bl.versions = make(chan []types.ObjectIdentifier, 4)
+	if err := bl.listObjectVersions(false); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for page := range bl.versions {
+		for _, o := range page {
+			got = append(got, aws.ToString(o.Key))
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"p/b", "p/c"}) {
+		t.Errorf("listed %q, want p/b and the delete marker p/c", got)
+	}
+	if len(fake.calls) != 1 || !strings.Contains(fake.calls[0], "key-marker=p%2Fa") {
+		t.Errorf("requests %q, want one, with key-marker=p/a", fake.calls)
+	}
+
+	for _, allVersions := range []bool{false, true} {
+		calls := len(fake.calls)
+		tot, err := countObjects(t.Context(), svc, "b", "p/", sel, allVersions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]int64{false: 2, true: 1}[allVersions]; tot.total.bytes != want {
+			t.Errorf("du --all-versions=%v: %d bytes, want %d (p/b only)", allVersions, tot.total.bytes, want)
+		}
+		if n := len(fake.calls) - calls; n != 1 {
+			t.Errorf("du --all-versions=%v: %d requests, want 1", allVersions, n)
+		}
+	}
+}
+
+// sync --delete to a local folder lists every key (no start-after, no early stop), so a key outside the range that
+// cleans to a file path inside it is seen and its file kept.
+func TestListKeyRangeSeesExcluded(t *testing.T) {
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		return 200, nil, `<ListBucketResult><IsTruncated>false</IsTruncated>` +
+			`<Contents><Key>a//b</Key><Size>1</Size></Contents><Contents><Key>a/d</Key><Size>1</Size></Contents>` +
+			`</ListBucketResult>`
+	}}
+	sel := &selection{keys: keyRange{startAfter: "a//c"}}
+	bl := NewBucketListerWithSvc(url.URL{Scheme: "s3", Host: "b", Path: "/"}, sel, false, 2,
+		offlineSessionWith(t, fake).s3Client())
+	var excluded []string
+	bl.onExcluded = func(key string) { excluded = append(excluded, key) }
+	bl.objects = make(chan []types.Object, 4)
+	if err := bl.listObjects(false); err != nil {
+		t.Fatal(err)
+	}
+	for range bl.objects {
+	}
+	if strings.Contains(fake.calls[0], "start-after") || !slices.Equal(excluded, []string{"a//b"}) {
+		t.Errorf("request %q, excluded %q; want no start-after and a//b seen as excluded", fake.calls[0], excluded)
+	}
+}
+
+// A single local file outside the range gets the note naming the range flags.
+func TestKeyRangeOneFileNote(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, filepath.Join(dir, "a"), "s3://b/x", 2, rec,
+		offlineSessionWith(t, &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 200, nil, "" }}),
+		uploadTemplate(), "", false, false, withSelection(&selectFlags{keys: keyRange{startAfter: "a"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.copy(); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.notes) != 1 || !strings.Contains(rec.notes[0], "left out by --include/--exclude, --start-after or --stop-at") {
+		t.Errorf("notes %q, want the range's note", rec.notes)
 	}
 }

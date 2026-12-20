@@ -171,13 +171,16 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
 		listVersionsInput.Prefix = aws.String(prefix)
 	}
-	if after := bl.sel.startAfter(); after != "" {
-		listVersionsInput.KeyMarker = aws.String(after) // the keys after it; matchKey keeps the range exact either way
-	}
-
 	var exactMatchKey string
 	if exactMatch && !bl.sel.hasPattern() { // with wildcards, the pattern says which keys
 		exactMatchKey = strings.TrimPrefix(bl.source.Path, "/")
+	}
+	// The keys after it; matchKey keeps the range exact either way. Not for one exact key (rm --all-versions without
+	// -r), which deleteAll has already checked against the range, nor when every listed key out of range must be seen
+	// (onExcluded).
+	bounded := exactMatchKey == "" && bl.onExcluded == nil
+	if after := bl.sel.startAfter(); after != "" && bounded {
+		listVersionsInput.KeyMarker = aws.String(after)
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
 
@@ -191,7 +194,7 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		}
 
 		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page has a key to keep.
-		past := bl.sel.pastRange(aws.ToString(result.NextKeyMarker))
+		past := bounded && bl.sel.pastRange(aws.ToString(result.NextKeyMarker))
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
 				key := aws.ToString(v.Key)
@@ -304,8 +307,11 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
 		listInput.Prefix = aws.String(prefix)
 	}
-	// Not for a single key (mv without -r): before the range, it would look missing rather than left out.
-	if after := bl.sel.startAfter(); after != "" && bl.onlyKey == "" {
+	// Not for a single key (mv without -r): before the range, it would look missing rather than left out. Nor for sync
+	// --delete to a local folder (onExcluded): a key outside the range can clean to a file path inside it (a//b to
+	// a/b), and that file must be kept, so every key is listed and matchKey keeps the range.
+	bounded := bl.onlyKey == "" && bl.onExcluded == nil
+	if after := bl.sel.startAfter(); after != "" && bounded {
 		listInput.StartAfter = aws.String(after)
 	}
 
@@ -322,7 +328,7 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 
 		contents := result.Contents
 		// Keys come in order: once the page's last is past --stop-at, no later page has one to keep.
-		past := len(contents) > 0 && bl.sel.pastRange(aws.ToString(contents[len(contents)-1].Key))
+		past := bounded && len(contents) > 0 && bl.sel.pastRange(aws.ToString(contents[len(contents)-1].Key))
 		if bl.onlyKey != "" {
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
 			if len(contents) > 0 {

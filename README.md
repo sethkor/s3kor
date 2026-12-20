@@ -1414,7 +1414,7 @@ several machines or terminals.
   are never listed.
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
 - KEY is a whole S3 key, the source's folder included (`logs/2024-06/`, not `2024-06/`), or for a local source a
-  file's path below the source folder, with `/`. Keys compare byte by byte (UTF-8's binary order), the order a
+  file's path below the source folder, with `/` (a single local file source: its name). Keys compare byte by byte (UTF-8's binary order), the order a
   general purpose bucket lists them in: `a.txt` sorts before `a/b`.
 - The two together split a job with nothing done twice or missed: `--stop-at KEY` on one run, `--start-after KEY` on
   the next. A `--stop-at` that isn't after `--start-after` selects nothing and is refused (exit 2).
@@ -1422,8 +1422,8 @@ several machines or terminals.
   only the destination objects or files whose source key is inside the range.
 
 ```
-s3kor sync --stop-at logs/2024-06/ s3://bucket/logs/ s3://backup/logs/             # one machine: up to June
-s3kor sync --start-after logs/2024-06/ s3://bucket/logs/ s3://backup/logs/         # another: the rest
+s3kor sync --stop-at logs/2024-06/ s3://bucket/logs/ s3://backup/logs/             # one machine: before June
+s3kor sync --start-after logs/2024-06/ s3://bucket/logs/ s3://backup/logs/         # another: June on
 s3kor cp -r --output=chatty s3://bucket/data/ ./data                               # dies part way: the last line
 s3kor cp -r --start-after data/part-01234 s3://bucket/data/ ./data                 #   names the key to resume after
 ```

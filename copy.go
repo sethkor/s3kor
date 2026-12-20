@@ -1185,8 +1185,8 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 			return nil, errors.New("- is one stream, of one object: it takes no wildcards (give --raw if * or ? " +
 				"are part of the key)")
 		}
-		return nil, errors.New("- is one stream, of one object: --include, --exclude and the size and date filters " +
-			"have no use with it")
+		return nil, errors.New("- is one stream, of one object: --include, --exclude, the size and date filters, " +
+			"--start-after and --stop-at have no use with it")
 	}
 
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later
