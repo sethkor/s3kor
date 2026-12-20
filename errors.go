@@ -49,6 +49,12 @@ func (del deleteErrorList) Unwrap() []error {
 	return errs
 }
 
+// differencesFound is compare's result when the two sides differ: exit 1, with nothing more on stderr, as compare
+// has listed the differences already. Any failure exits 2 instead (compare).
+type differencesFound struct{ n int64 }
+
+func (d differencesFound) Error() string { return fmt.Sprintf("%d differences", d.n) }
+
 // exitCode picks the exit code for a command's result.
 func exitCode(err error) int {
 	if err == nil {
@@ -88,6 +94,9 @@ func failureCount(err error) int {
 func reportError(w io.Writer, err error) int {
 	if err == nil {
 		return exitOK
+	}
+	if errors.As(err, new(differencesFound)) {
+		return exitFailed
 	}
 	for _, line := range strings.Split(strings.TrimRight(err.Error(), "\n"), "\n") {
 		_, _ = fmt.Fprintln(w, "s3kor: error:", line)

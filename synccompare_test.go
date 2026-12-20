@@ -332,7 +332,7 @@ func TestDecideChecksum(t *testing.T) {
 	got := map[string]string{}
 	compared := 0
 	run := func(name string, found bool, dest objDateSize, srcSize int64, result sameContent) {
-		sy.decide(found, dest, now, srcSize, name, func() (sameContent, string) {
+		sy.decide(found, dest, now, srcSize, name, func() string { return "dst/" + name }, func() (sameContent, string) {
 			mu.Lock()
 			compared++
 			mu.Unlock()
@@ -381,7 +381,7 @@ func TestDecideWithoutChecksum(t *testing.T) {
 		sy := &BucketSyncer{BucketCopier: &BucketCopier{threads: make(semaphore, 4), rep: &recordingReporter{}}}
 		sy.withCompare(mode)
 		var got string
-		sy.decide(true, destOlder, now, 5, "f", func() (sameContent, string) {
+		sy.decide(true, destOlder, now, 5, "f", func() string { return "dst/f" }, func() (sameContent, string) {
 			t.Errorf("mode %v compared content", mode)
 			return contentUnknown, ""
 		}, func() { got = "copy" }, func() { got = "skip" })

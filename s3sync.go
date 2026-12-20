@@ -35,6 +35,10 @@ type BucketSyncer struct {
 	// How it decides what to copy (synccompare.go): mode, and with --checksum the checker that compares content.
 	mode    compareMode
 	checker *contentChecker
+
+	// reportOnly is compare (compare.go): each source is reported as the same, differing or only in the source, and
+	// nothing is copied.
+	reportOnly bool
 }
 
 // objDateSize stores mod time and sizes to use when checking if a file or object should by synced. It holds values,
@@ -142,6 +146,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 			details, ok := sy.destMap[destKey]
 			src := s3URI(sy.source.Host, key)
 			sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
+				func() string { return s3URI(sy.dest.Host, destKey) },
 				func() (sameContent, string) {
 					return compareObjects(sy.svc, sy.source.Host, key, sy.destSvc, sy.dest.Host, destKey)
 				},
@@ -204,6 +209,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 		sy.sawSource(key)
 		details, ok := sy.destMap[key]
 		sy.decide(ok, details, file.info.ModTime(), file.info.Size(), local,
+			func() string { return s3URI(sy.dest.Host, key) },
 			func() (sameContent, string) {
 				return compareFileAndObject(sy.destSvc, local, file.info.Size(), sy.dest.Host, key)
 			},
@@ -224,7 +230,17 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 			src := s3URI(sy.source.Host, key)
 			skip := func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) }
 			if isFolderMarker(object) {
-				if sy.markerUpToDate(object) {
+				upToDate := sy.markerUpToDate(object)
+				if sy.reportOnly { // compare: the folder is there (the same) or not (only in the source)
+					missing, there := sy.verdicts(upToDate, src, sy.downloadPath(key), 0, 0)
+					if upToDate {
+						there()
+					} else {
+						missing()
+					}
+					continue
+				}
+				if upToDate {
 					skip()
 				} else {
 					d.start(object)
@@ -233,6 +249,7 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 			}
 			details, ok := sy.destMap[key]
 			sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
+				func() string { return sy.downloadPath(key) },
 				func() (sameContent, string) {
 					path, err := localPath(sy.dest.Path, key)
 					if err != nil {

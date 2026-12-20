@@ -134,9 +134,13 @@ func (c *contentChecker) fellBack(name, why string) {
 
 // decide copies or skips one source against its destination (found says whether there is one): from the listings
 // where the mode allows, else, for --checksum's same-sized pairs, once compare has read both sides, in a checker
-// goroutine. A pair compare can't tell apart falls back to the default rule. name is the source, for the warning.
+// goroutine. A pair compare can't tell apart falls back to the default rule. name is the source, for the warning;
+// dst gives its destination, which compare reports (reportOnly) in place of copying or skipping.
 func (sy *BucketSyncer) decide(found bool, dest objDateSize, srcModified time.Time, srcSize int64, name string,
-	compare func() (sameContent, string), copyIt, skip func()) {
+	dst func() string, compare func() (sameContent, string), copyIt, skip func()) {
+	if sy.reportOnly {
+		copyIt, skip = sy.verdicts(found, name, dst(), srcSize, dest.size)
+	}
 	if !found {
 		copyIt()
 		return

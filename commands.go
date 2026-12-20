@@ -15,6 +15,7 @@ var (
 	cp         = app.Command("cp", "copy")
 	catCmd     = app.Command("cat", "Write an object to stdout, fetched in ranges of --part-size, several at once")
 	syncOp     = app.Command("sync", "sync")
+	compareCmd = app.Command("compare", "Report what differs between two locations, S3 or local, copying nothing: exit 0 if they match, 1 if they differ")
 	mbCmd      = app.Command("mb", "Make a bucket, in --region (or the profile's region)")
 	rbCmd      = app.Command("rb", "Remove a bucket. It must be empty, unless --force is given")
 	duCmd      = app.Command("du", "Print the total size and number of the objects under a prefix")
