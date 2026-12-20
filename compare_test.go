@@ -15,7 +15,8 @@ import (
 )
 
 func init() {
-	wantFlags["compare"] = append([]string{"quiet q false", "concurrent c 30", "dest-profile  ", "checksum  false"},
+	wantFlags["compare"] = append([]string{"quiet q false", "concurrent c 30", "dest-profile  ", "checksum  false",
+		"strict  false"},
 		selectFlagNames...)
 }
 
@@ -31,6 +32,13 @@ func runCompareTest(t *testing.T, source, dest string, stub httpClientFunc, verb
 func runCompareWith(t *testing.T, source, dest string, stub httpClientFunc, verbose bool, mode compareMode,
 	sf *selectFlags) (string, string, error) {
 	t.Helper()
+	return runCompareStrict(t, source, dest, stub, verbose, mode, sf, false)
+}
+
+// runCompareStrict is runCompareWith, with --strict if strict.
+func runCompareStrict(t *testing.T, source, dest string, stub httpClientFunc, verbose bool, mode compareMode,
+	sf *selectFlags, strict bool) (string, string, error) {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	rep := newCompareReporter(&chattyReporter{}, &out, &errOut, verbose)
 	var opts []copierOption
@@ -42,6 +50,7 @@ func runCompareWith(t *testing.T, source, dest string, stub httpClientFunc, verb
 		t.Fatal(err)
 	}
 	sy.withCompare(mode)
+	sy.strict = strict
 	waitOrFail(t, func() { err = sy.compare() })
 	return out.String(), errOut.String(), err
 }
@@ -261,6 +270,84 @@ func TestCompareChecksumHeadFails(t *testing.T) {
 	if strings.Contains(out, "src/a") {
 		t.Errorf("a reported %q, want it only as a failure", out)
 	}
+}
+
+// kmsStub is checksumStub with the key c only in dst, and dst's b an SSE-KMS object, whose ETag isn't an MD5: the
+// pair b can't be compared by content.
+func kmsStub() httpClientFunc {
+	stub := checksumStub()
+	return func(r *http.Request) (*http.Response, error) {
+		bucket, _, _ := strings.Cut(r.URL.Host, ".")
+		if bucket == "dst" && r.URL.Query().Get("list-type") == "2" {
+			return okResponse(`<ListBucketResult><Name>dst</Name><IsTruncated>false</IsTruncated>` +
+				`<Contents><Key>a</Key><Size>3</Size></Contents><Contents><Key>b</Key><Size>3</Size></Contents>` +
+				`<Contents><Key>c</Key><Size>3</Size></Contents><KeyCount>3</KeyCount></ListBucketResult>`), nil
+		}
+		resp, err := stub(r)
+		if err == nil && bucket == "dst" && r.URL.Path == "/b" {
+			resp.Header.Set("X-Amz-Server-Side-Encryption", "aws:kms")
+		}
+		return resp, err
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/219: --checksum calls a same-sized pair it can't compare by content (b,
+// SSE-KMS) the same, with a warning; with --strict it is a failure naming it (exit 2), not reported as the same, and
+// the rest is still reported, what only the destination has included.
+func TestCompareChecksumStrict(t *testing.T) {
+	out, errOut, err := runCompareWith(t, "s3://src/", "s3://dst/", kmsStub(), true, compareChecksum, nil)
+	if exitCode(err) != exitFailed {
+		t.Fatalf("without --strict: error %v, want exit 1", err)
+	}
+	if !strings.Contains(errOut, "s3://src/b can't be compared by content") {
+		t.Errorf("without --strict: stderr %q, want the fallback warning naming s3://src/b", errOut)
+	}
+	wantLines(t, out, "differs: s3://src/a and s3://dst/a (content)", "same: s3://src/b",
+		"only in destination: s3://dst/c")
+
+	out, errOut, err = runCompareStrict(t, "s3://src/", "s3://dst/", kmsStub(), true, compareChecksum, nil, true)
+	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "--strict: s3://src/b can't be compared by content") {
+		t.Fatalf("--strict: error %v, want exit 2 naming s3://src/b", err)
+	}
+	if strings.Contains(errOut, "instead") || strings.Contains(errOut, "isn't reported") {
+		t.Errorf("--strict: stderr %q, want no fallback warning and no note on the destination", errOut)
+	}
+	wantLines(t, out, "differs: s3://src/a and s3://dst/a (content)", "only in destination: s3://dst/c")
+}
+
+// --strict without --checksum is refused: pairs are compared by size alone, so it would have nothing to do.
+func TestCheckStrict(t *testing.T) {
+	if err := checkStrict(true, false); err == nil || !strings.Contains(err.Error(), "--strict needs --checksum") {
+		t.Errorf("--strict alone: %v, want it refused", err)
+	}
+	for _, checksum := range []bool{true, false} {
+		if err := checkStrict(false, checksum); err != nil {
+			t.Errorf("no --strict, --checksum %v: %v, want nil", checksum, err)
+		}
+	}
+	if err := checkStrict(true, true); err != nil {
+		t.Errorf("--strict --checksum: %v, want nil", err)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/219: S3 to a local folder, a key a download refuses (localPath: it would
+// land outside the folder; namesFile: it doesn't end in a file name) is a failure, exit 2, as sync reports it, not a
+// key only in the source.
+func TestCompareDownloadRefusedKey(t *testing.T) {
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "a"), make([]byte, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runCompareTest(t, "s3://bucket/", dest,
+		sizedObjectsStub(map[string]int64{"a": 1, "../x": 2, "../": 0, "b/..": 3}), true)
+	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "would put it outside") ||
+		!strings.Contains(err.Error(), "b/..: not copied, its key doesn't end in a file name") {
+		t.Fatalf("error %v, want exit 2: keys outside the folder, and b/.. not ending in a file name", err)
+	}
+	if strings.Contains(out, "only in source") {
+		t.Errorf("stdout %q, want the refused keys only as failures", out)
+	}
+	wantLines(t, out, "same: s3://bucket/a")
 }
 
 // differencesFound exits 1 and prints nothing more: compare has listed the differences.
