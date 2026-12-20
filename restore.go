@@ -103,8 +103,9 @@ func runRestore(sess *awsSession, rep reporter) error {
 	if restoreDaysSet && *restoreDays < 1 {
 		return asSetupError(fmt.Errorf("--days must be at least 1, not %d", *restoreDays))
 	}
-	if !*restoreYes && !*restoreStatus && !*pDryRun && !isTerminal(os.Stdin) {
-		// Refused before the walk, whose HeadObjects are billed: it couldn't end in a restore.
+	if !*restoreYes && !*restoreStatus && !*pDryRun && !isConsole(os.Stdin) {
+		// Refused before the walk, whose HeadObjects are billed: it couldn't end in a restore. isConsole, not
+		// isTerminal: stdin on /dev/null (NUL on Windows), as under cron or systemd, is a character device too.
 		return asSetupError(errNoTerminalYes)
 	}
 	r, err := newRestorer(sess, *pDetectRegion, *restorePath, restoreOptions{recursive: *restoreRecursive,
@@ -115,7 +116,7 @@ func runRestore(sess *awsSession, rep reporter) error {
 		return asSetupError(err)
 	}
 	r.rep = rep
-	r.ask = terminalAsker(os.Stdin, os.Stderr, isTerminal(os.Stdin))
+	r.ask = terminalAsker(os.Stdin, os.Stderr, isConsole(os.Stdin))
 	if r.estimate {
 		r.prices = newPricingClient(sess, r.svc.Options().Region)
 		if *pNoSignRequest {
@@ -323,7 +324,7 @@ func (r *restorer) run() error {
 		return r.reportStatus(plan, listErr, start)
 	}
 	c := plan.counts()
-	r.printPlan(plan, c)
+	r.printPlan(plan, c, listErr == nil)
 	if listErr != nil {
 		// Restore nothing from part of a listing: the plan isn't all that was asked for.
 		r.rep.start(layoutCount)
@@ -629,15 +630,17 @@ func expiryJSON(t time.Time) string {
 }
 
 // printPlan prints the plan: what would be restored, by class, at which tier and for how many days, and what needs no
-// restore, by reason. Under --dry-run it says what a restore would refuse.
-func (r *restorer) printPlan(p *restorePlan, c planCounts) {
+// restore, by reason. Under --dry-run it says what a restore would refuse. listed is false when the listing failed:
+// nothing is restored then, so there is no estimate.
+func (r *restorer) printPlan(p *restorePlan, c planCounts, listed bool) {
 	ir, ok := r.rep.(infoReporter)
 	if !ok {
 		return
 	}
 	var e *restoreEstimate
-	// Not for a restore check will refuse: the lookup can take a while, for an answer that isn't needed.
-	if r.estimate && r.prices != nil && (r.dryRun || r.check(c) == nil) {
+	// Not for a restore check will refuse, or after a failed listing: the lookup can take a while, for an answer that
+	// isn't needed.
+	if r.estimate && r.prices != nil && listed && (r.dryRun || r.check(c) == nil) {
 		e = r.priceEstimate(c)
 	}
 	ir.info(r.planText(p, c, e), false, r.planRecord(p, c, e))

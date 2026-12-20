@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -31,8 +32,10 @@ type restoreStub struct {
 	// headFails are keys whose HeadObject fails (403).
 	headFails map[string]bool
 	answer    func(key string) (int, string)
-	// listCode, when set, is the error code a listing fails with (403).
-	listCode string
+	// listCode, when set, is the error code a listing fails with (403); with listLater, only its second page does,
+	// after a first page of every object, marked truncated.
+	listCode  string
+	listLater bool
 
 	mu       sync.Mutex
 	heads    int
@@ -46,11 +49,16 @@ func (s *restoreStub) client() *fakeS3 {
 		q := r.URL.Query()
 		key := path.Base(r.URL.Path)
 		switch {
-		case q.Get("list-type") == "2" && s.listCode != "":
+		case q.Get("list-type") == "2" && s.listCode != "" && (!s.listLater || q.Get("continuation-token") != ""):
 			return 403, nil, s3Error(s.listCode)
 		case q.Get("list-type") == "2":
 			var b strings.Builder
-			b.WriteString(`<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>`)
+			if s.listLater {
+				b.WriteString(`<ListBucketResult><Name>bucket</Name><IsTruncated>true</IsTruncated>` +
+					`<NextContinuationToken>2</NextContinuationToken>`)
+			} else {
+				b.WriteString(`<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>`)
+			}
 			for _, k := range slices.Sorted(maps.Keys(s.classes)) {
 				if !strings.HasPrefix(k, q.Get("prefix")) {
 					continue
@@ -676,6 +684,53 @@ func TestRestoreListingFails(t *testing.T) {
 	rec.check(t)
 	if got := s.restored(); len(got) != 0 {
 		t.Errorf("RestoreObject for %v after a failed listing", got)
+	}
+}
+
+// A listing that fails after its first page gets no estimate: it would price part of a plan that isn't restored, and
+// the lookup can take up to estimateTimeout.
+func TestRestoreListingFailsNoEstimate(t *testing.T) {
+	s := &restoreStub{classes: map[string]string{"g": "GLACIER"}, listCode: "AccessDenied", listLater: true}
+	var out bytes.Buffer
+	r := testRestorer(t, s, &chattyReporter{out: &out, errOut: io.Discard}, "s3://bucket/",
+		restoreOptions{recursive: true, days: 7, estimate: true})
+	prices := &fakePrices{}
+	r.prices = prices
+	r.ask = func(string) (bool, error) { t.Error("asked after a failed listing"); return true, nil }
+	if err := r.run(); failureCount(err) != 1 || exitCode(err) != exitFailed {
+		t.Fatalf("err %v, want the listing's failure, exit 1", err)
+	}
+	if !strings.Contains(out.String(), "Plan: 1 object to restore") {
+		t.Errorf("output\n%s\nwant the plan of the first page's object", out.String())
+	}
+	if prices.calls != 0 || strings.Contains(out.String(), "Estimate") {
+		t.Errorf("%d Price List calls, output\n%s\nwant no estimate after a failed listing", prices.calls, out.String())
+	}
+	if got := s.restored(); len(got) != 0 {
+		t.Errorf("RestoreObject for %v after a failed listing", got)
+	}
+}
+
+// Without --yes, restore refuses at once, naming --yes, when stdin is the null device (as under cron or systemd),
+// though /dev/null is a character device: nothing is listed or headed.
+func TestRestoreRefusesNullStdin(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = null.Close() }()
+	stdin, yes, status, dryRun, daysSet := os.Stdin, *restoreYes, *restoreStatus, *pDryRun, restoreDaysSet
+	t.Cleanup(func() {
+		os.Stdin, *restoreYes, *restoreStatus, *pDryRun, restoreDaysSet = stdin, yes, status, dryRun, daysSet
+	})
+	os.Stdin, *restoreYes, *restoreStatus, *pDryRun, restoreDaysSet = null, false, false, false, false
+	sess := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("%s %s before the refusal", r.Method, r.URL)
+		return nil, errors.New("no request expected")
+	}))
+	err = runRestore(sess, &recordingReporter{})
+	if exitCode(err) != exitUsage || !errors.Is(err, errNoTerminalYes) || !strings.Contains(err.Error(), "--yes") {
+		t.Errorf("stdin on %s: %v, want the refusal naming --yes (exit 2)", os.DevNull, err)
 	}
 }
 

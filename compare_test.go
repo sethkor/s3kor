@@ -266,7 +266,7 @@ func TestCompareChecksumHeadFails(t *testing.T) {
 // differencesFound exits 1 and prints nothing more: compare has listed the differences.
 func TestDifferencesFoundExit(t *testing.T) {
 	var buf bytes.Buffer
-	if code := reportError(&buf, differencesFound{3}); code != exitFailed || buf.Len() != 0 {
+	if code := reportError(&buf, differencesFound{3}, true); code != exitFailed || buf.Len() != 0 {
 		t.Errorf("exit %d, stderr %q; want 1 and nothing", code, buf.String())
 	}
 }
