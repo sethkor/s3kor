@@ -9,7 +9,9 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -240,12 +242,14 @@ func TestCopyReportsArchived(t *testing.T) {
 func archivedStub(sizes map[string]int64, deleted *[]string, mu *sync.Mutex) httpClientFunc {
 	stub := sizedObjectsStub(sizes)
 	return func(r *http.Request) (*http.Response, error) {
+		// CopyObject's source is bucket/key, query-escaped (copySource).
+		copySrc, _ := url.QueryUnescape(r.Header.Get("X-Amz-Copy-Source"))
 		switch {
-		case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "" &&
-			!strings.HasSuffix(r.Header.Get("X-Amz-Copy-Source"), "/cold"):
+		case r.Method == http.MethodHead: // HeadObject works on an archived object
+			return objectResponse(int(sizes[path.Base(r.URL.Path)]), strings.NewReader("")), nil
+		case r.Method == http.MethodPut && copySrc != "" && !strings.HasSuffix(copySrc, "/cold"):
 			return okResponse(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`), nil
-		case (r.Method == http.MethodGet || r.Method == http.MethodPut) && strings.HasSuffix(r.URL.Path, "/cold") ||
-			strings.HasSuffix(r.Header.Get("X-Amz-Copy-Source"), "/cold"):
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/cold") || strings.HasSuffix(copySrc, "/cold"):
 			resp := okResponse("<Error><Code>InvalidObjectState</Code><Message>The operation is not valid for " +
 				"the object's storage class</Message><StorageClass>DEEP_ARCHIVE</StorageClass></Error>")
 			resp.StatusCode = http.StatusForbidden
