@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
@@ -29,6 +31,9 @@ type copyError struct {
 	upload   *transfermanager.UploadObjectInput
 	copy     *s3.CopyObjectInput
 	multi    *MultiCopyInput
+	// src is the S3 source the failure read, s3://bucket/key, where none of the inputs above names it: a server-side
+	// CopyObject (copy names only the destination), and a copy through --dest-profile. Empty otherwise.
+	src string
 }
 
 type copyErrorList struct {
@@ -98,6 +103,9 @@ type BucketCopier struct {
 	tar           *tarCopier // --tar (tar.go), or nil
 	// dryRun (--dry-run) reports each object as it would be copied, and copies nothing (wouldDo).
 	dryRun bool
+	// skipArchived (--skip-archived) skips a source S3 won't read because it's archived, rather than failing it
+	// (skipIfArchived).
+	skipArchived bool
 
 	// overwrite is --no-clobber, --if-size-differ and --if-source-newer (overwrite.go); zero overwrites.
 	overwrite overwritePolicy
@@ -152,9 +160,48 @@ func withSelection(sf *selectFlags) copierOption {
 func (cp *BucketCopier) collectErrors() {
 	defer cp.ewg.Done()
 	for err := range cp.errors {
+		if cp.skipArchived && cp.skipIfArchived(err) {
+			continue
+		}
 		cp.errorList.errorList = append(cp.errorList.errorList, err)
 		cp.rep.failed(err)
 	}
+}
+
+// skipIfArchived reports err as a skipped object, with a note, and returns true, where it is S3 refusing to read an
+// archived source (archivedCount): --skip-archived (https://github.com/sethkor/s3kor/issues/221). It isn't a failure,
+// so it doesn't set the exit code or stop sync --delete, and mv keeps the source (moveReporter). Any other error is
+// left to the caller (false).
+func (cp *BucketCopier) skipIfArchived(err copyError) bool {
+	// Not to stdout (cp s3://... -): an empty stream with exit 0 would pass for an empty object.
+	if cp.stdout != nil || archivedCount(err) == 0 {
+		return false
+	}
+	src := err.src
+	if src == "" {
+		src, _, _ = failedObject(err)
+	}
+	what := src
+	if what == "" { // the error's own text names the object
+		what = err.Error()
+	}
+	cp.rep.note(what + ": skipped: archived, so S3 won't read it until it's restored (--skip-archived)")
+	cp.rep.done(objectEvent{op: opSkip, src: src, reason: reasonArchived})
+	return true
+}
+
+// withSkipArchived is the copierOption for --skip-archived.
+func withSkipArchived(skip bool) copierOption {
+	return func(cp *BucketCopier) error {
+		cp.skipArchived = skip
+		return nil
+	}
+}
+
+// skipArchivedFlag adds --skip-archived to cmd.
+func skipArchivedFlag(cmd *kingpin.CmdClause) *bool {
+	return cmd.Flag("skip-archived", "Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, "+
+		"an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).").Bool()
 }
 
 // wouldDo reports, for --dry-run, an object that would be copied (or deleted) without --dry-run.
@@ -499,8 +546,19 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 		kept, err := cp.keepFile(theFilePath, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
 		var theFile *os.File
+		// Under --skip-archived (without --no-clobber, whose file is always new), a file that exists is opened without
+		// truncating it, and truncated to the object's size only once the download has succeeded: an archived
+		// object is refused before anything is written, so the file it would have replaced is left as it was, and
+		// one this download created (newFile) is removed again (skipIfArchived).
+		var newFile, truncateAfter bool
 		if err == nil && !kept {
-			theFile, err = cp.createFile(theFilePath)
+			if cp.skipArchived && !cp.overwrite.noClobber {
+				_, statErr := os.Lstat(theFilePath)
+				newFile, truncateAfter = errors.Is(statErr, fs.ErrNotExist), true
+				theFile, err = os.OpenFile(theFilePath, os.O_RDWR|os.O_CREATE, 0o666)
+			} else {
+				theFile, err = cp.createFile(theFilePath)
+			}
 			kept = errors.Is(err, os.ErrExist) // --no-clobber: one made since keepFile looked
 		}
 		if kept {
@@ -527,9 +585,15 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			size, etag, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
 		if err != nil {
+			if truncateAfter && archivedCount(err) == 0 {
+				// Any other failure may have written part of it over the old file: empty it, as os.Create would have,
+				// so a later sync or --if-size-differ doesn't take a mix of old and new bytes for the object.
+				_ = theFile.Truncate(0)
+			}
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
-			if cp.overwrite.noClobber {
+			if cp.overwrite.noClobber || (newFile && archivedCount(err) > 0) {
 				// The file was made for this download (O_EXCL): left partial, a re-run with --no-clobber would keep it.
+				// Or --skip-archived skips the object: no new file of it is left, as for one never copied.
 				_ = os.Remove(theFilePath)
 			}
 			cp.errors <- copyError{
@@ -539,7 +603,12 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 
-		err = theFile.Close()
+		if truncateAfter {
+			err = theFile.Truncate(size) // the end of a longer file that was there before
+		}
+		if closeErr := theFile.Close(); err == nil {
+			err = closeErr
+		}
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
@@ -847,6 +916,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				cp.errors <- copyError{
 					error: err,
 					copy:  &copyInput,
+					src:   s3URI(cp.source.Host, key),
 				}
 				return
 			}

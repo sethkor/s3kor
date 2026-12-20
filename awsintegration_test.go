@@ -1168,6 +1168,18 @@ func TestAWSArchived(t *testing.T) {
 				strings.Join(args, " "), res.code, res.stderr)
 		}
 	}
+	// https://github.com/sethkor/s3kor/issues/221: --skip-archived skips it with a note, exit 0, downloaded or copied
+	// in S3.
+	for _, args := range [][]string{
+		{"cp", "-r", "--skip-archived", s3uri(awsStaging, "archive/"), filepath.Join(dir, "skipped")},
+		{"cp", "-r", "--skip-archived", s3uri(awsStaging, "archive/"), s3uri(awsMain, testPrefix(t)+"skipped/")},
+	} {
+		res := runS3korAWS(t, nil, args...)
+		if res.code != exitOK || !strings.Contains(res.stderr, src+": skipped: archived") {
+			t.Errorf("s3kor %s: exit %d, want 0, with a note that %s was skipped\nstderr: %s",
+				strings.Join(args, " "), res.code, src, res.stderr)
+		}
+	}
 }
 
 // TestAWSBigCopy: a server-side copy of the 5.5 GiB object, which S3's CopyObject (5 GiB at most) can't do in one

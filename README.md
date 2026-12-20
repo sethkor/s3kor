@@ -305,6 +305,13 @@ with the rest, and `cat` fails. Either way the exit is `1`, with a note on stder
 archived. Restore them first (`aws s3api restore-object`; a restore takes hours), then run the command again. `head`
 works on an archived object.
 
+`--skip-archived` on `cp`, `mv` and `sync` skips such an object instead: a note on stderr for each one (`s3kor:
+s3://bucket/key: skipped: archived, ...`), and nothing written for it (a local file it would have replaced is left as
+it was), and it isn't a failure, so the exit is `0` if nothing else failed and `sync --delete` still runs. `mv` keeps
+its source. The summary counts it (`1 skipped (archived)`; in `--output=json`, a `skip` record with
+`"reason":"archived"` and the summary's `archived`). It lets a copy of a bucket that holds a few archived objects
+succeed. It doesn't apply to `cp s3://... -`: an empty stream would pass for an empty object.
+
 ### Output
 
 `--output` chooses what `cp`, `mv`, `sync`, `rm` and `rb --force` print on stdout (`ls` prints its listing, or with
@@ -412,7 +419,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | Field | In | What |
 |---|---|---|
 | `schema` | every object | The schema's version, `1`. It goes up only if a field changes meaning or is removed; new fields and new `op` values can be added without it, so ignore what you don't know. |
-| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `list` (`ls`), `error` or `summary` |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `list` (`ls`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
@@ -424,10 +431,12 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
+| `reason` | `skip` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored). Such a record has no `size` |
 | `dry_run` | `upload`, `download`, `copy`, `delete`, `summary` | `true` under `--dry-run`: the object would be copied or deleted, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary` | Objects done (listed, for `ls`) and their bytes; skipped, kept and deleted ones not included |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures |
+| `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
 | `seconds` | `summary` | Time taken |
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
@@ -543,6 +552,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
+      --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
@@ -673,7 +683,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   objects: on a link faster than 20 connections fill, the folder download is quicker.
 - **Failures:** an object that fails before its entry starts is left out and reported (exit 1); the rest are archived.
   That includes a large object that can be headed but not read (GLACIER without a restore, SSE-KMS without
-  `kms:Decrypt`): its first part is fetched before its entry starts.
+  `kms:Decrypt`): its first part is fetched before its entry starts. With `--skip-archived`, an archived one is
+  skipped instead (no failure).
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
   itself can't be written (a full disk), s3kor stops downloading and listing, and reports that once. A pipe
@@ -820,6 +831,7 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
       --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
+      --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --version-id=VERSION-ID   Refused (exit 2): a move of one version would delete it for good. Run cp --version-id, then rm --version-id.
 
 Args:
@@ -1096,6 +1108,7 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
       --[no-]delete             Once every copy has succeeded, delete what the destination has and the source doesn't, within the part of the destination the source maps onto (README: Deleting with --delete). Nothing is deleted if anything failed.
       --[no-]size-only          Copy only what differs in size from its destination, whatever the modification times
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)
+      --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.

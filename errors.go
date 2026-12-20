@@ -135,7 +135,7 @@ func reportError(w io.Writer, err error) int {
 		}
 		_, _ = fmt.Fprintf(w, "s3kor: %s archived (GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier) and "+
 			"can't be read until restored: restore %s first (aws s3api restore-object; it takes hours), then run this "+
-			"again\n", what, it)
+			"again, or skip %s with --skip-archived (cp, mv and sync)\n", what, it, it)
 	}
 	if isTooManyOpenFiles(err) {
 		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the hard limit (ulimit -Hn on Linux; kern.maxfilesperproc on macOS)")

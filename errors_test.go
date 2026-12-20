@@ -1,14 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aws/smithy-go"
@@ -222,9 +228,303 @@ func TestCopyReportsArchived(t *testing.T) {
 			t.Errorf("%d bytes: exit %d, want %d", size, code, exitFailed)
 		}
 		if got := out.String(); !strings.Contains(got, "InvalidObjectState") ||
-			!strings.Contains(got, "s3kor: 1 object is archived") || !strings.Contains(got, "restore-object") {
-			t.Errorf("%d bytes: stderr:\n%s\nwant InvalidObjectState, then that 1 object is archived and how to "+
-				"restore it", size, got)
+			!strings.Contains(got, "s3kor: 1 object is archived") || !strings.Contains(got, "restore-object") ||
+			!strings.Contains(got, "--skip-archived") {
+			t.Errorf("%d bytes: stderr:\n%s\nwant InvalidObjectState, then that 1 object is archived, how to "+
+				"restore it and --skip-archived", size, got)
 		}
+	}
+}
+
+// archivedStub serves sizes as sizedObjectsStub does, but refuses to read the key cold as S3 refuses an archived
+// object (403 InvalidObjectState), whether by GetObject or as a CopyObject's source, copies any other key, and
+// answers a DeleteObject with 204, recording its key in deleted.
+func archivedStub(sizes map[string]int64, deleted *[]string, mu *sync.Mutex) httpClientFunc {
+	stub := sizedObjectsStub(sizes)
+	return func(r *http.Request) (*http.Response, error) {
+		// CopyObject's source is bucket/key, query-escaped (copySource).
+		copySrc, _ := url.QueryUnescape(r.Header.Get("X-Amz-Copy-Source"))
+		switch {
+		case r.Method == http.MethodHead: // HeadObject works on an archived object
+			return objectResponse(int(sizes[path.Base(r.URL.Path)]), strings.NewReader("")), nil
+		case r.Method == http.MethodPut && copySrc != "" && !strings.HasSuffix(copySrc, "/cold"):
+			return okResponse(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`), nil
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/cold") || strings.HasSuffix(copySrc, "/cold"):
+			resp := okResponse("<Error><Code>InvalidObjectState</Code><Message>The operation is not valid for " +
+				"the object's storage class</Message><StorageClass>DEEP_ARCHIVE</StorageClass></Error>")
+			resp.StatusCode = http.StatusForbidden
+			return resp, nil
+		case r.Method == http.MethodDelete:
+			mu.Lock()
+			*deleted = append(*deleted, filepath.Base(r.URL.Path))
+			mu.Unlock()
+			resp := okResponse("")
+			resp.StatusCode = http.StatusNoContent
+			return resp, nil
+		}
+		return stub(r)
+	}
+}
+
+// checkSkippedArchived fails the test unless rec has no failures, a skip of s3://bucket/cold for being archived, with
+// a note naming it and --skip-archived, and a done (op want) of s3://bucket/a.
+func checkSkippedArchived(t *testing.T, name string, rec *recordingReporter, want op) {
+	t.Helper()
+	if len(rec.failures) != 0 {
+		t.Errorf("%s: failures %v, want none", name, rec.failures)
+	}
+	var skipped, done bool
+	for _, ev := range rec.events {
+		switch {
+		case ev.op == opSkip && ev.reason == reasonArchived && ev.src == "s3://bucket/cold":
+			skipped = true
+		case ev.op == want && ev.src == "s3://bucket/a":
+			done = true
+		}
+	}
+	if !skipped || !done {
+		t.Errorf("%s: events %+v; want an archived skip of cold and a %s of a", name, rec.events, want)
+	}
+	var noted bool
+	for _, n := range rec.notes {
+		if strings.Contains(n, "s3://bucket/cold: skipped") && strings.Contains(n, "--skip-archived") {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Errorf("%s: notes %q, want one saying cold was skipped (--skip-archived)", name, rec.notes)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/221: cp -r --skip-archived skips an archived object, fetched whole or in
+// parts, with a note, and copies the rest: no failure, exit 0.
+func TestCopySkipsArchived(t *testing.T) {
+	for _, size := range []int64{50, transferPartSize + 1} {
+		var mu sync.Mutex
+		var deleted []string
+		rec := &recordingReporter{}
+		dest := t.TempDir()
+		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec,
+			offlineSessionWith(t, archivedStub(map[string]int64{"a": 100, "cold": size}, &deleted, &mu)),
+			uploadTemplate(), "", true, false, withSkipArchived(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cp.copy()
+		rec.check(t)
+		if code := reportError(io.Discard, err); code != exitOK {
+			t.Errorf("%d bytes: %v, exit %d; want 0", size, err, code)
+		}
+		checkSkippedArchived(t, fmt.Sprintf("%d bytes", size), rec, opDownload)
+		if exists(filepath.Join(dest, "cold")) {
+			t.Errorf("%d bytes: cold was written", size)
+		}
+	}
+}
+
+// mv -r --skip-archived moves the rest and keeps an archived source: it isn't deleted, and isn't a failure.
+func TestMoveSkipsArchived(t *testing.T) {
+	var mu sync.Mutex
+	var deleted []string
+	rec := &recordingReporter{}
+	mover, err := newMover(false, "s3://bucket/", t.TempDir(), 2, true, rec,
+		offlineSessionWith(t, archivedStub(map[string]int64{"a": 100, "cold": 50}, &deleted, &mu)), uploadTemplate(),
+		withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = mover.copy(); err != nil {
+		t.Fatalf("mv: %v, want no error", err)
+	}
+	rec.check(t)
+	checkSkippedArchived(t, "mv", rec, opMove)
+	if len(deleted) != 1 || deleted[0] != "a" {
+		t.Errorf("deleted %q, want only a: the archived source is kept", deleted)
+	}
+}
+
+// sync --skip-archived skips an archived object as cp does, leaving the stale local copy it would have replaced as it
+// was (not emptied), and --delete still runs: a skip isn't a failure.
+func TestSyncSkipsArchived(t *testing.T) {
+	dest := t.TempDir()
+	for name, data := range map[string]string{"extra": "xyz", "cold": "old"} {
+		if err := os.WriteFile(filepath.Join(dest, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	var deleted []string
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://bucket/", dest, 2, rec,
+		offlineSessionWith(t, archivedStub(map[string]int64{"a": 100, "cold": 50}, &deleted, &mu)), uploadTemplate(),
+		"", false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	if err := sy.sync(); err != nil {
+		t.Fatalf("sync: %v, want no error", err)
+	}
+	rec.check(t)
+	checkSkippedArchived(t, "sync", rec, opDownload)
+	for name, want := range map[string]bool{"a": true, "cold": true, "extra": false} {
+		if got := exists(filepath.Join(dest, name)); got != want {
+			t.Errorf("%s: there %v, want %v", name, got, want)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "cold")); err != nil || string(b) != "old" {
+		t.Errorf("cold: %q, %v; want the old copy untouched", b, err)
+	}
+	if info, err := os.Stat(filepath.Join(dest, "a")); err != nil || info.Size() != 100 {
+		t.Errorf("a: %v, %v; want 100 bytes", info, err)
+	}
+}
+
+// cp -r --skip-archived onto files that exist leaves an archived object's file as it was, and a downloaded object's
+// file, longer before, ends at the object's size: the file is truncated only after its download.
+func TestCopySkipArchivedExistingFiles(t *testing.T) {
+	dest := t.TempDir()
+	for name, size := range map[string]int{"a": 300, "cold": 7} {
+		if err := os.WriteFile(filepath.Join(dest, name), bytes.Repeat([]byte("x"), size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	var deleted []string
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec,
+		offlineSessionWith(t, archivedStub(map[string]int64{"a": 100, "cold": 50}, &deleted, &mu)),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); err != nil {
+		t.Fatalf("cp: %v, want no error", err)
+	}
+	checkSkippedArchived(t, "existing files", rec, opDownload)
+	if b, err := os.ReadFile(filepath.Join(dest, "cold")); err != nil || string(b) != "xxxxxxx" {
+		t.Errorf("cold: %q, %v; want it untouched", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a")); err != nil || !bytes.Equal(b, make([]byte, 100)) {
+		t.Errorf("a: %d bytes, %v; want the object's 100 zero bytes and nothing of the old file", len(b), err)
+	}
+}
+
+// A server-side S3 to S3 cp -r --skip-archived skips an archived source and names it (CopyObject's input names only
+// the destination), and copies the rest.
+func TestCopyS3ToS3SkipsArchived(t *testing.T) {
+	var mu sync.Mutex
+	var deleted []string
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", "s3://dest/", 2, rec,
+		offlineSessionWith(t, archivedStub(map[string]int64{"a": 100, "cold": 50}, &deleted, &mu)),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); err != nil {
+		t.Fatalf("cp: %v, want no error", err)
+	}
+	rec.check(t)
+	checkSkippedArchived(t, "S3 to S3", rec, opCopy)
+}
+
+// cp s3://... - --skip-archived doesn't skip: an empty stream with exit 0 would pass for an empty object.
+func TestCopyToStdoutDoesNotSkipArchived(t *testing.T) {
+	var mu sync.Mutex
+	var deleted []string
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/cold", "-", 2, rec,
+		offlineSessionWith(t, archivedStub(map[string]int64{"cold": 50}, &deleted, &mu)),
+		uploadTemplate(), "", false, false, withStreams(), withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.stdout = io.Discard
+	if err = cp.copy(); exitCode(err) != exitFailed || archivedCount(err) != 1 {
+		t.Errorf("cp to stdout: %v, want the archived failure (exit 1)", err)
+	}
+}
+
+// --output=json gives the archived object a skip record with reason archived, and the summary counts it apart from
+// the objects up to date and the failures.
+func TestSkipArchivedJSON(t *testing.T) {
+	var mu sync.Mutex
+	var deleted []string
+	var out, errOut bytes.Buffer
+	rep := newReporter(outputJSON, &out, &errOut, false)
+	cp, err := NewBucketCopier(false, "s3://bucket/", t.TempDir(), 2, rep,
+		offlineSessionWith(t, archivedStub(map[string]int64{"a": 100, "cold": 50}, &deleted, &mu)),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); err != nil {
+		t.Fatalf("cp: %v, want no error", err)
+	}
+	var skip, summary map[string]any
+	sc := bufio.NewScanner(&out)
+	for sc.Scan() {
+		var rec map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
+			t.Fatalf("%q: %v", sc.Text(), err)
+		}
+		switch rec["op"] {
+		case "skip":
+			skip = rec
+		case "summary":
+			summary = rec
+		}
+	}
+	if skip == nil || skip["src"] != "s3://bucket/cold" || skip["reason"] != "archived" || skip["size"] != nil {
+		t.Errorf("skip record %v, want src s3://bucket/cold, reason archived and no size", skip)
+	}
+	if summary == nil || summary["archived"] != 1.0 || summary["skipped"] != 0.0 || summary["failed"] != 0.0 ||
+		summary["objects"] != 1.0 {
+		t.Errorf("summary %v, want 1 object, 1 archived, 0 skipped and 0 failed", summary)
+	}
+	if !strings.Contains(errOut.String(), "s3kor: s3://bucket/cold: skipped") {
+		t.Errorf("stderr %q, want the note on cold", errOut.String())
+	}
+}
+
+// The summary line counts archived skips apart from objects up to date.
+func TestSummarySkippedArchived(t *testing.T) {
+	var tl tally
+	tl.add(objectEvent{op: opSkip, src: "s3://b/old"})
+	tl.add(objectEvent{op: opSkip, src: "s3://b/cold", reason: reasonArchived})
+	if got := tl.summary(0, false); !strings.Contains(got, ", 1 up to date, 1 skipped (archived)") {
+		t.Errorf("summary %q, want 1 up to date and 1 skipped (archived)", got)
+	}
+}
+
+// Under --skip-archived a download that fails for another reason empties the file it was replacing, as it does
+// without the flag, so no mix of old and new bytes is left for a later sync to take as up to date.
+func TestSkipArchivedOtherFailureEmptiesFile(t *testing.T) {
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "gone"), bytes.Repeat([]byte("x"), 50), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var deleted []string
+	stub := archivedStub(map[string]int64{"gone": 50}, &deleted, &mu)
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/gone") { // not retried
+			resp := okResponse("<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>")
+			resp.StatusCode = http.StatusNotFound
+			return resp, nil
+		}
+		return stub(r)
+	})
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, &recordingReporter{}, offlineSessionWith(t, client),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); failureCount(err) != 1 {
+		t.Fatalf("cp: %v, want one failure", err)
+	}
+	if info, err := os.Stat(filepath.Join(dest, "gone")); err != nil || info.Size() != 0 {
+		t.Errorf("gone: %v, %v; want it emptied", info, err)
 	}
 }
