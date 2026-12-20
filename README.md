@@ -1463,7 +1463,8 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    to delete than you expect.
 4. Finish with a `--checksum` pass, which compares same-sized pairs by content rather than by modification time
    ([Comparing with --checksum](#comparing-with---checksum)), then check with `compare`, which exits `0` when the two
-   match:
+   match. Watch stderr: a pair they can't compare by content (one side has no checksum the other has, or their
+   parts differ in size) falls back, with a warning, to the date rule in `sync` and to size alone in `compare`.
 
    ```
    s3kor --profile old sync --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
@@ -1480,8 +1481,8 @@ Before you start:
   https://github.com/sethkor/s3kor/issues/211.
 - s3kor is untested against Backblaze B2 (endpoint `https://s3.<region>.backblazeb2.com`) and every provider but AWS
   S3 and the stores CI runs against, SeaweedFS and moto (https://github.com/sethkor/s3kor/issues/214). A feature a
-  provider doesn't support, such as object tags or conditional writes, may fail; an issue saying what worked helps
-  others.
+  provider doesn't support may fail, such as object tags, which a copy sends whenever the source object has them; an
+  issue saying what worked helps others.
 
 ## Compare - compare
 
@@ -1764,10 +1765,10 @@ several machines or terminals.
   are never listed.
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
   That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
-  One Zone, a name ending in `--x-s3`, or an access point alias for one, ending in `--xa-s3`) doesn't, so there the whole prefix is listed and `--start-after` isn't sent to
-  S3; the range still keeps the same keys. On an S3-compatible store that doesn't sort, the listing no longer stops
-  early from the first key out of order on, but it can still stop before one shows: there the range is exact only if
-  the store lists in key order.
+  One Zone, a name ending in `--x-s3`, or an access point alias for one, ending in `--xa-s3`) doesn't, so there the
+  whole prefix is listed and `--start-after` isn't sent to S3; the range still keeps the same keys. On an
+  S3-compatible store that doesn't sort, the listing no longer stops early from the first key out of order on, but it
+  can still stop before one shows: there the range is exact only if the store lists in key order.
 - KEY is a whole S3 key, the source's folder included (`logs/2024-06/`, not `2024-06/`), or for a local source a
   file's path below the source folder, with `/` (a single local file source: its name). Keys compare byte by byte (UTF-8's binary order), the order a
   general purpose bucket lists them in: `a.txt` sorts before `a/b`.
