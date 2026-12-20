@@ -96,8 +96,9 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 	if prefix != "" {
 		p = aws.String(prefix)
 	}
+	rl := sel.rangeListing(bucket)
 	var after *string
-	if a := sel.startAfter(); a != "" {
+	if a := rl.startAfter(); a != "" {
 		after = aws.String(a) // matchKey keeps the range exact either way
 	}
 	if allVersions {
@@ -115,7 +116,9 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 				}
 				t.add(aws.ToInt64(v.Size), string(v.StorageClass))
 			}
-			if sel.pastRange(aws.ToString(page.NextKeyMarker)) {
+			rl.keys(len(page.Versions), func(i int) string { return aws.ToString(page.Versions[i].Key) })
+			rl.keys(len(page.DeleteMarkers), func(i int) string { return aws.ToString(page.DeleteMarkers[i].Key) })
+			if rl.stop(aws.ToString(page.NextKeyMarker)) {
 				break
 			}
 		}
@@ -135,7 +138,8 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 			}
 			t.add(aws.ToInt64(o.Size), string(o.StorageClass))
 		}
-		if n := len(page.Contents); n > 0 && sel.pastRange(aws.ToString(page.Contents[n-1].Key)) {
+		rl.keys(len(page.Contents), func(i int) string { return aws.ToString(page.Contents[i].Key) })
+		if n := len(page.Contents); n > 0 && rl.stop(aws.ToString(page.Contents[n-1].Key)) {
 			break
 		}
 	}

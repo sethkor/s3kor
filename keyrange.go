@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/alecthomas/kingpin/v2"
 )
@@ -55,6 +56,74 @@ func keyRangeFlagsFor(cmd *kingpin.CmdClause, r *keyRange) {
 // pastRange reports whether a listing, which gives keys in order, has gone beyond --stop-at at key, so it can stop.
 func (s *selection) pastRange(key string) bool {
 	return s != nil && s.keys.past(key)
+}
+
+// isDirectoryBucket reports whether bucket is an S3 directory bucket (S3 Express One Zone), whose name ends in
+// --x-s3, or an access point alias for one, ending in --xa-s3. A directory bucket doesn't list its keys in order, and
+// its ListObjectsV2 takes no StartAfter.
+func isDirectoryBucket(bucket string) bool {
+	return strings.HasSuffix(bucket, "--x-s3") || strings.HasSuffix(bucket, "--xa-s3")
+}
+
+// rangeListing applies --start-after and --stop-at to one S3 listing of bucket. Stopping early at --stop-at trusts
+// the listing to give keys in order, as a general purpose bucket does. A directory bucket doesn't, and an S3-compatible
+// store might not, so there it lists every key and matchKey alone keeps the range
+// (https://github.com/sethkor/s3kor/issues/217): it never stops early for a directory bucket, nor for the rest of a
+// listing once a key has come out of order. The check sees only the pages listed so far: a store that doesn't sort
+// can still stop at a page that ends past --stop-at before any key out of order has shown.
+type rangeListing struct {
+	sel       *selection
+	directory bool   // a directory bucket: no StartAfter
+	unsorted  bool   // a directory bucket, or keys seen out of order: never stop early
+	floor     string // the greatest key of the pages before: no later key may sort before it
+	pageMax   string // the greatest key of this page so far
+}
+
+// rangeListing starts a listing of bucket under s's key range (s may be nil).
+func (s *selection) rangeListing(bucket string) *rangeListing {
+	dir := isDirectoryBucket(bucket)
+	return &rangeListing{sel: s, directory: dir, unsorted: dir}
+}
+
+// startAfter is the key to start the listing after ("" for none): none for a directory bucket, which takes none.
+func (r *rangeListing) startAfter() string {
+	if r.directory {
+		return ""
+	}
+	return r.sel.startAfter()
+}
+
+// mayStop reports whether the listing can still stop early: --stop-at was given and the keys have been in order.
+func (r *rangeListing) mayStop() bool {
+	return !r.unsorted && r.sel != nil && r.sel.keys.stopAt != ""
+}
+
+// keys checks one list of a page's n keys, in the order the listing gave them: each must sort at or after the one
+// before it and the pages before. A versions listing's page has two lists, versions and delete markers, each in order.
+func (r *rangeListing) keys(n int, key func(i int) string) {
+	if !r.mayStop() {
+		return
+	}
+	prev := r.floor
+	for i := range n {
+		k := key(i)
+		if k < prev {
+			r.unsorted = true
+			return
+		}
+		prev = k
+		r.pageMax = max(r.pageMax, k)
+	}
+}
+
+// stop ends a page whose keys have gone through keys, and reports whether the listing can stop after it: its keys
+// have been in order so far and end (the page's last key, or a versions listing's NextKeyMarker) is past --stop-at.
+func (r *rangeListing) stop(end string) bool {
+	if !r.mayStop() {
+		return false
+	}
+	r.floor = max(r.floor, r.pageMax)
+	return r.sel.pastRange(end)
 }
 
 // startAfter is the key to start an S3 listing after ("" for none).

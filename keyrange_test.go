@@ -282,3 +282,149 @@ func TestKeyRangeOneFileNote(t *testing.T) {
 		t.Errorf("notes %q, want the range's note", rec.notes)
 	}
 }
+
+// The early stop at --stop-at trusts a listing in order (https://github.com/sethkor/s3kor/issues/217). A directory
+// bucket (a name ending in --x-s3) lists out of order and takes no StartAfter, so it gets neither; any other listing
+// stops trusting the order, for good, at the first key that sorts before one already seen, on its page or an earlier one.
+func TestRangeListing(t *testing.T) {
+	sel := &selection{keys: keyRange{startAfter: "a", stopAt: "m"}}
+	page := func(r *rangeListing, end string, keys ...string) bool {
+		r.keys(len(keys), func(i int) string { return keys[i] })
+		return r.stop(end)
+	}
+
+	r := sel.rangeListing("bucket")
+	if r.startAfter() != "a" || page(r, "c", "b", "c") || !page(r, "n", "d", "n") {
+		t.Error("general purpose bucket: want StartAfter a, and a stop at the first page ending past m")
+	}
+	r = sel.rangeListing("bucket--usw2-az1--x-s3")
+	if r.startAfter() != "" || page(r, "n", "d", "n") || page(r, "z", "z") {
+		t.Error("directory bucket: want no StartAfter and no early stop")
+	}
+	r = sel.rangeListing("bucket")
+	if page(r, "n", "c", "b", "n") || page(r, "z", "x", "z") {
+		t.Error("keys out of order on a page: want no early stop then or later")
+	}
+	r = sel.rangeListing("bucket")
+	if page(r, "d", "c", "d") || page(r, "z", "b", "z") {
+		t.Error("a page starting before the last page's keys: want no early stop")
+	}
+	r = sel.rangeListing("bucket")
+	page(r, "c", "b", "c")
+	r.keys(1, func(int) string { return "c" }) // a versions page: versions of c, then a delete marker on c
+	r.keys(2, func(i int) string { return []string{"c", "n"}[i] })
+	if !r.stop("n") {
+		t.Error("versions and delete markers each in order, the same key again: want the stop")
+	}
+	var none *selection
+	if r := none.rangeListing("bucket"); r.startAfter() != "" || page(r, "z", "z") {
+		t.Error("no selection: want no StartAfter and no stop")
+	}
+	if r := (&selection{keys: keyRange{startAfter: "a"}}).rangeListing("b--x-s3"); r.startAfter() != "" {
+		t.Error("directory bucket with only --start-after: want no StartAfter")
+	}
+}
+
+// A store that lists out of order: the page ending past --stop-at is out of order, so the listing goes on and finds
+// the in-range key on the next page. ls, cp, rm and du alike.
+func TestListKeyRangeUnsorted(t *testing.T) {
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		if r.URL.Query().Get("continuation-token") == "" {
+			return 200, nil, `<ListBucketResult><IsTruncated>true</IsTruncated>` +
+				`<NextContinuationToken>t2</NextContinuationToken>` +
+				`<Contents><Key>p/c</Key><Size>1</Size></Contents><Contents><Key>p/a</Key><Size>1</Size></Contents>` +
+				`<Contents><Key>p/z</Key><Size>1</Size></Contents></ListBucketResult>`
+		}
+		return 200, nil, `<ListBucketResult><IsTruncated>false</IsTruncated>` +
+			`<Contents><Key>p/d</Key><Size>1</Size></Contents></ListBucketResult>`
+	}}
+	svc := offlineSessionWith(t, fake).s3Client()
+	u, _ := parseLocation("s3://b/p/")
+	sel, err := resolveSelection(u, &selectFlags{keys: keyRange{stopAt: "p/d"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl := NewBucketListerWithSvc(*u, sel, false, 2, svc)
+	bl.objects = make(chan []types.Object, 4)
+	if err := bl.listObjects(false); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for page := range bl.objects {
+		for _, o := range page {
+			got = append(got, aws.ToString(o.Key))
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"p/a", "p/c", "p/d"}) || len(fake.calls) != 2 {
+		t.Errorf("listed %q in %d requests, want p/a, p/c and p/d in 2", got, len(fake.calls))
+	}
+	tot, err := countObjects(t.Context(), svc, "b", "p/", sel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tot.total.objects != 3 || len(fake.calls) != 4 {
+		t.Errorf("du: %d objects in %d requests, want 3 in 2", tot.total.objects, len(fake.calls)-2)
+	}
+}
+
+// A directory bucket's listing, through the SDK: ls, cp, rm and du send no start-after, and list on past the page
+// that ends beyond --stop-at; the range still keeps only its keys.
+func TestListKeyRangeDirectoryBucket(t *testing.T) {
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		if r.URL.Query().Has("session") { // S3 Express's CreateSession, before the listing
+			return 200, nil, `<CreateSessionResult><Credentials><SessionToken>t</SessionToken>` +
+				`<SecretAccessKey>s</SecretAccessKey><AccessKeyId>a</AccessKeyId>` +
+				`<Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></CreateSessionResult>`
+		}
+		if r.URL.Query().Get("continuation-token") == "" {
+			return 200, nil, `<ListBucketResult><IsTruncated>true</IsTruncated>` +
+				`<NextContinuationToken>t2</NextContinuationToken>` +
+				`<Contents><Key>p/b</Key><Size>1</Size></Contents><Contents><Key>p/z</Key><Size>1</Size></Contents>` +
+				`</ListBucketResult>`
+		}
+		return 200, nil, `<ListBucketResult><IsTruncated>false</IsTruncated>` +
+			`<Contents><Key>p/a</Key><Size>1</Size></Contents><Contents><Key>p/c</Key><Size>1</Size></Contents>` +
+			`</ListBucketResult>`
+	}}
+	const bucket = "b--use1-az4--x-s3"
+	svc := offlineSessionWith(t, fake).s3Client()
+	u, _ := parseLocation("s3://" + bucket + "/p/")
+	sel, err := resolveSelection(u, &selectFlags{keys: keyRange{startAfter: "p/a", stopAt: "p/d"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bl := NewBucketListerWithSvc(*u, sel, false, 2, svc)
+	bl.objects = make(chan []types.Object, 4)
+	if err := bl.listObjects(false); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for page := range bl.objects {
+		for _, o := range page {
+			got = append(got, aws.ToString(o.Key))
+		}
+	}
+	slices.Sort(got)
+	listCalls := func() (n int) {
+		for _, c := range fake.calls {
+			if strings.Contains(c, "start-after") {
+				t.Errorf("request %q: want no start-after for a directory bucket", c)
+			}
+			if strings.Contains(c, "list-type=2") {
+				n++
+			}
+		}
+		return n
+	}
+	if !slices.Equal(got, []string{"p/b", "p/c"}) || listCalls() != 2 {
+		t.Errorf("listed %q in requests %q, want p/b and p/c in 2 listing requests", got, fake.calls)
+	}
+	tot, err := countObjects(t.Context(), svc, bucket, "p/", sel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tot.total.objects != 2 || listCalls() != 4 {
+		t.Errorf("du: %d objects, requests %q; want 2 objects in 2 more listing requests", tot.total.objects, fake.calls)
+	}
+}
