@@ -585,6 +585,11 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			size, etag, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
 		if err != nil {
+			if truncateAfter && archivedCount(err) == 0 {
+				// Any other failure may have written part of it over the old file: empty it, as os.Create would have,
+				// so a later sync or --if-size-differ doesn't take a mix of old and new bytes for the object.
+				_ = theFile.Truncate(0)
+			}
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
 			if cp.overwrite.noClobber || (newFile && archivedCount(err) > 0) {
 				// The file was made for this download (O_EXCL): left partial, a re-run with --no-clobber would keep it.

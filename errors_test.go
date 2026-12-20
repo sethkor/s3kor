@@ -497,3 +497,34 @@ func TestSummarySkippedArchived(t *testing.T) {
 		t.Errorf("summary %q, want 1 up to date and 1 skipped (archived)", got)
 	}
 }
+
+// Under --skip-archived a download that fails for another reason empties the file it was replacing, as it does
+// without the flag, so no mix of old and new bytes is left for a later sync to take as up to date.
+func TestSkipArchivedOtherFailureEmptiesFile(t *testing.T) {
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "gone"), bytes.Repeat([]byte("x"), 50), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var deleted []string
+	stub := archivedStub(map[string]int64{"gone": 50}, &deleted, &mu)
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/gone") { // not retried
+			resp := okResponse("<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>")
+			resp.StatusCode = http.StatusNotFound
+			return resp, nil
+		}
+		return stub(r)
+	})
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, &recordingReporter{}, offlineSessionWith(t, client),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); failureCount(err) != 1 {
+		t.Fatalf("cp: %v, want one failure", err)
+	}
+	if info, err := os.Stat(filepath.Join(dest, "gone")); err != nil || info.Size() != 0 {
+		t.Errorf("gone: %v, %v; want it emptied", info, err)
+	}
+}
