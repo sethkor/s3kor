@@ -1145,8 +1145,8 @@ func TestAWSFilters(t *testing.T) {
 }
 
 // TestAWSArchived: an archived (DEEP_ARCHIVE) source, which S3 won't read until it's restored
-// (https://github.com/sethkor/s3kor/issues/187). Until that issue decides the behaviour, this pins only that
-// s3kor fails, says why and doesn't hang; head still works.
+// (https://github.com/sethkor/s3kor/issues/187): each command fails it (exit 1, not hanging), naming S3's
+// InvalidObjectState and saying it's archived and to restore it first; head still works.
 func TestAWSArchived(t *testing.T) {
 	needAWS(t)
 	src := s3uri(awsStaging, stagingset.ArchiveKey)
@@ -1162,8 +1162,9 @@ func TestAWSArchived(t *testing.T) {
 		{"cat", src},
 	} {
 		res := runS3korAWS(t, nil, args...)
-		if res.code == 0 || !strings.Contains(res.stderr, "InvalidObjectState") {
-			t.Errorf("s3kor %s: exit %d, want a failure naming InvalidObjectState\nstderr: %s",
+		if res.code != exitFailed || !strings.Contains(res.stderr, "InvalidObjectState") ||
+			!strings.Contains(res.stderr, "s3kor: 1 object is archived") {
+			t.Errorf("s3kor %s: exit %d, want 1, naming InvalidObjectState and that 1 object is archived\nstderr: %s",
 				strings.Join(args, " "), res.code, res.stderr)
 		}
 	}
