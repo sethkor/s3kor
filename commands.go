@@ -22,6 +22,7 @@ var (
 	headCmd    = app.Command("head", "Print an object's metadata, size, ETag, checksums, storage class and tags as JSON")
 	mvCmd      = app.Command("mv", "move: copy, then delete each source once its copy is checked, if the source hasn't changed since")
 	presignCmd = app.Command("presign", "Print a presigned URL that downloads (GET) the object, or uploads it with --put")
+	restoreCmd = app.Command("restore", "Ask S3 to restore archived objects (GLACIER, DEEP_ARCHIVE, Intelligent-Tiering archive tiers) so they can be read; it doesn't wait")
 )
 
 // command is how switchCommand runs a command: run does the work, and quiet is the command's -q flag (nil without

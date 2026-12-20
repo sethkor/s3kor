@@ -12,10 +12,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -27,18 +27,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
 
 Commands:
 help [<command>...]
@@ -84,6 +85,10 @@ presign [<flags>] <S3Uri>
     Print a presigned URL that downloads (GET) the object, or uploads it with
     --put
 
+restore [<flags>] <S3Uri>
+    Ask S3 to restore archived objects (GLACIER, DEEP_ARCHIVE,
+    Intelligent-Tiering archive tiers) so they can be read; it doesn't wait
+
 
 === s3kor help --help
 usage: s3kor help [<command>...]
@@ -99,10 +104,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -114,18 +119,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
 
 Args:
   [<command>]  Show help on command.
@@ -144,10 +150,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -159,18 +165,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recurisvley delete
       --[no-]all-versions        Delete all versions and delete markers
@@ -227,10 +234,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -242,18 +249,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
       --[no-]all-versions        List all versions
   -c, --concurrent=30            Maximum number of objects to work on at once.
       --include=PATTERN ...      Work on the keys or files that match PATTERN
@@ -301,10 +309,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -316,18 +324,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively copy
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -455,10 +464,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -470,18 +479,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
   -c, --concurrent=20            Ranges of the object fetched at once:
                                  at most 100 MiB of them (20 at the default
                                  --part-size), at least 2, so over a 50MiB
@@ -509,10 +519,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -524,18 +534,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -c, --concurrent=256           Maximum number of objects or files to copy
                                  at once: the main tuning knob for many small
@@ -654,10 +665,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -669,18 +680,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
                                  The exit code still says whether they match.
   -c, --concurrent=30            Maximum number of objects to work on at once;
@@ -738,10 +750,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -753,18 +765,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
 
 Args:
   <S3Uri>  s3://bucket
@@ -783,10 +796,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -798,18 +811,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
   -q, --[no-]quiet               With --force, report no deletes, only errors:
                                  --output=silent. remove_bucket is still
                                  printed.
@@ -837,10 +851,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -852,18 +866,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
       --[no-]humanize            Sizes in binary units (KiB, MiB, GiB), rather
                                  than bytes
       --[no-]group-by-storage-class  
@@ -917,10 +932,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -932,18 +947,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
       --version-id=ID            The version of the object to show, rather than
                                  its current one
 
@@ -965,10 +981,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -980,18 +996,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Recursively move
   -c, --concurrent=256           Maximum number of objects or files to copy
@@ -1102,10 +1119,10 @@ Flags:
       --profile=PROFILE          AWS credentials/config file profile to use
       --region=REGION            AWS region
       --[no-]detect-region       Auto detect region for the buckets
-  -v, --[no-]verbose             For cp, mv, sync, rm and rb --force, a line
-                                 per object (chatty), unless --output or -q is
-                                 given; for compare, a line for each key that is
-                                 the same too
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
       --[no-]debug               Write a debug-level log: to --log-file if
                                  given, otherwise to stderr
       --log-file=PATH            Write a log to this file (appended to; debug
@@ -1117,18 +1134,19 @@ Flags:
       --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
                                  S3-compatible endpoint with a self-signed one
                                  (warns on stderr).
-      --output=MODE              What cp, mv, sync, rm, rb --force and cat print
-                                 (cat prints nothing but errors unless asked):
-                                 silent (nothing but errors), summary (a
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
                                  summary line; the default when stdout isn't a
                                  terminal), pretty (progress bars and a summary;
                                  the default on a terminal), chatty (a line per
                                  object and a summary) or json (a JSON object
                                  per line, for scripts: cp, mv, sync, rm,
-                                 ls and compare only). -q is silent, -v chatty.
-      --[no-]dry-run             For cp (not with - or --tar), sync and rm,
-                                 print what would be done (chatty marks each
-                                 line (dryrun)) and change nothing
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
       --expires-in=3600          Seconds until the URL expires: 3600 (an hour)
                                  by default, 604800 (7 days) at most. A URL
                                  signed with temporary credentials stops working
@@ -1138,4 +1156,89 @@ Flags:
 
 Args:
   <S3Uri>  s3://bucket/key
+
+=== s3kor restore --help
+usage: s3kor restore [<flags>] <S3Uri>
+
+Ask S3 to restore archived objects (GLACIER, DEEP_ARCHIVE, Intelligent-Tiering
+archive tiers) so they can be read; it doesn't wait
+
+
+Flags:
+  -h, --[no-]help                Show context-sensitive help (also try
+                                 --help-long and --help-man).
+      --custom-endpoint-url=CUSTOM-ENDPOINT-URL  
+                                 AWS S3 Custom Endpoint URL
+      --profile=PROFILE          AWS credentials/config file profile to use
+      --region=REGION            AWS region
+      --[no-]detect-region       Auto detect region for the buckets
+  -v, --[no-]verbose             For cp, mv, sync, rm, restore and rb --force,
+                                 a line per object (chatty), unless --output or
+                                 -q is given; for compare, a line for each key
+                                 that is the same too
+      --[no-]debug               Write a debug-level log: to --log-file if
+                                 given, otherwise to stderr
+      --log-file=PATH            Write a log to this file (appended to; debug
+                                 level with --debug, info level without)
+      --request-payer=requester  Agree to pay for requests to a Requester Pays
+                                 bucket: requester.
+      --[no-]no-sign-request     Send requests unsigned, without credentials,
+                                 as for a public bucket.
+      --[no-]no-verify-ssl       Don't verify S3's TLS certificate, for an
+                                 S3-compatible endpoint with a self-signed one
+                                 (warns on stderr).
+      --output=MODE              What cp, mv, sync, rm, restore, rb --force and
+                                 cat print (cat prints nothing but errors unless
+                                 asked): silent (nothing but errors), summary (a
+                                 summary line; the default when stdout isn't a
+                                 terminal), pretty (progress bars and a summary;
+                                 the default on a terminal), chatty (a line per
+                                 object and a summary) or json (a JSON object
+                                 per line, for scripts: cp, mv, sync, rm,
+                                 restore, ls and compare only). -q is silent,
+                                 -v chatty.
+      --[no-]dry-run             For cp (not with - or --tar), sync, rm and
+                                 restore, print what would be done (chatty marks
+                                 each line (dryrun)) and change nothing
+  -q, --[no-]quiet               Print nothing but errors: --output=silent.
+  -r, --[no-]recursive           Restore every archived object under the prefix
+      --days=7                   How many days a restored GLACIER or
+                                 DEEP_ARCHIVE object stays readable (billed
+                                 as STANDARD storage meanwhile); not sent for
+                                 Intelligent-Tiering, whose objects move back to
+                                 its Frequent Access tier
+      --tier=Standard            Retrieval tier: Standard, Bulk (cheapest,
+                                 slowest) or Expedited (not for DEEP_ARCHIVE)
+  -c, --concurrent=30            Maximum number of objects to work on at once.
+      --version-id=ID            Restore this version of the object; without -r
+      --include=PATTERN ...      Work on the keys or files that match PATTERN
+                                 after all, even if an earlier --exclude left
+                                 them out; repeatable, the last one that matches
+                                 decides (README: Wildcards and filters).
+      --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
+                                 repeatable, the last --include or --exclude
+                                 that matches decides.
+      --[no-]raw                 Take * and ? in an S3 key as part of the key,
+                                 not as wildcards.
+      --min-size=SIZE            Work only on objects or files of at least SIZE:
+                                 bytes, or with KB, MB, GB or TB (1024-based,
+                                 as --part-size: 100MB, 5GiB).
+      --max-size=SIZE            Work only on objects or files of at most SIZE.
+      --newer-than=WHEN          Work only on objects or files modified after
+                                 WHEN: a duration back from now (30d, 12h) or an
+                                 RFC 3339 time.
+      --older-than=WHEN          Work only on objects or files modified before
+                                 WHEN.
+      --start-after=KEY          Work only on keys after KEY (not KEY itself):
+                                 an S3 source's whole key, or a local source's
+                                 path below its folder, compared byte by byte as
+                                 S3 sorts keys. Resumes a job after the last key
+                                 it did.
+      --stop-at=KEY              Work only on keys up to and including KEY;
+                                 the S3 listing stops there. Splits a job:
+                                 --stop-at KEY on one run, --start-after KEY on
+                                 the next.
+
+Args:
+  <S3Uri>  s3://bucket/key, or with -r s3://bucket/prefix
 

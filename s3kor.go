@@ -31,14 +31,14 @@ var (
 	pProfile           = app.Flag("profile", "AWS credentials/config file profile to use").String()
 	pRegion            = app.Flag("region", "AWS region").String()
 	pDetectRegion      = app.Flag("detect-region", "Auto detect region for the buckets").Default("false").Bool()
-	pVerbose           = app.Flag("verbose", "For cp, mv, sync, rm and rb --force, a line per object (chatty), unless --output or -q is given; for compare, a line for each key that is the same too").Short('v').Default("false").Bool()
+	pVerbose           = app.Flag("verbose", "For cp, mv, sync, rm, restore and rb --force, a line per object (chatty), unless --output or -q is given; for compare, a line for each key that is the same too").Short('v').Default("false").Bool()
 	pDebug             = app.Flag("debug", "Write a debug-level log: to --log-file if given, otherwise to stderr").Default("false").Bool()
 	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --debug, info level without)").PlaceHolder("PATH").String()
 	pRequestPayer      = app.Flag("request-payer", "Agree to pay for requests to a Requester Pays bucket: requester.").PlaceHolder("requester").Enum("requester")
 	pNoSignRequest     = app.Flag("no-sign-request", "Send requests unsigned, without credentials, as for a public bucket.").Bool()
 	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
-	pOutput            = app.Flag("output", "What cp, mv, sync, rm, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm, ls and compare only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
-	pDryRun            = app.Flag("dry-run", "For cp (not with - or --tar), sync and rm, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
+	pOutput            = app.Flag("output", "What cp, mv, sync, rm, restore, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm, restore, ls and compare only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
+	pDryRun            = app.Flag("dry-run", "For cp (not with - or --tar), sync, rm and restore, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
 )
 
 // version variable which can be overidden at compile time
@@ -341,7 +341,7 @@ func switchCommand(command string) (err error) {
 		// mb, rb and mv change things but have no dry run: refused rather than run for real. (mv's reporter deletes
 		// each source when its copy is reported done, so a dry run's events would still delete.)
 		if command == mbCmd.FullCommand() || command == rbCmd.FullCommand() || command == mvCmd.FullCommand() {
-			return asSetupError(fmt.Errorf("--dry-run can't be used with %s: it works with cp, sync and rm", command))
+			return asSetupError(fmt.Errorf("--dry-run can't be used with %s: it works with cp, sync, rm and restore", command))
 		}
 		if command == compareCmd.FullCommand() { // it changes nothing anyway
 			return asSetupError(errors.New("--dry-run can't be used with compare, which changes nothing"))
@@ -353,7 +353,7 @@ func switchCommand(command string) (err error) {
 		if streams(command) {
 			return asSetupError(errors.New("--dry-run can't be used with cat, or with - as cp's source or destination"))
 		}
-		if quiet != nil { // cp, sync and rm: the commands with a -q have a dry run (mv and rb, which have one too, are refused above)
+		if quiet != nil { // cp, sync, rm and restore: the commands with a -q have a dry run (mv and rb, which have one too, are refused above)
 			rep.note("--dry-run: nothing will be changed")
 			if m, ok := rep.(dryRunMarker); ok {
 				m.markDryRun()
