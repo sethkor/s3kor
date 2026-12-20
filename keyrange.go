@@ -52,12 +52,6 @@ func keyRangeFlagsFor(cmd *kingpin.CmdClause, r *keyRange) {
 		PlaceHolder("KEY").StringVar(&r.stopAt)
 }
 
-// inRange reports whether a key (or local path relative to the source folder, with /) is inside the selection's
-// --start-after and --stop-at. A nil selection keeps everything.
-func (s *selection) inRange(key string) bool {
-	return s == nil || s.keys.in(key)
-}
-
 // pastRange reports whether a listing, which gives keys in order, has gone beyond --stop-at at key, so it can stop.
 func (s *selection) pastRange(key string) bool {
 	return s != nil && s.keys.past(key)
