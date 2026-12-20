@@ -363,6 +363,10 @@ and `sync --delete`):
 Add the `*Version` actions for `--version-id` and `--all-versions`, `s3:RestoreObject`
 for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
 
+The tests keep this section true to the code: `iam_test.go` lists every AWS API call s3kor makes with the IAM actions
+it can need, fails when the code makes a call that list lacks, and fails when this section leaves out an action from the
+list or names one that isn't in it.
+
 ### Errors and exit codes
 
 Errors go to stderr. The exit code is:
