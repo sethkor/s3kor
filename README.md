@@ -626,8 +626,8 @@ already finish in none. How s3kor decides:
   them for its connection, which would cost it a new one, or one that has carried only small replies and is still slow
   to send a full page. Theirs close 10 seconds after the listing is done with them.
 - If the listing with `/` as the delimiter fails (refused by an IAM policy with an `s3:delimiter` condition, a server
-  that doesn't take a delimiter, throttling, any other error), no more folders are listed alongside, and the listing goes on one page at a time
-  (`--debug` says so). A folder listed alongside that fails fails the command.
+  that doesn't take a delimiter, throttling, any other error), no more folders are listed alongside, and the listing
+  goes on one page at a time (`--debug` says so). A folder listed alongside that fails fails the command.
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
 `--start-after` or `--stop-at` (but for `sync --delete` and `compare` to a local folder, which list every key and keep

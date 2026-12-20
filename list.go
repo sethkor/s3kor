@@ -981,9 +981,9 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 	})
 	// A failure of the delimited listing's requests (refused by an IAM policy on the delimiter, a server that doesn't
 	// take one, throttling or errors left after retries, a malformed reply) only stops the folders being listed
-	// alongside: the serial listing gives the keys of every folder not taken, and
-	// each folder taken is listed in full. Anything else wrong with it (a folder outside the level) fails the listing,
-	// as does any failure of a folder taken.
+	// alongside: the serial listing gives the keys of every folder not taken, and each folder taken is listed in full.
+	// Anything else wrong with it (a folder outside the level) fails the listing, as does any failure of a folder
+	// taken.
 	if err := r.feed(feedCtx, side, input, folders); err != nil && feedCtx.Err() == nil && !r.done() {
 		if fe := (errFeedListing{}); errors.As(err, &fe) {
 			zap.S().Debugf("listing %q: no more folders listed alongside: %v", aws.ToString(input.Prefix), fe.err)
