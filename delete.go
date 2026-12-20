@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -192,6 +195,11 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 			if !bd.sel.matchKey(aws.ToString(upload.Key)) {
 				continue
 			}
+			// An upload has no size yet (NewBucketDeleter refuses the size filters with --multi-part); the date
+			// filters compare its start.
+			if bd.sel.hasAttrs() && !bd.sel.attrs.keep(0, aws.ToTime(upload.Initiated)) {
+				continue
+			}
 			// Without -r or a pattern, rm names one key (--all-versions deletes that exact key's versions).
 			if !bd.recursive && !bd.sel.hasPattern() && aws.ToString(upload.Key) != strings.TrimPrefix(bd.source.Path, "/") {
 				continue
@@ -216,6 +224,32 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 	}
 }
 
+// oneKeyAttrsKept reports whether the size and date filters keep the one object rm names (at bd.versionID, if given),
+// read with a HeadObject. found is false for an object that isn't there (or whose current version is a delete
+// marker): it has no size or date to match. A --version-id naming a delete marker is there: S3 answers its HeadObject
+// with 405 Method Not Allowed, x-amz-delete-marker: true and the marker's Last-Modified, and it is matched as --all-versions matches a delete
+// marker, by that date with a size of 0 (https://github.com/sethkor/s3kor/issues/159).
+func (bd *BucketDeleter) oneKeyAttrsKept(key string) (keep, found bool, err error) {
+	in := &s3.HeadObjectInput{Bucket: aws.String(bd.source.Host), Key: aws.String(key)}
+	if bd.versionID != "" {
+		in.VersionId = aws.String(bd.versionID)
+	}
+	h, err := bd.svc.HeadObject(context.Background(), in)
+	if err != nil {
+		var nf *types.NotFound
+		if errors.As(err, &nf) {
+			return false, false, nil
+		}
+		if bd.versionID != "" {
+			if modified, ok := deleteMarkerModified(err); ok {
+				return bd.sel.keepAttrs(key, 0, modified), true, nil
+			}
+		}
+		return false, false, err
+	}
+	return bd.sel.keepAttrs(key, aws.ToInt64(h.ContentLength), aws.ToTime(h.LastModified)), true, nil
+}
+
 func (bd *BucketDeleter) delete() error {
 	bd.rep.start(layoutCount)
 	err := bd.deleteAll()
@@ -227,11 +261,33 @@ func (bd *BucketDeleter) delete() error {
 func (bd *BucketDeleter) deleteAll() error {
 	versions := bd.versions != nil
 
+	if versions && !bd.recursive && !bd.sel.hasPattern() {
+		if key := bd.source.Path[1:]; !bd.sel.matchKey(key) {
+			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by " + bd.sel.keyFilterNames() + ", so nothing is deleted")
+			return nil
+		}
+	}
 	if !versions && !bd.recursive && !bd.sel.hasPattern() {
 		key := bd.source.Path[1:]
 		if !bd.sel.matchKey(key) {
-			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by --include/--exclude, so nothing is deleted")
+			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by " + bd.sel.keyFilterNames() + ", so nothing is deleted")
 			return nil
+		}
+		if bd.sel.hasAttrs() {
+			keep, found, err := bd.oneKeyAttrsKept(key)
+			if err != nil {
+				bd.rep.failed(objectError{err: err, src: s3URI(bd.source.Host, key), versionID: bd.versionID})
+				return err
+			}
+			if !found {
+				bd.rep.note(s3URI(bd.source.Host, key) + ": not there (or a delete marker), so it has no size or " +
+					"date to match and nothing is deleted")
+				return nil
+			}
+			if !keep {
+				bd.rep.note(attrOutNote(s3URI(bd.source.Host, key), "deleted"))
+				return nil
+			}
 		}
 		bd.rep.found(1, 0)
 		if bd.dryRun {
@@ -310,6 +366,10 @@ func NewBucketDeleter(detectRegion bool, source string, rep reporter, threads in
 	if err != nil {
 		return nil, err
 	}
+	if multiPart && sel.hasAttrs() && sel.attrs.hasSize() {
+		return nil, errors.New("--multi-part: an upload in progress has no size yet, so --min-size and --max-size " +
+			"can't select one; give --newer-than or --older-than, which compare when it started")
+	}
 	// Without -r, one object's key: not the bucket, nor a key ending in / (a folder), unless wildcards say which keys.
 	// A key's last character is a /, whatever the OS's path separator.
 	if !recursive && !sel.hasPattern() && (len(sourceURL.Path) < 2 || strings.HasSuffix(sourceURL.Path, "/")) {
@@ -352,4 +412,18 @@ func newBucketDeleterWithSvc(source url.URL, sel *selection, rep reporter, threa
 		bd.lister.objects = bd.objects
 	}
 	return bd
+}
+
+// deleteMarkerModified reads a delete marker's Last-Modified from err, a HeadObject's failure for a version: S3
+// answers a delete marker's version with 405 Method Not Allowed, x-amz-delete-marker: true and the marker's date. ok
+// is false for any other failure: a 405 without that header (a store refusing the request for its own reason, which
+// must not read as a size of 0 and let a delete through), or without a date to match.
+func deleteMarkerModified(err error) (modified time.Time, ok bool) {
+	var re *awshttp.ResponseError
+	if !errors.As(err, &re) || re.HTTPStatusCode() != http.StatusMethodNotAllowed || re.Response == nil ||
+		re.Response.Header.Get("X-Amz-Delete-Marker") != "true" {
+		return time.Time{}, false
+	}
+	modified, perr := http.ParseTime(re.Response.Header.Get("Last-Modified"))
+	return modified, perr == nil
 }

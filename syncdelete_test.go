@@ -556,6 +556,45 @@ func TestSyncDeleteS3ToS3(t *testing.T) {
 	}
 }
 
+// https://github.com/sethkor/s3kor/issues/146: sync --delete --dry-run between buckets, as --output=json writes it.
+// The copy and the delete it would do carry dry_run; the skip, which changes nothing either way, doesn't (the README's
+// dry_run row). Nothing is copied or deleted.
+func TestSyncDeleteS3ToS3DryRunJSON(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	stub := &bucketsStub{buckets: map[string][]stubObject{
+		"src": {{"p/keep", old}, {"p/new", old}},
+		"dst": {{"mirror/keep", newer}, {"mirror/gone", newer}},
+	}}
+	var out strings.Builder
+	rep := newReporter(outputJSON, &out, io.Discard, false)
+	sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, rep, offlineSessionWith(t, stub.client()),
+		uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.dryRun = true
+	rep.(dryRunMarker).markDryRun()
+	sy.withDelete(-1)
+	waitOrFail(t, func() { err = sy.sync() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.copied)+len(stub.deleted) != 0 {
+		t.Errorf("copied %q, deleted %q by a dry run", stub.copied, stub.deleted)
+	}
+	records, _ := parseJSONLines(t, out.String())
+	ops := map[string]int{}
+	for _, rec := range records {
+		ops[rec.Op]++
+		if rec.DryRun == (rec.Op == "skip") {
+			t.Errorf("record %+v: want dry_run on the copy and the delete only", rec)
+		}
+	}
+	if ops["copy"] != 1 || ops["delete"] != 1 || ops["skip"] != 1 {
+		t.Errorf("records %v, want 1 copy, 1 delete and 1 skip", ops)
+	}
+}
+
 // https://github.com/sethkor/s3kor/issues/146: a source listing that fails part way deletes nothing, though its first
 // page lists only some of the source, and the sync fails (exit 1).
 func TestSyncDeleteSourceListingFails(t *testing.T) {
@@ -581,6 +620,69 @@ func TestSyncDeleteSourceListingFails(t *testing.T) {
 	for _, ev := range rec.events {
 		if ev.op == opDelete {
 			t.Errorf("delete event %+v after the source listing failed", ev)
+		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/146: S3 to local, a file the walk found under another name than the source
+// path that reaches it (HFS+ stores é as e and an accent, and a lookup by either form reaches the one file) is the
+// file just downloaded, and is kept. A hard link stands in for the second name, as the real case needs HFS+.
+func TestDeleteCandidatesSameFile(t *testing.T) {
+	dest := t.TempDir()
+	write := func(name string) {
+		if err := os.WriteFile(filepath.Join(dest, name), []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("stored")
+	write("extra")
+	if err := os.Link(filepath.Join(dest, "stored"), filepath.Join(dest, "kéy")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	// The walk found stored and extra; the source has kéy, which the walk didn't give under that name.
+	sy := syncerFor(t, "s3://src", dest, []string{"stored", "extra"}, []string{"kéy", "missing"})
+	if got, want := sy.deleteCandidates(), []string{"extra"}; !slices.Equal(got, want) {
+		t.Errorf("deleteCandidates = %q, want %q: stored is the same file as kéy", got, want)
+	}
+	// An ASCII name has no other normalisation form, so it isn't looked up.
+	if err := os.Link(filepath.Join(dest, "extra"), filepath.Join(dest, "plain")); err != nil {
+		t.Fatal(err)
+	}
+	sy = syncerFor(t, "s3://src", dest, []string{"stored", "extra"}, []string{"kéy", "plain"})
+	if got, want := sy.deleteCandidates(), []string{"extra"}; !slices.Equal(got, want) {
+		t.Errorf("deleteCandidates = %q, want %q: plain is ASCII, so not compared", got, want)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/159: S3 to local, a source key the selection leaves out whose download path
+// isn't the key (a//b goes to a/b) keeps the local file at that path from --delete.
+func TestSyncDeleteDownloadExcludedUncleanKey(t *testing.T) {
+	dest := localExtras(t)
+	if err := os.MkdirAll(filepath.Join(dest, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "a", "b"), make([]byte, 3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sizes := map[string]int64{"keep": 10, "a//b": 3}
+	sf := &selectFlags{rules: []filterRule{{pattern: "a//b", glob: mustGlob(t, "a//b", true)}}}
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, sizedObjectsStub(sizes)),
+		uploadTemplate(), "", false, withSelection(sf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	if err := sy.sync(); err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	if !exists(filepath.Join(dest, "a", "b")) {
+		t.Error("a/b: deleted, want kept: the excluded key a//b maps there")
+	}
+	for _, name := range []string{"extra", filepath.Join("sub", "extra2")} {
+		if exists(filepath.Join(dest, name)) {
+			t.Errorf("%s: still there, want deleted", name)
 		}
 	}
 }

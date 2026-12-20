@@ -96,33 +96,51 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 	if prefix != "" {
 		p = aws.String(prefix)
 	}
+	rl := sel.rangeListing(bucket)
+	var after *string
+	if a := rl.startAfter(); a != "" {
+		after = aws.String(a) // matchKey keeps the range exact either way
+	}
 	if allVersions {
-		pages := s3.NewListObjectVersionsPaginator(svc, &s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: p})
+		pages := s3.NewListObjectVersionsPaginator(svc, &s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: p,
+			KeyMarker: after})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("listing versions in s3://%s: %w", bucket, err)
 			}
 			for _, v := range page.Versions {
-				if !sel.matchKey(aws.ToString(v.Key)) {
+				if !sel.matchKey(aws.ToString(v.Key)) ||
+					!sel.keepAttrs(aws.ToString(v.Key), aws.ToInt64(v.Size), aws.ToTime(v.LastModified)) {
 					continue
 				}
 				t.add(aws.ToInt64(v.Size), string(v.StorageClass))
 			}
+			rl.keys(len(page.Versions), func(i int) string { return aws.ToString(page.Versions[i].Key) })
+			rl.keys(len(page.DeleteMarkers), func(i int) string { return aws.ToString(page.DeleteMarkers[i].Key) })
+			if rl.stop(aws.ToString(page.NextKeyMarker)) {
+				break
+			}
 		}
 		return t, nil
 	}
-	pages := s3.NewListObjectsV2Paginator(svc, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: p})
+	pages := s3.NewListObjectsV2Paginator(svc, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: p,
+		StartAfter: after})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("listing s3://%s: %w", bucket, err)
 		}
 		for _, o := range page.Contents {
-			if !sel.matchKey(aws.ToString(o.Key)) {
+			if !sel.matchKey(aws.ToString(o.Key)) ||
+				!sel.keepAttrs(aws.ToString(o.Key), aws.ToInt64(o.Size), aws.ToTime(o.LastModified)) {
 				continue
 			}
 			t.add(aws.ToInt64(o.Size), string(o.StorageClass))
+		}
+		rl.keys(len(page.Contents), func(i int) string { return aws.ToString(page.Contents[i].Key) })
+		if n := len(page.Contents); n > 0 && rl.stop(aws.ToString(page.Contents[n-1].Key)) {
+			break
 		}
 	}
 	return t, nil

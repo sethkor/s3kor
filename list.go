@@ -49,14 +49,19 @@ type BucketLister struct {
 	// onlyKeyFound is set once listObjects has found onlyKey (mv: a key that doesn't exist is a failure).
 	onlyKeyFound atomic.Bool
 	// filteredOut is set when the one key of a single-key listing (onlyKey, versionID) is there but --include/--exclude
-	// leave it out, so the copier can say why nothing was copied (filteredOutNote).
+	// or the size and date filters leave it out, so the copier can say why nothing was copied (filteredOutNote).
 	filteredOut atomic.Bool
+	// attrOut is set with filteredOut when the key filters kept the key and the size and date filters left it out.
+	attrOut atomic.Bool
 	// versionID, when set (cp --version-id), makes listObjects give the one version of the source's object instead of
 	// listing its prefix: see listVersion.
 	versionID string
 	// sel, when set, is the source's wildcards and filters: the listing asks for its prefix and gives only the keys it
 	// selects (match.go).
 	sel *selection
+	// onExcluded, when set (sync --delete to a local folder), is called with each listed key sel leaves out, from the
+	// listing's goroutine.
+	onExcluded func(key string)
 }
 
 // stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
@@ -166,10 +171,17 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
 		listVersionsInput.Prefix = aws.String(prefix)
 	}
-
 	var exactMatchKey string
 	if exactMatch && !bl.sel.hasPattern() { // with wildcards, the pattern says which keys
 		exactMatchKey = strings.TrimPrefix(bl.source.Path, "/")
+	}
+	// The keys after it; matchKey keeps the range exact either way. Not for one exact key (rm --all-versions without
+	// -r), which deleteAll has already checked against the range, nor when every listed key out of range must be seen
+	// (onExcluded).
+	bounded := exactMatchKey == "" && bl.onExcluded == nil
+	rl := bl.sel.rangeListing(bl.source.Host)
+	if after := rl.startAfter(); after != "" && bounded {
+		listVersionsInput.KeyMarker = aws.String(after)
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
 
@@ -182,12 +194,20 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			break
 		}
 
+		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page of a listing in order has a
+		// key to keep.
+		rl.keys(len(result.Versions), func(i int) string { return aws.ToString(result.Versions[i].Key) })
+		rl.keys(len(result.DeleteMarkers), func(i int) string { return aws.ToString(result.DeleteMarkers[i].Key) })
+		past := bounded && rl.stop(aws.ToString(result.NextKeyMarker))
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
-				return !bl.sel.matchKey(aws.ToString(v.Key))
+				key := aws.ToString(v.Key)
+				return !bl.sel.matchKey(key) || !bl.sel.keepAttrs(key, aws.ToInt64(v.Size), aws.ToTime(v.LastModified))
 			})
+			// A delete marker has no content: its size is 0.
 			result.DeleteMarkers = slices.DeleteFunc(result.DeleteMarkers, func(m types.DeleteMarkerEntry) bool {
-				return !bl.sel.matchKey(aws.ToString(m.Key))
+				key := aws.ToString(m.Key)
+				return !bl.sel.matchKey(key) || !bl.sel.keepAttrs(key, 0, aws.ToTime(m.LastModified))
 			})
 		}
 		if bl.json != nil {
@@ -196,6 +216,9 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			bl.wg.Add(1)
 			go processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
+		}
+		if past {
+			break
 		}
 	}
 
@@ -288,6 +311,14 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
 		listInput.Prefix = aws.String(prefix)
 	}
+	// Not for a single key (mv without -r): before the range, it would look missing rather than left out. Nor for sync
+	// --delete to a local folder (onExcluded): a key outside the range can clean to a file path inside it (a//b to
+	// a/b), and that file must be kept, so every key is listed and matchKey keeps the range.
+	bounded := bl.onlyKey == "" && bl.onExcluded == nil
+	rl := bl.sel.rangeListing(bl.source.Host)
+	if after := rl.startAfter(); after != "" && bounded {
+		listInput.StartAfter = aws.String(after)
+	}
 
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
 
@@ -301,6 +332,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		}
 
 		contents := result.Contents
+		// Once the page's last key is past --stop-at, no later page of a listing in order has one to keep.
+		rl.keys(len(contents), func(i int) string { return aws.ToString(contents[i].Key) })
+		past := bounded && len(contents) > 0 && rl.stop(aws.ToString(contents[len(contents)-1].Key))
 		if bl.onlyKey != "" {
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
 			if len(contents) > 0 {
@@ -309,14 +343,29 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		}
 		if bl.sel != nil {
 			listed := len(contents)
-			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return !bl.sel.matchKey(aws.ToString(o.Key)) })
+			keyKept := 0
+			contents = slices.DeleteFunc(contents, func(o types.Object) bool {
+				key := aws.ToString(o.Key)
+				if !bl.sel.matchKey(key) {
+					if bl.onExcluded != nil {
+						bl.onExcluded(key)
+					}
+					return true
+				}
+				keyKept++
+				return !bl.sel.keepAttrs(key, aws.ToInt64(o.Size), aws.ToTime(o.LastModified))
+			})
 			if bl.onlyKey != "" && listed > 0 && len(contents) == 0 {
 				bl.filteredOut.Store(true)
+				bl.attrOut.Store(keyKept > 0)
 			}
 		}
 		if len(contents) > 0 {
 			bl.wg.Add(1)
 			go processListObjectsOutputFunc(contents)
+		}
+		if past {
+			break
 		}
 	}
 
@@ -332,7 +381,7 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	return err
 }
 
-// filteredOutNote is the note for a single-key listing whose key --include/--exclude left out (filteredOut), as a
+// filteredOutNote is the note for a single-key listing whose key the filters left out (filteredOut), as a
 // local single-file cp and rm give one; "" otherwise.
 func (bl *BucketLister) filteredOutNote() string {
 	if bl == nil || !bl.filteredOut.Load() {
@@ -342,7 +391,10 @@ func (bl *BucketLister) filteredOutNote() string {
 	if key == "" {
 		key = strings.TrimPrefix(bl.source.Path, "/")
 	}
-	return s3URI(bl.source.Host, key) + ": left out by --include/--exclude, so nothing is copied or moved"
+	if bl.attrOut.Load() {
+		return attrOutNote(s3URI(bl.source.Host, key), "copied or moved")
+	}
+	return s3URI(bl.source.Host, key) + ": left out by " + bl.sel.keyFilterNames() + ", so nothing is copied or moved"
 }
 
 // listVersion is listObjects for cp --version-id: the source's exact key (not keys it prefixes), at bl.versionID, read
@@ -362,6 +414,11 @@ func (bl *BucketLister) listVersion(withSize bool) error {
 		err = fmt.Errorf("%s version %s: %w", s3URI(bl.source.Host, key), bl.versionID, err)
 		bl.setListError(err)
 		return err
+	}
+	if !bl.sel.keepAttrs(key, aws.ToInt64(h.ContentLength), aws.ToTime(h.LastModified)) {
+		bl.filteredOut.Store(true)
+		bl.attrOut.Store(true)
+		return nil
 	}
 	bl.objects <- []types.Object{{
 		Key:          aws.String(key),

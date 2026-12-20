@@ -2,9 +2,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -24,16 +27,65 @@ type BucketSyncer struct {
 	deleteExtra bool
 	maxDelete   int
 	seen        map[string]struct{}
+	// excludedAt holds destination keys or paths --delete keeps: S3 to local, those of source keys the selection
+	// leaves out whose download path isn't the key (excludedSource), and in every direction those of source keys or
+	// files the size and date filters leave out (attrOutSource). The listing and walk add to it in their own
+	// goroutines, under excludedMu.
+	excludedAt map[string]struct{}
+	excludedMu sync.Mutex
 
 	// How it decides what to copy (synccompare.go): mode, and with --checksum the checker that compares content.
 	mode    compareMode
 	checker *contentChecker
+
+	// reportOnly is compare (compare.go): each source is reported as the same, differing or only in the source, and
+	// nothing is copied.
+	reportOnly bool
+	// strict is compare --strict: with --checksum, a pair that can't be compared by content is a failure (exit 2),
+	// not the same by size alone. uncomparable counts those failures, which don't stop compare reporting what only
+	// the destination has: the source was listed in full.
+	strict       bool
+	uncomparable atomic.Int64
 }
 
-// objDateSize stores mod time and sizes to use when checking if a file or object should by synced
+// objDateSize stores mod time and sizes to use when checking if a file or object should by synced. It holds values,
+// not the SDK's *time.Time and *int64: each pointer kept its own small allocation live as long as the map, nearly
+// doubling the map's memory, which grows with the destination's size (https://github.com/sethkor/s3kor/issues/211).
 type objDateSize struct {
-	lastModified *time.Time
-	size         *int64
+	modified int64 // Unix nanoseconds, from modifiedNanos
+	size     int64
+}
+
+// newObjDateSize is the destination's entry for a modification time and a size.
+func newObjDateSize(modified time.Time, size int64) objDateSize {
+	return objDateSize{modifiedNanos(modified), size}
+}
+
+// modTime is the entry's modification time, the zero time if it had none. A time clamped by modifiedNanos comes back
+// as the end of the range it was clamped to.
+func (d objDateSize) modTime() time.Time {
+	if d.modified == math.MinInt64 {
+		return time.Time{}
+	}
+	return time.Unix(0, d.modified)
+}
+
+// The times UnixNano can give: about 1678 to 2262. Outside them it wraps.
+var minNanoTime, maxNanoTime = time.Unix(0, math.MinInt64+1), time.Unix(0, math.MaxInt64)
+
+// modifiedNanos is t in Unix nanoseconds. A missing time (zero) is older than any other, so it never skips a copy, and
+// a time UnixNano can't hold is clamped to its range, so it keeps its order rather than wrapping: two such times
+// compare equal, and an equal time copies.
+func modifiedNanos(t time.Time) int64 {
+	switch {
+	case t.IsZero():
+		return math.MinInt64
+	case t.Before(minNanoTime):
+		return math.MinInt64 + 1
+	case t.After(maxNanoTime):
+		return math.MaxInt64
+	}
+	return t.UnixNano()
 }
 
 // obj2Map takes the result of listing objects in S3 and places them into the destmap so that they can be compared
@@ -42,7 +94,7 @@ func (sy *BucketSyncer) obj2Map(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for objSlice := range sy.destObjects {
 		for _, obj := range objSlice {
-			sy.destMap[aws.ToString(obj.Key)] = objDateSize{obj.LastModified, obj.Size}
+			sy.destMap[aws.ToString(obj.Key)] = newObjDateSize(aws.ToTime(obj.LastModified), aws.ToInt64(obj.Size))
 		}
 	}
 }
@@ -52,11 +104,9 @@ func (sy *BucketSyncer) obj2Map(wg *sync.WaitGroup) {
 func (sy *BucketSyncer) file2Map(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for file := range sy.files {
-		modTime := file.info.ModTime()
-		size := file.info.Size()
 		// Keyed like the objects it is compared with: a download writes each key under the folder as it is, and
 		// the walk gives the path relative to it, with \ on Windows (sethkor/s3kor#39).
-		sy.destMap[filepath.ToSlash(file.path)] = objDateSize{&modTime, &size}
+		sy.destMap[filepath.ToSlash(file.path)] = newObjDateSize(file.info.ModTime(), file.info.Size())
 	}
 }
 
@@ -103,6 +153,7 @@ func (sy *BucketSyncer) syncS3ToS3() {
 			details, ok := sy.destMap[destKey]
 			src := s3URI(sy.source.Host, key)
 			sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
+				func() string { return s3URI(sy.dest.Host, destKey) },
 				func() (sameContent, string) {
 					return compareObjects(sy.svc, sy.source.Host, key, sy.destSvc, sy.dest.Host, destKey)
 				},
@@ -165,6 +216,7 @@ func (sy *BucketSyncer) syncFileToS3() {
 		sy.sawSource(key)
 		details, ok := sy.destMap[key]
 		sy.decide(ok, details, file.info.ModTime(), file.info.Size(), local,
+			func() string { return s3URI(sy.dest.Host, key) },
 			func() (sameContent, string) {
 				return compareFileAndObject(sy.destSvc, local, file.info.Size(), sy.dest.Host, key)
 			},
@@ -183,9 +235,32 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 		for _, object := range item {
 			key := aws.ToString(object.Key)
 			src := s3URI(sy.source.Host, key)
+			if sy.reportOnly {
+				// compare: a key a download refuses is a failure, exit 2, with sync's error, not a key only in the
+				// source (https://github.com/sethkor/s3kor/issues/219): one that would land outside the folder
+				// (localPath), or one that doesn't end in a file name and isn't a folder marker (namesFile).
+				if _, err := localPath(sy.dest.Path, key); err != nil {
+					sy.errors <- copyError{error: err}
+					continue
+				}
+				if !isFolderMarker(object) && !namesFile(key) {
+					sy.errors <- copyError{error: fmt.Errorf("%s: not copied, its key doesn't end in a file name", key)}
+					continue
+				}
+			}
 			skip := func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) }
 			if isFolderMarker(object) {
-				if sy.markerUpToDate(object) {
+				upToDate := sy.markerUpToDate(object)
+				if sy.reportOnly { // compare: the folder is there (the same) or not (only in the source)
+					missing, there := sy.verdicts(upToDate, src, sy.downloadPath(key), 0, 0)
+					if upToDate {
+						there()
+					} else {
+						missing()
+					}
+					continue
+				}
+				if upToDate {
 					skip()
 				} else {
 					d.start(object)
@@ -194,12 +269,13 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 			}
 			details, ok := sy.destMap[key]
 			sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
+				func() string { return sy.downloadPath(key) },
 				func() (sameContent, string) {
 					path, err := localPath(sy.dest.Path, key)
 					if err != nil {
 						return contentDiffers, "" // downloadObjects refuses it and reports it (sethkor/s3kor#77)
 					}
-					return compareFileAndObject(sy.svc, path, *details.size, sy.source.Host, key)
+					return compareFileAndObject(sy.svc, path, details.size, sy.source.Host, key)
 				},
 				func() { d.start(object) }, skip)
 		}

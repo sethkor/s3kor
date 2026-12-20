@@ -40,6 +40,8 @@ var (
 	mvPartSize, mvThreshold = transferSizeFlagsFor(mvCmd)
 	mvProps                 = objectPropsFlagsFor(mvCmd)
 	mvSelect                = selectFlagsFor(mvCmd)
+	mvOverwrite             = overwriteFlagsFor(mvCmd)
+	mvSkipArchived          = skipArchivedFlag(mvCmd)
 	_                       = mvCmd.Flag("version-id", "Refused (exit 2): a move of one version would delete it for "+
 		"good. Run cp --version-id, then rm --version-id.").PlaceHolder("VERSION-ID").Action(refuseMvVersionID).String()
 )
@@ -68,6 +70,8 @@ func runMv(sess *awsSession, rep reporter) error {
 		flagsUploadTemplate(*mvACL, *mvStorageClass, *mvSSE, *mvSSEKMSKeyID),
 		withTransferSizes(transferSizes{part: *mvPartSize, threshold: *mvThreshold}),
 		withObjectProps(mvProps),
+		withOverwrite(mvOverwrite),
+		withSkipArchived(*mvSkipArchived),
 		withSelection(mvSelect))
 	err = asSetupError(err)
 	if err == nil {

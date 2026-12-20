@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -39,7 +40,58 @@ func syncDeleteLimit(deleteExtra bool, maxDelete int, maxSet bool) (int, error) 
 func (sy *BucketSyncer) withDelete(maxDelete int) {
 	sy.deleteExtra = true
 	sy.maxDelete = maxDelete
+	sy.trackSource()
+}
+
+// trackSource records what the source has (seen) and what its selection leaves out (excludedAt), so that
+// deleteCandidates can tell what only the destination has: --delete's deletes, and compare's "only in the
+// destination".
+func (sy *BucketSyncer) trackSource() {
 	sy.seen = make(map[string]struct{})
+	sy.excludedAt = make(map[string]struct{})
+	if sy.source.Scheme == "s3" && sy.dest.Scheme != "s3" && sy.srcLister != nil {
+		sy.srcLister.onExcluded = sy.excludedSource
+	}
+	if sy.sel.hasAttrs() {
+		sy.sel.onAttrOut = sy.attrOutSource
+	}
+}
+
+// attrOutSource records, for --delete, where a source key (or local file, by its path relative to the source folder)
+// that the size and date filters leave out would be copied: the source still has it, so its copy at the destination
+// is kept, whatever that copy's own size and date. The listing or walk calls it, in its own goroutines.
+func (sy *BucketSyncer) attrOutSource(name string) {
+	var at string
+	switch {
+	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
+		at = sy.s3DestKey(name)
+	case sy.dest.Scheme == "s3":
+		_, at = sy.uploadPaths(fileJob{path: filepath.FromSlash(name)})
+	default:
+		rel, ok := sy.localRel(name)
+		if !ok {
+			return
+		}
+		at = rel
+	}
+	sy.excludedMu.Lock()
+	sy.excludedAt[at] = struct{}{}
+	sy.excludedMu.Unlock()
+}
+
+// excludedSource records, for --delete to a local folder, a source key the selection leaves out whose download would
+// go to another path than the key itself (a//b and a/./b go to a/b): selectedAtDest matches a local file's path as
+// the key, so without this the file a/b would be deleted though the key that maps there was excluded. A key that
+// maps to itself needs no record: selectedAtDest already leaves its file out. The listing calls it, in its own
+// goroutine.
+func (sy *BucketSyncer) excludedSource(key string) {
+	rel, ok := sy.localRel(key)
+	if !ok || rel == key {
+		return
+	}
+	sy.excludedMu.Lock()
+	sy.excludedAt[rel] = struct{}{}
+	sy.excludedMu.Unlock()
 }
 
 // sawSource records, for --delete, that the source has dest: a destination key, or a local path below the destination
@@ -88,8 +140,10 @@ func (sy *BucketSyncer) deleteScope() string {
 // selectedAtDest reports whether the source's selection (its wildcards and filters) selects k, a key of destMap: the
 // source key (or local file) that would be copied to k is worked out and matched as the source listing or walk
 // matches it. At an S3 destination, a key whose source name can't be worked out exactly (the copy's name for it
-// isn't k) counts as not selected, and is kept. At a local destination the file's path is taken as the key: a source
-// key that a download cleans (a//b, a/./b) isn't told apart from the clean one, an accepted limit.
+// isn't k) counts as not selected, and is kept. At a local destination the file's path is taken as the key; a source
+// key that a download cleans (a//b, a/./b), that the listing returns and the selection leaves out, is recorded by
+// excludedSource, and deleteCandidates keeps the file it maps to. A key outside the listed prefix (a//bx for the
+// source a/b*, listed from a/b) is never seen, so the file it would map to is still selected: a gap, documented.
 func (sy *BucketSyncer) selectedAtDest(k string) bool {
 	if sy.sel == nil {
 		return true
@@ -147,8 +201,13 @@ func (sy *BucketSyncer) checkDelete() error {
 //   - local to S3, a key ending in /: a walk lists files only, so it can't say whether its folder is still there.
 //   - S3 to local, a file whose path matches one the source has but for case: on a case-insensitive file system
 //     (macOS, Windows) it is the file just downloaded.
-//   - what the source's wildcards and --include/--exclude don't select (selectedAtDest): the listing and the walk
-//     leave it out of seen, so it must be left out here too.
+//   - what the source's wildcards and --include/--exclude don't select (selectedAtDest), or, S3 to local, a file a
+//     key they leave out maps to (excludedSource): the listing and the walk leave it out of seen, so it must be left
+//     out here too.
+//   - what the size and date filters leave out, by the destination's own size and date, and the copy of each source
+//     key or file they leave out (attrOutSource), which the source still has.
+//   - S3 to local, a file that is the same file as a path the source has (keepSameFiles): a file system that stores
+//     names in another Unicode form than the key's (HFS+) gives the walk a name that doesn't match the key's.
 func (sy *BucketSyncer) deleteCandidates() []string {
 	scope := sy.deleteScope()
 	var folded map[string]bool
@@ -157,6 +216,13 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		for k := range sy.seen {
 			folded[strings.ToLower(k)] = true
 		}
+		// What --delete keeps for the source (excludedAt) is matched as loosely as what it has (seen): a file
+		// system that ignores case, or stores another Unicode form, may hold it under another name.
+		sy.excludedMu.Lock()
+		for k := range sy.excludedAt {
+			folded[strings.ToLower(k)] = true
+		}
+		sy.excludedMu.Unlock()
 	}
 	var out []string
 	for k := range sy.destMap {
@@ -175,10 +241,86 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		if !sy.selectedAtDest(k) {
 			continue
 		}
+		if d := sy.destMap[k]; sy.sel.hasAttrs() && !sy.sel.attrs.keep(d.size, d.modTime()) {
+			continue
+		}
+		if sy.excludedAt != nil {
+			sy.excludedMu.Lock()
+			_, excluded := sy.excludedAt[k]
+			sy.excludedMu.Unlock()
+			if excluded {
+				continue
+			}
+		}
 		out = append(out, k)
+	}
+	if sy.dest.Scheme != "s3" {
+		out = sy.keepSameFiles(out)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// keepSameFiles drops from candidates (paths below the local destination folder) each one that is the same file
+// (os.SameFile) as a path the source has but the walk didn't find under that name: on HFS+, which stores é as e and
+// an accent, the walk gives the stored name while the key (and seen) has the other form, and a lookup by either name
+// reaches the one file, the one the download just wrote. Without golang.org/x/text the names can't be normalised, so
+// the file system is asked instead. Only the source's paths missing from destMap with a byte over 0x7f are looked up
+// (normalisation changes only non-ASCII names; case is folded already), and only when there are candidates, so a
+// first sync of many plain names costs no lookups; a path that can't be looked up (a dry run's new key) matches
+// nothing.
+func (sy *BucketSyncer) keepSameFiles(candidates []string) []string {
+	if len(candidates) == 0 {
+		return candidates
+	}
+	var lookups []string // the source's paths to compare: non-ASCII, and not found by the walk under that name
+	for rel := range sy.seen {
+		if _, found := sy.destMap[rel]; !found && nonASCII(rel) {
+			lookups = append(lookups, rel)
+		}
+	}
+	sy.excludedMu.Lock()
+	for rel := range sy.excludedAt { // kept for the source too (attrOutSource, excludedSource)
+		if _, found := sy.destMap[rel]; !found && nonASCII(rel) {
+			lookups = append(lookups, rel)
+		}
+	}
+	sy.excludedMu.Unlock()
+	if len(lookups) == 0 {
+		return candidates
+	}
+	bySize := make(map[int64][]os.FileInfo)
+	infos := make(map[string]os.FileInfo, len(candidates))
+	for _, k := range candidates {
+		info, err := os.Lstat(filepath.Join(sy.dest.Path, filepath.FromSlash(k)))
+		if err != nil || !info.Mode().IsRegular() {
+			continue // removableFile reports it
+		}
+		infos[k] = info
+		bySize[info.Size()] = append(bySize[info.Size()], info)
+	}
+	if len(infos) == 0 {
+		return candidates
+	}
+	var same []os.FileInfo
+	for _, rel := range lookups {
+		info, err := os.Lstat(filepath.Join(sy.dest.Path, filepath.FromSlash(rel)))
+		if err != nil {
+			continue
+		}
+		for _, c := range bySize[info.Size()] {
+			if os.SameFile(c, info) {
+				same = append(same, c)
+			}
+		}
+	}
+	if len(same) == 0 {
+		return candidates
+	}
+	return slices.DeleteFunc(candidates, func(k string) bool {
+		info, ok := infos[k]
+		return ok && slices.ContainsFunc(same, func(s os.FileInfo) bool { return os.SameFile(s, info) })
+	})
 }
 
 // deleteMissing runs --delete, once every copy has ended: nothing if any copy, listing or walk failed, and nothing,
@@ -288,4 +430,14 @@ func (sy *BucketSyncer) removableFile(rel string) (string, error) {
 		}
 	}
 	return path, nil
+}
+
+// nonASCII reports whether s has a byte over 0x7f: only such a name has another Unicode normalisation form.
+func nonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > 0x7f {
+			return true
+		}
+	}
+	return false
 }

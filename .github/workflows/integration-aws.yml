@@ -32,6 +32,10 @@ on:
         description: "Why a release may be slower than the last one (the benchmark gate lets it through)"
         type: string
         default: ""
+    secrets:
+      S3KOR_INTEGRATION_ROLE_ARN:
+        description: "The role the tests assume: release.yml passes it by name (GitHub doesn't give a called job its environment's secrets otherwise)"
+        required: true
 
 permissions:
   contents: read

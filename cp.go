@@ -45,6 +45,7 @@ var (
 	cpPartSize, cpThreshold = transferSizeFlagsFor(cp)
 	cpProps                 = objectPropsFlagsFor(cp)
 	cpOverwrite             = overwriteFlagsFor(cp)
+	cpSkipArchived          = skipArchivedFlag(cp)
 	cpTar                   = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout) "+
 		"instead of a folder. No destination argument then.").PlaceHolder("FILE"))
 	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
@@ -103,17 +104,22 @@ func runCp(sess *awsSession, rep reporter) error {
 		}
 	}
 	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && *cpTar != "" {
-		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect))
+		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect),
+			withSkipArchived(*cpSkipArchived))
 	} else if err == nil {
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
 			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 			withObjectProps(cpProps),
 			withOverwrite(cpOverwrite),
+			withSkipArchived(*cpSkipArchived),
 			withStreams(),
 			withExpectedSize(*cpExpectedSize),
 			withSelection(cpSelect))
 		if err == nil && copier.srcLister != nil {
 			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
+		}
+		if err == nil && *cpVersionID != "" {
+			copier.rep = versionReporter{reporter: copier.rep, versionID: *cpVersionID}
 		}
 	}
 	err = asSetupError(err)
