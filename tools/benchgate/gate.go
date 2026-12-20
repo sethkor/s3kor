@@ -105,35 +105,60 @@ func ReadConfig(r io.Reader) (Config, error) {
 // Row is one benchmark in the comparison.
 type Row struct {
 	Line
-	Gated     bool
-	Base      float64 // the last release's median; 0 if it has none
-	Over      bool    // over the line in this run
-	Confirmed float64 // the second look's median; 0 if there was none
-	Regressed bool    // over the line, and again on the second look if there was one
+	Gated       bool
+	Base        float64 // the fastest median of the releases compared with; 0 if none has it
+	BaseVersion string  // the release that median is from
+	Over        bool    // over the line in this run
+	Confirmed   float64 // the second look's median; 0 if there was none
+	Regressed   bool    // over the line, and again on the second look if there was one
 }
 
-// Result is the comparison of a run with the last release.
+// Result is the comparison of a run with the last releases.
 type Result struct {
-	Base      *Doc // nil: no last release to compare with
+	Bases     []Doc // the releases compared with, newest first; none: nothing to compare with
 	Rows      []Row
 	Regressed []string
 	Missing   []string // gated benchmarks the run didn't time: renamed, or a typo in gate.json
+	NoBase    []string // gated benchmarks the run timed that no release compared with has: new, or renamed
+	Gaps      []string // what the gate couldn't read, as the workflow or the files said (a release without its file)
 }
 
-// Compare compares run (and confirm, a second look at those over the line, if not nil) with base, the previous
-// release's benchmarks.json (nil if there is none).
-func Compare(cfg Config, run, confirm []Line, base *Doc) Result {
-	res := Result{Base: base}
+// Holes is everything the gate couldn't compare. Under enforce a hole blocks as a regression does, since a silent
+// hole would let a slowdown through.
+func (r Result) Holes() []string {
+	holes := slices.Clone(r.Gaps)
+	if len(r.Missing) > 0 {
+		holes = append(holes, "gated but not timed in this run: "+list(r.Missing))
+	}
+	if len(r.NoBase) > 0 {
+		holes = append(holes, "gated but in none of the releases compared with: "+list(r.NoBase))
+	}
+	return holes
+}
+
+// Compare compares run (and confirm, a second look at those over the line, if not nil) with bases, the last
+// releases' benchmarks.json files (newest first; none if there are none), and gaps, what the caller couldn't read.
+// Each benchmark's line is the fastest of its medians in bases: a ratchet, so a slowdown spread over several
+// releases, each step under the line, is still caught once it adds up within the releases compared with.
+func Compare(cfg Config, run, confirm []Line, bases []Doc, gaps []string) Result {
+	res := Result{Bases: bases, Gaps: gaps}
 	baseOf := map[string]float64{}
-	if base != nil {
-		for _, l := range base.Benchmarks {
-			baseOf[l.Op] = l.Median
+	versionOf := map[string]string{}
+	for _, d := range bases {
+		of := map[string]float64{}
+		for _, l := range d.Benchmarks {
+			of[l.Op] = l.Median
 		}
-		// A benchmark that had a second look in the last release: that look's median, so a first pass the second
-		// look didn't bear out (or one accepted as slower and then normal) isn't the next release's line.
-		for _, l := range base.Confirm {
-			if _, ok := baseOf[l.Op]; ok && l.Median > 0 {
-				baseOf[l.Op] = l.Median
+		// A benchmark that had a second look in that release: that look's median, so a first pass the second look
+		// didn't bear out (or one accepted as slower and then normal) isn't the line.
+		for _, l := range d.Confirm {
+			if _, ok := of[l.Op]; ok && l.Median > 0 {
+				of[l.Op] = l.Median
+			}
+		}
+		for op, m := range of {
+			if b, ok := baseOf[op]; !ok || m < b {
+				baseOf[op], versionOf[op] = m, d.label()
 			}
 		}
 	}
@@ -148,12 +173,16 @@ func Compare(cfg Config, run, confirm []Line, base *Doc) Result {
 	}
 	for _, l := range run {
 		_, gated := cfg.Benchmarks[l.Op]
-		r := Row{Line: l, Gated: gated, Base: baseOf[l.Op], Over: over(l.Op, l.Median), Confirmed: confirmOf[l.Op]}
+		r := Row{Line: l, Gated: gated, Base: baseOf[l.Op], BaseVersion: versionOf[l.Op], Over: over(l.Op, l.Median),
+			Confirmed: confirmOf[l.Op]}
 		// Slow twice to count: once in the run, and again on the second look. Without a second look at it (a run
 		// that took none, or one that missed it), over the line once is enough.
 		r.Regressed = r.Over && (r.Confirmed == 0 || over(l.Op, r.Confirmed))
 		if r.Regressed {
 			res.Regressed = append(res.Regressed, l.Op)
+		}
+		if gated && r.Base == 0 && len(bases) > 0 {
+			res.NoBase = append(res.NoBase, l.Op)
 		}
 		res.Rows = append(res.Rows, r)
 	}
@@ -185,16 +214,17 @@ func (r Result) Over() []string {
 type Verdict int
 
 const (
-	Pass     Verdict = iota // nothing regressed
-	Warn                    // regressed, but the gate isn't enforced here
-	Accepted                // regressed, enforced, and let through with a reason
-	Block                   // regressed, enforced, and no reason given
+	Pass     Verdict = iota // nothing regressed, and no hole
+	Warn                    // regressed or a hole, but the gate isn't enforced here
+	Accepted                // regressed or a hole, enforced, and let through with a reason
+	Block                   // regressed or a hole, enforced, and no reason given
 )
 
-// Decide is the verdict: enforce is whether this run may block (a release's) and the config enforces.
+// Decide is the verdict: enforce is whether this run may block (a release's) and the config enforces. A hole
+// (Result.Holes) counts as a regression: under enforce it blocks unless acceptSlower gives a reason.
 func Decide(res Result, enforce bool, acceptSlower string) Verdict {
 	switch {
-	case len(res.Regressed) == 0:
+	case len(res.Regressed) == 0 && len(res.Holes()) == 0:
 		return Pass
 	case !enforce:
 		return Warn
@@ -205,47 +235,64 @@ func Decide(res Result, enforce bool, acceptSlower string) Verdict {
 	}
 }
 
+// throughputMin is the smallest benchmark that gets MiB/s in the table: below it the time is mostly round trips
+// between GitHub's runner and the buckets in ap-southeast-2, so MiB/s says more about where the runner is than about
+// s3kor.
+const throughputMin = 32 << 20
+
 // Markdown is the table for the run's summary and the release notes, and what the gate decided.
 func Markdown(res Result, v Verdict, cfg Config, acceptSlower string) string {
 	var b strings.Builder
 	b.WriteString("## Benchmarks\n\n")
-	if res.Base == nil {
-		b.WriteString("No last release's benchmarks to compare with: this run's are the baseline.\n\n")
+	if len(res.Bases) == 0 {
+		b.WriteString("No earlier release's benchmarks to compare with: this run's are the baseline.\n\n")
 	} else {
-		fmt.Fprintf(&b, "Compared with %s (median of each; over the line: more than %v× and more than the floor "+
-			"slower).\n\n", orDash(res.Base.Version), cfg.Ratio)
+		versions := make([]string, len(res.Bases))
+		for i, d := range res.Bases {
+			versions[i] = d.label()
+		}
+		fmt.Fprintf(&b, "Compared with the fastest median of %s (over the line: more than %v× and more than the "+
+			"floor slower).\n\n", strings.Join(versions, ", "), cfg.Ratio)
 	}
 	b.WriteString("| Benchmark | Median (s) | Samples | MiB/s | Previous (s) | Change | |\n")
 	b.WriteString("|---|---:|---:|---:|---:|---:|---|\n")
 	for _, r := range res.Rows {
 		mibs, prev, change := "", "", ""
-		if r.MiBs > 0 {
+		if r.MiBs > 0 && r.Bytes >= throughputMin {
 			mibs = fmt.Sprintf("%.1f", r.MiBs)
 		}
 		if r.Base > 0 {
 			prev = fmt.Sprintf("%.2f", r.Base)
+			if len(res.Bases) > 1 {
+				prev += " (" + orDash(r.BaseVersion) + ")"
+			}
 			change = fmt.Sprintf("%+.0f%%", (r.Median/r.Base-1)*100)
 		}
 		fmt.Fprintf(&b, "| `%s` | %.2f | %d | %s | %s | %s | %s |\n", r.Op, r.Median, len(r.Seconds), mibs, prev,
 			change, status(r))
 	}
+	fmt.Fprintf(&b, "\nMiB/s only for benchmarks of %d MiB or more: below that, the time is mostly the round trips "+
+		"between GitHub's runner and the buckets in ap-southeast-2.\n", throughputMin>>20)
+	if len(res.Regressed) > 0 {
+		fmt.Fprintf(&b, "\n**Slower than the last releases:** %s.\n", list(res.Regressed))
+	}
+	if holes := res.Holes(); len(holes) > 0 {
+		b.WriteString("\n**Not compared:**\n\n")
+		for _, h := range holes {
+			fmt.Fprintf(&b, "- %s\n", h)
+		}
+	}
 	switch v {
 	case Pass:
 	case Warn:
-		fmt.Fprintf(&b, "\n**Slower than the last release:** %s. A warning only: the gate isn't enforced here.\n",
-			list(res.Regressed))
+		b.WriteString("\nA warning only: the gate isn't enforced here.\n")
 		if reason := oneLine(acceptSlower); reason != "" {
 			fmt.Fprintf(&b, "Reason given: %s\n", reason)
 		}
 	case Accepted:
-		fmt.Fprintf(&b, "\n**Slower than the last release, accepted:** %s. Reason: %s\n", list(res.Regressed),
-			oneLine(acceptSlower))
+		fmt.Fprintf(&b, "\nAccepted. Reason: %s\n", oneLine(acceptSlower))
 	case Block:
-		fmt.Fprintf(&b, "\n**Slower than the last release:** %s. The release stops here; to release anyway, "+
-			"run it again with a reason in accept-slower.\n", list(res.Regressed))
-	}
-	if len(res.Missing) > 0 {
-		fmt.Fprintf(&b, "\n**Gated but not timed in this run:** %s.\n", list(res.Missing))
+		b.WriteString("\nThe release stops here; to release anyway, run it again with a reason in accept-slower.\n")
 	}
 	return b.String()
 }
@@ -272,6 +319,11 @@ func list(ops []string) string {
 	return strings.Join(q, ", ")
 }
 
+// oneLineText is s as one line, without backticks.
+func oneLineText(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "'")), " ")
+}
+
 func orDash(s string) string {
 	if s == "" {
 		return "—"
@@ -282,7 +334,7 @@ func orDash(s string) string {
 // oneLine is a reason as one line in a code span, so it can't add headings, tables, links or mentions to the notes;
 // "" if it is blank.
 func oneLine(s string) string {
-	s = strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "'")), " ")
+	s = oneLineText(s)
 	if s == "" {
 		return ""
 	}
@@ -318,4 +370,15 @@ func ReadDoc(r io.Reader) (Doc, error) {
 		}
 	}
 	return d, nil
+}
+
+// label names a release's file by its version, or a run's (a run that isn't a release has none) by its run.
+func (d Doc) label() string {
+	switch {
+	case d.Version != "":
+		return d.Version
+	case d.Run != "":
+		return "run " + d.Run
+	}
+	return "—"
 }

@@ -4,13 +4,15 @@
 // (CONTRIBUTING.md, "Benchmarks"). It runs only with S3KOR_AWS_BENCH_FILE set, and alone: integration-aws.yml runs it
 // in a step of its own after the other tests, so nothing else shares the runner's network while it times.
 //
-// Each named operation runs S3KOR_AWS_BENCH_N times (default 5) and writes one JSON line to S3KOR_AWS_BENCH_FILE:
+// Each named operation runs S3KOR_AWS_BENCH_N times (default 5; fewer for the slowest, benchOp.n) and writes one JSON
+// line to S3KOR_AWS_BENCH_FILE, which it empties first:
 // its samples, their median, its bytes and objects, and MiB/s where it applies. Only the s3kor command is timed;
 // the setup before it and the aws CLI's checks and removals after it are not. S3KOR_AWS_BENCH_OPS, a comma-separated
-// list of names, runs only those (the release's second look at a benchmark over the line).
+// list of names, runs only those (the release's second look at a benchmark over the line), and appends to the file.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -45,7 +47,9 @@ type benchOp struct {
 	bytes      int64
 	objects    int
 	throughput bool // MiB/s means something: the bytes cross the network or are copied in S3
+	n          int  // samples, if fewer than S3KOR_AWS_BENCH_N's
 	prepare    func(t *testing.T, i int) []string
+	out        func(t *testing.T, stdout string) // checks the command's output, untimed
 	after      func(t *testing.T, i int)
 }
 
@@ -65,7 +69,13 @@ func TestAWSBench(t *testing.T) {
 	if s := os.Getenv("S3KOR_AWS_BENCH_OPS"); s != "" {
 		only = strings.Split(s, ",")
 	}
-	out, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// A fresh file, so running it twice doesn't time each benchmark twice (which tools/benchgate rejects); a second
+	// look (S3KOR_AWS_BENCH_OPS) adds to its own.
+	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	if only != nil {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	}
+	out, err := os.OpenFile(file, flags, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +98,11 @@ func TestAWSBench(t *testing.T) {
 		t.Run(op.name, func(t *testing.T) {
 			line := benchLine{Schema: 1, Op: op.name, Run: awsRun, Commit: os.Getenv("GITHUB_SHA"),
 				Version: os.Getenv("S3KOR_AWS_BENCH_VERSION"), Bytes: op.bytes, Objects: op.objects}
-			for i := range n {
+			samples := n
+			if op.n > 0 {
+				samples = min(op.n, n)
+			}
+			for i := range samples {
 				args := op.prepare(t, i)
 				start := time.Now()
 				res := runS3korAWS(t, nil, args...)
@@ -97,6 +111,9 @@ func TestAWSBench(t *testing.T) {
 					t.Fatalf("s3kor %s: exit %d\nstderr: %s", strings.Join(args, " "), res.code, res.stderr)
 				}
 				line.Seconds = append(line.Seconds, took)
+				if op.out != nil {
+					op.out(t, res.stdout)
+				}
 				if op.after != nil {
 					op.after(t, i)
 				}
@@ -117,6 +134,23 @@ func TestAWSBench(t *testing.T) {
 	}
 }
 
+// benchBig is upload-128MiB's and download-128MiB's object size; benchSmall, the small tree's files.
+const (
+	benchBig   = 128 << 20
+	benchSmall = 1000
+)
+
+// writePattern writes size bytes of a fixed pattern to name.
+func writePattern(t *testing.T, name string, size int) {
+	b := make([]byte, size)
+	for i := range b {
+		b[i] = byte(i * 7)
+	}
+	if err := os.WriteFile(name, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func median(xs []float64) float64 {
 	s := slices.Sorted(slices.Values(xs))
 	if len(s)%2 == 1 {
@@ -125,39 +159,68 @@ func median(xs []float64) float64 {
 	return (s[len(s)/2-1] + s[len(s)/2]) / 2
 }
 
-// benchOps are the named operations. Their names are what tools/benchgate's gate.json and every release's
-// benchmarks.json know them by: renaming one starts its history again.
+// benchOps are the named operations, as CONTRIBUTING.md's table ("Benchmarks") lists them. Their names are what
+// tools/benchgate's gate.json and every release's benchmarks.json know them by: renaming one starts its history
+// again. Each times s3kor's own work (parts in flight, many objects at once, listing and comparing), not a single
+// request's round trip from GitHub's runner to ap-southeast-2.
 func benchOps(t *testing.T) []benchOp {
 	p := awsRun + "/TestAWSBench/"
-	m := manifest(t)
-	big := m[stagingset.BigKey]
-	var goldenBytes int64
-	goldenObjects := 0
-	for _, o := range stagingset.Golden() {
-		goldenBytes += o.Size
-		goldenObjects++
-	}
-	// The local copy of golden/, for uploads and syncs; written once, outside every timing.
-	local := t.TempDir()
-	for _, o := range stagingset.Golden() {
-		writeContent(t, filepath.Join(local, filepath.FromSlash(strings.TrimPrefix(o.Key, stagingset.GoldenPrefix))), o)
-	}
-	upload := make([]byte, awsMultiple)
-	for i := range upload {
-		upload[i] = byte(i * 7)
-	}
-	upFile := filepath.Join(t.TempDir(), "up.bin")
-	if err := os.WriteFile(upFile, upload, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	goldenSrc := s3uri(awsMain, golden(stagingset.GoldenPrefix))
-	// up is the 12 MiB object upload-12MiB writes, which download-12MiB and cat-12MiB read: uploaded here, untimed,
-	// when S3KOR_AWS_BENCH_OPS runs either without upload-12MiB.
-	up := func(t *testing.T) string {
-		if len(listKeys(t, awsMain, p+"up.bin")) == 0 {
-			s3korAWS(t, "cp", upFile, s3uri(awsMain, p+"up.bin"))
+	big := manifest(t)[stagingset.BigKey]
+
+	// The 128 MiB file: big enough that the time is mostly s3kor's parts in flight.
+	upBigFile := filepath.Join(t.TempDir(), "up128.bin")
+	writePattern(t, upBigFile, benchBig)
+	// upBig is the 128 MiB object upload-128MiB writes, which download-128MiB reads: uploaded here, untimed, when
+	// S3KOR_AWS_BENCH_OPS runs download-128MiB without upload-128MiB.
+	upBig := func(t *testing.T) string {
+		if len(listKeys(t, awsMain, p+"up128.bin")) == 0 {
+			s3korAWS(t, "cp", upBigFile, s3uri(awsMain, p+"up128.bin"))
 		}
-		return s3uri(awsMain, p+"up.bin")
+		return s3uri(awsMain, p+"up128.bin")
+	}
+
+	// The small tree: benchSmall files of 1 KiB in folders of 100, written once, outside every timing.
+	small := t.TempDir()
+	for i := range benchSmall {
+		name := filepath.Join(small, fmt.Sprintf("d%02d", i/100), fmt.Sprintf("f%04d.txt", i))
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, bytes.Repeat([]byte{byte('a' + i%26)}, 1<<10), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// seeded is the small tree at prefix in main, put there untimed by cmd (cp -r, or sync for sync's own
+	// comparison) if it isn't there yet.
+	seeded := func(t *testing.T, cmd, prefix string) string {
+		dst := s3uri(awsMain, p+prefix)
+		if len(listKeys(t, awsMain, p+prefix)) == 0 {
+			if cmd == "sync" {
+				s3korAWS(t, "sync", small, dst)
+			} else {
+				s3korAWS(t, "cp", "-r", small, dst)
+			}
+		}
+		return dst
+	}
+
+	// The listing set's big layout (internal/stagingset, read-only in staging): 100,000 keys in 16 folders, which a
+	// build with the parallel listing lists at once in du (https://github.com/sethkor/s3kor/issues/199), and ls
+	// always serially.
+	var listing stagingset.Layout
+	for _, l := range stagingset.Layouts() {
+		if l.Name == "big" {
+			listing = l
+		}
+	}
+	listingKeys := len(listing.Keys())
+	listingURI := s3uri(awsStaging, listing.Prefix())
+	// counted checks a listing found every key: an unseeded or reseeded staging bucket would time something else.
+	counted := func(t *testing.T, got int) {
+		if got != listingKeys {
+			t.Fatalf("listed %d keys of %s, want %d: seed it (CONTRIBUTING.md, \"The staging bucket's golden set\")",
+				got, listingURI, listingKeys)
+		}
 	}
 	// empty removes, every version, what a sample made under the prefix prefix(i).
 	empty := func(bucket, region string, prefix func(i int) string) func(t *testing.T, i int) {
@@ -167,77 +230,84 @@ func benchOps(t *testing.T) []benchOp {
 			}
 		}
 	}
+	smallBytes := int64(benchSmall) << 10
 	return []benchOp{
 		{
-			name: "copy-5.5GiB-server-side", bytes: big.Size, objects: 1, throughput: true,
+			name: "copy-5.5GiB-server-side", bytes: big.Size, objects: 1, throughput: true, n: 3,
 			prepare: func(*testing.T, int) []string {
 				return []string{"cp", "--part-size", "512MiB", s3uri(awsStaging, stagingset.BigKey), s3uri(awsMain, p+"big.bin")}
 			},
 			after: empty(awsMain, awsRegion, func(int) string { return p + "big.bin" }),
 		},
 		{
-			name: "upload-12MiB", bytes: awsMultiple, objects: 1, throughput: true,
-			prepare: func(*testing.T, int) []string { return []string{"cp", upFile, s3uri(awsMain, p+"up.bin")} },
+			name: "upload-128MiB", bytes: benchBig, objects: 1, throughput: true, n: 3,
+			prepare: func(*testing.T, int) []string { return []string{"cp", upBigFile, s3uri(awsMain, p+"up128.bin")} },
 		},
 		{
-			name: "download-12MiB", bytes: awsMultiple, objects: 1, throughput: true,
+			name: "download-128MiB", bytes: benchBig, objects: 1, throughput: true, n: 3,
 			prepare: func(t *testing.T, _ int) []string {
-				return []string{"cp", up(t), filepath.Join(t.TempDir(), "down.bin")}
+				return []string{"cp", upBig(t), filepath.Join(t.TempDir(), "down128.bin")}
 			},
 		},
 		{
-			name: "cat-12MiB", bytes: awsMultiple, objects: 1, throughput: true,
-			prepare: func(t *testing.T, _ int) []string { return []string{"cat", up(t)} },
-		},
-		{
-			name: "download-golden-recursive", bytes: goldenBytes, objects: goldenObjects, throughput: true,
-			prepare: func(t *testing.T, _ int) []string { return []string{"cp", "-r", goldenSrc, t.TempDir()} },
-		},
-		{
-			name: "copy-golden-s3-to-s3", bytes: goldenBytes, objects: goldenObjects, throughput: true,
+			name: "upload-1000-small", bytes: smallBytes, objects: benchSmall, n: 3,
 			prepare: func(_ *testing.T, i int) []string {
-				return []string{"cp", "-r", goldenSrc, s3uri(awsMain, fmt.Sprintf(p+"copy-%d/", i))}
+				return []string{"cp", "-r", small, s3uri(awsMain, fmt.Sprintf(p+"small-up-%d/", i))}
 			},
 		},
 		{
-			// Removes what copy-golden-s3-to-s3 made, one copy a sample: with S3KOR_AWS_BENCH_OPS naming it alone,
-			// it makes its own first.
-			name: "rm-recursive-all-versions", bytes: 0, objects: goldenObjects,
+			name: "download-1000-small", bytes: smallBytes, objects: benchSmall, n: 3,
+			prepare: func(t *testing.T, _ int) []string {
+				return []string{"cp", "-r", seeded(t, "cp", "small/"), t.TempDir()}
+			},
+		},
+		{
+			name: "copy-1000-small-s3-to-s3", bytes: smallBytes, objects: benchSmall, n: 3,
 			prepare: func(t *testing.T, i int) []string {
-				dst := s3uri(awsMain, fmt.Sprintf(p+"copy-%d/", i))
-				if len(listKeys(t, awsMain, fmt.Sprintf(p+"copy-%d/", i))) == 0 {
-					s3korAWS(t, "cp", "-r", goldenSrc, dst)
-				}
-				return []string{"rm", "-r", "--all-versions", dst}
+				return []string{"cp", "-r", seeded(t, "cp", "small/"), s3uri(awsMain, fmt.Sprintf(p+"small-copy-%d/", i))}
 			},
 		},
 		{
-			name: "sync-up", bytes: goldenBytes, objects: goldenObjects, throughput: true,
-			prepare: func(_ *testing.T, i int) []string {
-				return []string{"sync", local, s3uri(awsMain, fmt.Sprintf(p+"sync-%d/", i))}
+			// Removes what copy-1000-small-s3-to-s3 made, one copy a sample: with S3KOR_AWS_BENCH_OPS naming it
+			// alone, it makes its own first.
+			name: "rm-1000-small", objects: benchSmall, n: 3,
+			prepare: func(t *testing.T, i int) []string {
+				return []string{"rm", "-r", "--all-versions", seeded(t, "cp", fmt.Sprintf("small-copy-%d/", i))}
 			},
+		},
+		{
+			name: "sync-up-1000-small", bytes: smallBytes, objects: benchSmall, n: 3,
+			prepare: func(_ *testing.T, i int) []string {
+				return []string{"sync", small, s3uri(awsMain, fmt.Sprintf(p+"small-sync-%d/", i))}
+			},
+			// Emptied after each sample, so a second look syncs into an empty prefix again, not a no-op.
+			after: empty(awsMain, awsRegion, func(i int) string { return fmt.Sprintf(p+"small-sync-%d/", i) }),
 		},
 		{
 			// Copies nothing: what a sync costs in listing and comparing alone.
-			name: "sync-unchanged", bytes: 0, objects: goldenObjects,
+			name: "sync-unchanged-1000-small", objects: benchSmall,
 			prepare: func(t *testing.T, _ int) []string {
-				dst := s3uri(awsMain, p+"sync-unchanged/")
-				if len(listKeys(t, awsMain, p+"sync-unchanged/")) == 0 {
-					s3korAWS(t, "sync", local, dst)
+				return []string{"sync", small, seeded(t, "sync", "small-unchanged/")}
+			},
+		},
+		{
+			// Listing alone, read-only: not gated until the parallel listing has a release to compare with.
+			name: "ls-listing-big", objects: listingKeys, n: 3,
+			prepare: func(*testing.T, int) []string { return []string{"ls", listingURI} },
+			out:     func(t *testing.T, stdout string) { counted(t, strings.Count(stdout, "\n")) },
+		},
+		{
+			name: "du-listing-big", objects: listingKeys, n: 3,
+			prepare: func(*testing.T, int) []string { return []string{"du", listingURI} },
+			out: func(t *testing.T, stdout string) {
+				got := -1
+				for l := range strings.Lines(stdout) {
+					if s, ok := strings.CutPrefix(strings.TrimSpace(l), "Total Objects: "); ok {
+						got, _ = strconv.Atoi(s)
+					}
 				}
-				return []string{"sync", local, dst}
+				counted(t, got)
 			},
-		},
-		{
-			name: "sync-down", bytes: goldenBytes, objects: goldenObjects, throughput: true,
-			prepare: func(t *testing.T, _ int) []string { return []string{"sync", goldenSrc, t.TempDir()} },
-		},
-		{
-			name: "copy-cross-region", bytes: goldenBytes, objects: goldenObjects, throughput: true,
-			prepare: func(_ *testing.T, i int) []string {
-				return []string{"--detect-region", "cp", "-r", goldenSrc, s3uri(awsXReg, fmt.Sprintf(p+"x-%d/", i))}
-			},
-			after: empty(awsXReg, awsXRegion, func(i int) string { return fmt.Sprintf(p+"x-%d/", i) }),
 		},
 	}
 }

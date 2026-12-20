@@ -28,8 +28,12 @@ on:
         description: "The release's version, recorded with its benchmarks"
         type: string
         default: ""
+      benchmark:
+        description: "Called by release.yml: run the benchmarks and their gate too (a release skips them otherwise)"
+        type: boolean
+        default: false
       accept-slower:
-        description: "Why a release may be slower than the last one (the benchmark gate lets it through)"
+        description: "Why a release may be slower than the last ones (the benchmark gate lets it through)"
         type: string
         default: ""
     secrets:
@@ -51,12 +55,14 @@ jobs:
       group: integration-aws${{ inputs.release && '-release' || '' }}
       cancel-in-progress: false
     permissions:
+      actions: read # earlier runs' test-timings and benchmarks artifacts
       contents: read
       id-token: write # the OIDC token the role trusts
     # Each step's timeout ends it before the job's, so the cleanup step still gets its turn; the tests' own -timeout
-    # ends them a little earlier still, so a hang prints its goroutines. The steps' timeouts add up to under the role's
-    # one-hour session (a normal run takes about 15 minutes; 15 + 25 + 15 here), and the cleanup takes the role again in any case.
-    timeout-minutes: 70
+    # ends them a little earlier still, so a hang prints its goroutines. The tests and the benchmarks (15 + 35) fit the
+    # role's one-hour session; the second look (15) and the cleanup each take the role again. A normal run takes
+    # about 20 minutes with the benchmarks, 5 without.
+    timeout-minutes: 80
     env:
       S3KOR_AWS_TEST: "1"
       # The run's prefix in the buckets, and its mb bucket's name: unique to the run and its attempt.
@@ -90,81 +96,176 @@ jobs:
       - run: aws --version
       - name: Tests
         # About 3.5 minutes normally. Go's -timeout stays over awsTimeout (10 minutes a command), so one slow command
-        # fails its own test rather than the whole binary.
+        # fails its own test rather than the whole binary. The output is kept for the timings below.
         timeout-minutes: 15
-        run: go test -tags awsintegration -count=1 -parallel 8 -timeout 13m -v -run '^TestAWS' -skip '^TestAWSBench$' .
+        run: |
+          mkdir -p bench
+          go test -tags awsintegration -count=1 -parallel 8 -timeout 13m -v -run '^TestAWS' -skip '^TestAWSBench$' . 2>&1 |
+            tee bench/tests.txt
+      # An early, approximate sign that a change made something slower, on every run (pushes to any branch too): each
+      # passing test's seconds, compared with its median in the last 5 successful master runs. A warning only, never
+      # a failure (tools/benchgate/timings.go; CONTRIBUTING.md, "Test timings").
+      - name: Test timings
+        if: ${{ !cancelled() && hashFiles('bench/tests.txt') != '' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(-timings bench/tests.txt -timings-out bench/timings.json -md bench/timings.md)
+          if ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow integration-aws.yml --branch master \
+              --status success --limit 5 --json databaseId --jq '.[].databaseId'); then
+            for id in $ids; do
+              if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name test-timings \
+                  --dir "bench/timings-base/$id" 2>/dev/null; then
+                args+=(-timings-base "bench/timings-base/$id/timings.json")
+              fi
+            done
+          fi
+          go run ./tools/benchgate "${args[@]}" || echo "::warning::the tests' timings weren't compared"
+          [ ! -f bench/timings.md ] || cat bench/timings.md >>"$GITHUB_STEP_SUMMARY"
+      - name: Keep the test timings
+        if: ${{ !cancelled() && hashFiles('bench/timings.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-timings
+          path: bench/timings.json
+          retention-days: 90
+          overwrite: true
+      # The benchmarks run nightly and by hand (on any branch), never on a push (the maintainer, 2026-12-21): they take about
+      # 15 minutes, and the one queue would hold every push's tests behind them. A release runs them only when it is
+      # asked to (release.yml's benchmark input). A called run (release.yml) has its caller's event, workflow_dispatch.
+      - name: Benchmark this run?
+        id: when
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE: ${{ inputs.release }}
+          BENCHMARK: ${{ inputs.benchmark }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            echo "::notice::a push: no benchmarks (they run nightly, by hand, and in a release that asks for them)"
+          elif [ "$RELEASE" = true ] && [ "$BENCHMARK" != true ]; then
+            echo "::notice::a release without the benchmark input: no benchmarks"
+          else
+            echo "bench=true" >>"$GITHUB_OUTPUT"
+          fi
       # The benchmarks (awsbench_test.go; CONTRIBUTING.md, "Benchmarks"): alone, after the tests, so nothing else
-      # shares the runner's network while they're timed. Each one's median of 5, as JSON lines.
+      # shares the runner's network while they're timed. Each one's median, as JSON lines.
       - name: Benchmarks
-        timeout-minutes: 25 # about 9.5 minutes normally
+        if: steps.when.outputs.bench == 'true'
+        # About 12 minutes normally: room for every benchmark to take twice as long, so a slowdown reaches the gate
+        # (which may only warn) rather than failing the run on a timeout. Never fatal here: a benchmark that failed
+        # or timed out is missing from run.jsonl, which the gate reports as a hole (blocking a release only under
+        # enforce, and not with accept-slower).
+        continue-on-error: true
+        timeout-minutes: 35
         env:
           S3KOR_AWS_BENCH_FILE: ${{ github.workspace }}/bench/run.jsonl
           S3KOR_AWS_BENCH_VERSION: ${{ inputs.version }}
-        run: |
-          mkdir -p bench
-          go test -tags awsintegration -count=1 -timeout 23m -v -run '^TestAWSBench$' .
-      # The last release's benchmarks.json, to compare with. Releases are where the history is kept: none before the
-      # first release that has one, which is then the baseline. A release's run fails if it can't read the latest
-      # release; any other run only warns.
-      - name: The last release's benchmarks
-        id: base
+        run: go test -tags awsintegration -count=1 -timeout 33m -v -run '^TestAWSBench$' .
+      # What to compare with: the newest three of the last 100 releases that have a benchmarks.json (each benchmark's
+      # fastest median among them). Releases are where the history is kept, and most have none (a release runs the
+      # benchmarks only when asked to). A run that isn't a release, while none of them has the file, compares with
+      # the newest benchmarks artifact of a successful nightly or by-hand master run instead (kept 90 days), so the
+      # first runs have a baseline before the first release with one. Nothing here fails the run: what it can't
+      # fetch goes to bench/gaps.txt, which the gate reports; a gap blocks a release only once gate.json enforces,
+      # and not when accept-slower gives a reason (tools/benchgate).
+      - name: The benchmarks to compare with
+        if: steps.when.outputs.bench == 'true'
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
         run: |
-          problem() {
-            if [ "$RELEASE" = true ]; then echo "::error::$*"; exit 1; fi
-            echo "::warning::$*"; exit 0
-          }
-          if ! out=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets \
-              --jq '.tagName + " " + (.assets | map(.name) | index("benchmarks.json") != null | tostring)' \
+          mkdir -p bench/base
+          : >bench/bases.txt
+          : >bench/gaps.txt
+          gap() { echo "::warning::$*"; echo "$*" >>bench/gaps.txt; }
+          # Each release's tag, and whether it has the file, newest first.
+          if ! releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft | not) | select(.prerelease | not)
+                    | "\(.tag_name) \(.assets | map(.name) | index("benchmarks.json") != null)"' \
               2>"$RUNNER_TEMP/gh.err"); then
-            grep -q 'release not found' "$RUNNER_TEMP/gh.err" &&
-              { echo "::notice::no release yet: nothing to compare with"; exit 0; }
-            problem "reading the latest release: $(cat "$RUNNER_TEMP/gh.err")"
+            gap "reading the releases: $(head -c 300 "$RUNNER_TEMP/gh.err")"
+            releases=
           fi
-          read -r tag has <<<"$out"
-          if [ "$has" != true ]; then
-            echo "::notice::$tag has no benchmarks.json: nothing to compare with"
-            exit 0
+          found=0
+          while read -r tag has; do
+            [ "$has" = true ] && [ "$found" -lt 3 ] || continue
+            if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern benchmarks.json \
+                --dir "bench/base/$tag"; then
+              echo "bench/base/$tag/benchmarks.json" >>bench/bases.txt
+            else
+              gap "downloading $tag's benchmarks.json"
+            fi
+            found=$((found + 1))
+          done <<<"$releases"
+          if [ "$RELEASE" != true ] && [ ! -s bench/bases.txt ]; then
+            for event in schedule workflow_dispatch; do
+              gh run list --repo "$GITHUB_REPOSITORY" --workflow integration-aws.yml --branch master --event "$event" \
+                --status success --limit 5 --json databaseId,createdAt --jq '.[] | "\(.createdAt) \(.databaseId)"' ||
+                true
+            done | sort -r >"$RUNNER_TEMP/runs"
+            while read -r _ id; do
+              if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name benchmarks --dir "bench/base/run-$id" \
+                  2>/dev/null && [ -s "bench/base/run-$id/benchmarks.json" ]; then
+                echo "bench/base/run-$id/benchmarks.json" >>bench/bases.txt
+                echo "::notice::no release has benchmarks.json: comparing with run $id's"
+                break
+              fi
+            done <"$RUNNER_TEMP/runs"
           fi
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern benchmarks.json --dir bench/base ||
-            problem "downloading $tag's benchmarks.json"
-          go run ./tools/benchgate -check bench/base/benchmarks.json || problem "$tag's benchmarks.json is unreadable"
-          echo "file=bench/base/benchmarks.json" >>"$GITHUB_OUTPUT"
+          [ -s bench/bases.txt ] || [ -s bench/gaps.txt ] ||
+            echo "::notice::nothing to compare with: this run is the baseline"
       - name: Over the line?
+        if: steps.when.outputs.bench == 'true'
         id: over
-        env:
-          BASE: ${{ steps.base.outputs.file }}
         run: |
-          go run ./tools/benchgate -run bench/run.jsonl ${BASE:+-base "$BASE"} -over bench/over.txt >/dev/null
-          echo "ops=$(paste -sd, bench/over.txt)" >>"$GITHUB_OUTPUT"
-      # A release's benchmarks over the line run again: only slow twice counts (tools/benchgate).
+          args=(-run bench/run.jsonl -over bench/over.txt)
+          while read -r f; do args+=(-base "$f"); done <bench/bases.txt
+          go run ./tools/benchgate "${args[@]}" >/dev/null
+          echo "ops=$(paste -sd, bench/over.txt 2>/dev/null || true)" >>"$GITHUB_OUTPUT"
+      # The first session has covered the tests and the benchmarks (up to 50 minutes): a fresh one for the second look.
+      - name: Take the role again for a second look
+        if: inputs.release && steps.over.outputs.ops != ''
+        continue-on-error: true # no second look: over the line once counts
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
+          role-session-name: s3kor-integration-${{ github.run_id }}-confirm
+          role-duration-seconds: 3600
+          aws-region: ap-southeast-2
+          mask-aws-account-id: true
+      # A release's benchmarks over the line run again: only slow twice counts (tools/benchgate). 3 samples each.
       - name: A second look
         if: inputs.release && steps.over.outputs.ops != ''
+        continue-on-error: true # one it missed counts as over the line once
         timeout-minutes: 15 # only the benchmarks over the line
         env:
           S3KOR_AWS_BENCH_FILE: ${{ github.workspace }}/bench/confirm.jsonl
           S3KOR_AWS_BENCH_OPS: ${{ steps.over.outputs.ops }}
+          S3KOR_AWS_BENCH_N: "3"
           S3KOR_AWS_BENCH_VERSION: ${{ inputs.version }}
         run: go test -tags awsintegration -count=1 -timeout 13m -v -run '^TestAWSBench$' .
-      # Blocks only a release (and only once tools/benchgate/gate.json enforces), unless accept-slower gives a reason.
+      # Blocks only a release (and only once tools/benchgate/gate.json enforces), unless accept-slower gives a reason:
+      # on a regression, or on a hole (a gap above, a gated benchmark not timed or in none of the releases). Anything
+      # else it can't read is a warning, and the run goes on without benchmarks.
       - name: Benchmark gate
+        if: steps.when.outputs.bench == 'true'
         env:
-          BASE: ${{ steps.base.outputs.file }}
           RELEASE: ${{ inputs.release }}
           ACCEPT_SLOWER: ${{ inputs.accept-slower }}
         run: |
-          args=(-run bench/run.jsonl -out bench/benchmarks.json -md bench/benchmarks.md)
-          [ -z "$BASE" ] || args+=(-base "$BASE")
+          args=(-run bench/run.jsonl -gaps bench/gaps.txt -out bench/benchmarks.json -md bench/benchmarks.md)
+          while read -r f; do args+=(-base "$f"); done <bench/bases.txt
           [ ! -s bench/confirm.jsonl ] || args+=(-confirm bench/confirm.jsonl)
           [ "$RELEASE" != true ] || args+=(-enforce -accept-slower "$ACCEPT_SLOWER")
           code=0
           go run ./tools/benchgate "${args[@]}" || code=$?
-          cat bench/benchmarks.md >>"$GITHUB_STEP_SUMMARY"
+          [ ! -f bench/benchmarks.md ] || cat bench/benchmarks.md >>"$GITHUB_STEP_SUMMARY"
           exit "$code"
       - name: Keep the benchmarks
-        if: ${{ !cancelled() && hashFiles('bench/benchmarks.json') != '' }}
+        if: ${{ !cancelled() && hashFiles('bench/benchmarks.json', 'bench/benchmarks.md') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmarks
