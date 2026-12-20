@@ -293,7 +293,8 @@ Errors go to stderr. The exit code is:
 - `1`: the command ran, but some or all objects failed (each failure is listed, then how many there were). A source
   file that can't be opened or read counts as a failed object.
 - `2`: a usage or setup error, found before any object was touched: bad arguments, an AWS profile that can't be
-  loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region. A failure
+  loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region; and
+  `restore`'s refusals after its plan, before any restore is requested (a missing `--days`, a declined question). A failure
   found later, such as a bucket listing refused or not found with `--region` given, exits `1`.
 
 A bucket listing that fails part way still copies what was listed before the failure, then exits `1`. `sync` to a
@@ -436,7 +437,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
 | `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
-| `storage_class` | `list`, `skip`, `restore`, `status` | `STANDARD`, `STANDARD_IA`, … as S3 gives it (on a `restore` or `status` record, or a `skip` with one of `restore`'s reasons, the object's, from the listing, or the HeadObject without `-r`); on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
+| `storage_class` | `list`, `skip`, `restore`, `status` | `STANDARD`, `STANDARD_IA`, … as S3 gives it (on a `restore` or `status` record, or a `skip` with one of `restore`'s reasons, the object's: from its HeadObject for an archived class, else from the listing); on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
@@ -446,9 +447,9 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
 | `tier`, `days`, `days_needed`, `classes` | `plan` | `restore`'s plan: the tier and `--days` it would use (`days` left out when not given), how many of the objects need `--days`, and the objects to restore by class: `[{"storage_class":"GLACIER","objects":2,"bytes":128}]`, Intelligent-Tiering's with its `archive_status` |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
-| `skipped`, `kept`, `failed` | `summary` | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures |
+| `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
-| `requested`, `already_restored`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, a restore in progress, not archived. Each is left out when there were none. `--status`'s summary gives all but `requested`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is the first restored copy's to lapse, in a `plan` and `--status`'s summary, where there is one |
+| `requested`, `already_restored`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
 | `seconds` | `summary` | Time taken |
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
@@ -1125,8 +1126,9 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   restored: the restore sends exactly what the plan showed, with no second walk. So a re-run is safe, and restores
   only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`.
 - **The question** is `Restore N objects (X GiB) at tier T? [y/N]`, on stderr; `y` or `yes` restores, anything else
-  restores nothing (exit `2`). `--yes` skips it. When stdin isn't a terminal (a script, cron), `restore` refuses
-  (exit `2`) unless `--yes` is given: it never assumes yes. With nothing to restore it asks nothing.
+  restores nothing (exit `2`). `--yes` skips it. When stdin isn't a terminal (a script, cron), `restore` refuses at
+  once, before the walk (exit `2`), unless `--yes` is given: it never assumes yes. With nothing to restore it asks
+  nothing.
 - **`--dry-run`** prints the same plan, a `(dryrun)` line per object with `-v`, and stops. It needs no `--days`, so you
   can see the sizes before choosing one; the plan says what a restore would refuse, such as a missing `--days`.
 - **`--days N`** has no default: it's required whenever a `GLACIER` or `DEEP_ARCHIVE` object is to be restored, and a

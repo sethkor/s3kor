@@ -78,13 +78,13 @@ type restoreOptions struct {
 	recursive bool
 	versionID string
 	// days is --days, 0 when not given: it has no default, and a restore that needs it refuses (restorer.check).
-	days    int32
-	tier    string
-	threads int
-	sel     *selectFlags
-	status  bool // --status: report, restore nothing
-	dryRun  bool
-	yes     bool // --yes: don't ask
+	days     int32
+	tier     string
+	threads  int
+	selFlags *selectFlags
+	status   bool // --status: report, restore nothing
+	dryRun   bool
+	yes      bool // --yes: don't ask
 }
 
 // runRestore is restore.
@@ -95,9 +95,13 @@ func runRestore(sess *awsSession, rep reporter) error {
 	if restoreDaysSet && *restoreDays < 1 {
 		return asSetupError(fmt.Errorf("--days must be at least 1, not %d", *restoreDays))
 	}
+	if !*restoreYes && !*restoreStatus && !*pDryRun && !isTerminal(os.Stdin) {
+		// Refused before the walk, whose HeadObjects are billed: it couldn't end in a restore.
+		return asSetupError(errNoTerminalYes)
+	}
 	r, err := newRestorer(sess, *pDetectRegion, *restorePath, restoreOptions{recursive: *restoreRecursive,
 		versionID: *restoreVersionID, days: *restoreDays, tier: *restoreTier, threads: *restoreConcurrent,
-		sel: restoreSelect, status: *restoreStatus, dryRun: *pDryRun, yes: *restoreYes})
+		selFlags: restoreSelect, status: *restoreStatus, dryRun: *pDryRun, yes: *restoreYes})
 	if err != nil {
 		return asSetupError(err)
 	}
@@ -118,6 +122,10 @@ type asker func(question string) (bool, error)
 
 // errNoTerminal is an asker's error when stdin isn't a terminal: restore refuses rather than assume an answer.
 var errNoTerminal = errors.New("stdin isn't a terminal")
+
+// errNoTerminalYes is restore's refusal when it can't ask.
+var errNoTerminalYes = errors.New("restore asks before restoring, and stdin isn't a terminal: give --yes to " +
+	"restore without asking")
 
 // terminalAsker asks on out and reads the answer, a line, from in, when terminal (in is one): y or yes, in any case,
 // is yes; anything else, or no line at all, is no.
@@ -157,7 +165,7 @@ type restorer struct {
 // nothing and can't ask until its rep and ask are set.
 func newRestorer(sess *awsSession, detectRegion bool, uri string, o restoreOptions) (*restorer, error) {
 	if o.versionID != "" {
-		if _, _, err := versionedObject(uri, o.recursive, o.sel); err != nil {
+		if _, _, err := versionedObject(uri, o.recursive, o.selFlags); err != nil {
 			return nil, err
 		}
 	}
@@ -171,7 +179,7 @@ func newRestorer(sess *awsSession, detectRegion bool, uri string, o restoreOptio
 	if u.Scheme != "s3" {
 		return nil, errors.New("usage: s3kor restore <S3Uri>: restore needs an S3 object or prefix")
 	}
-	sel, err := resolveSelection(u, o.sel, o.recursive)
+	sel, err := resolveSelection(u, o.selFlags, o.recursive)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +309,7 @@ func (r *restorer) run() error {
 	if listErr != nil {
 		// Restore nothing from part of a listing: the plan isn't all that was asked for.
 		r.rep.start(layoutCount)
+		r.rep.found(int64(len(plan.items)), 0)
 		r.fail(listErr)
 		r.reportPlanFailures(plan)
 		r.rep.finish()
@@ -314,8 +323,7 @@ func (r *restorer) run() error {
 			ok, err := r.ask(fmt.Sprintf("Restore %s (%s) at tier %s?", plural(c.toRestore.objects, "object"),
 				humanBytes(c.toRestore.bytes), r.tier))
 			if errors.Is(err, errNoTerminal) {
-				return asSetupError(errors.New("restore asks before restoring, and stdin isn't a terminal: give " +
-					"--yes to restore without asking"))
+				return asSetupError(errNoTerminalYes)
 			}
 			if err != nil || !ok {
 				return asSetupError(errors.New("not confirmed: nothing restored"))
@@ -323,6 +331,7 @@ func (r *restorer) run() error {
 		}
 	}
 	r.rep.start(layoutCount)
+	r.rep.found(int64(len(plan.items)), 0)
 	r.reportPlanFailures(plan)
 	r.restorePlanned(plan)
 	r.rep.finish()

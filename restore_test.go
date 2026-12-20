@@ -639,7 +639,7 @@ func TestRestoreOneKeySelection(t *testing.T) {
 	s := &restoreStub{classes: map[string]string{"a.gz": "GLACIER", "b.txt": "GLACIER"}}
 	rec := &recordingReporter{}
 	if err := runRestoreStub(t, s, rec, "s3://bucket/a.gz", restoreOptions{days: 7, yes: true,
-		sel: &selectFlags{attrs: attrFilter{minSize: 1024, hasMin: true}}}); err != nil {
+		selFlags: &selectFlags{attrs: attrFilter{minSize: 1024, hasMin: true}}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.restored(); len(got) != 0 || len(rec.notes) != 1 || !strings.Contains(rec.notes[0], "a.gz") {
@@ -649,7 +649,7 @@ func TestRestoreOneKeySelection(t *testing.T) {
 
 	rec = &recordingReporter{}
 	if err := runRestoreStub(t, s, rec, "s3://bucket/*.gz", restoreOptions{days: 7, yes: true,
-		sel: &selectFlags{}}); err != nil {
+		selFlags: &selectFlags{}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.restored(); !slices.Equal(got, []string{"a.gz"}) {
