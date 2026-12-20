@@ -296,13 +296,14 @@ bucket transfers nothing if the destination bucket can't be listed, since there 
 from a bucket also counts errors walking the local destination folder as failures. `sync --delete` deletes nothing
 after any failure ([Deleting with --delete](#deleting-with---delete)).
 
-An archived source object (`GLACIER`, `DEEP_ARCHIVE`, or an Intelligent-Tiering archive tier) can't be read until
-it's restored: S3 refuses it with `InvalidObjectState`. `cp`, `mv` and `sync` count it as a failed object and carry on
-with the rest, and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were archived.
-Restore them first (`aws s3api restore-object`), then run the command again. `head` works on an archived object.
-
 `compare` has its own meaning for them: `0` when the two locations match, `1` when they differ, and `2` for any
 error, a failed listing included ([Compare](#compare---compare)).
+
+An archived source object (`GLACIER`, `DEEP_ARCHIVE`, or an Intelligent-Tiering archive tier) can't be read until
+it's restored: S3 refuses it with `InvalidObjectState`. `cp`, `mv` and `sync` count it as a failed object and carry on
+with the rest, and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were
+archived. Restore them first (`aws s3api restore-object`; a restore takes hours), then run the command again. `head`
+works on an archived object.
 
 ### Output
 

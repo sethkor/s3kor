@@ -105,6 +105,7 @@ func archivedCount(err error) int {
 			}
 			return n
 		}
+		// Checked one link at a time rather than with errors.As, which would look past a list without counting it.
 		if ae, ok := err.(smithy.APIError); ok && ae.ErrorCode() == "InvalidObjectState" {
 			return 1
 		}
@@ -128,13 +129,13 @@ func reportError(w io.Writer, err error) int {
 		_, _ = fmt.Fprintf(w, "s3kor: %d failed\n", n)
 	}
 	if n := archivedCount(err); n > 0 {
-		verb := "objects are"
+		what, it := fmt.Sprintf("%d objects are", n), "them"
 		if n == 1 {
-			verb = "object is"
+			what, it = "1 object is", "it"
 		}
-		_, _ = fmt.Fprintf(w, "s3kor: %d %s archived (GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier): "+
-			"S3 won't read one until it's restored, so restore them first (aws s3api restore-object), then run this again\n",
-			n, verb)
+		_, _ = fmt.Fprintf(w, "s3kor: %s archived (GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier) and "+
+			"can't be read until restored: restore %s first (aws s3api restore-object; it takes hours), then run this "+
+			"again\n", what, it)
 	}
 	if isTooManyOpenFiles(err) {
 		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the hard limit (ulimit -Hn on Linux; kern.maxfilesperproc on macOS)")
