@@ -859,8 +859,9 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 // listFolder lists folder's first page, then takes the folder (race.take) only if the serial listing still hasn't
 // reached it, and if so lists the rest and gives every page to emit, then notes it listed. A folder is taken only with
 // its first page in hand, so once the serial listing is done nothing waits on a request for a folder that isn't taken:
-// first is cancelled when the serial listing is done (listWithFolders' feedCtx), and that request and any failure of
-// it are dropped, since the serial listing gives the keys of every folder not taken. A one-page folder is listed in
+// first is cancelled when the serial listing is done (listWithFolders' feedCtx), and that cancel is no failure, since
+// the serial listing gave the keys of every folder not taken. Any other failure of the first request fails the
+// listing, as on a folder taken. A one-page folder is listed in
 // full the moment it is taken.
 func (r *race) listFolder(ctx, first context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	folder string, emit func([]types.Object)) error {
@@ -871,7 +872,10 @@ func (r *race) listFolder(ctx, first context.Context, api s3.ListObjectsV2APICli
 	pages := newPager(api, input)
 	page, err := pages.next(first)
 	if err != nil {
-		return nil // not taken: the serial listing gives its keys, and meets any failure of its own
+		if first.Err() != nil && ctx.Err() == nil {
+			return nil // cancelled, not taken, as the serial listing is done: it gave the folder's keys
+		}
+		return err // a failure of the folder's listing fails the listing, as one of a folder taken does
 	}
 	t, ok := r.take(folder)
 	if !ok {
