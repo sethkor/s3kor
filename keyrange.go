@@ -26,7 +26,7 @@ func (r keyRange) set() bool {
 
 // in reports whether key is after --start-after (exclusive) and up to --stop-at (inclusive).
 func (r keyRange) in(key string) bool {
-	return key > r.startAfter && (r.stopAt == "" || key <= r.stopAt)
+	return (r.startAfter == "" || key > r.startAfter) && (r.stopAt == "" || key <= r.stopAt)
 }
 
 // past reports whether key, and so every key a sorted listing gives after it, is beyond --stop-at.
