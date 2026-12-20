@@ -986,7 +986,7 @@ func (cp *BucketCopier) copyFileToS3() {
 		if err != nil {
 			cp.errors <- copyError{error: err}
 		} else if !fileSelected(cp.sel, cp.source.Path, "", nil) {
-			cp.rep.note(cp.source.Path + ": left out by --include/--exclude, so nothing is copied")
+			cp.rep.note(cp.source.Path + ": left out by " + cp.sel.keyFilterNames() + ", so nothing is copied")
 		} else if !fileAttrsKept(cp.sel, cp.source.Path, info) {
 			cp.rep.note(attrOutNote(cp.source.Path, "copied"))
 		} else {

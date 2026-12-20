@@ -171,6 +171,9 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
 		listVersionsInput.Prefix = aws.String(prefix)
 	}
+	if after := bl.sel.startAfter(); after != "" {
+		listVersionsInput.KeyMarker = aws.String(after) // the keys after it; matchKey keeps the range exact either way
+	}
 
 	var exactMatchKey string
 	if exactMatch && !bl.sel.hasPattern() { // with wildcards, the pattern says which keys
@@ -187,6 +190,8 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			break
 		}
 
+		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page has a key to keep.
+		past := bl.sel.pastRange(aws.ToString(result.NextKeyMarker))
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
 				key := aws.ToString(v.Key)
@@ -204,6 +209,9 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			bl.wg.Add(1)
 			go processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
+		}
+		if past {
+			break
 		}
 	}
 
@@ -296,6 +304,10 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if prefix := bl.sel.listPrefix(bl.source); prefix != "" {
 		listInput.Prefix = aws.String(prefix)
 	}
+	// Not for a single key (mv without -r): before the range, it would look missing rather than left out.
+	if after := bl.sel.startAfter(); after != "" && bl.onlyKey == "" {
+		listInput.StartAfter = aws.String(after)
+	}
 
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
 
@@ -309,6 +321,8 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		}
 
 		contents := result.Contents
+		// Keys come in order: once the page's last is past --stop-at, no later page has one to keep.
+		past := len(contents) > 0 && bl.sel.pastRange(aws.ToString(contents[len(contents)-1].Key))
 		if bl.onlyKey != "" {
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
 			if len(contents) > 0 {
@@ -338,6 +352,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 			bl.wg.Add(1)
 			go processListObjectsOutputFunc(contents)
 		}
+		if past {
+			break
+		}
 	}
 
 	bl.wg.Wait()
@@ -365,7 +382,7 @@ func (bl *BucketLister) filteredOutNote() string {
 	if bl.attrOut.Load() {
 		return attrOutNote(s3URI(bl.source.Host, key), "copied or moved")
 	}
-	return s3URI(bl.source.Host, key) + ": left out by --include/--exclude, so nothing is copied or moved"
+	return s3URI(bl.source.Host, key) + ": left out by " + bl.sel.keyFilterNames() + ", so nothing is copied or moved"
 }
 
 // listVersion is listObjects for cp --version-id: the source's exact key (not keys it prefixes), at bl.versionID, read
