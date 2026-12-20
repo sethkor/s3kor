@@ -96,8 +96,13 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 	if prefix != "" {
 		p = aws.String(prefix)
 	}
+	var after *string
+	if a := sel.startAfter(); a != "" {
+		after = aws.String(a) // matchKey keeps the range exact either way
+	}
 	if allVersions {
-		pages := s3.NewListObjectVersionsPaginator(svc, &s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: p})
+		pages := s3.NewListObjectVersionsPaginator(svc, &s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: p,
+			KeyMarker: after})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -110,10 +115,14 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 				}
 				t.add(aws.ToInt64(v.Size), string(v.StorageClass))
 			}
+			if sel.pastRange(aws.ToString(page.NextKeyMarker)) {
+				break
+			}
 		}
 		return t, nil
 	}
-	pages := s3.NewListObjectsV2Paginator(svc, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: p})
+	pages := s3.NewListObjectsV2Paginator(svc, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: p,
+		StartAfter: after})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
@@ -125,6 +134,9 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 				continue
 			}
 			t.add(aws.ToInt64(o.Size), string(o.StorageClass))
+		}
+		if n := len(page.Contents); n > 0 && sel.pastRange(aws.ToString(page.Contents[n-1].Key)) {
+			break
 		}
 	}
 	return t, nil

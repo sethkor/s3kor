@@ -251,10 +251,16 @@ func (bd *BucketDeleter) delete() error {
 func (bd *BucketDeleter) deleteAll() error {
 	versions := bd.versions != nil
 
+	if versions && !bd.recursive && !bd.sel.hasPattern() {
+		if key := bd.source.Path[1:]; !bd.sel.matchKey(key) {
+			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by " + bd.sel.keyFilterNames() + ", so nothing is deleted")
+			return nil
+		}
+	}
 	if !versions && !bd.recursive && !bd.sel.hasPattern() {
 		key := bd.source.Path[1:]
 		if !bd.sel.matchKey(key) {
-			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by --include/--exclude, so nothing is deleted")
+			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by " + bd.sel.keyFilterNames() + ", so nothing is deleted")
 			return nil
 		}
 		if bd.sel.hasAttrs() {

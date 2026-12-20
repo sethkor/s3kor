@@ -140,11 +140,13 @@ type filterRule struct {
 	glob    *glob
 }
 
-// selectFlags are a command's --include, --exclude (in the order given), --raw, and the size and date filters.
+// selectFlags are a command's --include, --exclude (in the order given), --raw, the size and date filters, and the
+// key range.
 type selectFlags struct {
 	rules []filterRule
 	raw   bool
 	attrs attrFilter
+	keys  keyRange
 }
 
 // ruleFlag is --include's or --exclude's value: each one given adds a rule to the same list, so their order is kept.
@@ -167,7 +169,7 @@ func (f ruleFlag) String() string { return "" }
 // IsCumulative makes the flag repeatable (kingpin).
 func (f ruleFlag) IsCumulative() bool { return true }
 
-// selectFlagsFor adds --include, --exclude and --raw to cmd.
+// selectFlagsFor adds --include, --exclude, --raw, the size and date filters and the key range to cmd.
 func selectFlagsFor(cmd *kingpin.CmdClause) *selectFlags {
 	sf := &selectFlags{}
 	cmd.Flag("include", "Work on the keys or files that match PATTERN after all, even if an earlier --exclude "+
@@ -177,6 +179,7 @@ func selectFlagsFor(cmd *kingpin.CmdClause) *selectFlags {
 		"--exclude that matches decides.").PlaceHolder("PATTERN").SetValue(ruleFlag{sf: sf})
 	cmd.Flag("raw", "Take * and ? in an S3 key as part of the key, not as wildcards.").Default("false").BoolVar(&sf.raw)
 	attrFlagsFor(cmd, &sf.attrs)
+	keyRangeFlagsFor(cmd, &sf.keys)
 	return sf
 }
 
@@ -194,6 +197,8 @@ type selection struct {
 	rules   []filterRule
 	// attrs are the size and date filters (attrs.go), applied after the key's.
 	attrs attrFilter
+	// keys are --start-after and --stop-at (keyrange.go), compared with base followed by the key relative to it.
+	keys keyRange
 	// onAttrOut, when set (sync --delete), is called with each key (or a local source's path relative to its folder,
 	// with /) that the key filters keep but the size and date filters leave out, from the listing's or walk's
 	// goroutines.
@@ -212,11 +217,14 @@ func (s *selection) keepRel(rel string) bool {
 	return keep
 }
 
-// matchRel reports whether rel, relative to base, is selected: the pattern (if any) matches it, or with folders one of
-// its folders, and the filters keep it.
+// matchRel reports whether rel, relative to base, is selected: base followed by rel is inside the key range, the
+// pattern (if any) matches rel, or with folders one of its folders, and the filters keep it.
 func (s *selection) matchRel(rel string) bool {
 	if s == nil {
 		return true
+	}
+	if !s.keys.in(s.base + rel) {
+		return false
 	}
 	if s.pattern != nil && !s.patternMatches(rel) {
 		return false
@@ -274,27 +282,31 @@ func errNoWildcards(uri string) error {
 func resolveSelection(u *url.URL, sf *selectFlags, recursive bool) (*selection, error) {
 	var rules []filterRule
 	var attrs attrFilter
+	var keys keyRange
 	if sf != nil {
-		rules, attrs = sf.rules, sf.attrs
+		rules, attrs, keys = sf.rules, sf.attrs, sf.keys
 		if err := attrs.check(); err != nil {
+			return nil, err
+		}
+		if err := keys.check(); err != nil {
 			return nil, err
 		}
 	}
 	if u.Scheme != "s3" {
-		if len(rules) == 0 && !attrs.set() {
+		if len(rules) == 0 && !attrs.set() && !keys.set() {
 			return nil, nil
 		}
-		return &selection{rules: rules, attrs: attrs}, nil
+		return &selection{rules: rules, attrs: attrs, keys: keys}, nil
 	}
 	key := strings.TrimPrefix(u.Path, "/")
 	wild := strings.IndexAny(key, wildcards)
 	if wild < 0 || (sf != nil && sf.raw) {
 		if len(rules) == 0 {
-			if !attrs.set() {
+			if !attrs.set() && !keys.set() {
 				return nil, nil
 			}
-			// The size and date filters don't depend on where the key's folder starts.
-			return &selection{base: key[:strings.LastIndex(key, "/")+1], prefix: key, attrs: attrs}, nil
+			// The size and date filters, and the key range (whole keys), don't depend on where the key's folder starts.
+			return &selection{base: key[:strings.LastIndex(key, "/")+1], prefix: key, attrs: attrs, keys: keys}, nil
 		}
 		// With -r (and sync), aws s3 takes s3://b/logs as the folder logs/ and matches filters below it, where s3kor
 		// lists the prefix logs (logs.txt too) and would match them from the bucket's root: an --exclude 'keep/*'
@@ -303,7 +315,8 @@ func resolveSelection(u *url.URL, sf *selectFlags, recursive bool) (*selection, 
 			return nil, fmt.Errorf("%s: with -r (and for sync), --include and --exclude need a source ending in / "+
 				"(s3://%s/%s/), so it's clear which folder their patterns start from", s3URI(u.Host, key), u.Host, key)
 		}
-		return &selection{base: key[:strings.LastIndex(key, "/")+1], prefix: key, rules: rules, attrs: attrs}, nil
+		return &selection{base: key[:strings.LastIndex(key, "/")+1], prefix: key, rules: rules, attrs: attrs,
+			keys: keys}, nil
 	}
 	if sf == nil {
 		return nil, errNoWildcards(s3URI(u.Host, key))
@@ -314,7 +327,8 @@ func resolveSelection(u *url.URL, sf *selectFlags, recursive bool) (*selection, 
 		return nil, err
 	}
 	u.Path = "/" + base
-	return &selection{base: base, prefix: key[:wild], pattern: g, folders: recursive, rules: rules, attrs: attrs}, nil
+	return &selection{base: base, prefix: key[:wild], pattern: g, folders: recursive, rules: rules, attrs: attrs,
+		keys: keys}, nil
 }
 
 // literalDest refuses a wildcard in an S3 destination's key unless --raw says the key has * or ? in it: a

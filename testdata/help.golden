@@ -190,6 +190,15 @@ Flags:
                                  RFC 3339 time.
       --older-than=WHEN          Work only on objects or files modified before
                                  WHEN.
+      --start-after=KEY          Work only on keys after KEY (not KEY itself):
+                                 an S3 source's whole key, or a local source's
+                                 path below its folder, compared byte by byte as
+                                 S3 sorts keys. Resumes a job after the last key
+                                 it did.
+      --stop-at=KEY              Work only on keys up to and including KEY;
+                                 the S3 listing stops there. Splits a job:
+                                 --stop-at KEY on one run, --start-after KEY on
+                                 the next.
 
 Args:
   <S3Uri>  S3 URL
@@ -253,6 +262,15 @@ Flags:
                                  RFC 3339 time.
       --older-than=WHEN          Work only on objects or files modified before
                                  WHEN.
+      --start-after=KEY          Work only on keys after KEY (not KEY itself):
+                                 an S3 source's whole key, or a local source's
+                                 path below its folder, compared byte by byte as
+                                 S3 sorts keys. Resumes a job after the last key
+                                 it did.
+      --stop-at=KEY              Work only on keys up to and including KEY;
+                                 the S3 listing stops there. Splits a job:
+                                 --stop-at KEY on one run, --start-after KEY on
+                                 the next.
 
 Args:
   <S3Uri>  S3 URL
@@ -388,6 +406,15 @@ Flags:
                                  RFC 3339 time.
       --older-than=WHEN          Work only on objects or files modified before
                                  WHEN.
+      --start-after=KEY          Work only on keys after KEY (not KEY itself):
+                                 an S3 source's whole key, or a local source's
+                                 path below its folder, compared byte by byte as
+                                 S3 sorts keys. Resumes a job after the last key
+                                 it did.
+      --stop-at=KEY              Work only on keys up to and including KEY;
+                                 the S3 listing stops there. Splits a job:
+                                 --stop-at KEY on one run, --start-after KEY on
+                                 the next.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -570,6 +597,15 @@ Flags:
                                  RFC 3339 time.
       --older-than=WHEN          Work only on objects or files modified before
                                  WHEN.
+      --start-after=KEY          Work only on keys after KEY (not KEY itself):
+                                 an S3 source's whole key, or a local source's
+                                 path below its folder, compared byte by byte as
+                                 S3 sorts keys. Resumes a job after the last key
+                                 it did.
+      --stop-at=KEY              Work only on keys up to and including KEY;
+                                 the S3 listing stops there. Splits a job:
+                                 --stop-at KEY on one run, --start-after KEY on
+                                 the next.
       --max-delete=N             With --delete, delete nothing (and exit 1) if
                                  there are more than N to delete
 
@@ -736,6 +772,15 @@ Flags:
                                  RFC 3339 time.
       --older-than=WHEN          Work only on objects or files modified before
                                  WHEN.
+      --start-after=KEY          Work only on keys after KEY (not KEY itself):
+                                 an S3 source's whole key, or a local source's
+                                 path below its folder, compared byte by byte as
+                                 S3 sorts keys. Resumes a job after the last key
+                                 it did.
+      --stop-at=KEY              Work only on keys up to and including KEY;
+                                 the S3 listing stops there. Splits a job:
+                                 --stop-at KEY on one run, --start-after KEY on
+                                 the next.
 
 Args:
   <S3Uri>  s3://bucket or s3://bucket/prefix
@@ -893,6 +938,15 @@ Flags:
                                  RFC 3339 time.
       --older-than=WHEN          Work only on objects or files modified before
                                  WHEN.
+      --start-after=KEY          Work only on keys after KEY (not KEY itself):
+                                 an S3 source's whole key, or a local source's
+                                 path below its folder, compared byte by byte as
+                                 S3 sorts keys. Resumes a job after the last key
+                                 it did.
+      --stop-at=KEY              Work only on keys up to and including KEY;
+                                 the S3 listing stops there. Splits a job:
+                                 --stop-at KEY on one run, --start-after KEY on
+                                 the next.
       --[no-]no-clobber          Never overwrite: a destination that exists is
                                  kept (an atomic conditional write to S3).
       --[no-]if-size-differ      Overwrite a destination that exists only if its

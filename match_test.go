@@ -14,7 +14,7 @@ import (
 )
 
 // selectFlagNames are selectFlagsFor's flags, for TestFlagsUnchanged's inventory.
-var selectFlagNames = append([]string{"include  ", "exclude  ", "raw  false"}, attrFlagNames...)
+var selectFlagNames = append(append([]string{"include  ", "exclude  ", "raw  false"}, attrFlagNames...), keyRangeFlagNames...)
 
 func mustGlob(t *testing.T, pattern string, filter bool) *glob {
 	t.Helper()

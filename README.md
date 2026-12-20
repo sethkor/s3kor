@@ -48,8 +48,9 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
   (with `-r` or `--all-versions`) aborts the unfinished multipart uploads under the prefix.
 - **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `ls` and `du`: `*`, `**` and `?` in an S3 source, `aws s3`'s
-  repeatable `--include`/`--exclude`, `--raw` for keys with `*` or `?` in them, and `--min-size`, `--max-size`,
-  `--newer-than` and `--older-than` by size and age. Keys with spaces, `#`, `%` and any
+  repeatable `--include`/`--exclude`, `--raw` for keys with `*` or `?` in them, `--min-size`, `--max-size`,
+  `--newer-than` and `--older-than` by size and age, and `--start-after`/`--stop-at` to resume or split a job by key
+  range. Keys with spaces, `#`, `%` and any
   Unicode are taken exactly as typed ([Wildcards and filters](#wildcards-and-filters)).
 - **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
@@ -540,6 +541,8 @@ Please raise an issue if theres a specific feature you. would like considered or
       --max-size=SIZE           Work only on objects or files of at most SIZE.
       --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
       --older-than=WHEN         Work only on objects or files modified before WHEN.
+      --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -799,6 +802,8 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --max-size=SIZE           Work only on objects or files of at most SIZE.
       --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
       --older-than=WHEN         Work only on objects or files modified before WHEN.
+      --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
       --[no-]no-clobber         Never overwrite: a destination that exists is kept (an atomic conditional write to S3).
       --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
@@ -884,6 +889,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --max-size=SIZE       Work only on objects or files of at most SIZE.
       --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
       --older-than=WHEN     Work only on objects or files modified before WHEN.
+      --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
 
 Args:
   <S3Uri>  S3 URL
@@ -929,6 +936,8 @@ You can list all versions if you like, the version id is outputted first:
       --max-size=SIZE       Work only on objects or files of at most SIZE.
       --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
       --older-than=WHEN     Work only on objects or files modified before WHEN.
+      --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
 
 Args:
   <S3Uri>  S3 URL
@@ -979,6 +988,8 @@ Total Objects: 3
       --max-size=SIZE       Work only on objects or files of at most SIZE.
       --newer-than=WHEN     Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
       --older-than=WHEN     Work only on objects or files modified before WHEN.
+      --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
 
 Args:
   <S3Uri>  s3://bucket or s3://bucket/prefix
@@ -1079,6 +1090,8 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
       --max-size=SIZE           Work only on objects or files of at most SIZE.
       --newer-than=WHEN         Work only on objects or files modified after WHEN: a duration back from now (30d, 12h) or an RFC 3339 time.
       --older-than=WHEN         Work only on objects or files modified before WHEN.
+      --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
+      --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
       --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
@@ -1391,6 +1404,33 @@ started; `--min-size` or `--max-size` with `--multi-part` is refused (exit 2). F
 objects or files, and `--delete` applies them to the destination too (below). An object or file they leave out is
 left out of the summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file,
 `mv` of one key, `cp --version-id`, `rm` without `-r`) gets a note.
+
+**Key range: `--start-after` and `--stop-at`** (https://github.com/sethkor/s3kor/issues/190) bound a command to
+the keys after one key and up to another: to resume a large job that stopped part way, or to split one across
+several machines or terminals.
+
+- `--start-after KEY` keeps the keys after KEY, not KEY itself. For an S3 source it goes to the listing as
+  `ListObjectsV2`'s `StartAfter` (`ListObjectVersions`' `KeyMarker` with `--all-versions`), so the keys before it
+  are never listed.
+- `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
+- KEY is a whole S3 key, the source's folder included (`logs/2024-06/`, not `2024-06/`), or for a local source a
+  file's path below the source folder, with `/` (a single local file source: its name). Keys compare byte by byte (UTF-8's binary order), the order a
+  general purpose bucket lists them in: `a.txt` sorts before `a/b`.
+- The two together split a job with nothing done twice or missed: `--stop-at KEY` on one run, `--start-after KEY` on
+  the next. A `--stop-at` that isn't after `--start-after` selects nothing and is refused (exit 2).
+- They combine with the wildcards and the other filters (a key must pass all of them), and `sync --delete` deletes
+  only the destination objects or files whose source key is inside the range.
+
+```
+s3kor sync --stop-at logs/2024-06/ s3://bucket/logs/ s3://backup/logs/             # one machine: before June
+s3kor sync --start-after logs/2024-06/ s3://bucket/logs/ s3://backup/logs/         # another: June on
+s3kor cp -r --output=chatty s3://bucket/data/ ./data                               # dies part way: the last line
+s3kor cp -r --start-after data/part-01234 s3://bucket/data/ ./data                 #   names the key to resume after
+```
+
+Copies run in parallel and finish out of order, so keys just before the last one printed may not have finished:
+resume from a key a little before it. Copying a key again is harmless, and `sync` copies only what differs. The
+range bounds the source's listing; `sync` still lists the whole destination to compare it.
 
 **`?`, `#` and `%` in keys.** An `s3://` URI's key is everything after the bucket's `/`, as typed: `#` and `%` are
 plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket
