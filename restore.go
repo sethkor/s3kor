@@ -28,17 +28,18 @@ import (
 // sending any RestoreObject (https://github.com/sethkor/s3kor/issues/220). The command is made in the command table
 // (commands.go).
 var (
-	restoreQuiet      *bool
-	restoreRecursive  *bool
-	restoreDays       *int32
-	restoreDaysSet    bool
-	restoreTier       *string
-	restoreYes        *bool
-	restoreStatus     *bool
-	restoreConcurrent *int
-	restoreVersionID  *string
-	restoreSelect     *selectFlags
-	restorePath       *string
+	restoreQuiet        *bool
+	restoreRecursive    *bool
+	restoreDays         *int32
+	restoreDaysSet      bool
+	restoreTier         *string
+	restoreYes          *bool
+	restoreStatus       *bool
+	restoreEstimateFlag *bool
+	restoreConcurrent   *int
+	restoreVersionID    *string
+	restoreSelect       *selectFlags
+	restorePath         *string
 )
 
 func init() {
@@ -57,6 +58,9 @@ func init() {
 		"terminal").Default("false").Bool()
 	restoreStatus = restoreCmd.Flag("status", "Report how many objects are restored, in progress, not started or "+
 		"not archived, and restore nothing").Default("false").Bool()
+	restoreEstimateFlag = restoreCmd.Flag("estimate", "Add an estimate of the restore's cost at list price, in USD, "+
+		"to the plan, looked up from the AWS Price List (needs pricing:GetProducts); never stops the restore").
+		Default("false").Bool()
 	restoreConcurrent = concurrentFlag(restoreCmd, DefaultConcurrent, "Maximum number of objects to work on at once.")
 	restoreVersionID = versionIDFlag(restoreCmd.Flag("version-id", "Restore this version of the object; without -r").
 		PlaceHolder("ID"))
@@ -85,12 +89,16 @@ type restoreOptions struct {
 	status   bool // --status: report, restore nothing
 	dryRun   bool
 	yes      bool // --yes: don't ask
+	estimate bool // --estimate: price the plan (estimate.go)
 }
 
 // runRestore is restore.
 func runRestore(sess *awsSession, rep reporter) error {
 	if *restoreStatus && *pDryRun {
 		return asSetupError(errors.New("--dry-run can't be used with restore --status, which restores nothing"))
+	}
+	if *restoreStatus && *restoreEstimateFlag {
+		return asSetupError(errors.New("--estimate can't be used with restore --status, which restores nothing"))
 	}
 	if restoreDaysSet && *restoreDays < 1 {
 		return asSetupError(fmt.Errorf("--days must be at least 1, not %d", *restoreDays))
@@ -101,12 +109,19 @@ func runRestore(sess *awsSession, rep reporter) error {
 	}
 	r, err := newRestorer(sess, *pDetectRegion, *restorePath, restoreOptions{recursive: *restoreRecursive,
 		versionID: *restoreVersionID, days: *restoreDays, tier: *restoreTier, threads: *restoreConcurrent,
-		selFlags: restoreSelect, status: *restoreStatus, dryRun: *pDryRun, yes: *restoreYes})
+		selFlags: restoreSelect, status: *restoreStatus, dryRun: *pDryRun, yes: *restoreYes,
+		estimate: *restoreEstimateFlag})
 	if err != nil {
 		return asSetupError(err)
 	}
 	r.rep = rep
 	r.ask = terminalAsker(os.Stdin, os.Stderr, isTerminal(os.Stdin))
+	if r.estimate {
+		r.prices = newPricingClient(sess, r.svc.Options().Region)
+		if *pNoSignRequest {
+			r.noEstimate = "the Price List needs credentials, and --no-sign-request sends none"
+		}
+	}
 	if m, ok := rep.(restoreMarker); ok && !r.status {
 		m.markRestore()
 	}
@@ -156,6 +171,9 @@ type restorer struct {
 	sel    *selection
 	rep    reporter
 	ask    asker
+	prices productsAPI // the Price List, for --estimate
+	// noEstimate is why --estimate can't price this run, known before the lookup; "" otherwise.
+	noEstimate string
 
 	mu       sync.Mutex
 	failures deleteErrorList // the per-object failures; rm's list type, so main counts them (failureCount)
@@ -617,11 +635,16 @@ func (r *restorer) printPlan(p *restorePlan, c planCounts) {
 	if !ok {
 		return
 	}
-	ir.info(r.planText(p, c), false, r.planRecord(p, c))
+	var e *restoreEstimate
+	// Not for a restore check will refuse: the lookup can take a while, for an answer that isn't needed.
+	if r.estimate && r.prices != nil && (r.dryRun || r.check(c) == nil) {
+		e = r.priceEstimate(c)
+	}
+	ir.info(r.planText(p, c, e), false, r.planRecord(p, c, e))
 }
 
 // planText is the plan as printed.
-func (r *restorer) planText(p *restorePlan, c planCounts) string {
+func (r *restorer) planText(p *restorePlan, c planCounts, e *restoreEstimate) string {
 	line := "Plan: " + plural(c.toRestore.objects, "object") + " to restore"
 	if c.toRestore.objects > 0 {
 		line += ", " + humanBytes(c.toRestore.bytes) + ", at tier " + r.tier
@@ -647,6 +670,9 @@ func (r *restorer) planText(p *restorePlan, c planCounts) string {
 		lines = append(lines, fmt.Sprintf("  %s couldn't be read: the errors are listed at the end",
 			plural(int64(n), "object")))
 	}
+	if e != nil {
+		lines = append(lines, r.estimateText(e)...)
+	}
 	if r.dryRun {
 		if err := r.check(c); err != nil {
 			lines = append(lines, "  A restore would refuse: "+err.Error())
@@ -656,7 +682,7 @@ func (r *restorer) planText(p *restorePlan, c planCounts) string {
 }
 
 // planRecord is the plan as --output=json gives it: a plan record.
-func (r *restorer) planRecord(p *restorePlan, c planCounts) *jsonRecord {
+func (r *restorer) planRecord(p *restorePlan, c planCounts, e *restoreEstimate) *jsonRecord {
 	rec := &jsonRecord{Op: "plan", Objects: &c.toRestore.objects, Bytes: &c.toRestore.bytes, Tier: r.tier,
 		AlreadyRestored: nonZero(c.restored), InProgress: nonZero(c.inProgress), NotArchived: nonZero(c.notArchived),
 		EarliestExpiry: expiryJSON(c.earliestExpiry), DaysNeeded: nonZero(c.needDays),
@@ -671,6 +697,9 @@ func (r *restorer) planRecord(p *restorePlan, c planCounts) *jsonRecord {
 			Objects: pc.objects, Bytes: pc.bytes})
 	}
 	rec.Classes = &classes
+	if e != nil {
+		rec.Estimate = estimateJSON(e)
+	}
 	return rec
 }
 

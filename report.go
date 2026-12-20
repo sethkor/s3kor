@@ -554,6 +554,8 @@ type jsonRecord struct {
 	Days       *int32       `json:"days,omitempty"`
 	DaysNeeded *int64       `json:"days_needed,omitempty"`
 	Classes    *[]jsonClass `json:"classes,omitempty"` // a pointer, so jsonRecord stays comparable
+	// restore --estimate's, in the plan record (estimate.go).
+	Estimate *jsonEstimate `json:"estimate,omitempty"`
 
 	// compare's summary: how many keys, and their bytes, were the same, differed or were only on one side (a pair's
 	// bytes are the source's).
