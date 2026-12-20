@@ -1182,17 +1182,36 @@ func TestAWSArchived(t *testing.T) {
 				strings.Join(args, " "), res.code, src, res.stderr)
 		}
 	}
-	// restore --dry-run lists it as one it would restore, from a listing or a HeadObject. Only a dry run: the object
-	// is read-only to the tests, and a real restore costs money and changes its state.
+	// restore --dry-run plans it as one to restore, from a listing or a HeadObject, without --days (a dry run needs
+	// none, and says a restore would), and --status reports it as not started. Only a dry run and --status, which send
+	// HeadObjects alone: the object is read-only to the tests, and a real restore costs money and changes its state.
 	for _, args := range [][]string{
 		{"--dry-run", "restore", "-v", "-r", s3uri(awsStaging, "archive/")},
 		{"--dry-run", "restore", "-v", src},
 	} {
 		res := runS3korAWS(t, nil, args...)
-		if res.code != exitOK || !strings.Contains(res.stdout, "(dryrun) restore: "+src+"\n") {
-			t.Errorf("s3kor %s: exit %d, want 0, listing %s as one to restore\nstdout: %s\nstderr: %s",
+		if res.code != exitOK || !strings.Contains(res.stdout, "(dryrun) restore: "+src+"\n") ||
+			!strings.Contains(res.stdout, "DEEP_ARCHIVE: 1 object") ||
+			!strings.Contains(res.stdout, "A restore would refuse: --days is required") {
+			t.Errorf("s3kor %s: exit %d, want 0, planning %s as one DEEP_ARCHIVE object to restore that needs "+
+				"--days\nstdout: %s\nstderr: %s", strings.Join(args, " "), res.code, src, res.stdout, res.stderr)
+		}
+	}
+	for _, args := range [][]string{
+		{"restore", "--status", "-v", "-r", s3uri(awsStaging, "archive/")},
+		{"restore", "--status", "-v", src},
+	} {
+		res := runS3korAWS(t, nil, args...)
+		if res.code != exitOK || !strings.Contains(res.stdout, "not started: "+src+"\n") {
+			t.Errorf("s3kor %s: exit %d, want 0, %s not started\nstdout: %s\nstderr: %s",
 				strings.Join(args, " "), res.code, src, res.stdout, res.stderr)
 		}
+	}
+	res := runS3korAWS(t, nil, "restore", "--status", "--output=json", src)
+	if res.code != exitOK || !strings.Contains(res.stdout, `"op":"status","src":"`+src+`"`) ||
+		!strings.Contains(res.stdout, `"reason":"not_started"`) || !strings.Contains(res.stdout, `"not_started":1`) {
+		t.Errorf("restore --status --output=json: exit %d, want 0, a status record for %s, not_started\nstdout: %s"+
+			"\nstderr: %s", res.code, src, res.stdout, res.stderr)
 	}
 }
 

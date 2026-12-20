@@ -37,7 +37,7 @@ const (
 	opSkip     op = "skip" // sync: the destination is already up to date; with reason, why else it was skipped
 	opKept     op = "kept" // cp: the destination exists, and --no-clobber or --if-* kept it
 	opList     op = "list" // ls, in the json output only
-	// opRestore is restore's: a restore requested, or with reason, one S3 already had (restore.go).
+	// opRestore is restore's: a restore requested (restore.go). What needed none is an opSkip with a reason.
 	opRestore op = "restore"
 
 	// compare's (compare.go): a key only one side has, a pair that differs, and a pair that is the same.
@@ -73,8 +73,7 @@ type objectEvent struct {
 	// dstBytes is the destination's size, in compare's differs event.
 	dstBytes int64
 	// reason is why an opSkip skipped an object other than being up to date: reasonArchived, or restore's
-	// reasonNotArchived; or on an opRestore, a restore S3 had already: reasonAlreadyRestored, reasonInProgress. Empty
-	// otherwise.
+	// reasonNotArchived, reasonAlreadyRestored or reasonInProgress. Empty otherwise.
 	reason string
 	// storageClass is an archived skip's storage class (archivedTier's, without the access tier), where S3's error
 	// gave it, or the object's storage class in restore's events; empty otherwise.
@@ -181,12 +180,12 @@ type tally struct {
 	deleted  atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
 	kept     atomic.Int64
 	archived atomic.Int64 // skipped by --skip-archived; not in skipped, which counts objects up to date
-	// restore's (restore.go): restores requested, restored copies whose expiry was extended, restores already in
-	// progress, and objects that needed none. None of them is in objects.
-	restoreRequested, restoreExtended, restoreInProgress, notArchived atomic.Int64
-	failures                                                          atomic.Int64
-	dryRun                                                            atomic.Bool // set by a --dry-run event, or up front (markDryRun)
-	restore                                                           atomic.Bool // restore's run, set up front (markRestore)
+	// restore's (restore.go): restores requested, and the objects that needed none: already restored, a restore in
+	// progress, not archived. None of them is in objects.
+	restoreRequested, alreadyRestored, inProgress, notArchived atomic.Int64
+	failures                                                   atomic.Int64
+	dryRun                                                     atomic.Bool // set by a --dry-run event, or up front (markDryRun)
+	restore                                                    atomic.Bool // restore's run, set up front (markRestore)
 }
 
 func (t *tally) begin() { t.started = time.Now() }
@@ -197,15 +196,8 @@ func (t *tally) add(ev objectEvent) {
 	}
 	switch ev.op {
 	case opRestore:
-		switch ev.reason {
-		case reasonAlreadyRestored:
-			t.restoreExtended.Add(1)
-		case reasonInProgress:
-			t.restoreInProgress.Add(1)
-		default:
-			t.restoreRequested.Add(1)
-			t.bytes.Add(ev.bytes)
-		}
+		t.restoreRequested.Add(1)
+		t.bytes.Add(ev.bytes)
 		return
 	case opSkip:
 		switch ev.reason {
@@ -213,6 +205,10 @@ func (t *tally) add(ev objectEvent) {
 			t.archived.Add(1)
 		case reasonNotArchived:
 			t.notArchived.Add(1)
+		case reasonAlreadyRestored:
+			t.alreadyRestored.Add(1)
+		case reasonInProgress:
+			t.inProgress.Add(1)
 		default:
 			t.skipped.Add(1)
 		}
@@ -231,11 +227,11 @@ func (t *tally) add(ev objectEvent) {
 // restoring reports whether the events were restore's.
 func (t *tally) restoring() bool {
 	return t.restore.Load() ||
-		t.restoreRequested.Load()+t.restoreExtended.Load()+t.restoreInProgress.Load()+t.notArchived.Load() > 0
+		t.restoreRequested.Load()+t.alreadyRestored.Load()+t.inProgress.Load()+t.notArchived.Load() > 0
 }
 
-// restoreSummary is restore's closing line: "Done: 2 objects restore requested, 1.5 GiB in 1.2s, 1 already restored
-// (expiry extended), 1 already in progress, 3 not archived", with "Dry run" and "to restore" under --dry-run.
+// restoreSummary is restore's closing line: "Done: 2 objects restore requested, 1.5 GiB in 1.2s, 1 already restored,
+// 1 in progress, 3 not archived", with "Dry run" and "to restore" under --dry-run.
 func (t *tally) restoreSummary(done string, elapsed time.Duration) string {
 	what := " restore requested"
 	if t.dryRun.Load() {
@@ -246,11 +242,11 @@ func (t *tally) restoreSummary(done string, elapsed time.Duration) string {
 		s += ", " + humanBytes(b)
 	}
 	s += " in " + elapsed.Round(10*time.Millisecond).String()
-	if n := t.restoreExtended.Load(); n > 0 {
-		s += fmt.Sprintf(", %d already restored (expiry extended)", n)
+	if n := t.alreadyRestored.Load(); n > 0 {
+		s += fmt.Sprintf(", %d already restored", n)
 	}
-	if n := t.restoreInProgress.Load(); n > 0 {
-		s += fmt.Sprintf(", %d already in progress", n)
+	if n := t.inProgress.Load(); n > 0 {
+		s += fmt.Sprintf(", %d in progress", n)
 	}
 	if n := t.notArchived.Load(); n > 0 {
 		s += fmt.Sprintf(", %d not archived", n)
@@ -369,13 +365,15 @@ func (c *chattyReporter) done(ev objectEvent) {
 	if ev.dst != "" {
 		line += " to " + ev.dst
 	}
-	switch ev.reason {
-	case reasonAlreadyRestored:
-		line += " (already restored: expiry extended)"
-	case reasonInProgress:
-		line += " (already in progress)"
-	}
 	c.println(c.out, line)
+}
+
+// info prints restore's plan or status text (infoReporter): a detail line only in the chatty mode.
+func (c *chattyReporter) info(text string, detail bool, _ *jsonRecord) {
+	if text == "" || detail && c.summaryOnly {
+		return
+	}
+	c.println(c.out, text)
 }
 
 // markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
@@ -475,6 +473,15 @@ func (p *prettyReporter) markDryRun() { p.t.dryRun.Store(true) }
 // markRestore makes the summary restore's, whatever the events (restoreMarker).
 func (p *prettyReporter) markRestore() { p.t.restore.Store(true) }
 
+// info prints restore's plan or status text, but no detail lines (infoReporter). restore prints it before start, or
+// without one, so it doesn't run into the bars.
+func (p *prettyReporter) info(text string, detail bool, _ *jsonRecord) {
+	if text == "" || detail {
+		return
+	}
+	_, _ = fmt.Fprintln(p.out, text)
+}
+
 // dryRunMarker is a reporter whose summary can be marked as a dry run's up front (--dry-run), so a dry run with
 // nothing to do still says so.
 type dryRunMarker interface{ markDryRun() }
@@ -513,9 +520,13 @@ type jsonRecord struct {
 	IsLatest     *bool  `json:"is_latest,omitempty"`
 	DeleteMarker bool   `json:"delete_marker,omitempty"`
 	Error        string `json:"error,omitempty"`
-	// Reason is why a skip record's object was skipped, where it wasn't up to date: "archived" (--skip-archived).
+	// Reason is why a skip record's object was skipped, where it wasn't up to date: "archived" (--skip-archived), or
+	// restore's reasons; on restore --status's status record, the object's state.
 	Reason string `json:"reason,omitempty"`
-	DryRun bool   `json:"dry_run,omitempty"` // --dry-run: an object event that would happen, and the summary
+	// restore's: an archived Intelligent-Tiering object's tier, and a restored copy's expiry (RFC 3339, UTC).
+	ArchiveStatus string `json:"archive_status,omitempty"`
+	Expiry        string `json:"expiry,omitempty"`
+	DryRun        bool   `json:"dry_run,omitempty"` // --dry-run: an object event that would happen, and the summary
 
 	// The summary's.
 	Objects *int64 `json:"objects,omitempty"`
@@ -525,14 +536,24 @@ type jsonRecord struct {
 	// Archived is the objects --skip-archived skipped: given only where there were any, as the flag is new.
 	Archived *int64 `json:"archived,omitempty"`
 	Deleted  *int64 `json:"deleted,omitempty"`
-	// restore's: restores requested (to request, with dry_run), restored copies whose expiry was extended, restores
-	// already in progress, and objects that needed none. Each is given only where there were any.
+	// restore's: restores requested (to request, with dry_run), and the objects that needed none: already restored, a
+	// restore in progress, not archived; with --status, those archived and not started. Each is given only where there
+	// were any, but in --status's summary, which gives every one.
 	Requested       *int64   `json:"requested,omitempty"`
 	AlreadyRestored *int64   `json:"already_restored,omitempty"`
 	InProgress      *int64   `json:"in_progress,omitempty"`
 	NotArchived     *int64   `json:"not_archived,omitempty"`
+	NotStarted      *int64   `json:"not_started,omitempty"`
 	Failed          *int64   `json:"failed,omitempty"`
 	Seconds         *float64 `json:"seconds,omitempty"`
+	// restore's plan record, and --status's summary: the earliest expiry of the restored copies (RFC 3339, UTC).
+	EarliestExpiry string `json:"earliest_expiry,omitempty"`
+	// restore's plan record: the tier and --days a restore uses (days left out when not given), how many objects need
+	// --days, and the objects to restore by storage class.
+	Tier       string       `json:"tier,omitempty"`
+	Days       *int32       `json:"days,omitempty"`
+	DaysNeeded *int64       `json:"days_needed,omitempty"`
+	Classes    *[]jsonClass `json:"classes,omitempty"` // a pointer, so jsonRecord stays comparable
 
 	// compare's summary: how many keys, and their bytes, were the same, differed or were only on one side (a pair's
 	// bytes are the source's).
@@ -544,6 +565,15 @@ type jsonRecord struct {
 	DiffersBytes    *int64 `json:"differs_bytes,omitempty"`
 	OnlySourceBytes *int64 `json:"only_source_bytes,omitempty"`
 	OnlyDestBytes   *int64 `json:"only_dest_bytes,omitempty"`
+}
+
+// jsonClass is one storage class's share of the objects a restore plans to restore: Intelligent-Tiering's by archive
+// tier.
+type jsonClass struct {
+	StorageClass  string `json:"storage_class"`
+	ArchiveStatus string `json:"archive_status,omitempty"`
+	Objects       int64  `json:"objects"`
+	Bytes         int64  `json:"bytes"`
 }
 
 // jsonReporter is --output=json: a JSON object per line on stdout for every object done, skipped or listed and every
@@ -637,6 +667,17 @@ func (j *jsonReporter) markDryRun() { j.t.dryRun.Store(true) }
 // markRestore makes the summary restore's: its objects are the restores requested (restoreMarker).
 func (j *jsonReporter) markRestore() { j.t.restore.Store(true) }
 
+// info writes restore's plan or status record (infoReporter); one whose op is summary closes the stream.
+func (j *jsonReporter) info(_ string, _ bool, rec *jsonRecord) {
+	switch {
+	case rec == nil:
+	case rec.Op == "summary":
+		j.finishWith(*rec)
+	default:
+		j.write(*rec)
+	}
+}
+
 func (j *jsonReporter) note(msg string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -651,8 +692,8 @@ func (j *jsonReporter) finish() {
 	}
 	j.finishWith(jsonRecord{Objects: &objects, Bytes: &bytes, Skipped: &skipped, Kept: &kept, Deleted: &deleted,
 		Archived: nonZero(j.t.archived.Load()), Failed: &failed, DryRun: j.t.dryRun.Load(),
-		Requested: nonZero(j.t.restoreRequested.Load()), AlreadyRestored: nonZero(j.t.restoreExtended.Load()),
-		InProgress: nonZero(j.t.restoreInProgress.Load()), NotArchived: nonZero(j.t.notArchived.Load())})
+		Requested: nonZero(j.t.restoreRequested.Load()), AlreadyRestored: nonZero(j.t.alreadyRestored.Load()),
+		InProgress: nonZero(j.t.inProgress.Load()), NotArchived: nonZero(j.t.notArchived.Load())})
 }
 
 // nonZero is n, or nil for 0: a summary field left out when there's nothing to count.
@@ -663,8 +704,8 @@ func nonZero(n int64) *int64 {
 	return &n
 }
 
-// finishWith writes rec, with the time taken, as the summary line, unless there is one already: finish's, or
-// compare's own (compareReporter).
+// finishWith writes rec, with the time taken (unless rec gives it), as the summary line, unless there is one already:
+// finish's, or compare's or restore --status's own.
 func (j *jsonReporter) finishWith(rec jsonRecord) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -672,11 +713,14 @@ func (j *jsonReporter) finishWith(rec jsonRecord) {
 		return
 	}
 	j.finished = true
-	var seconds float64
-	if !j.t.started.IsZero() {
-		seconds = time.Since(j.t.started).Round(time.Millisecond).Seconds()
+	if rec.Seconds == nil {
+		var seconds float64
+		if !j.t.started.IsZero() {
+			seconds = time.Since(j.t.started).Round(time.Millisecond).Seconds()
+		}
+		rec.Seconds = &seconds
 	}
-	rec.Schema, rec.Op, rec.Seconds = jsonSchema, "summary", &seconds
+	rec.Schema, rec.Op = jsonSchema, "summary"
 	_ = j.enc.Encode(rec)
 }
 
