@@ -118,6 +118,9 @@ func runRestore(sess *awsSession, rep reporter) error {
 	r.ask = terminalAsker(os.Stdin, os.Stderr, isTerminal(os.Stdin))
 	if r.estimate {
 		r.prices = newPricingClient(sess, r.svc.Options().Region)
+		if *pNoSignRequest {
+			r.noEstimate = "the Price List needs credentials, and --no-sign-request sends none"
+		}
 	}
 	if m, ok := rep.(restoreMarker); ok && !r.status {
 		m.markRestore()
@@ -169,6 +172,8 @@ type restorer struct {
 	rep    reporter
 	ask    asker
 	prices productsAPI // the Price List, for --estimate
+	// noEstimate is why --estimate can't price this run, known before the lookup; "" otherwise.
+	noEstimate string
 
 	mu       sync.Mutex
 	failures deleteErrorList // the per-object failures; rm's list type, so main counts them (failureCount)
@@ -631,7 +636,8 @@ func (r *restorer) printPlan(p *restorePlan, c planCounts) {
 		return
 	}
 	var e *restoreEstimate
-	if r.estimate && r.prices != nil {
+	// Not for a restore check will refuse: the lookup can take a while, for an answer that isn't needed.
+	if r.estimate && r.prices != nil && (r.dryRun || r.check(c) == nil) {
 		e = r.priceEstimate(c)
 	}
 	ir.info(r.planText(p, c, e), false, r.planRecord(p, c, e))

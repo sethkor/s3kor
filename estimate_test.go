@@ -308,3 +308,20 @@ func TestRestoreEstimate(t *testing.T) {
 		t.Errorf("plan's estimate %+v", est)
 	}
 }
+
+// findPrice gives no price when more than one listed price matches and they differ, as GetProducts' order can't
+// pick one; the same price listed twice is fine.
+func TestFindPriceAmbiguous(t *testing.T) {
+	prices := []listPrice{{usageType: "APS2-Requests-Tier5", unit: "Requests", usd: 0},
+		{usageType: "APS2-Requests-Tier5", operation: "RestoreObjectBulk", unit: "Requests", usd: 0.001}}
+	if _, reason := findPrice(prices, "Requests-Tier5", requestOp); !strings.Contains(reason, "more than one") {
+		t.Errorf("two prices: reason %q", reason)
+	}
+	prices[1].usd = 0
+	if p, reason := findPrice(prices, "Requests-Tier5", requestOp); reason != "" || p.usd != 0 {
+		t.Errorf("the same price twice: %+v, %q", p, reason)
+	}
+	if _, reason := findPrice(prices, "Requests-Tier5", storageOp); reason != "" {
+		t.Errorf("storageOp takes the one without an operation: %q", reason)
+	}
+}

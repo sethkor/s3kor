@@ -143,14 +143,24 @@ func isUsage(usageType, want string) bool {
 	return ok && usagePrefix.MatchString(prefix)
 }
 
-// findPrice is the price of the usage type whose operation op accepts, if listed.
-func findPrice(prices []listPrice, usage string, op func(string) bool) (listPrice, bool) {
+// findPrice is the price of the usage type whose operation op accepts, or why there's none: it isn't listed, or
+// more than one price matches (GetProducts gives its entries in no set order, so the first can't be trusted).
+func findPrice(prices []listPrice, usage string, op func(string) bool) (listPrice, string) {
+	var found []listPrice
 	for _, p := range prices {
 		if isUsage(p.usageType, usage) && op(p.operation) {
-			return p, true
+			found = append(found, p)
 		}
 	}
-	return listPrice{}, false
+	if len(found) == 0 {
+		return listPrice{}, "no " + usage + " price in the Price List"
+	}
+	for _, p := range found[1:] {
+		if p.usd != found[0].usd || p.unit != found[0].unit {
+			return listPrice{}, "more than one " + usage + " price in the Price List"
+		}
+	}
+	return found[0], ""
 }
 
 // The Price List's operations for a retrieval's bytes by archive; GLACIER's is RestoreObject, or none.
@@ -174,14 +184,23 @@ func retrievalOp(class, archive string) func(string) bool {
 	if want != "" {
 		return func(op string) bool { return op == want }
 	}
-	return func(op string) bool {
-		return op != opDeepArchiveRestore && op != opIntAARestore && op != opIntDAARestore
-	}
+	// GLACIER's: RestoreObject for Standard and Bulk, none for Expedited.
+	return func(op string) bool { return op == "RestoreObject" || op == "" }
 }
 
-// requestOp accepts a restore request's operation: not a lifecycle transition (S3-GlacierTransition and the like
-// share Requests-Tier3), which leaves RestoreObject, RestoreObjectBulk, RestoreObjectExpedited, or none.
-func requestOp(op string) bool { return !strings.HasPrefix(op, "S3-") }
+// requestOp accepts a restore request's operation: RestoreObject, RestoreObjectBulk, RestoreObjectExpedited, or none
+// (GLACIER's Bulk and Expedited), but not a lifecycle transition (S3-GlacierTransition and S3-GDATransition share
+// Requests-Tier3).
+func requestOp(op string) bool {
+	switch op {
+	case "", "RestoreObject", "RestoreObjectBulk", "RestoreObjectExpedited":
+		return true
+	}
+	return false
+}
+
+// storageOp accepts STANDARD storage's operation: none.
+func storageOp(op string) bool { return op == "" }
 
 // requestUsage is the usage type of a restore request at the tier from the archive (S3 user guide, "Understanding
 // your AWS billing and usage reports for Amazon S3"); "" where the tier isn't offered.
@@ -257,6 +276,9 @@ func (r *restorer) priceEstimate(c planCounts) *restoreEstimate {
 	switch {
 	case c.toRestore.objects == 0:
 		return nil
+	case r.noEstimate != "":
+		e.reason = r.noEstimate
+		return e
 	case r.svc.Options().BaseEndpoint != nil:
 		e.reason = "a custom endpoint's prices aren't in the AWS Price List"
 		return e
@@ -283,10 +305,11 @@ func (r *restorer) priceEstimate(c planCounts) *restoreEstimate {
 		add := func(part, usage string, op func(string) bool, quantity float64, scale float64, reason string) {
 			it := estimateItem{class: class, archive: archive, part: part, usageType: usage, quantity: quantity}
 			if reason == "" {
-				if p, ok := findPrice(prices, usage, op); ok {
+				var p listPrice
+				if p, reason = findPrice(prices, usage, op); reason == "" {
 					it.usageType, it.unit, it.perUnit, it.cost = p.usageType, p.unit, p.usd, quantity*p.usd*scale
 				} else {
-					reason = "no " + usage + " price in the Price List for " + region
+					reason += " for " + region
 				}
 			}
 			it.reason = reason
@@ -305,7 +328,7 @@ func (r *restorer) priceEstimate(c planCounts) *restoreEstimate {
 		if r.days == 0 {
 			reason = "--days not given"
 		}
-		add(partStorage, restoredCopyUsage, func(string) bool { return true }, gb, float64(r.days)/30, reason)
+		add(partStorage, restoredCopyUsage, storageOp, gb, float64(r.days)/30, reason)
 	}
 	return e
 }
@@ -344,7 +367,7 @@ func (r *restorer) estimateText(e *restoreEstimate) []string {
 		case partRetrieval:
 			how = fmt.Sprintf("%.3f GB at %s/GB", it.quantity, priceText(it.perUnit))
 		case partRequests:
-			how = fmt.Sprintf("%.0f at %s per 1,000", it.quantity, priceText(it.perUnit*1000))
+			how = fmt.Sprintf("%s at %s per 1,000", groupDigits(int64(it.quantity)), priceText(it.perUnit*1000))
 		case partStorage:
 			how = fmt.Sprintf("%.3f GB as STANDARD for %s at %s/GB-month", it.quantity, plural(int64(r.days), "day"),
 				priceText(it.perUnit))
@@ -353,6 +376,15 @@ func (r *restorer) estimateText(e *restoreEstimate) []string {
 	}
 	lines = append(lines, "    It can't see discounts, credits, private pricing or data transfer.")
 	return lines
+}
+
+// groupDigits is n with commas between thousands: 1,234,567.
+func groupDigits(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 // priceText is a unit price as listed, without trailing zeros: 0.0036, 0.05, 0. It's rounded to 10 places, as the
@@ -390,12 +422,17 @@ func estimateJSON(e *restoreEstimate) *jsonEstimate {
 		return j
 	}
 	total, complete := e.total()
+	total = math.Round(total*1e6) / 1e6
 	j.Total, j.Complete = &total, complete
 	for _, it := range e.items {
 		ji := jsonEstimateItem{StorageClass: it.class, ArchiveStatus: it.archive, Part: it.part, UsageType: it.usageType,
 			Quantity: it.quantity, Unit: it.unit, NoEstimate: it.reason}
 		if it.reason == "" {
-			ji.PricePerUnit, ji.Cost = &it.perUnit, &it.cost
+			// Rounded, so the JSON shows no float noise: unit prices to the Price List's 10 places, costs to 6.
+			perUnit, cost := math.Round(it.perUnit*1e10)/1e10, math.Round(it.cost*1e6)/1e6
+			ji.PricePerUnit, ji.Cost = &perUnit, &cost
+		} else {
+			ji.Unit = ""
 		}
 		j.Items = append(j.Items, ji)
 	}
