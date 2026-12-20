@@ -409,7 +409,7 @@ failure with its own error, and exits `1`.
 #### JSON output
 
 `--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
-`sync`, `rm`, `restore` and `ls`: one per object listed, copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last. Nothing
+`sync`, `rm`, `restore` and `ls`: one per object listed, copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last; `restore` starts with a `plan` record, and `restore --status` gives a `status` record per object. Nothing
 else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
 stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
 
@@ -428,7 +428,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | Field | In | What |
 |---|---|---|
 | `schema` | every object | The schema's version, `1`. It goes up only if a field changes meaning or is removed; new fields and new `op` values can be added without it, so ignore what you don't know. |
-| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `restore` (`restore`: a restore requested, or with a `reason`, one S3 had already), `list` (`ls`), `error` or `summary` |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
@@ -436,17 +436,19 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
 | `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
-| `storage_class` | `list`, `skip`, `restore` | `STANDARD`, `STANDARD_IA`, … as S3 gives it (on a `restore` record or a `skip` with reason `not_archived`, the object's, from the listing); on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
+| `storage_class` | `list`, `skip`, `restore`, `status` | `STANDARD`, `STANDARD_IA`, … as S3 gives it (on a `restore` or `status` record, or a `skip` with one of `restore`'s reasons, the object's, from the listing, or the HeadObject without `-r`); on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `reason` | `skip`, `restore` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `not_archived` (`restore`: it can be read as it is). On a `restore`: `already_restored` (S3 had a restored copy and extended its expiry) or `in_progress` (a restore was already under way); none for a restore requested |
-| `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
-| `objects`, `bytes` | `summary` | Objects done (listed, for `ls`; restores requested, for `restore`) and their bytes; skipped, kept and deleted ones not included |
+| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `not_archived` (it can be read as it is), `already_restored` (a restored copy is there to read) or `in_progress` (a restore is under way). On a `status` record, the object's state: one of those three, or `not_started` |
+| `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
+| `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
+| `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
+| `tier`, `days`, `days_needed`, `classes` | `plan` | `restore`'s plan: the tier and `--days` it would use (`days` left out when not given), how many of the objects need `--days`, and the objects to restore by class: `[{"storage_class":"GLACIER","objects":2,"bytes":128}]`, Intelligent-Tiering's with its `archive_status` |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
-| `requested`, `already_restored`, `in_progress`, `not_archived` | `summary` | `restore`'s: restores requested (to request, with `dry_run`; `bytes` is their size), restored copies whose expiry was extended, restores already in progress, and objects that needed none. Each is left out when there were none |
+| `requested`, `already_restored`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, a restore in progress, not archived. Each is left out when there were none. `--status`'s summary gives all but `requested`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is the first restored copy's to lapse, in a `plan` and `--status`'s summary, where there is one |
 | `seconds` | `summary` | Time taken |
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
@@ -1098,40 +1100,67 @@ restore it, as `aws s3api restore-object` does; with `-r`, every archived object
 time, selected with the same wildcards and filters as `rm` ([Wildcards and filters](#wildcards-and-filters)).
 `--version-id` restores one version of one object.
 
+A restore costs money, and the cost grows with the data, so `restore` always plans first, in one walk, and asks before
+it sends any request:
+
 ```
-s3kor restore -r -v --tier Bulk s3://bucket/2019/
+$ s3kor restore -r -v --tier Bulk --days 7 s3://bucket/2019/
+Plan: 2 objects to restore, 3.9 GiB, at tier Bulk for 7 days
+  DEEP_ARCHIVE: 1 object, 3.5 GiB
+  GLACIER: 1 object, 400.0 MiB
+  Skipped: 12 not archived, 1 already restored (earliest expiry 2026-12-27 00:00 UTC), 1 in progress
+Restore 2 objects (3.9 GiB) at tier Bulk? [y/N] y
 restore: s3://bucket/2019/a.tar
-restore: s3://bucket/2019/b.tar (already in progress)
-Done: 1 object restore requested, 3.9 GiB in 410ms, 1 already in progress, 12 not archived
+restore: s3://bucket/2019/b.tar
+Done: 2 objects restore requested, 3.9 GiB in 410ms, 1 already restored, 1 in progress, 12 not archived
 ```
 
 Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
 
-- **s3kor doesn't wait.** A restore takes hours: in the `Standard` tier (the default) 3 to 5 hours for `GLACIER` and up
-  to 12 for `DEEP_ARCHIVE`; in `Bulk`, the cheapest, 5 to 12 hours for `GLACIER` and up to 48 for `DEEP_ARCHIVE`;
-  `Expedited`, 1 to 5 minutes, only for `GLACIER` and Intelligent-Tiering's Archive Access tier (`restore` refuses it
-  for a `DEEP_ARCHIVE` object, which fails). `aws s3api head-object` shows a restore's progress in its `Restore`
-  field.
+- **The plan** lists and filters, then reads each archived object with a HeadObject (objects of other classes need
+  none) and skips what needs no restore: objects not archived (any other class, `GLACIER_IR` included, and
+  Intelligent-Tiering objects not in an archive tier), ones already restored (with the earliest expiry), and ones with
+  a restore in progress. The rest are broken down by storage class (Intelligent-Tiering's by archive tier), in
+  objects and bytes, with the tier and `--days` that would be used. Only those are billed, and only those are
+  restored: the restore sends exactly what the plan showed, with no second walk. So a re-run is safe, and restores
+  only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`.
+- **The question** is `Restore N objects (X GiB) at tier T? [y/N]`, on stderr; `y` or `yes` restores, anything else
+  restores nothing (exit `2`). `--yes` skips it. When stdin isn't a terminal (a script, cron), `restore` refuses
+  (exit `2`) unless `--yes` is given: it never assumes yes. With nothing to restore it asks nothing.
+- **`--dry-run`** prints the same plan, a `(dryrun)` line per object with `-v`, and stops. It needs no `--days`, so you
+  can see the sizes before choosing one; the plan says what a restore would refuse, such as a missing `--days`.
+- **`--days N`** has no default: it's required whenever a `GLACIER` or `DEEP_ARCHIVE` object is to be restored, and a
+  restore without it is refused after the plan, before the question (exit `2`), naming how many objects need it. It
+  sets how long each restored copy stays readable, counted from when the restore finishes, and so how long you pay to
+  store it as `STANDARD`. Intelligent-Tiering takes no days, so none are sent, and the plan says so: its object moves
+  back to the Frequent Access tier for good.
+- **`--tier`**: in `Standard` (the default) a restore takes 3 to 5 hours for `GLACIER` and up to 12 for
+  `DEEP_ARCHIVE`; in `Bulk`, the cheapest, 5 to 12 hours for `GLACIER` and up to 48 for `DEEP_ARCHIVE`; `Expedited`,
+  1 to 5 minutes, only for `GLACIER` and Intelligent-Tiering's Archive Access tier. A plan with `--tier Expedited`
+  and any `DEEP_ARCHIVE` object (or one in Intelligent-Tiering's Deep Archive Access tier) is refused before anything
+  is sent (exit `2`).
 - **It costs money.** `GLACIER` and `DEEP_ARCHIVE` charge per GB retrieved and per request, by tier (`Bulk` is free for
   `GLACIER`), and the restored copy is billed as `STANDARD` storage for `--days`, on top of the archived object. From
-  Intelligent-Tiering, `Standard` and `Bulk` are free. See [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/).
-- **`--days`** (7 by default) is how long a `GLACIER` or `DEEP_ARCHIVE` object's restored copy stays readable, counted
-  from when the restore finishes; a week leaves time to run the copy without paying for the retrieval again.
-  Intelligent-Tiering takes no days, so none are sent: its object moves back to the Frequent Access tier for good.
-- **What it skips:** objects of any other storage class (`GLACIER_IR` included) are counted as `not archived` and left
-  alone. A listing can't tell whether an Intelligent-Tiering object is in an archive tier, so `restore` asks for each
-  one, and counts one S3 says isn't archived as `not archived` too; `--dry-run` lists every Intelligent-Tiering object
-  as one it would restore.
-- **What it reports:** a restore already in progress (`409 RestoreAlreadyInProgress`) is counted, not a failure. An
-  object already restored gets its copy's expiry moved to `--days` from now, and is reported as `already restored
-  (expiry extended)`. Any other error fails that object (exit `1`) and the rest carry on, as with `rm`. `--output=json`
-  gives a `restore` record per object ([JSON output](#json-output)).
+  Intelligent-Tiering, `Standard` and `Bulk` are free. The plan's HeadObjects are billed as GET requests. See
+  [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/).
+- **s3kor doesn't wait** for the restore. **`--status`** reads each matching object as the plan does and reports how
+  many are restored (with the earliest expiry), in progress, not started and not archived; `-v` adds a line per
+  archived object, `--output=json` a `status` record per object. It restores nothing and asks nothing, so run it
+  until everything is restored, then copy.
+- **What it reports:** a restore that another got to first, after the plan read the object, is counted as in
+  progress (`409 RestoreAlreadyInProgress`) or already restored, not as a failure. An object that can't be read for
+  the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed listing
+  restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a `restore`
+  record per restore requested and a `skip` record, with its reason, for each object that needed none
+  ([JSON output](#json-output)).
 
 ```
-  -q, --[no-]quiet          Print nothing but errors: --output=silent.
+  -q, --[no-]quiet          Print nothing but errors and the question: --output=silent.
   -r, --[no-]recursive      Restore every archived object under the prefix
-      --days=7              How many days a restored GLACIER or DEEP_ARCHIVE object stays readable (billed as STANDARD storage meanwhile); not sent for Intelligent-Tiering, whose objects move back to its Frequent Access tier
+      --days=N              How many days a restored GLACIER or DEEP_ARCHIVE object stays readable (billed as STANDARD storage meanwhile); no default: required when any is to be restored. Not sent for Intelligent-Tiering, whose objects move back to its Frequent Access tier
       --tier=Standard       Retrieval tier: Standard, Bulk (cheapest, slowest) or Expedited (not for DEEP_ARCHIVE)
+      --[no-]yes            Restore what the plan shows without asking; needed when stdin isn't a terminal
+      --[no-]status         Report how many objects are restored, in progress, not started or not archived, and restore nothing
   -c, --concurrent=30       Maximum number of objects to work on at once.
       --version-id=ID       Restore this version of the object; without -r
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).

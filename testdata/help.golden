@@ -1200,15 +1200,22 @@ Flags:
       --[no-]dry-run             For cp (not with - or --tar), sync, rm and
                                  restore, print what would be done (chatty marks
                                  each line (dryrun)) and change nothing
-  -q, --[no-]quiet               Print nothing but errors: --output=silent.
+  -q, --[no-]quiet               Print nothing but errors and the question:
+                                 --output=silent.
   -r, --[no-]recursive           Restore every archived object under the prefix
-      --days=7                   How many days a restored GLACIER or
+      --days=N                   How many days a restored GLACIER or
                                  DEEP_ARCHIVE object stays readable (billed
-                                 as STANDARD storage meanwhile); not sent for
-                                 Intelligent-Tiering, whose objects move back to
-                                 its Frequent Access tier
+                                 as STANDARD storage meanwhile); no default:
+                                 required when any is to be restored. Not sent
+                                 for Intelligent-Tiering, whose objects move
+                                 back to its Frequent Access tier
       --tier=Standard            Retrieval tier: Standard, Bulk (cheapest,
                                  slowest) or Expedited (not for DEEP_ARCHIVE)
+      --[no-]yes                 Restore what the plan shows without asking;
+                                 needed when stdin isn't a terminal
+      --[no-]status              Report how many objects are restored,
+                                 in progress, not started or not archived,
+                                 and restore nothing
   -c, --concurrent=30            Maximum number of objects to work on at once.
       --version-id=ID            Restore this version of the object; without -r
       --include=PATTERN ...      Work on the keys or files that match PATTERN
