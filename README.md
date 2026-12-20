@@ -614,10 +614,8 @@ already finish in none. How s3kor decides:
   the level's folders it hasn't reached yet, each in full, found by listing the level once with `/` as the delimiter.
   It drops the keys of the folders taken that way (their own listings give them), and once a run of them has been
   listed it jumps past them (`start-after`) instead of paging through them. So it never makes more requests one after
-  another than listing one page at a time would, and makes fewer where folders listed alongside save it pages. A folder
-  is taken only once its first page is back, and only if the listing one page at a time hasn't reached it yet, so
-  nothing is missed or listed twice; once that listing is done, the requests for folders not yet taken are cancelled
-  rather than waited for.
+  another than listing one page at a time would, and makes fewer where folders listed alongside save it pages. A folder it has already reached is never
+  taken, so nothing is missed or listed twice.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
   gone down into, up to 4 levels, to find folders to list alongside.
 - Once at least 32 of the folders listed alongside have been listed and 3 in 4 of them were small (one page of under
