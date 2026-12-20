@@ -301,7 +301,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
 | Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
 | Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
-| S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a `cp` or `sync` skips the tags silently; `mv` fails, rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
+| S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
 | `mv` | Those of `cp`, plus `s3:DeleteObject` on the source and `s3:GetObject` on an S3 destination (each copy is checked before its source goes) |
 | `rm`, `sync --delete` | `s3:DeleteObject`; `rm` of one key with a size or date filter, `s3:GetObject` too |
 | `rm --multi-part` | `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload` |
