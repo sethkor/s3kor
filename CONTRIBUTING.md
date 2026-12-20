@@ -28,6 +28,9 @@ When they do open:
   (`.golangci.yml`). Fix a warning rather than silencing it; a `//nolint` says why on the same line.
 - **Compatible with `aws s3`:** where s3kor mirrors an `aws s3` command, its flags and output stay the same. A new or
   changed flag goes in README.md in the same PR.
+- **A new AWS call is in the IAM table:** a change that makes a new SDK call, or an existing one from a new command or
+  flag, updates README.md's [IAM permissions](README.md#iam-permissions) table (and its example policies, if the
+  call is one they cover) in the same PR.
 - **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint and govulncheck are required to merge to
   `master`, and the integration tests run too; CodeQL, zizmor (on the workflows) and OpenSSF Scorecard also run.
   A pull request that changes only Markdown skips the tests, lint, govulncheck and the integration tests, whose
