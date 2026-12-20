@@ -1439,8 +1439,12 @@ The safety rules:
 `sync --dest-profile` moves a bucket from one S3-compatible provider to another: each side has a profile of its own,
 with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
 
-1. Give each provider a profile with its `endpoint_url` in `~/.aws/config` (and its keys in `~/.aws/credentials`), and
-   unset `AWS_ENDPOINT_URL` and `AWS_ENDPOINT_URL_S3`, which would apply to both sides:
+1. Give each provider a profile with its `endpoint_url` and its own region in `~/.aws/config`, and its keys in
+   `~/.aws/credentials`. Use the region the provider gives you, not `us-east-1` as is: Backblaze B2's, for example,
+   must match its endpoint (`us-west-004` for `https://s3.us-west-004.backblazeb2.com`). Unset `AWS_ENDPOINT_URL`
+   and `AWS_ENDPOINT_URL_S3`, which would apply to both sides.
+
+   `~/.aws/config`:
 
    ```
    [profile old]
@@ -1448,8 +1452,27 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    endpoint_url = https://s3.old-provider.example
 
    [profile new]
-   region = us-east-1
-   endpoint_url = https://s3.new-provider.example
+   region = us-west-004
+   endpoint_url = https://s3.us-west-004.backblazeb2.com
+   ```
+
+   `~/.aws/credentials` (no `profile` before the name here):
+
+   ```
+   [old]
+   aws_access_key_id = <old provider's key ID>
+   aws_secret_access_key = <old provider's secret key>
+
+   [new]
+   aws_access_key_id = <new provider's key ID>
+   aws_secret_access_key = <new provider's secret key>
+   ```
+
+   Then create the destination bucket, if it doesn't exist yet
+   ([Make and remove a bucket](#make-and-remove-a-bucket---mb-rb)):
+
+   ```
+   s3kor --profile new mb s3://new-bucket
    ```
 
 2. Copy while the old bucket is still in use, as often as you like: each run copies only what is new or changed.
@@ -1458,27 +1481,53 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    s3kor --profile old sync s3://old-bucket/ s3://new-bucket/ --dest-profile new
    ```
 
-3. At cutover, once nothing writes to the old bucket, run it again with `--delete`, so that the new bucket has only
-   what the old one has ([Deleting with --delete](#deleting-with---delete)); `--max-delete N` stops it if there is more
-   to delete than you expect.
+3. Cutover. From here until step 4's `compare` exits `0`, nothing may write to either bucket: stop every app that
+   writes to the old one, and don't point anything at the new one yet. Then run the sync again with `--delete`, so
+   that the new bucket has only what the old one has ([Deleting with --delete](#deleting-with---delete)). `--delete`
+   removes anything in the new bucket that the old one lacks, including anything an app has already written there.
+   `--max-delete N` stops it if there is more to delete than you expect.
+
+   ```
+   s3kor --profile old sync --delete --max-delete 100 s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   ```
+
+   If both buckets have the same name, `sync --delete` is refused (exit `2`): its overlap check compares bucket names
+   only, even with `--dest-profile`. Run the sync without `--delete`, then `compare` (step 4), which has no such
+   check: each `only in destination: s3://bucket/key` line is a key the old bucket lacks. Delete each one with
+   `s3kor --profile new rm s3://bucket/key` ([Remove](#remove---rm)).
 4. Finish with a `--checksum` pass, which compares same-sized pairs by content rather than by modification time
    ([Comparing with --checksum](#comparing-with---checksum)), then check with `compare`, which exits `0` when the two
-   match. Watch stderr: a pair they can't compare by content (one side has no checksum the other has, or their
-   parts differ in size) falls back, with a warning, to the date rule in `sync` and to size alone in `compare`.
+   match. Move your apps to the new bucket only once it does.
 
    ```
    s3kor --profile old sync --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
    s3kor --profile old compare --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
    ```
 
+   Watch stderr. A pair can't be compared by content when the two sides share no checksum and their ETags aren't
+   both MD5s (SSE-KMS or SSE-C objects, or a provider whose ETags aren't MD5s), or when they were uploaded in parts
+   of different sizes. Such a pair falls back, with a warning, to the date rule in `sync` and to size alone in
+   `compare`. A copy with `--dest-profile` uploads large objects in 5 MiB parts ([Supports different AWS account
+   credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so an object the
+   source holds in parts of another size is usually checked by size alone. A HeadObject that fails is a failure,
+   not a fallback.
+
 Before you start:
 
 - There is no server-side copy between providers: every byte is downloaded to the machine running s3kor and uploaded
-  again ([Supports different AWS account credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)),
-  so run it close to the data.
+  again ([Supports different AWS account
+  credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so run it close to
+  the data.
 - Check the source provider's egress pricing, and any free allowance, first.
 - `sync` holds the destination's listing in memory, which grows with its object count: at millions of objects, see
   https://github.com/sethkor/s3kor/issues/211.
+- Only each object's current version is copied: older versions and delete markers stay behind.
+- Bucket settings aren't copied: set up versioning, lifecycle rules, the bucket policy and CORS on the new bucket
+  yourself.
+- Every upload sends an ACL, server-side encryption and a storage class: `--acl` (default `private`), `--sse`
+  (default `AES256`) and `--storage-class` (default `STANDARD`). The source object's own ACL, encryption and class
+  aren't kept. You can pick other values from each flag's list, but not leave them out, so a provider that rejects
+  one of them fails every upload, and one that ignores them applies its own.
 - s3kor is untested against Backblaze B2 (endpoint `https://s3.<region>.backblazeb2.com`) and every provider but AWS
   S3 and the stores CI runs against, SeaweedFS and moto (https://github.com/sethkor/s3kor/issues/214). A feature a
   provider doesn't support may fail, such as object tags, which a copy sends whenever the source object has them; an
