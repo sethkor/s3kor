@@ -37,6 +37,8 @@ const (
 	opSkip     op = "skip" // sync: the destination is already up to date; with reason, why else it was skipped
 	opKept     op = "kept" // cp: the destination exists, and --no-clobber or --if-* kept it
 	opList     op = "list" // ls, in the json output only
+	// opRestore is restore's: a restore requested, or with reason, one S3 already had (restore.go).
+	opRestore op = "restore"
 
 	// compare's (compare.go): a key only one side has, a pair that differs, and a pair that is the same.
 	opOnlySource op = "only_source"
@@ -70,10 +72,12 @@ type objectEvent struct {
 	etag string
 	// dstBytes is the destination's size, in compare's differs event.
 	dstBytes int64
-	// reason is why an opSkip skipped an object other than being up to date: reasonArchived. Empty otherwise.
+	// reason is why an opSkip skipped an object other than being up to date: reasonArchived, or restore's
+	// reasonNotArchived; or on an opRestore, a restore S3 had already: reasonAlreadyRestored, reasonInProgress. Empty
+	// otherwise.
 	reason string
 	// storageClass is an archived skip's storage class (archivedTier's, without the access tier), where S3's error
-	// gave it; empty otherwise.
+	// gave it, or the object's storage class in restore's events; empty otherwise.
 	storageClass string
 }
 
@@ -177,8 +181,12 @@ type tally struct {
 	deleted  atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
 	kept     atomic.Int64
 	archived atomic.Int64 // skipped by --skip-archived; not in skipped, which counts objects up to date
-	failures atomic.Int64
-	dryRun   atomic.Bool // set by a --dry-run event, or up front (markDryRun)
+	// restore's (restore.go): restores requested, restored copies whose expiry was extended, restores already in
+	// progress, and objects that needed none. None of them is in objects.
+	restoreRequested, restoreExtended, restoreInProgress, notArchived atomic.Int64
+	failures                                                          atomic.Int64
+	dryRun                                                            atomic.Bool // set by a --dry-run event, or up front (markDryRun)
+	restore                                                           atomic.Bool // restore's run, set up front (markRestore)
 }
 
 func (t *tally) begin() { t.started = time.Now() }
@@ -188,10 +196,24 @@ func (t *tally) add(ev objectEvent) {
 		t.dryRun.Store(true)
 	}
 	switch ev.op {
+	case opRestore:
+		switch ev.reason {
+		case reasonAlreadyRestored:
+			t.restoreExtended.Add(1)
+		case reasonInProgress:
+			t.restoreInProgress.Add(1)
+		default:
+			t.restoreRequested.Add(1)
+			t.bytes.Add(ev.bytes)
+		}
+		return
 	case opSkip:
-		if ev.reason == reasonArchived {
+		switch ev.reason {
+		case reasonArchived:
 			t.archived.Add(1)
-		} else {
+		case reasonNotArchived:
+			t.notArchived.Add(1)
+		default:
 			t.skipped.Add(1)
 		}
 		return
@@ -204,6 +226,36 @@ func (t *tally) add(ev objectEvent) {
 	}
 	t.objects.Add(1)
 	t.bytes.Add(ev.bytes)
+}
+
+// restoring reports whether the events were restore's.
+func (t *tally) restoring() bool {
+	return t.restore.Load() ||
+		t.restoreRequested.Load()+t.restoreExtended.Load()+t.restoreInProgress.Load()+t.notArchived.Load() > 0
+}
+
+// restoreSummary is restore's closing line: "Done: 2 objects restore requested, 1.5 GiB in 1.2s, 1 already restored
+// (expiry extended), 1 already in progress, 3 not archived", with "Dry run" and "to restore" under --dry-run.
+func (t *tally) restoreSummary(done string, elapsed time.Duration) string {
+	what := " restore requested"
+	if t.dryRun.Load() {
+		what = " to restore"
+	}
+	s := done + ": " + plural(t.restoreRequested.Load(), "object") + what
+	if b := t.bytes.Load(); b > 0 {
+		s += ", " + humanBytes(b)
+	}
+	s += " in " + elapsed.Round(10*time.Millisecond).String()
+	if n := t.restoreExtended.Load(); n > 0 {
+		s += fmt.Sprintf(", %d already restored (expiry extended)", n)
+	}
+	if n := t.restoreInProgress.Load(); n > 0 {
+		s += fmt.Sprintf(", %d already in progress", n)
+	}
+	if n := t.notArchived.Load(); n > 0 {
+		s += fmt.Sprintf(", %d not archived", n)
+	}
+	return s
 }
 
 // summary is the closing line: objects and bytes done, the time taken and the average speed, then what was deleted,
@@ -219,6 +271,9 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 		done = "\x1b[32m" + done + "\x1b[0m"
 	}
 	objects, bytes, deleted := t.objects.Load(), t.bytes.Load(), t.deleted.Load()
+	if t.restoring() {
+		return t.withFailures(t.restoreSummary(done, elapsed), color)
+	}
 	onlyDeletes := objects == 0 && deleted > 0
 	deletedWord := "deleted"
 	if t.dryRun.Load() {
@@ -249,6 +304,11 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	if n := t.archived.Load(); n > 0 {
 		s += fmt.Sprintf(", %d skipped (archived)", n)
 	}
+	return t.withFailures(s, color)
+}
+
+// withFailures ends a summary with the failures, if any, coloured red when color is set.
+func (t *tally) withFailures(s string, color bool) string {
 	if n := t.failures.Load(); n > 0 {
 		f := fmt.Sprintf("%d failed", n)
 		if color {
@@ -309,11 +369,20 @@ func (c *chattyReporter) done(ev objectEvent) {
 	if ev.dst != "" {
 		line += " to " + ev.dst
 	}
+	switch ev.reason {
+	case reasonAlreadyRestored:
+		line += " (already restored: expiry extended)"
+	case reasonInProgress:
+		line += " (already in progress)"
+	}
 	c.println(c.out, line)
 }
 
 // markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
 func (c *chattyReporter) markDryRun() { c.t.dryRun.Store(true) }
+
+// markRestore makes the summary restore's, whatever the events (restoreMarker).
+func (c *chattyReporter) markRestore() { c.t.restore.Store(true) }
 
 func (c *chattyReporter) note(msg string) { c.println(c.errOut, "s3kor: "+msg) }
 
@@ -403,6 +472,9 @@ func (p *prettyReporter) failed(error) { p.t.failures.Add(1) }
 // markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
 func (p *prettyReporter) markDryRun() { p.t.dryRun.Store(true) }
 
+// markRestore makes the summary restore's, whatever the events (restoreMarker).
+func (p *prettyReporter) markRestore() { p.t.restore.Store(true) }
+
 // dryRunMarker is a reporter whose summary can be marked as a dry run's up front (--dry-run), so a dry run with
 // nothing to do still says so.
 type dryRunMarker interface{ markDryRun() }
@@ -451,10 +523,16 @@ type jsonRecord struct {
 	Skipped *int64 `json:"skipped,omitempty"`
 	Kept    *int64 `json:"kept,omitempty"`
 	// Archived is the objects --skip-archived skipped: given only where there were any, as the flag is new.
-	Archived *int64   `json:"archived,omitempty"`
-	Deleted  *int64   `json:"deleted,omitempty"`
-	Failed   *int64   `json:"failed,omitempty"`
-	Seconds  *float64 `json:"seconds,omitempty"`
+	Archived *int64 `json:"archived,omitempty"`
+	Deleted  *int64 `json:"deleted,omitempty"`
+	// restore's: restores requested (to request, with dry_run), restored copies whose expiry was extended, restores
+	// already in progress, and objects that needed none. Each is given only where there were any.
+	Requested       *int64   `json:"requested,omitempty"`
+	AlreadyRestored *int64   `json:"already_restored,omitempty"`
+	InProgress      *int64   `json:"in_progress,omitempty"`
+	NotArchived     *int64   `json:"not_archived,omitempty"`
+	Failed          *int64   `json:"failed,omitempty"`
+	Seconds         *float64 `json:"seconds,omitempty"`
 
 	// compare's summary: how many keys, and their bytes, were the same, differed or were only on one side (a pair's
 	// bytes are the source's).
@@ -556,6 +634,9 @@ func failedObject(err error) (src, dst, versionID string) {
 // markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
 func (j *jsonReporter) markDryRun() { j.t.dryRun.Store(true) }
 
+// markRestore makes the summary restore's: its objects are the restores requested (restoreMarker).
+func (j *jsonReporter) markRestore() { j.t.restore.Store(true) }
+
 func (j *jsonReporter) note(msg string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -565,8 +646,13 @@ func (j *jsonReporter) note(msg string) {
 func (j *jsonReporter) finish() {
 	objects, bytes, skipped, kept, deleted, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(),
 		j.t.kept.Load(), j.t.deleted.Load(), j.t.failures.Load()
+	if j.t.restoring() {
+		objects = j.t.restoreRequested.Load() // with bytes, their size
+	}
 	j.finishWith(jsonRecord{Objects: &objects, Bytes: &bytes, Skipped: &skipped, Kept: &kept, Deleted: &deleted,
-		Archived: nonZero(j.t.archived.Load()), Failed: &failed, DryRun: j.t.dryRun.Load()})
+		Archived: nonZero(j.t.archived.Load()), Failed: &failed, DryRun: j.t.dryRun.Load(),
+		Requested: nonZero(j.t.restoreRequested.Load()), AlreadyRestored: nonZero(j.t.restoreExtended.Load()),
+		InProgress: nonZero(j.t.restoreInProgress.Load()), NotArchived: nonZero(j.t.notArchived.Load())})
 }
 
 // nonZero is n, or nil for 0: a summary field left out when there's nothing to count.

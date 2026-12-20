@@ -200,7 +200,7 @@ func reportError(w io.Writer, err error) int {
 			what, it = "1 object is", "it"
 		}
 		_, _ = fmt.Fprintf(w, "s3kor: %s archived %s and "+
-			"can't be read until restored: restore %s first (aws s3api restore-object; it takes hours), then run this "+
+			"can't be read until restored: restore %s first (s3kor restore; it takes hours), then run this "+
 			"again, or skip %s with --skip-archived (cp, mv and sync)\n", what, archivedSummary(classes), it, it)
 	}
 	if isTooManyOpenFiles(err) {

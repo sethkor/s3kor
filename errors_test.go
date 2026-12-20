@@ -282,7 +282,7 @@ func TestCopyReportsArchived(t *testing.T) {
 			t.Errorf("%d bytes: exit %d, want %d", size, code, exitFailed)
 		}
 		if got := out.String(); !strings.Contains(got, "InvalidObjectState") ||
-			!strings.Contains(got, tc.want) || !strings.Contains(got, "restore-object") ||
+			!strings.Contains(got, tc.want) || !strings.Contains(got, "s3kor restore") ||
 			!strings.Contains(got, "--skip-archived") {
 			t.Errorf("%d bytes: stderr:\n%s\nwant InvalidObjectState, then %q, how to restore it and --skip-archived",
 				size, got, tc.want)

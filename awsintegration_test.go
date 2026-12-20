@@ -1182,6 +1182,18 @@ func TestAWSArchived(t *testing.T) {
 				strings.Join(args, " "), res.code, src, res.stderr)
 		}
 	}
+	// restore --dry-run lists it as one it would restore, from a listing or a HeadObject. Only a dry run: the object
+	// is read-only to the tests, and a real restore costs money and changes its state.
+	for _, args := range [][]string{
+		{"--dry-run", "restore", "-v", "-r", s3uri(awsStaging, "archive/")},
+		{"--dry-run", "restore", "-v", src},
+	} {
+		res := runS3korAWS(t, nil, args...)
+		if res.code != exitOK || !strings.Contains(res.stdout, "(dryrun) restore: "+src+"\n") {
+			t.Errorf("s3kor %s: exit %d, want 0, listing %s as one to restore\nstdout: %s\nstderr: %s",
+				strings.Join(args, " "), res.code, src, res.stdout, res.stderr)
+		}
+	}
 }
 
 // TestAWSBigCopy: a server-side copy of the 5.5 GiB object, which S3's CopyObject (5 GiB at most) can't do in one
