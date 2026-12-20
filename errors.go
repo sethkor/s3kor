@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -97,21 +99,84 @@ func failureCount(err error) int {
 // Intelligent-Tiering archive tier (https://github.com/sethkor/s3kor/issues/187). A list of per-object errors counts
 // each object once.
 func archivedCount(err error) int {
+	return len(archivedClasses(err))
+}
+
+// archivedClasses gives, for each object archivedCount counts, its storage class as archivedClass names it, or "" where
+// the error doesn't say.
+func archivedClasses(err error) []string {
 	for err != nil {
 		if multi, ok := err.(interface{ Unwrap() []error }); ok {
-			n := 0
+			var classes []string
 			for _, e := range multi.Unwrap() {
-				n += archivedCount(e)
+				classes = append(classes, archivedClasses(e)...)
 			}
-			return n
+			return classes
 		}
 		// Checked one link at a time rather than with errors.As, which would look past a list without counting it.
 		if ae, ok := err.(smithy.APIError); ok && ae.ErrorCode() == "InvalidObjectState" {
-			return 1
+			return []string{archivedClass(ae)}
 		}
 		err = errors.Unwrap(err)
 	}
-	return 0
+	return nil
+}
+
+// archivedClass names the storage class in S3's InvalidObjectState error, as archivedTier gives it: e.g. DEEP_ARCHIVE,
+// or INTELLIGENT_TIERING (ARCHIVE_ACCESS). "" where the error gives none.
+func archivedClass(err error) string {
+	class, tier := archivedTier(err)
+	if tier != "" {
+		class += " (" + tier + ")"
+	}
+	return class
+}
+
+// archivedTier is the storage class and, for Intelligent-Tiering, the access tier in S3's InvalidObjectState error
+// (its body's StorageClass and AccessTier), so no HeadObject is needed to say which. Every S3 operation's
+// InvalidObjectState comes back as types.InvalidObjectState: the SDK looks the error code up in the whole service's
+// registry, not the operation's errors. Both are "" where the error gives none: an S3-compatible store may send only
+// the code.
+func archivedTier(err error) (class, tier string) {
+	var ios *types.InvalidObjectState
+	if !errors.As(err, &ios) {
+		return "", ""
+	}
+	class, tier = string(ios.StorageClass), string(ios.AccessTier)
+	if class == "" && tier != "" {
+		class = string(types.StorageClassIntelligentTiering)
+	}
+	return class, tier
+}
+
+// archivedSummary is reportError's count of archived objects by class, e.g. "(DEEP_ARCHIVE: 1, GLACIER: 1)", or
+// "(DEEP_ARCHIVE)" for one object; with no class known, the classes that can be archived.
+func archivedSummary(classes []string) string {
+	counts := map[string]int{}
+	known := false
+	for _, c := range classes {
+		if c == "" {
+			c = "class not given"
+		} else {
+			known = true
+		}
+		counts[c]++
+	}
+	if !known {
+		return "(GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier)"
+	}
+	if len(classes) == 1 {
+		return "(" + classes[0] + ")"
+	}
+	names := make([]string, 0, len(counts))
+	for c := range counts {
+		names = append(names, c)
+	}
+	sort.Strings(names)
+	for i, c := range names {
+		names[i] = fmt.Sprintf("%s: %d", c, counts[c])
+	}
+	return "(" + strings.Join(names, ", ") + ")"
 }
 
 // reportError writes a command's error to w (stderr in main) and returns the exit code to use.
@@ -128,14 +193,15 @@ func reportError(w io.Writer, err error) int {
 	if n := failureCount(err); n > 0 {
 		_, _ = fmt.Fprintf(w, "s3kor: %d failed\n", n)
 	}
-	if n := archivedCount(err); n > 0 {
+	if classes := archivedClasses(err); len(classes) > 0 {
+		n := len(classes)
 		what, it := fmt.Sprintf("%d objects are", n), "them"
 		if n == 1 {
 			what, it = "1 object is", "it"
 		}
-		_, _ = fmt.Fprintf(w, "s3kor: %s archived (GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier) and "+
+		_, _ = fmt.Fprintf(w, "s3kor: %s archived %s and "+
 			"can't be read until restored: restore %s first (aws s3api restore-object; it takes hours), then run this "+
-			"again, or skip %s with --skip-archived (cp, mv and sync)\n", what, it, it)
+			"again, or skip %s with --skip-archived (cp, mv and sync)\n", what, archivedSummary(classes), it, it)
 	}
 	if isTooManyOpenFiles(err) {
 		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the hard limit (ulimit -Hn on Linux; kern.maxfilesperproc on macOS)")
