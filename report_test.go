@@ -50,6 +50,15 @@ type recordingReporter struct {
 	eventsAfterFinish int
 	foundAfterFinish  int
 	eventsBeforeStart int
+	notArchived       int64 // restore's objects counted as not archived, without an event each (addNotArchived)
+}
+
+func (r *recordingReporter) markRestore() {}
+
+func (r *recordingReporter) addNotArchived(n int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notArchived += n
 }
 
 func (r *recordingReporter) start(l layout) {
@@ -521,6 +530,20 @@ func TestPrettyReporter(t *testing.T) {
 	}
 	if got := errOut.String(); got != "s3kor: a note\n" {
 		t.Errorf("stderr %q, want only the note", got)
+	}
+}
+
+// restore's not-archived count reaches the pretty summary without an event each (restoreMarker).
+func TestPrettyRestoreNotArchived(t *testing.T) {
+	var out bytes.Buffer
+	p := newReporter(outputPretty, &out, io.Discard, false).(*prettyReporter)
+	p.markRestore()
+	p.start(layoutCount)
+	p.addNotArchived(5)
+	p.finish()
+	if !strings.Contains(out.String(), "Done: 0 objects restore requested in ") ||
+		!strings.Contains(out.String(), ", 5 not archived") {
+		t.Errorf("summary %q, want restore's, with 5 not archived", out.String())
 	}
 }
 

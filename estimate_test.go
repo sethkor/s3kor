@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
@@ -342,5 +346,70 @@ func TestEstimateGovCloudChina(t *testing.T) {
 			t.Errorf("%s: estimate %+v after %d lookups, want no estimate (%s...) and no lookup", region, e,
 				prices.calls, want)
 		}
+	}
+}
+
+// The Price List client verifies TLS even under --no-verify-ssl, which is for an S3 endpoint's self-signed
+// certificate: an insecure client there would let anyone on the path change the prices. Without the flag it keeps
+// the session's own client.
+func TestPricingClientVerifiesTLS(t *testing.T) {
+	insecure := insecureHTTPClient()
+	c, ok := newPricingClient(&awsSession{cfg: aws.Config{HTTPClient: insecure}, insecure: true}, "ap-southeast-2").(*pricing.Client)
+	if !ok {
+		t.Fatal("newPricingClient isn't a *pricing.Client")
+	}
+	if got := c.Options().Region; got != "ap-south-1" {
+		t.Errorf("region %s, want ap-south-1", got)
+	}
+	b, ok := c.Options().HTTPClient.(*awshttp.BuildableClient)
+	if !ok || b == insecure {
+		t.Fatalf("--no-verify-ssl: HTTP client %T, want a new *awshttp.BuildableClient", c.Options().HTTPClient)
+	}
+	if tls := b.GetTransport().TLSClientConfig; tls != nil && tls.InsecureSkipVerify {
+		t.Error("--no-verify-ssl: the Price List client skips TLS verification")
+	}
+
+	c = newPricingClient(&awsSession{cfg: aws.Config{HTTPClient: insecure}}, "us-east-1").(*pricing.Client)
+	if c.Options().HTTPClient != insecure {
+		t.Errorf("without --no-verify-ssl: HTTP client %T, want the session's", c.Options().HTTPClient)
+	}
+}
+
+// Under --no-verify-ssl the Price List client is the session's client, verifying: it keeps the custom CA bundle
+// (AWS_CA_BUNDLE or a profile's ca_bundle, which the SDK adds as RootCAs) and the proxy, so a TLS-intercepting proxy
+// still gets an estimate, and the session's own client still skips verification. A client that isn't the SDK's
+// BuildableClient is replaced with a new one.
+func TestPricingClientKeepsCABundle(t *testing.T) {
+	roots := x509.NewCertPool()
+	proxy, _ := url.Parse("http://proxy.example:3128")
+	insecure := insecureHTTPClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.TLSClientConfig.RootCAs = roots
+		tr.Proxy = http.ProxyURL(proxy)
+	})
+	sess := &awsSession{cfg: aws.Config{HTTPClient: insecure}, insecure: true}
+	c := newPricingClient(sess, "us-east-1").(*pricing.Client)
+	b, ok := c.Options().HTTPClient.(*awshttp.BuildableClient)
+	if !ok {
+		t.Fatalf("HTTP client %T, want a *awshttp.BuildableClient", c.Options().HTTPClient)
+	}
+	tr := b.GetTransport()
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.InsecureSkipVerify {
+		t.Error("the Price List client skips TLS verification")
+	}
+	if tr.TLSClientConfig != nil && tr.TLSClientConfig.RootCAs != roots {
+		t.Error("the Price List client dropped the session's RootCAs")
+	}
+	req := &http.Request{URL: &url.URL{Scheme: "https", Host: "api.pricing.us-east-1.amazonaws.com"}}
+	if got, err := tr.Proxy(req); err != nil || got == nil || got.String() != proxy.String() {
+		t.Errorf("proxy %v (%v), want %s", got, err, proxy)
+	}
+	if !insecure.GetTransport().TLSClientConfig.InsecureSkipVerify {
+		t.Error("the session's client now verifies TLS: --no-verify-ssl no longer applies to S3")
+	}
+
+	sess = &awsSession{cfg: aws.Config{HTTPClient: http.DefaultClient}, insecure: true}
+	c = newPricingClient(sess, "us-east-1").(*pricing.Client)
+	if _, ok := c.Options().HTTPClient.(*awshttp.BuildableClient); !ok {
+		t.Errorf("another client: HTTP client %T, want a new *awshttp.BuildableClient", c.Options().HTTPClient)
 	}
 }
