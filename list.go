@@ -783,16 +783,36 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 	}
 }
 
-// listFolder lists folder, taken as t, in full, giving its pages to emit, then notes it listed.
-func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
-	folder string, t *taken, emit func([]types.Object)) error {
+// listFolder lists folder's first page, then takes the folder (race.take) only if the serial listing still hasn't
+// reached it, and if so lists the rest and gives every page to emit, then notes it listed. A folder is taken only with
+// its first page in hand, so once the serial listing is done nothing waits on a request for a folder that isn't taken:
+// first is cancelled when the serial listing is done (listWithFolders' feedCtx), and that request and any failure of
+// it are dropped, since the serial listing gives the keys of every folder not taken. A one-page folder is listed in
+// full the moment it is taken.
+func (r *race) listFolder(ctx, first context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
+	folder string, emit func([]types.Object)) error {
+	if r.passed(folder) {
+		return nil
+	}
 	input.Prefix = aws.String(folder)
 	pages := newPager(api, input)
+	page, err := pages.next(first)
+	if err != nil {
+		return nil // not taken: the serial listing gives its keys, and meets any failure of its own
+	}
+	t, ok := r.take(folder)
+	if !ok {
+		return nil // the serial listing reached it first and gives its keys
+	}
 	n, listed, last := 0, 0, ""
-	for pages.more() {
-		page, err := pages.next(ctx)
-		if err != nil {
-			return err
+	for {
+		if listed > 0 {
+			if !pages.more() {
+				break
+			}
+			if page, err = pages.next(ctx); err != nil {
+				return err
+			}
 		}
 		listed++
 		n += len(page.Contents)
@@ -807,7 +827,8 @@ func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, in
 
 // listWithFolders lists input's prefix serially from first (race.serial), and alongside it lists with up to workers
 // at once the folders of a level of it that the serial listing hasn't reached (race.feed). It returns the first
-// failure, after cancelling the rest; once the serial listing is done it waits only for the folders already taken.
+// failure, after cancelling the rest; once the serial listing is done it waits only for the folders already taken,
+// each taken with its first page in hand, and cancels the requests for folders not yet taken.
 func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, workers int, emit func([]types.Object)) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -839,10 +860,8 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 	for range workers {
 		wg.Go(func() {
 			for folder := range folders {
-				if t, ok := r.take(folder); ok {
-					if err := r.listFolder(ctx, api, input, folder, t, emit); err != nil {
-						fail(err)
-					}
+				if err := r.listFolder(ctx, feedCtx, api, input, folder, emit); err != nil {
+					fail(err)
 				}
 			}
 		})
