@@ -445,6 +445,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
 | `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
+| `estimate` | `plan` | `--estimate`'s: `{"currency":"USD","region":...,"total":...,"complete":...,"items":[...]}`. Each item has `storage_class` (and `archive_status`), `part` (`retrieval`, `requests` or `restored copy`), `quantity` (GB, or requests), and either the `usage_type` priced, its `unit`, `price_per_unit` and `cost`, or `no_estimate` and why. `complete` is false when a part has no price, so `total` is a lower bound. Without an estimate at all: `no_estimate` and why, and no `total` |
 | `tier`, `days`, `days_needed`, `classes` | `plan` | `restore`'s plan: the tier and `--days` it would use (`days` left out when not given), how many of the objects need `--days`, and the objects to restore by class: `[{"storage_class":"GLACIER","objects":2,"bytes":128}]`, Intelligent-Tiering's with its `archive_status` |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
@@ -1144,7 +1145,29 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
 - **It costs money.** `GLACIER` and `DEEP_ARCHIVE` charge per GB retrieved and per request, by tier (`Bulk` is free for
   `GLACIER`), and the restored copy is billed as `STANDARD` storage for `--days`, on top of the archived object. From
   Intelligent-Tiering, `Standard` and `Bulk` are free. The plan's HeadObjects are billed as GET requests. See
-  [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/).
+  [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/), or add `--estimate` (below).
+- **`--estimate`** adds what the restore would cost to the plan, at list price in USD, itemised by storage class:
+  the retrieval per GB, the restore requests, and storing the restored copy as `STANDARD` for `--days` (a month taken
+  as 30 days, at the first tier's price; none for Intelligent-Tiering, whose object moves back to Frequent Access).
+  The prices are looked up when it runs, from the
+  [AWS Price List Query API](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html)
+  (`GetProducts`, no charge) for the bucket's region, through the nearest Region that serves it (`us-east-1`,
+  `eu-central-1` or `ap-south-1`), so no price in s3kor goes stale. It needs `pricing:GetProducts` in your IAM
+  policy. It's an estimate: it can't see discounts, credits, Savings Plans or private pricing, data transfer, or the
+  plan's own HeadObjects. A lookup that fails, or a price the Price List doesn't carry, prints `no estimate (reason)`
+  for the estimate or that part, and the total becomes `at least` the parts it could price; it never stops a restore
+  or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
+  `-Tier5`), so that part always says `no estimate`; see the pricing page for it.
+
+  ```
+  Estimate at list price, USD, ap-southeast-2: at least 0.04, with parts unpriced
+    DEEP_ARCHIVE retrieval: 3.500 GB at 0.005/GB = 0.02
+    DEEP_ARCHIVE requests: no estimate (no Requests-GDA-Tier5 price in the Price List for ap-southeast-2)
+    DEEP_ARCHIVE restored copy: 3.500 GB as STANDARD for 7 days at 0.025/GB-month = 0.02
+    GLACIER retrieval: 0.391 GB at 0/GB = 0.00
+    ...
+    It can't see discounts, credits, private pricing or data transfer.
+  ```
 - **s3kor doesn't wait** for the restore. **`--status`** reads each matching object as the plan does and reports how
   many are restored (with the earliest expiry), in progress, not started and not archived; `-v` adds a line per
   archived object, `--output=json` a `status` record per object. It restores nothing and asks nothing, so run it
@@ -1163,6 +1186,7 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
       --tier=Standard       Retrieval tier: Standard, Bulk (cheapest, slowest) or Expedited (not for DEEP_ARCHIVE)
       --[no-]yes            Restore what the plan shows without asking; needed when stdin isn't a terminal
       --[no-]status         Report how many objects are restored, in progress, not started or not archived, and restore nothing
+      --[no-]estimate       Add an estimate of the restore's cost at list price, in USD, to the plan, looked up from the AWS Price List (needs pricing:GetProducts); never stops the restore
   -c, --concurrent=30       Maximum number of objects to work on at once.
       --version-id=ID       Restore this version of the object; without -r
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).

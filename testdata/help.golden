@@ -1216,6 +1216,10 @@ Flags:
       --[no-]status              Report how many objects are restored,
                                  in progress, not started or not archived,
                                  and restore nothing
+      --[no-]estimate            Add an estimate of the restore's cost at list
+                                 price, in USD, to the plan, looked up from the
+                                 AWS Price List (needs pricing:GetProducts);
+                                 never stops the restore
   -c, --concurrent=30            Maximum number of objects to work on at once.
       --version-id=ID            Restore this version of the object; without -r
       --include=PATTERN ...      Work on the keys or files that match PATTERN
