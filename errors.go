@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/aws/smithy-go"
 )
 
 // Exit codes. Only main exits; everything else returns an error.
@@ -90,6 +92,28 @@ func failureCount(err error) int {
 	return 0
 }
 
+// archivedCount is how many of the objects in err failed because S3 won't read them until they're restored:
+// InvalidObjectState, from GetObject or CopyObject on a GLACIER or DEEP_ARCHIVE object, or one in an
+// Intelligent-Tiering archive tier (https://github.com/sethkor/s3kor/issues/187). A list of per-object errors counts
+// each object once.
+func archivedCount(err error) int {
+	for err != nil {
+		if multi, ok := err.(interface{ Unwrap() []error }); ok {
+			n := 0
+			for _, e := range multi.Unwrap() {
+				n += archivedCount(e)
+			}
+			return n
+		}
+		// Checked one link at a time rather than with errors.As, which would look past a list without counting it.
+		if ae, ok := err.(smithy.APIError); ok && ae.ErrorCode() == "InvalidObjectState" {
+			return 1
+		}
+		err = errors.Unwrap(err)
+	}
+	return 0
+}
+
 // reportError writes a command's error to w (stderr in main) and returns the exit code to use.
 func reportError(w io.Writer, err error) int {
 	if err == nil {
@@ -103,6 +127,15 @@ func reportError(w io.Writer, err error) int {
 	}
 	if n := failureCount(err); n > 0 {
 		_, _ = fmt.Fprintf(w, "s3kor: %d failed\n", n)
+	}
+	if n := archivedCount(err); n > 0 {
+		what, it := fmt.Sprintf("%d objects are", n), "them"
+		if n == 1 {
+			what, it = "1 object is", "it"
+		}
+		_, _ = fmt.Fprintf(w, "s3kor: %s archived (GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier) and "+
+			"can't be read until restored: restore %s first (aws s3api restore-object; it takes hours), then run this "+
+			"again\n", what, it)
 	}
 	if isTooManyOpenFiles(err) {
 		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the hard limit (ulimit -Hn on Linux; kern.maxfilesperproc on macOS)")

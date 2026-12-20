@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/aws/smithy-go"
 	"github.com/iafan/cwalk"
 )
 
@@ -163,5 +165,66 @@ func TestDestListingFailed(t *testing.T) {
 	}
 	if (&BucketSyncer{destLister: &BucketLister{}}).destListingFailed() {
 		t.Error("destListingFailed = true for a listing that succeeded")
+	}
+}
+
+func TestArchivedCount(t *testing.T) {
+	archived := &smithy.GenericAPIError{Code: "InvalidObjectState", Message: "not valid for the object's storage class"}
+	gone := &smithy.GenericAPIError{Code: "NoSuchKey"}
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"nil", nil, 0},
+		{"another error", errors.New("boom"), 0},
+		{"another S3 error", gone, 0},
+		{"archived, wrapped", fmt.Errorf("s3://b/k: %w", &smithy.OperationError{Err: archived}), 1},
+		{"a list, counted per object", copyErrorList{errorList: []copyError{
+			{error: archived}, {error: gone}, {error: fmt.Errorf("x: %w", archived)}}}, 2},
+		{"a wrapped list", fmt.Errorf("copy: %w", copyErrorList{errorList: []copyError{{error: archived}}}), 1},
+	}
+	for _, tt := range tests {
+		if got := archivedCount(tt.err); got != tt.want {
+			t.Errorf("%s: archivedCount %d, want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
+// An archived object in a recursive download (https://github.com/sethkor/s3kor/issues/187), fetched whole or in parts
+// by the transfer manager, is skipped as a failed object, the rest are copied, and the error says it's archived and
+// to restore it: exit 1.
+func TestCopyReportsArchived(t *testing.T) {
+	for _, size := range []int64{50, transferPartSize + 1} {
+		stub := sizedObjectsStub(map[string]int64{"a": 100, "cold": size})
+		client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/cold") {
+				resp := okResponse("<Error><Code>InvalidObjectState</Code><Message>The operation is not valid for " +
+					"the object's storage class</Message><StorageClass>DEEP_ARCHIVE</StorageClass></Error>")
+				resp.StatusCode = http.StatusForbidden
+				return resp, nil
+			}
+			return stub(r)
+		})
+		rec := &recordingReporter{}
+		cp, err := NewBucketCopier(false, "s3://bucket/", t.TempDir(), 2, rec, offlineSessionWith(t, client),
+			uploadTemplate(), "", true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cp.copy()
+		rec.check(t)
+		if len(rec.events) != 1 || rec.events[0].src != "s3://bucket/a" || len(rec.failures) != 1 {
+			t.Fatalf("%d bytes: events %+v, failures %v; want a done and one failure", size, rec.events, rec.failures)
+		}
+		var out bytes.Buffer
+		if code := reportError(&out, err); code != exitFailed {
+			t.Errorf("%d bytes: exit %d, want %d", size, code, exitFailed)
+		}
+		if got := out.String(); !strings.Contains(got, "InvalidObjectState") ||
+			!strings.Contains(got, "s3kor: 1 object is archived") || !strings.Contains(got, "restore-object") {
+			t.Errorf("%d bytes: stderr:\n%s\nwant InvalidObjectState, then that 1 object is archived and how to "+
+				"restore it", size, got)
+		}
 	}
 }
