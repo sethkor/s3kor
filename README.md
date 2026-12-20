@@ -295,7 +295,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Command or flag | IAM actions |
 |---|---|
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
-| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket` |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter, the listing goes on one page at a time |
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
@@ -622,8 +622,12 @@ already finish in none. How s3kor decides:
   100 keys), no more are: a small folder listed on its own costs a request and saves nothing.
 - Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
   twice.
-- The listing one page at a time has an HTTP connection of its own, so it never waits for a new one, nor lands on one
-  that has carried only small replies and is still slow to send a full page.
+- The listings alongside use HTTP connections of their own, so the listing one page at a time keeps the connection it
+  started on: it never waits for a new one after its first page, nor lands on one that has carried only small replies
+  and is still slow to send a full page.
+- If the listing with `/` as the delimiter is refused (an IAM policy with an `s3:delimiter` condition, a server that
+  doesn't take a delimiter), no more folders are listed alongside, and the listing goes on one page at a time
+  (`--debug` says so). A folder listed alongside that fails fails the command.
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
 `--start-after` or `--stop-at` (but for `sync --delete` to a local folder, which lists every key and keeps the range

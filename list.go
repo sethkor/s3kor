@@ -560,39 +560,40 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 	if prefix != "" {
 		input.Prefix = aws.String(prefix)
 	}
-	serial := api
-	if workers >= 2 {
-		serial = ownConnection(api)
-	}
-	first, err := serial.ListObjectsV2(ctx, &input)
+	first, err := api.ListObjectsV2(ctx, &input)
 	if err != nil {
 		return err
 	}
 	if workers < 2 || isDirectoryBucket(bucket) || !fewBigFolders(first, prefix) {
-		return listSerially(ctx, serial, input, first, emit)
+		return listSerially(ctx, api, input, first, emit)
 	}
-	return listWithFolders(ctx, api, serial, input, first, workers, emit)
+	return listWithFolders(ctx, api, input, first, workers, emit)
 }
 
-// ownConnection is api with an HTTP connection pool of its own, for the serial listing, when api is an S3 client on
-// the SDK's BuildableClient: the same client settings (proxy, TLS), but a separate http.Transport. Otherwise api.
+// sidePool is api with an HTTP connection pool of its own, for the delimited listing and the folders listed
+// alongside the serial listing, when api is an S3 client on the SDK's BuildableClient: the same client settings
+// (proxy, TLS, timeouts), a separate http.Transport. Otherwise api, and a closeIdle that does nothing. closeIdle closes
+// the pool's idle connections, once the listing is done with it.
 //
 // The serial listing goes one request at a time, so it keeps one connection, and that connection's TCP window grows
-// with its 1,000-key pages. Shared with the folders listed alongside, it can lose that connection to another request,
-// and wait for a new one (a TCP and TLS handshake) or land on one that has carried only small replies, whose window
-// is still small: on the listing benchmark's mixed layout (S3 about 250 ms away), a page then took about 1 s instead of
-// 250 ms, and du was 1.4 times master's time (PR 194).
-func ownConnection(api s3.ListObjectsV2APIClient) s3.ListObjectsV2APIClient {
+// with its 1,000-key pages. Sharing a pool with the requests alongside it, it could lose that connection to one of
+// them, and wait for a new one (a TCP and TLS handshake) or land on one that had carried only small replies, whose
+// window was still small: on the listing benchmark's mixed layout (S3 about 250 ms away), a page then took about 1 s
+// instead of 250 ms, and du 1.4 times master's time (PR 194). With the requests alongside it on a pool of their own,
+// the serial listing keeps the connection it started on, from the shared pool, as a serial listing always has.
+func sidePool(api s3.ListObjectsV2APIClient) (side s3.ListObjectsV2APIClient, closeIdle func()) {
+	nothing := func() {}
 	c, ok := api.(*s3.Client)
 	if !ok {
-		return api
+		return api, nothing
 	}
 	b, ok := c.Options().HTTPClient.(*awshttp.BuildableClient)
 	if !ok {
-		return api
+		return api, nothing
 	}
-	own := b.WithTransportOptions(func(*http.Transport) {}) // a copy: its own transport, built on first use
-	return withOptions{api, func(o *s3.Options) { o.HTTPClient = own }}
+	var tr *http.Transport
+	own := b.WithTransportOptions(func(t *http.Transport) { tr = t }) // a copy, with a clone of b's transport
+	return withOptions{api, func(o *s3.Options) { o.HTTPClient = own }}, tr.CloseIdleConnections
 }
 
 // withOptions is an S3 listing client whose every call takes opt.
@@ -603,7 +604,7 @@ type withOptions struct {
 
 func (w withOptions) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
 	*s3.ListObjectsV2Output, error) {
-	return w.api.ListObjectsV2(ctx, in, append(opts, w.opt)...)
+	return w.api.ListObjectsV2(ctx, in, append(opts[:len(opts):len(opts)], w.opt)...)
 }
 
 // fewBigFolders says whether first, the first page of a listing of prefix without a delimiter, is worth listing by
@@ -922,11 +923,13 @@ func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, in
 	return nil
 }
 
-// listWithFolders lists input's prefix serially from first (race.serial) through serial (ownConnection), and alongside it lists with up to workers
+// listWithFolders lists input's prefix serially from first (race.serial), and alongside it lists with up to workers
 // at once the folders of a level of it that the serial listing hasn't reached (race.feed). It returns the first
 // failure, after cancelling the rest; once the serial listing is done it waits only for the folders already taken.
-func listWithFolders(ctx context.Context, api, serial s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
+func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, workers int, emit func([]types.Object)) error {
+	side, closeIdle := sidePool(api) // the requests alongside the serial listing: not on its connection
+	defer closeIdle()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -957,7 +960,7 @@ func listWithFolders(ctx context.Context, api, serial s3.ListObjectsV2APIClient,
 		wg.Go(func() {
 			for folder := range folders {
 				if t, ok := r.take(folder); ok {
-					if err := r.listFolder(ctx, api, input, folder, t, emit); err != nil {
+					if err := r.listFolder(ctx, side, input, folder, t, emit); err != nil {
 						fail(err)
 					}
 				}
@@ -965,7 +968,7 @@ func listWithFolders(ctx context.Context, api, serial s3.ListObjectsV2APIClient,
 		})
 	}
 	wg.Go(func() {
-		err := r.serial(ctx, serial, input, first, emit)
+		err := r.serial(ctx, api, input, first, emit)
 		r.end()
 		stopFeed()
 		if err != nil {
@@ -976,7 +979,7 @@ func listWithFolders(ctx context.Context, api, serial s3.ListObjectsV2APIClient,
 	// only stops the folders being listed alongside: the serial listing gives the keys of every folder not taken, and
 	// each folder taken is listed in full. Anything else wrong with it (a folder outside the level) fails the listing,
 	// as does any failure of a folder taken.
-	if err := r.feed(feedCtx, api, input, folders); err != nil && feedCtx.Err() == nil && !r.done() {
+	if err := r.feed(feedCtx, side, input, folders); err != nil && feedCtx.Err() == nil && !r.done() {
 		if fe := (errFeedListing{}); errors.As(err, &fe) {
 			zap.S().Debugf("listing %q: no more folders listed alongside: %v", aws.ToString(input.Prefix), fe.err)
 		} else {

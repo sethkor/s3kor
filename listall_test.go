@@ -283,7 +283,10 @@ func TestListAllObjects(t *testing.T) {
 
 	t.Run("a refused delimited listing only stops the folders listed alongside", func(t *testing.T) {
 		// An IAM policy can refuse s3:ListBucket with a delimiter: the serial listing still gives every key.
-		b := noDelimiter{&fakeBucket{keys: folderKeys("", []string{"a", "b", "c"}, 30), pageSize: 10}}
+		// The serial listing's second page waits until a delimited listing has been refused, so the refusal comes
+		// while the serial listing is still going, when it used to fail the listing.
+		b := &noDelimiter{fakeBucket: &fakeBucket{keys: folderKeys("", []string{"a", "b", "c"}, 30), pageSize: 10,
+			serialDelay: -1}, refused: make(chan struct{})}
 		var (
 			mu  sync.Mutex
 			got []string
@@ -302,6 +305,36 @@ func TestListAllObjects(t *testing.T) {
 		if !slices.Equal(got, b.keys) || b.delimitedTried == 0 {
 			t.Errorf("listed %d keys (%d delimited listings tried), want all %d, each once", len(got),
 				b.delimitedTried, len(b.keys))
+		}
+	})
+
+	t.Run("a delimited listing refused on its second page, after folders were taken", func(t *testing.T) {
+		// Pages of 4 entries: the level's 9 folders span 3 delimited pages, and the first page's folders are taken
+		// before the second is refused. Folders taken are listed in full, the rest by the serial listing.
+		b := &noDelimiter{fakeBucket: &fakeBucket{
+			keys: folderKeys("", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}, 6), pageSize: 4,
+			serialDelay: -1}, refused: make(chan struct{}), afterFirst: true}
+		var (
+			mu  sync.Mutex
+			got []string
+		)
+		err := listAllObjects(context.Background(), b, "bkt", "", 4, func(objects []types.Object) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, o := range objects {
+				got = append(got, aws.ToString(o.Key))
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, b.keys) || b.delimitedTried == 0 {
+			t.Errorf("listed %d keys (%d delimited listings refused), want all %d, each once", len(got),
+				b.delimitedTried, len(b.keys))
+		}
+		if b.delimited() != 1 {
+			t.Errorf("the delimited listing gave %d pages, want its first only, then a refusal", b.delimited())
 		}
 	})
 
@@ -639,18 +672,32 @@ func (b *serialFirst) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inp
 	return out, err
 }
 
-// noDelimiter is a bucket that refuses every listing with a delimiter, as an IAM policy on s3:delimiter can.
+// noDelimiter is a bucket that refuses every listing with a delimiter, as an IAM policy on s3:delimiter can, or (with
+// afterFirst) only those past the first page. Its serial listing's pages after the first wait until one is refused.
 type noDelimiter struct {
 	*fakeBucket
+	refused    chan struct{}
+	once       sync.Once
+	afterFirst bool
 }
 
-func (b noDelimiter) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+func (b *noDelimiter) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
 	*s3.ListObjectsV2Output, error) {
-	if in.Delimiter != nil {
+	if in.Delimiter != nil && (!b.afterFirst || in.ContinuationToken != nil) {
 		b.mu.Lock()
 		b.delimitedTried++
 		b.mu.Unlock()
+		b.once.Do(func() { close(b.refused) })
 		return nil, errors.New("AccessDenied")
+	}
+	if in.Delimiter == nil && aws.ToString(in.Prefix) == "" && (in.ContinuationToken != nil || in.StartAfter != nil) {
+		select {
+		case <-b.refused:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("the serial listing waited 5 s for a delimited listing to be refused")
+		}
 	}
 	return b.fakeBucket.ListObjectsV2(ctx, in, opts...)
 }
@@ -725,26 +772,29 @@ func (b strayFolder) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inpu
 	return out, err
 }
 
-func TestOwnConnection(t *testing.T) {
+func TestSidePool(t *testing.T) {
 	fake := &fakeBucket{}
-	if got := ownConnection(fake); got != s3.ListObjectsV2APIClient(fake) {
-		t.Errorf("ownConnection(a fake) = %T, want the fake itself", got)
+	if got, _ := sidePool(fake); got != s3.ListObjectsV2APIClient(fake) {
+		t.Errorf("sidePool(a fake) = %T, want the fake itself", got)
 	}
-	shared := awshttp.NewBuildableClient()
-	c := s3.New(s3.Options{Region: "ap-southeast-2", HTTPClient: shared})
-	w, ok := ownConnection(c).(withOptions)
+	c := s3.New(s3.Options{Region: "ap-southeast-2", HTTPClient: insecureHTTPClient()})
+	side, closeIdle := sidePool(c)
+	defer closeIdle()
+	w, ok := side.(withOptions)
 	if !ok {
-		t.Fatalf("ownConnection(an S3 client on a BuildableClient) = %T, want withOptions", ownConnection(c))
+		t.Fatalf("sidePool(an S3 client on a BuildableClient) = %T, want withOptions", side)
 	}
 	var o s3.Options
 	w.opt(&o)
 	own, ok := o.HTTPClient.(*awshttp.BuildableClient)
-	if !ok || own == shared {
-		t.Errorf("the serial listing's HTTP client is %T (%v), want a BuildableClient of its own", o.HTTPClient,
-			own == shared)
+	if !ok || own == c.Options().HTTPClient {
+		t.Fatalf("the side pool's HTTP client is %T, want a BuildableClient of its own", o.HTTPClient)
+	}
+	if tls := own.GetTransport().TLSClientConfig; tls == nil || !tls.InsecureSkipVerify {
+		t.Error("the side pool lost the client's TLS settings (InsecureSkipVerify)")
 	}
 	other := s3.New(s3.Options{Region: "ap-southeast-2", HTTPClient: http.DefaultClient})
-	if got := ownConnection(other); got != s3.ListObjectsV2APIClient(other) {
-		t.Errorf("ownConnection(a client on another HTTP client) = %T, want the client itself", got)
+	if got, _ := sidePool(other); got != s3.ListObjectsV2APIClient(other) {
+		t.Errorf("sidePool(a client on another HTTP client) = %T, want the client itself", got)
 	}
 }
