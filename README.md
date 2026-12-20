@@ -1610,8 +1610,9 @@ s3kor ls --max-size 128KiB s3://bucket/archive/                   # objects that
 s3kor rm -r --multi-part --older-than 7d s3://bucket/tmp/          # objects and uploads over a week old
 ```
 
-`rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it; an
-object that isn't there is left alone, with a note. `restore` without `-r` reads its one object with a HeadObject too
+`rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it, or
+`s3:GetObjectVersion` with `--version-id`; an object that isn't there is left alone, with a note. A `--version-id`
+that names a delete marker is matched by the marker's date, with a size of 0, as `--all-versions` matches one. `restore` without `-r` reads its one object with a HeadObject too
 (for its storage class as well), but an object that isn't there fails (exit 1). `--all-versions` compares each version's own size and date, and a
 delete marker's date (its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it
 current again. `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
@@ -1628,6 +1629,10 @@ several machines or terminals.
   `ListObjectsV2`'s `StartAfter` (`ListObjectVersions`' `KeyMarker` with `--all-versions`), so the keys before it
   are never listed.
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
+  That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
+  One Zone, a name ending in `--x-s3`) doesn't, so there the whole prefix is listed and `--start-after` isn't sent to
+  S3; the range still keeps the same keys. A listing whose keys come out of order (some S3-compatible stores) stops
+  early no more from then on.
 - KEY is a whole S3 key, the source's folder included (`logs/2024-06/`, not `2024-06/`), or for a local source a
   file's path below the source folder, with `/` (a single local file source: its name). Keys compare byte by byte (UTF-8's binary order), the order a
   general purpose bucket lists them in: `a.txt` sorts before `a/b`.

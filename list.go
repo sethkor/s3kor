@@ -179,7 +179,8 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	// -r), which deleteAll has already checked against the range, nor when every listed key out of range must be seen
 	// (onExcluded).
 	bounded := exactMatchKey == "" && bl.onExcluded == nil
-	if after := bl.sel.startAfter(); after != "" && bounded {
+	rl := bl.sel.rangeListing(bl.source.Host)
+	if after := rl.startAfter(); after != "" && bounded {
 		listVersionsInput.KeyMarker = aws.String(after)
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
@@ -193,8 +194,11 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			break
 		}
 
-		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page has a key to keep.
-		past := bounded && bl.sel.pastRange(aws.ToString(result.NextKeyMarker))
+		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page of a listing in order has a
+		// key to keep.
+		rl.keys(len(result.Versions), func(i int) string { return aws.ToString(result.Versions[i].Key) })
+		rl.keys(len(result.DeleteMarkers), func(i int) string { return aws.ToString(result.DeleteMarkers[i].Key) })
+		past := bounded && rl.stop(aws.ToString(result.NextKeyMarker))
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
 				key := aws.ToString(v.Key)
@@ -311,7 +315,8 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	// --delete to a local folder (onExcluded): a key outside the range can clean to a file path inside it (a//b to
 	// a/b), and that file must be kept, so every key is listed and matchKey keeps the range.
 	bounded := bl.onlyKey == "" && bl.onExcluded == nil
-	if after := bl.sel.startAfter(); after != "" && bounded {
+	rl := bl.sel.rangeListing(bl.source.Host)
+	if after := rl.startAfter(); after != "" && bounded {
 		listInput.StartAfter = aws.String(after)
 	}
 
@@ -327,8 +332,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		}
 
 		contents := result.Contents
-		// Keys come in order: once the page's last is past --stop-at, no later page has one to keep.
-		past := bounded && len(contents) > 0 && bl.sel.pastRange(aws.ToString(contents[len(contents)-1].Key))
+		// Once the page's last key is past --stop-at, no later page of a listing in order has one to keep.
+		rl.keys(len(contents), func(i int) string { return aws.ToString(contents[i].Key) })
+		past := bounded && len(contents) > 0 && rl.stop(aws.ToString(contents[len(contents)-1].Key))
 		if bl.onlyKey != "" {
 			contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
 			if len(contents) > 0 {

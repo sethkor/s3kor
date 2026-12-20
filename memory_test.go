@@ -727,7 +727,11 @@ func retainedHeap(build func() any) uint64 {
 // that keeps the old pointer entries (in CI, with -race: 73 to 84 B against 139 B an object).
 func TestSyncDestMapMemoryBounded(t *testing.T) {
 	const objects, pageSize = 1_000_000, 1000
-	const maxPerEntry = 100 // bytes: the key, its map slot and the value (73 to 84 in CI), with room for the map's growth
+	// Bytes: the key, its map slot and the value. Measured 73 B on Linux and macOS and 84 B on Windows (Go 1.26,
+	// -race); the test reads the whole process's heap, so goroutines earlier tests left running, or a newer Go's map
+	// growth, add some. 120 leaves that room and is still well under the old layout's 139 B; the ratio check against
+	// the control below is the sharper test.
+	const maxPerEntry = 120
 	modified := time.Now()
 
 	feed := func(pages chan<- []types.Object) {
