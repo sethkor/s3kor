@@ -58,11 +58,12 @@ jobs:
       actions: read # earlier runs' test-timings and benchmarks artifacts
       contents: read
       id-token: write # the OIDC token the role trusts
-    # Each step's timeout ends it before the job's, so the cleanup step still gets its turn; the tests' own -timeout
-    # ends them a little earlier still, so a hang prints its goroutines. The tests and the benchmarks (15 + 35) fit the
-    # role's one-hour session; the second look (15) and the cleanup each take the role again. A normal run takes
-    # about 20 minutes with the benchmarks, 5 without.
-    timeout-minutes: 80
+    # Each step's timeout ends it before the job's, so the cleanup step still gets its turn: the bounded steps add up
+    # to 85 minutes at worst (tests 25, timings 5, benchmarks 35, baselines 5, second look 15), leaving about 15 for
+    # setup, the uploads and the cleanup. The tests' own -timeout ends them a little earlier still, so a hang prints
+    # its goroutines. The tests, the benchmarks, the second look and the cleanup each have a one-hour role session of
+    # their own. A normal run takes about 17 minutes with the benchmarks, 5 without.
+    timeout-minutes: 100
     env:
       S3KOR_AWS_TEST: "1"
       # The run's prefix in the buckets, and its mb bucket's name: unique to the run and its attempt.
@@ -95,12 +96,14 @@ jobs:
           mask-aws-account-id: true
       - run: aws --version
       - name: Tests
-        # About 3.5 minutes normally. Go's -timeout stays over awsTimeout (10 minutes a command), so one slow command
-        # fails its own test rather than the whole binary. The output is kept for the timings below.
-        timeout-minutes: 15
+        # About 3.5 minutes normally. Go's -timeout stays well over awsTimeout (10 minutes a command), so one slow
+        # command fails its own test rather than the whole binary. The output is kept for the timings below, and
+        # pipefail keeps the tests' exit status through the tee (a run step's default bash has no pipefail).
+        timeout-minutes: 25
         run: |
+          set -o pipefail
           mkdir -p bench
-          go test -tags awsintegration -count=1 -parallel 8 -timeout 13m -v -run '^TestAWS' -skip '^TestAWSBench$' . 2>&1 |
+          go test -tags awsintegration -count=1 -parallel 8 -timeout 23m -v -run '^TestAWS' -skip '^TestAWSBench$' . 2>&1 |
             tee bench/tests.txt
       # An early, approximate sign that a change made something slower, on every run (pushes to any branch too): each
       # passing test's seconds, compared with its median in the last 5 successful master runs. A warning only, never
@@ -149,6 +152,17 @@ jobs:
           else
             echo "bench=true" >>"$GITHUB_OUTPUT"
           fi
+      # A fresh session for the benchmarks, so the tests' time never eats into theirs.
+      - name: Take the role again for the benchmarks
+        if: steps.when.outputs.bench == 'true'
+        continue-on-error: true # no benchmarks: the gate reports them as holes
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
+          role-session-name: s3kor-integration-${{ github.run_id }}-bench
+          role-duration-seconds: 3600
+          aws-region: ap-southeast-2
+          mask-aws-account-id: true
       # The benchmarks (awsbench_test.go; CONTRIBUTING.md, "Benchmarks"): alone, after the tests, so nothing else
       # shares the runner's network while they're timed. Each one's median, as JSON lines.
       - name: Benchmarks
@@ -225,7 +239,7 @@ jobs:
           while read -r f; do args+=(-base "$f"); done <bench/bases.txt
           go run ./tools/benchgate "${args[@]}" >/dev/null
           echo "ops=$(paste -sd, bench/over.txt 2>/dev/null || true)" >>"$GITHUB_OUTPUT"
-      # The first session has covered the tests and the benchmarks (up to 50 minutes): a fresh one for the second look.
+      # A fresh session for the second look too.
       - name: Take the role again for a second look
         if: inputs.release && steps.over.outputs.ops != ''
         continue-on-error: true # no second look: over the line once counts
