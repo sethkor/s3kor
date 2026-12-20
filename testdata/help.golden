@@ -704,6 +704,10 @@ Flags:
                                  checksum or ETag, reading local files), as sync
                                  --checksum does; without it, pairs are compared
                                  by size alone
+      --[no-]strict              With --checksum, a same-sized pair that can't
+                                 be compared by content (README: Comparing with
+                                 --checksum) is a failure, exit 2, rather than
+                                 the same by size alone
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
