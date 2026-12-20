@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,10 +37,44 @@ type BucketSyncer struct {
 	checker *contentChecker
 }
 
-// objDateSize stores mod time and sizes to use when checking if a file or object should by synced
+// objDateSize stores mod time and sizes to use when checking if a file or object should by synced. It holds values,
+// not the SDK's *time.Time and *int64: each pointer kept its own small allocation live as long as the map, nearly
+// doubling the map's memory, which grows with the destination's size (https://github.com/sethkor/s3kor/issues/211).
 type objDateSize struct {
-	lastModified *time.Time
-	size         *int64
+	modified int64 // Unix nanoseconds, from modifiedNanos
+	size     int64
+}
+
+// newObjDateSize is the destination's entry for a modification time and a size.
+func newObjDateSize(modified time.Time, size int64) objDateSize {
+	return objDateSize{modifiedNanos(modified), size}
+}
+
+// modTime is the entry's modification time, the zero time if it had none. A time clamped by modifiedNanos comes back
+// as the end of the range it was clamped to.
+func (d objDateSize) modTime() time.Time {
+	if d.modified == math.MinInt64 {
+		return time.Time{}
+	}
+	return time.Unix(0, d.modified)
+}
+
+// The times UnixNano can give: about 1678 to 2262. Outside them it wraps.
+var minNanoTime, maxNanoTime = time.Unix(0, math.MinInt64+1), time.Unix(0, math.MaxInt64)
+
+// modifiedNanos is t in Unix nanoseconds. A missing time (zero) is older than any other, so it never skips a copy, and
+// a time UnixNano can't hold is clamped to its range, so it keeps its order rather than wrapping: two such times
+// compare equal, and an equal time copies.
+func modifiedNanos(t time.Time) int64 {
+	switch {
+	case t.IsZero():
+		return math.MinInt64
+	case t.Before(minNanoTime):
+		return math.MinInt64 + 1
+	case t.After(maxNanoTime):
+		return math.MaxInt64
+	}
+	return t.UnixNano()
 }
 
 // obj2Map takes the result of listing objects in S3 and places them into the destmap so that they can be compared
@@ -48,7 +83,7 @@ func (sy *BucketSyncer) obj2Map(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for objSlice := range sy.destObjects {
 		for _, obj := range objSlice {
-			sy.destMap[aws.ToString(obj.Key)] = objDateSize{obj.LastModified, obj.Size}
+			sy.destMap[aws.ToString(obj.Key)] = newObjDateSize(aws.ToTime(obj.LastModified), aws.ToInt64(obj.Size))
 		}
 	}
 }
@@ -58,11 +93,9 @@ func (sy *BucketSyncer) obj2Map(wg *sync.WaitGroup) {
 func (sy *BucketSyncer) file2Map(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for file := range sy.files {
-		modTime := file.info.ModTime()
-		size := file.info.Size()
 		// Keyed like the objects it is compared with: a download writes each key under the folder as it is, and
 		// the walk gives the path relative to it, with \ on Windows (sethkor/s3kor#39).
-		sy.destMap[filepath.ToSlash(file.path)] = objDateSize{&modTime, &size}
+		sy.destMap[filepath.ToSlash(file.path)] = newObjDateSize(file.info.ModTime(), file.info.Size())
 	}
 }
 
@@ -205,7 +238,7 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 					if err != nil {
 						return contentDiffers, "" // downloadObjects refuses it and reports it (sethkor/s3kor#77)
 					}
-					return compareFileAndObject(sy.svc, path, *details.size, sy.source.Host, key)
+					return compareFileAndObject(sy.svc, path, details.size, sy.source.Host, key)
 				},
 				func() { d.start(object) }, skip)
 		}
