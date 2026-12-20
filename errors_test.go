@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/iafan/cwalk"
 )
@@ -197,16 +198,69 @@ func TestArchivedCount(t *testing.T) {
 	}
 }
 
+// https://github.com/sethkor/s3kor/issues/221: the archived notes name the storage class S3's InvalidObjectState gives,
+// with an Intelligent-Tiering object's access tier, and fall back to the archive classes where it gives none.
+func TestArchivedClass(t *testing.T) {
+	deep := &types.InvalidObjectState{StorageClass: types.StorageClassDeepArchive}
+	glacier := &types.InvalidObjectState{StorageClass: types.StorageClassGlacier}
+	it := &types.InvalidObjectState{StorageClass: types.StorageClassIntelligentTiering,
+		AccessTier: types.IntelligentTieringAccessTierArchiveAccess}
+	tierOnly := &types.InvalidObjectState{AccessTier: types.IntelligentTieringAccessTierDeepArchiveAccess}
+	generic := &smithy.GenericAPIError{Code: "InvalidObjectState"}
+	for _, tt := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("s3://b/k: %w", &smithy.OperationError{Err: deep}), "DEEP_ARCHIVE"},
+		{it, "INTELLIGENT_TIERING (ARCHIVE_ACCESS)"},
+		{tierOnly, "INTELLIGENT_TIERING (DEEP_ARCHIVE_ACCESS)"},
+		{&types.InvalidObjectState{}, ""},
+		{generic, ""},
+		{errors.New("boom"), ""},
+	} {
+		if got := archivedClass(tt.err); got != tt.want {
+			t.Errorf("archivedClass(%v) = %q, want %q", tt.err, got, tt.want)
+		}
+	}
+	for _, tt := range []struct {
+		errs []copyError
+		want string
+	}{
+		{[]copyError{{error: deep}}, "1 object is archived (DEEP_ARCHIVE) and"},
+		{[]copyError{{error: glacier}, {error: deep}}, "2 objects are archived (DEEP_ARCHIVE: 1, GLACIER: 1) and"},
+		{[]copyError{{error: deep}, {error: deep}, {error: it}},
+			"3 objects are archived (DEEP_ARCHIVE: 2, INTELLIGENT_TIERING (ARCHIVE_ACCESS): 1) and"},
+		{[]copyError{{error: deep}, {error: generic}},
+			"2 objects are archived (DEEP_ARCHIVE: 1, class not given: 1) and"},
+		{[]copyError{{error: generic}},
+			"1 object is archived (GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier) and"},
+	} {
+		var out bytes.Buffer
+		reportError(&out, copyErrorList{errorList: tt.errs})
+		if !strings.Contains(out.String(), "s3kor: "+tt.want) {
+			t.Errorf("stderr:\n%s\nwant %q", out.String(), tt.want)
+		}
+	}
+}
+
 // An archived object in a recursive download (https://github.com/sethkor/s3kor/issues/187), fetched whole or in parts
 // by the transfer manager, is skipped as a failed object, the rest are copied, and the error says it's archived and
 // to restore it: exit 1.
 func TestCopyReportsArchived(t *testing.T) {
-	for _, size := range []int64{50, transferPartSize + 1} {
+	for _, tc := range []struct {
+		size  int64
+		class string // in the 403's body; none, as from an S3-compatible store that doesn't say
+		want  string
+	}{
+		{50, "DEEP_ARCHIVE", "s3kor: 1 object is archived (DEEP_ARCHIVE) and"},
+		{transferPartSize + 1, "DEEP_ARCHIVE", "s3kor: 1 object is archived (DEEP_ARCHIVE) and"},
+		{50, "", "s3kor: 1 object is archived (GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier) and"},
+	} {
+		size := tc.size
 		stub := sizedObjectsStub(map[string]int64{"a": 100, "cold": size})
 		client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
 			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/cold") {
-				resp := okResponse("<Error><Code>InvalidObjectState</Code><Message>The operation is not valid for " +
-					"the object's storage class</Message><StorageClass>DEEP_ARCHIVE</StorageClass></Error>")
+				resp := okResponse(archivedBody(tc.class))
 				resp.StatusCode = http.StatusForbidden
 				return resp, nil
 			}
@@ -228,18 +282,33 @@ func TestCopyReportsArchived(t *testing.T) {
 			t.Errorf("%d bytes: exit %d, want %d", size, code, exitFailed)
 		}
 		if got := out.String(); !strings.Contains(got, "InvalidObjectState") ||
-			!strings.Contains(got, "s3kor: 1 object is archived") || !strings.Contains(got, "restore-object") ||
+			!strings.Contains(got, tc.want) || !strings.Contains(got, "restore-object") ||
 			!strings.Contains(got, "--skip-archived") {
-			t.Errorf("%d bytes: stderr:\n%s\nwant InvalidObjectState, then that 1 object is archived, how to "+
-				"restore it and --skip-archived", size, got)
+			t.Errorf("%d bytes: stderr:\n%s\nwant InvalidObjectState, then %q, how to restore it and --skip-archived",
+				size, got, tc.want)
 		}
 	}
 }
 
+// archivedBody is S3's 403 InvalidObjectState body for an archived object of storage class class, or without a
+// StorageClass for "", as an S3-compatible store may send it.
+func archivedBody(class string) string {
+	if class != "" {
+		class = "<StorageClass>" + class + "</StorageClass>"
+	}
+	return "<Error><Code>InvalidObjectState</Code><Message>The operation is not valid for the object's storage " +
+		"class</Message>" + class + "</Error>"
+}
+
 // archivedStub serves sizes as sizedObjectsStub does, but refuses to read the key cold as S3 refuses an archived
-// object (403 InvalidObjectState), whether by GetObject or as a CopyObject's source, copies any other key, and
-// answers a DeleteObject with 204, recording its key in deleted.
+// DEEP_ARCHIVE object (403 InvalidObjectState), whether by GetObject or as a CopyObject's source, copies any other
+// key, and answers a DeleteObject with 204, recording its key in deleted.
 func archivedStub(sizes map[string]int64, deleted *[]string, mu *sync.Mutex) httpClientFunc {
+	return archivedClassStub(sizes, deleted, mu, "DEEP_ARCHIVE")
+}
+
+// archivedClassStub is archivedStub, with class in the 403's body (none for "").
+func archivedClassStub(sizes map[string]int64, deleted *[]string, mu *sync.Mutex, class string) httpClientFunc {
 	stub := sizedObjectsStub(sizes)
 	return func(r *http.Request) (*http.Response, error) {
 		// CopyObject's source is bucket/key, query-escaped (copySource).
@@ -250,8 +319,7 @@ func archivedStub(sizes map[string]int64, deleted *[]string, mu *sync.Mutex) htt
 		case r.Method == http.MethodPut && copySrc != "" && !strings.HasSuffix(copySrc, "/cold"):
 			return okResponse(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`), nil
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/cold") || strings.HasSuffix(copySrc, "/cold"):
-			resp := okResponse("<Error><Code>InvalidObjectState</Code><Message>The operation is not valid for " +
-				"the object's storage class</Message><StorageClass>DEEP_ARCHIVE</StorageClass></Error>")
+			resp := okResponse(archivedBody(class))
 			resp.StatusCode = http.StatusForbidden
 			return resp, nil
 		case r.Method == http.MethodDelete:
@@ -266,9 +334,17 @@ func archivedStub(sizes map[string]int64, deleted *[]string, mu *sync.Mutex) htt
 	}
 }
 
-// checkSkippedArchived fails the test unless rec has no failures, a skip of s3://bucket/cold for being archived, with
-// a note naming it and --skip-archived, and a done (op want) of s3://bucket/a.
+// checkSkippedArchived fails the test unless rec has no failures, a skip of s3://bucket/cold for being archived
+// (DEEP_ARCHIVE, archivedStub's), with a note naming it, its class and --skip-archived, and a done (op want) of
+// s3://bucket/a.
 func checkSkippedArchived(t *testing.T, name string, rec *recordingReporter, want op) {
+	t.Helper()
+	checkSkippedArchivedAs(t, name, rec, want, "DEEP_ARCHIVE", "DEEP_ARCHIVE")
+}
+
+// checkSkippedArchivedAs is checkSkippedArchived for a skip whose event gives storage class class and whose note says
+// why (the class, or "archived" where S3's error gave none).
+func checkSkippedArchivedAs(t *testing.T, name string, rec *recordingReporter, want op, class, why string) {
 	t.Helper()
 	if len(rec.failures) != 0 {
 		t.Errorf("%s: failures %v, want none", name, rec.failures)
@@ -276,23 +352,23 @@ func checkSkippedArchived(t *testing.T, name string, rec *recordingReporter, wan
 	var skipped, done bool
 	for _, ev := range rec.events {
 		switch {
-		case ev.op == opSkip && ev.reason == reasonArchived && ev.src == "s3://bucket/cold":
+		case ev.op == opSkip && ev.reason == reasonArchived && ev.src == "s3://bucket/cold" && ev.storageClass == class:
 			skipped = true
 		case ev.op == want && ev.src == "s3://bucket/a":
 			done = true
 		}
 	}
 	if !skipped || !done {
-		t.Errorf("%s: events %+v; want an archived skip of cold and a %s of a", name, rec.events, want)
+		t.Errorf("%s: events %+v; want an archived skip of cold (%q) and a %s of a", name, rec.events, class, want)
 	}
 	var noted bool
 	for _, n := range rec.notes {
-		if strings.Contains(n, "s3://bucket/cold: skipped") && strings.Contains(n, "--skip-archived") {
+		if strings.Contains(n, "s3://bucket/cold: skipped: "+why+", ") && strings.Contains(n, "--skip-archived") {
 			noted = true
 		}
 	}
 	if !noted {
-		t.Errorf("%s: notes %q, want one saying cold was skipped (--skip-archived)", name, rec.notes)
+		t.Errorf("%s: notes %q, want one saying cold was skipped: %s (--skip-archived)", name, rec.notes, why)
 	}
 }
 
@@ -319,6 +395,32 @@ func TestCopySkipsArchived(t *testing.T) {
 		if exists(filepath.Join(dest, "cold")) {
 			t.Errorf("%d bytes: cold was written", size)
 		}
+	}
+}
+
+// Where S3's error gives no storage class (an S3-compatible store), cp -r --skip-archived's note says "archived" and
+// the skip event has no class; downloaded or copied in S3.
+func TestCopySkipsArchivedClassNotGiven(t *testing.T) {
+	for _, dest := range []string{t.TempDir(), "s3://dest/"} {
+		var mu sync.Mutex
+		var deleted []string
+		rec := &recordingReporter{}
+		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec,
+			offlineSessionWith(t, archivedClassStub(map[string]int64{"a": 100, "cold": 50}, &deleted, &mu, "")),
+			uploadTemplate(), "", true, false, withSkipArchived(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cp.copy()
+		rec.check(t)
+		if code := reportError(io.Discard, err); code != exitOK {
+			t.Errorf("to %s: %v, exit %d; want 0", dest, err, code)
+		}
+		want := opDownload
+		if strings.HasPrefix(dest, "s3://") {
+			want = opCopy
+		}
+		checkSkippedArchivedAs(t, "to "+dest, rec, want, "", "archived")
 	}
 }
 
@@ -446,8 +548,8 @@ func TestCopyToStdoutDoesNotSkipArchived(t *testing.T) {
 	}
 }
 
-// --output=json gives the archived object a skip record with reason archived, and the summary counts it apart from
-// the objects up to date and the failures.
+// --output=json gives the archived object a skip record with reason archived and its storage class, and the summary
+// counts it apart from the objects up to date and the failures.
 func TestSkipArchivedJSON(t *testing.T) {
 	var mu sync.Mutex
 	var deleted []string
@@ -476,14 +578,16 @@ func TestSkipArchivedJSON(t *testing.T) {
 			summary = rec
 		}
 	}
-	if skip == nil || skip["src"] != "s3://bucket/cold" || skip["reason"] != "archived" || skip["size"] != nil {
-		t.Errorf("skip record %v, want src s3://bucket/cold, reason archived and no size", skip)
+	if skip == nil || skip["src"] != "s3://bucket/cold" || skip["reason"] != "archived" || skip["size"] != nil ||
+		skip["storage_class"] != "DEEP_ARCHIVE" {
+		t.Errorf("skip record %v, want src s3://bucket/cold, reason archived, storage_class DEEP_ARCHIVE and no size",
+			skip)
 	}
 	if summary == nil || summary["archived"] != 1.0 || summary["skipped"] != 0.0 || summary["failed"] != 0.0 ||
 		summary["objects"] != 1.0 {
 		t.Errorf("summary %v, want 1 object, 1 archived, 0 skipped and 0 failed", summary)
 	}
-	if !strings.Contains(errOut.String(), "s3kor: s3://bucket/cold: skipped") {
+	if !strings.Contains(errOut.String(), "s3kor: s3://bucket/cold: skipped: DEEP_ARCHIVE,") {
 		t.Errorf("stderr %q, want the note on cold", errOut.String())
 	}
 }

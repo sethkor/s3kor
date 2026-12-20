@@ -299,18 +299,22 @@ after any failure ([Deleting with --delete](#deleting-with---delete)).
 `compare` has its own meaning for them: `0` when the two locations match, `1` when they differ, and `2` for any
 error, a failed listing included ([Compare](#compare---compare)).
 
-An archived source object (`GLACIER`, `DEEP_ARCHIVE`, or an Intelligent-Tiering archive tier) can't be read until
-it's restored: S3 refuses it with `InvalidObjectState`. `cp`, `mv` and `sync` count it as a failed object and carry on
-with the rest, and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were
-archived. Restore them first (`aws s3api restore-object`; a restore takes hours), then run the command again. `head`
-works on an archived object.
+An archived source object (`GLACIER`, `DEEP_ARCHIVE`, or an Intelligent-Tiering archive tier) can't be read until it's
+restored: S3 refuses it with `InvalidObjectState`. `cp`, `mv` and `sync` count it as a failed object and carry on with
+the rest, and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were archived and
+in which storage class, from S3's error (`s3kor: 2 objects are archived (DEEP_ARCHIVE: 1, GLACIER: 1) ...`; an
+Intelligent-Tiering object as `INTELLIGENT_TIERING (ARCHIVE_ACCESS)`). A store that doesn't give the class in its
+error gets the list of classes that can be archived instead; alongside known ones, it counts as `class not given`.
+Restore them first (`aws s3api restore-object`; a restore takes hours), then run the command again. `head` works on an
+archived object.
 
-`--skip-archived` on `cp`, `mv` and `sync` skips such an object instead: a note on stderr for each one (`s3kor:
-s3://bucket/key: skipped: archived, ...`), and nothing written for it (a local file it would have replaced is left as
-it was), and it isn't a failure, so the exit is `0` if nothing else failed and `sync --delete` still runs. `mv` keeps
-its source. The summary counts it (`1 skipped (archived)`; in `--output=json`, a `skip` record with
-`"reason":"archived"` and the summary's `archived`). It lets a copy of a bucket that holds a few archived objects
-succeed. It doesn't apply to `cp s3://... -`: an empty stream would pass for an empty object.
+`--skip-archived` on `cp`, `mv` and `sync` skips such an object instead: a note on stderr for each one, naming its
+class where S3's error gives it (`s3kor: s3://bucket/key: skipped: DEEP_ARCHIVE, ...`, otherwise `skipped: archived,
+...`), and nothing written for it (a local file it would have replaced is left as it was), and it isn't a failure, so
+the exit is `0` if nothing else failed and `sync --delete` still runs. `mv` keeps its source. The summary counts it
+(`1 skipped (archived)`; in `--output=json`, a `skip` record with `"reason":"archived"`, its `storage_class` where
+known, and the summary's `archived`). It lets a copy of a bucket that holds a few archived objects succeed. It doesn't
+apply to `cp s3://... -`: an empty stream would pass for an empty object.
 
 ### Output
 
@@ -427,7 +431,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
 | `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
-| `storage_class` | `list` | `STANDARD`, `STANDARD_IA`, … as S3 gives it |
+| `storage_class` | `list`, `skip` | `STANDARD`, `STANDARD_IA`, … as S3 gives it; on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
