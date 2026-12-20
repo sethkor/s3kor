@@ -570,30 +570,34 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 	return listWithFolders(ctx, api, input, first, workers, emit)
 }
 
+// sideIdleTimeout is how long a connection of sidePool's stays open idle: the folder listings keep theirs busy, so
+// once the listing is done its connections close soon after, rather than after the SDK's 90 s.
+const sideIdleTimeout = 10 * time.Second
+
 // sidePool is api with an HTTP connection pool of its own, for the delimited listing and the folders listed
 // alongside the serial listing, when api is an S3 client on the SDK's BuildableClient: the same client settings
-// (proxy, TLS, timeouts), a separate http.Transport. Otherwise api, and a closeIdle that does nothing. closeIdle closes
-// the pool's idle connections, once the listing is done with it.
+// (proxy, TLS, timeouts) on a separate http.Transport, whose idle connections close after sideIdleTimeout.
+// Otherwise api.
 //
 // The serial listing goes one request at a time, so it keeps one connection, and that connection's TCP window grows
-// with its 1,000-key pages. Sharing a pool with the requests alongside it, it could lose that connection to one of
-// them, and wait for a new one (a TCP and TLS handshake) or land on one that had carried only small replies, whose
-// window was still small: on the listing benchmark's mixed layout (S3 about 250 ms away), a page then took about 1 s
-// instead of 250 ms, and du 1.4 times master's time (PR 194). With the requests alongside it on a pool of their own,
-// the serial listing keeps the connection it started on, from the shared pool, as a serial listing always has.
-func sidePool(api s3.ListObjectsV2APIClient) (side s3.ListObjectsV2APIClient, closeIdle func()) {
-	nothing := func() {}
+// with its 1,000-key pages. Sharing a pool with the folder listings, it could lose that connection to one of them,
+// and wait for a new one (a TCP and TLS handshake) or land on one that had carried only small replies, whose window
+// was still small: on the listing benchmark's mixed layout (S3 about 250 ms away), a page then took about 1 s instead
+// of 250 ms, and du 1.4 times master's time (PR 194). With the folder listings on a pool of their own, the serial
+// listing doesn't compete with them for its connection; it stays on the shared pool, as a serial listing always has.
+func sidePool(api s3.ListObjectsV2APIClient) s3.ListObjectsV2APIClient {
 	c, ok := api.(*s3.Client)
 	if !ok {
-		return api, nothing
+		return api
 	}
 	b, ok := c.Options().HTTPClient.(*awshttp.BuildableClient)
 	if !ok {
-		return api, nothing
+		return api
 	}
-	var tr *http.Transport
-	own := b.WithTransportOptions(func(t *http.Transport) { tr = t }) // a copy, with a clone of b's transport
-	return withOptions{api, func(o *s3.Options) { o.HTTPClient = own }}, tr.CloseIdleConnections
+	// A copy, on a clone of b's transport. The SDK clones it again when it first builds the client, so it can't be
+	// closed from here: the idle timeout closes its connections instead.
+	own := b.WithTransportOptions(func(t *http.Transport) { t.IdleConnTimeout = sideIdleTimeout })
+	return withOptions{api, func(o *s3.Options) { o.HTTPClient = own }}
 }
 
 // withOptions is an S3 listing client whose every call takes opt.
@@ -848,7 +852,8 @@ func (r *race) sift(keys []types.Object) (give []types.Object, after string, err
 	return give, after, nil
 }
 
-// errFeedListing is a failed request of the delimited listing that finds the folders to list alongside.
+// errFeedListing is a failure of a request of the delimited listing that finds the folders to list alongside (any
+// error of its pager: refused, throttled, a malformed reply).
 type errFeedListing struct{ err error }
 
 func (e errFeedListing) Error() string { return e.err.Error() }
@@ -928,8 +933,7 @@ func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, in
 // failure, after cancelling the rest; once the serial listing is done it waits only for the folders already taken.
 func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, workers int, emit func([]types.Object)) error {
-	side, closeIdle := sidePool(api) // the requests alongside the serial listing: not on its connection
-	defer closeIdle()
+	side := sidePool(api) // the requests alongside the serial listing: not on its connection
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -975,8 +979,9 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 			fail(err)
 		}
 	})
-	// A failed request of the delimited listing (an IAM policy that refuses a delimiter, a server that doesn't take one)
-	// only stops the folders being listed alongside: the serial listing gives the keys of every folder not taken, and
+	// A failure of the delimited listing's requests (refused by an IAM policy on the delimiter, a server that doesn't
+	// take one, throttling or errors left after retries, a malformed reply) only stops the folders being listed
+	// alongside: the serial listing gives the keys of every folder not taken, and
 	// each folder taken is listed in full. Anything else wrong with it (a folder outside the level) fails the listing,
 	// as does any failure of a folder taken.
 	if err := r.feed(feedCtx, side, input, folders); err != nil && feedCtx.Err() == nil && !r.done() {

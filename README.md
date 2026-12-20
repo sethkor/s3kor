@@ -622,16 +622,16 @@ already finish in none. How s3kor decides:
   100 keys), no more are: a small folder listed on its own costs a request and saves nothing.
 - Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
   twice.
-- The listings alongside use HTTP connections of their own, so the listing one page at a time keeps the connection it
-  started on: it never waits for a new one after its first page, nor lands on one that has carried only small replies
-  and is still slow to send a full page.
-- If the listing with `/` as the delimiter is refused (an IAM policy with an `s3:delimiter` condition, a server that
-  doesn't take a delimiter), no more folders are listed alongside, and the listing goes on one page at a time
+- The listings alongside use HTTP connections of their own, so the listing one page at a time doesn't compete with
+  them for its connection, which would cost it a new one, or one that has carried only small replies and is still slow
+  to send a full page. Theirs close 10 seconds after the listing is done with them.
+- If the listing with `/` as the delimiter fails (refused by an IAM policy with an `s3:delimiter` condition, a server
+  that doesn't take a delimiter, throttling, any other error), no more folders are listed alongside, and the listing goes on one page at a time
   (`--debug` says so). A folder listed alongside that fails fails the command.
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
-`--start-after` or `--stop-at` (but for `sync --delete` to a local folder, which lists every key and keeps the range
-itself), and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
+`--start-after` or `--stop-at` (but for `sync --delete` and `compare` to a local folder, which list every key and keep
+the range themselves), and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
 ([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
 one page for each folder being listed, up to 16, and one for the serial listing), so a bucket of millions of keys
 isn't held in memory while they catch up. Splitting a flat key space by key range comes later

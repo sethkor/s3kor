@@ -774,15 +774,13 @@ func (b strayFolder) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inpu
 
 func TestSidePool(t *testing.T) {
 	fake := &fakeBucket{}
-	if got, _ := sidePool(fake); got != s3.ListObjectsV2APIClient(fake) {
+	if got := sidePool(fake); got != s3.ListObjectsV2APIClient(fake) {
 		t.Errorf("sidePool(a fake) = %T, want the fake itself", got)
 	}
 	c := s3.New(s3.Options{Region: "ap-southeast-2", HTTPClient: insecureHTTPClient()})
-	side, closeIdle := sidePool(c)
-	defer closeIdle()
-	w, ok := side.(withOptions)
+	w, ok := sidePool(c).(withOptions)
 	if !ok {
-		t.Fatalf("sidePool(an S3 client on a BuildableClient) = %T, want withOptions", side)
+		t.Fatalf("sidePool(an S3 client on a BuildableClient) = %T, want withOptions", sidePool(c))
 	}
 	var o s3.Options
 	w.opt(&o)
@@ -790,11 +788,15 @@ func TestSidePool(t *testing.T) {
 	if !ok || own == c.Options().HTTPClient {
 		t.Fatalf("the side pool's HTTP client is %T, want a BuildableClient of its own", o.HTTPClient)
 	}
-	if tls := own.GetTransport().TLSClientConfig; tls == nil || !tls.InsecureSkipVerify {
+	tr := own.GetTransport()
+	if tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
 		t.Error("the side pool lost the client's TLS settings (InsecureSkipVerify)")
 	}
+	if tr.IdleConnTimeout != sideIdleTimeout {
+		t.Errorf("the side pool's idle timeout is %v, want %v", tr.IdleConnTimeout, sideIdleTimeout)
+	}
 	other := s3.New(s3.Options{Region: "ap-southeast-2", HTTPClient: http.DefaultClient})
-	if got, _ := sidePool(other); got != s3.ListObjectsV2APIClient(other) {
+	if got := sidePool(other); got != s3.ListObjectsV2APIClient(other) {
 		t.Errorf("sidePool(a client on another HTTP client) = %T, want the client itself", got)
 	}
 }
