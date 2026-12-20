@@ -179,8 +179,9 @@ func archivedSummary(classes []string) string {
 	return "(" + strings.Join(names, ", ") + ")"
 }
 
-// reportError writes a command's error to w (stderr in main) and returns the exit code to use.
-func reportError(w io.Writer, err error) int {
+// reportError writes a command's error to w (stderr in main) and returns the exit code to use. canSkipArchived is
+// whether the command takes --skip-archived (skipArchivedApplies), which the note on archived objects then offers.
+func reportError(w io.Writer, err error, canSkipArchived bool) int {
 	if err == nil {
 		return exitOK
 	}
@@ -199,9 +200,13 @@ func reportError(w io.Writer, err error) int {
 		if n == 1 {
 			what, it = "1 object is", "it"
 		}
+		skip := ""
+		if canSkipArchived {
+			skip = fmt.Sprintf(", or skip %s with --skip-archived", it)
+		}
 		_, _ = fmt.Fprintf(w, "s3kor: %s archived %s and "+
 			"can't be read until restored: restore %s first (s3kor restore; it takes hours), then run this "+
-			"again, or skip %s with --skip-archived (cp, mv and sync)\n", what, archivedSummary(classes), it, it)
+			"again%s\n", what, archivedSummary(classes), it, skip)
 	}
 	if isTooManyOpenFiles(err) {
 		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the hard limit (ulimit -Hn on Linux; kern.maxfilesperproc on macOS)")

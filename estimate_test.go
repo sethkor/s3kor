@@ -325,3 +325,20 @@ func TestFindPriceAmbiguous(t *testing.T) {
 		t.Errorf("storageOp takes the one without an operation: %q", reason)
 	}
 }
+
+// A bucket in GovCloud (US) or a China Region gets no estimate, with the reason, and no lookup: their credentials
+// can't sign for the aws partition's Price List, and China's prices aren't in USD.
+func TestEstimateGovCloudChina(t *testing.T) {
+	for region, want := range map[string]string{"us-gov-west-1": "GovCloud (US) isn't priced",
+		"us-gov-east-1": "GovCloud (US) isn't priced", "cn-north-1": "China Regions aren't priced",
+		"cn-northwest-1": "China Regions aren't priced"} {
+		prices := loadPrices(t, "us-east-1")
+		r := estimateRestorer(t, prices, "Standard", 7)
+		r.svc = s3.New(r.svc.Options(), withRegion(region))
+		e := r.priceEstimate(estimatePlan())
+		if e == nil || !strings.HasPrefix(e.reason, want) || prices.calls != 0 {
+			t.Errorf("%s: estimate %+v after %d lookups, want no estimate (%s...) and no lookup", region, e,
+				prices.calls, want)
+		}
+	}
+}

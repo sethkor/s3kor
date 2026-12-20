@@ -206,6 +206,18 @@ func withSkipArchived(skip bool) copierOption {
 	}
 }
 
+// skipArchivedApplies reports whether command takes --skip-archived: cp, mv and sync, but not cp to stdout
+// (skipIfArchived), nor cat, which have no file to leave out.
+func skipArchivedApplies(command string) bool {
+	switch command {
+	case cp.FullCommand():
+		return *cpDestination != stdio
+	case mvCmd.FullCommand(), syncOp.FullCommand():
+		return true
+	}
+	return false
+}
+
 // skipArchivedFlag adds --skip-archived to cmd.
 func skipArchivedFlag(cmd *kingpin.CmdClause) *bool {
 	return cmd.Flag("skip-archived", "Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, "+

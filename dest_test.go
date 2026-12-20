@@ -308,3 +308,60 @@ func TestCopySingleOperationWithDestinationProfileGetsWhole(t *testing.T) {
 			putHeaders.Get("Content-Type"), putHeaders.Get("X-Amz-Meta-Colour"))
 	}
 }
+
+// A --dest-profile copy (remoteCopy: download, then upload) under --skip-archived skips an archived source, of one
+// part (copySingleOperationWithDestinationProfile) or chunked (downloadChunks), and the skip names it,
+// s3://bucket/cold: the upload's input names only the destination (https://github.com/sethkor/s3kor/issues/225).
+func TestDestProfileSkipsArchived(t *testing.T) {
+	for _, size := range []int64{50, transferPartSize + 1} {
+		var mu sync.Mutex
+		var deleted []string
+		var aborted bool
+		stub := archivedStub(map[string]int64{"cold": size}, &deleted, &mu)
+		client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			q := r.URL.Query()
+			switch {
+			case r.Method == http.MethodPost && q.Has("uploads"):
+				return okResponse(`<InitiateMultipartUploadResult><Bucket>dest</Bucket><Key>cold</Key>` +
+					`<UploadId>u</UploadId></InitiateMultipartUploadResult>`), nil
+			case r.Method == http.MethodDelete && q.Get("uploadId") == "u":
+				mu.Lock()
+				aborted = true
+				mu.Unlock()
+				resp := okResponse("")
+				resp.StatusCode = http.StatusNoContent
+				return resp, nil
+			}
+			return stub(r)
+		})
+		rec := &recordingReporter{}
+		cp, err := NewBucketCopier(false, "s3://bucket/", "s3://dest/", 2, rec, offlineSessionWith(t, client),
+			uploadTemplate(), "", true, false, withSkipArchived(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp.serverSide = false // as --dest-profile sets it: the destination's credentials can't read the source
+		if err = cp.copy(); err != nil {
+			t.Errorf("%d bytes: %v, want no error", size, err)
+		}
+		rec.check(t)
+		if len(rec.failures) != 0 {
+			t.Errorf("%d bytes: failures %v, want none", size, rec.failures)
+		}
+		var skipped bool
+		for _, ev := range rec.events {
+			if ev.op == opSkip && ev.reason == reasonArchived && ev.src == "s3://bucket/cold" &&
+				ev.storageClass == "DEEP_ARCHIVE" {
+				skipped = true
+			}
+		}
+		if !skipped || len(rec.events) != 1 {
+			t.Errorf("%d bytes: events %+v, want only an archived skip of s3://bucket/cold", size, rec.events)
+		}
+		mu.Lock()
+		if size > transferPartSize && !aborted {
+			t.Errorf("%d bytes: the multipart upload wasn't aborted", size)
+		}
+		mu.Unlock()
+	}
+}

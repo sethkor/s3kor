@@ -56,7 +56,7 @@ func TestReportErrorTooManyOpenFiles(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if code := reportError(&out, err); code != exitFailed {
+	if code := reportError(&out, err, true); code != exitFailed {
 		t.Errorf("exit code = %d, want %d", code, exitFailed)
 	}
 	got := out.String()
@@ -69,7 +69,7 @@ func TestReportErrorTooManyOpenFiles(t *testing.T) {
 
 func TestReportErrorPlain(t *testing.T) {
 	var out bytes.Buffer
-	if code := reportError(&out, asSetupError(errors.New("bucket not found"))); code != exitUsage {
+	if code := reportError(&out, asSetupError(errors.New("bucket not found")), true); code != exitUsage {
 		t.Errorf("exit code = %d, want %d", code, exitUsage)
 	}
 	if got := out.String(); got != "s3kor: error: bucket not found\n" {
@@ -80,7 +80,7 @@ func TestReportErrorPlain(t *testing.T) {
 	}
 
 	out.Reset()
-	if code := reportError(&out, nil); code != exitOK || out.Len() != 0 {
+	if code := reportError(&out, nil, true); code != exitOK || out.Len() != 0 {
 		t.Errorf("nil error: code %d, output %q; want 0 and nothing", code, out.String())
 	}
 }
@@ -236,7 +236,7 @@ func TestArchivedClass(t *testing.T) {
 			"1 object is archived (GLACIER, DEEP_ARCHIVE or an Intelligent-Tiering archive tier) and"},
 	} {
 		var out bytes.Buffer
-		reportError(&out, copyErrorList{errorList: tt.errs})
+		reportError(&out, copyErrorList{errorList: tt.errs}, true)
 		if !strings.Contains(out.String(), "s3kor: "+tt.want) {
 			t.Errorf("stderr:\n%s\nwant %q", out.String(), tt.want)
 		}
@@ -278,7 +278,7 @@ func TestCopyReportsArchived(t *testing.T) {
 			t.Fatalf("%d bytes: events %+v, failures %v; want a done and one failure", size, rec.events, rec.failures)
 		}
 		var out bytes.Buffer
-		if code := reportError(&out, err); code != exitFailed {
+		if code := reportError(&out, err, true); code != exitFailed {
 			t.Errorf("%d bytes: exit %d, want %d", size, code, exitFailed)
 		}
 		if got := out.String(); !strings.Contains(got, "InvalidObjectState") ||
@@ -388,7 +388,7 @@ func TestCopySkipsArchived(t *testing.T) {
 		}
 		err = cp.copy()
 		rec.check(t)
-		if code := reportError(io.Discard, err); code != exitOK {
+		if code := reportError(io.Discard, err, true); code != exitOK {
 			t.Errorf("%d bytes: %v, exit %d; want 0", size, err, code)
 		}
 		checkSkippedArchived(t, fmt.Sprintf("%d bytes", size), rec, opDownload)
@@ -413,7 +413,7 @@ func TestCopySkipsArchivedClassNotGiven(t *testing.T) {
 		}
 		err = cp.copy()
 		rec.check(t)
-		if code := reportError(io.Discard, err); code != exitOK {
+		if code := reportError(io.Discard, err, true); code != exitOK {
 			t.Errorf("to %s: %v, exit %d; want 0", dest, err, code)
 		}
 		want := opDownload
@@ -512,6 +512,38 @@ func TestCopySkipArchivedExistingFiles(t *testing.T) {
 	}
 }
 
+// cp -r --skip-archived over existing files, with objects downloaded in parts by the transfer manager: an archived
+// one leaves its file as it was, and one downloaded over a longer file is cut to the object's size (Truncate after
+// the download), so nothing of the old file's end is left.
+func TestCopySkipArchivedExistingLargeFiles(t *testing.T) {
+	const size = transferPartSize + 1
+	dest := t.TempDir()
+	for name, n := range map[string]int{"a": size + 1000, "cold": 7} {
+		if err := os.WriteFile(filepath.Join(dest, name), bytes.Repeat([]byte("x"), n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	var deleted []string
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec,
+		offlineSessionWith(t, archivedStub(map[string]int64{"a": size, "cold": size}, &deleted, &mu)),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); err != nil {
+		t.Fatalf("cp: %v, want no error", err)
+	}
+	checkSkippedArchived(t, "existing large files", rec, opDownload)
+	if b, err := os.ReadFile(filepath.Join(dest, "cold")); err != nil || string(b) != "xxxxxxx" {
+		t.Errorf("cold: %q, %v; want it untouched", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a")); err != nil || !bytes.Equal(b, make([]byte, size)) {
+		t.Errorf("a: %d bytes, %v; want the object's %d zero bytes and nothing of the old file", len(b), err, size)
+	}
+}
+
 // A server-side S3 to S3 cp -r --skip-archived skips an archived source and names it (CopyObject's input names only
 // the destination), and copies the rest.
 func TestCopyS3ToS3SkipsArchived(t *testing.T) {
@@ -545,6 +577,36 @@ func TestCopyToStdoutDoesNotSkipArchived(t *testing.T) {
 	cp.stdout = io.Discard
 	if err = cp.copy(); exitCode(err) != exitFailed || archivedCount(err) != 1 {
 		t.Errorf("cp to stdout: %v, want the archived failure (exit 1)", err)
+	}
+	// So the note on it says how to restore it, but doesn't offer --skip-archived (skipArchivedApplies).
+	var out bytes.Buffer
+	reportError(&out, err, false)
+	if got := out.String(); !strings.Contains(got, "s3kor restore") || !strings.Contains(got, "then run this again\n") ||
+		strings.Contains(got, "--skip-archived") {
+		t.Errorf("stderr:\n%s\nwant how to restore it, and no --skip-archived", got)
+	}
+}
+
+// --skip-archived is offered for cp, mv and sync, but not for cp to stdout or cat, where it doesn't apply.
+func TestSkipArchivedApplies(t *testing.T) {
+	saved := *cpDestination
+	t.Cleanup(func() { *cpDestination = saved })
+	for _, tc := range []struct {
+		command, dest string
+		want          bool
+	}{
+		{cp.FullCommand(), "dir", true},
+		{cp.FullCommand(), "s3://dest/", true},
+		{cp.FullCommand(), stdio, false},
+		{mvCmd.FullCommand(), "", true},
+		{syncOp.FullCommand(), "", true},
+		{catCmd.FullCommand(), "", false},
+		{"ls", "", false},
+	} {
+		*cpDestination = tc.dest
+		if got := skipArchivedApplies(tc.command); got != tc.want {
+			t.Errorf("%s to %q: %v, want %v", tc.command, tc.dest, got, tc.want)
+		}
 	}
 }
 

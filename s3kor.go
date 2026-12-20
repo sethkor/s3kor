@@ -406,6 +406,6 @@ func main() {
 	}
 	_ = logger.Sync()
 	closeLog()
-	os.Exit(reportError(os.Stderr, err))
+	os.Exit(reportError(os.Stderr, err, skipArchivedApplies(command)))
 
 }

@@ -1153,7 +1153,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   [AWS Price List Query API](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html)
   (`GetProducts`, no charge) for the bucket's region, through the nearest Region that serves it (`us-east-1`,
   `eu-central-1` or `ap-south-1`), so no price in s3kor goes stale. It needs `pricing:GetProducts` in your IAM
-  policy, and credentials: with `--no-sign-request` there's no estimate. It's an estimate: it can't see discounts, credits, Savings Plans or private pricing, data transfer, or the
+  policy, and credentials: with `--no-sign-request` there's no estimate, nor for a bucket in GovCloud (US) or a China
+  Region, whose credentials can't call it there. After a failed listing, which restores nothing, there's none either. It's an estimate: it can't see discounts, credits, Savings Plans or private pricing, data transfer, or the
   plan's own HeadObjects. A lookup that fails, or a price the Price List doesn't carry, prints `no estimate (reason)`
   for the estimate or that part, and the total becomes `at least` the parts it could price; it never stops a restore
   or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
