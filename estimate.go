@@ -32,7 +32,8 @@ const estimateTimeout = 30 * time.Second
 
 // pricingRegion is the Region whose Price List Query API endpoint to call for a bucket in region: the API is served
 // only from us-east-1, eu-central-1 and ap-south-1 (AWS General Reference, "AWS Price List Service" endpoints), each
-// with every Region's prices; the nearest is taken. GovCloud (US) and China Regions get no estimate (priceEstimate).
+// with every Region's prices; the nearest is taken. GovCloud (US), China and the other partitions' Regions get no estimate
+// (priceEstimate).
 func pricingRegion(region string) string {
 	switch {
 	case strings.HasPrefix(region, "eu-"), strings.HasPrefix(region, "me-"), strings.HasPrefix(region, "af-"),
@@ -292,6 +293,10 @@ func (r *restorer) priceEstimate(c planCounts) *restoreEstimate {
 	case strings.HasPrefix(region, "cn-"):
 		e.reason = "China Regions aren't priced: the Price List is looked up in the aws partition, which their " +
 			"credentials can't sign for, and their prices aren't in USD"
+		return e
+	case strings.HasPrefix(region, "us-iso"), strings.HasPrefix(region, "eu-isoe-"), strings.HasPrefix(region, "eusc-"):
+		e.reason = region + " isn't priced: the Price List is looked up in the aws partition, which its credentials " +
+			"can't sign for"
 		return e
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), estimateTimeout)

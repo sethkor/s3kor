@@ -326,12 +326,14 @@ func TestFindPriceAmbiguous(t *testing.T) {
 	}
 }
 
-// A bucket in GovCloud (US) or a China Region gets no estimate, with the reason, and no lookup: their credentials
+// A bucket in GovCloud (US), a China Region or another partition's (ISO, European Sovereign Cloud) gets no estimate, with the reason, and no lookup: their credentials
 // can't sign for the aws partition's Price List, and China's prices aren't in USD.
 func TestEstimateGovCloudChina(t *testing.T) {
 	for region, want := range map[string]string{"us-gov-west-1": "GovCloud (US) isn't priced",
 		"us-gov-east-1": "GovCloud (US) isn't priced", "cn-north-1": "China Regions aren't priced",
-		"cn-northwest-1": "China Regions aren't priced"} {
+		"cn-northwest-1": "China Regions aren't priced", "us-iso-east-1": "us-iso-east-1 isn't priced",
+		"us-isob-east-1": "us-isob-east-1 isn't priced", "eu-isoe-west-1": "eu-isoe-west-1 isn't priced",
+		"eusc-de-east-1": "eusc-de-east-1 isn't priced"} {
 		prices := loadPrices(t, "us-east-1")
 		r := estimateRestorer(t, prices, "Standard", 7)
 		r.svc = s3.New(r.svc.Options(), withRegion(region))

@@ -724,7 +724,11 @@ func TestRestoreRefusesNullStdin(t *testing.T) {
 		os.Stdin, *restoreYes, *restoreStatus, *pDryRun, restoreDaysSet = stdin, yes, status, dryRun, daysSet
 	})
 	os.Stdin, *restoreYes, *restoreStatus, *pDryRun, restoreDaysSet = null, false, false, false, false
-	err = runRestore(nil, &recordingReporter{}) // no session: it must refuse before it needs one
+	sess := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("%s %s before the refusal", r.Method, r.URL)
+		return nil, errors.New("no request expected")
+	}))
+	err = runRestore(sess, &recordingReporter{})
 	if exitCode(err) != exitUsage || !errors.Is(err, errNoTerminalYes) || !strings.Contains(err.Error(), "--yes") {
 		t.Errorf("stdin on %s: %v, want the refusal naming --yes (exit 2)", os.DevNull, err)
 	}
