@@ -87,6 +87,9 @@ const (
 	contentUnknown sameContent = iota // nothing both sides have can be compared: fall back to the default rule
 	contentSame
 	contentDiffers
+	// contentFailed: reading either side failed (a HeadObject, or a local file that can't be opened or read). sync
+	// falls back as for contentUnknown; compare, which must not call a pair it never read the same, reports a failure.
+	contentFailed
 )
 
 // checksumConcurrency is the most --checksum comparisons at once (each a HeadObject or two and perhaps a local file
@@ -160,6 +163,13 @@ func (sy *BucketSyncer) decide(found bool, dest objDateSize, srcModified time.Ti
 	}
 	sy.checker.run(func() {
 		same, why := compare()
+		if same == contentFailed {
+			if sy.reportOnly {
+				sy.errors <- copyError{error: fmt.Errorf("--checksum: %s can't be compared: %s", name, why)}
+				return
+			}
+			same = contentUnknown
+		}
 		if same == contentUnknown {
 			// compare (reportOnly) never compares times: a pair it can't compare by content, the same size, is
 			// the same.
@@ -288,6 +298,10 @@ func partSizeFits(size, part int64, n int) bool {
 	return part > 0 && n > 0 && (size+part-1)/part == int64(n)
 }
 
+// errLocalRead marks a local file that couldn't be opened or read, in localValue's errors: a failure, not a pair
+// that can't be compared by content.
+var errLocalRead = errors.New("reading the local file")
+
 var errPartLayout = errors.New("its parts aren't all the size of the first")
 
 // digestParts reads r and gives its digest with newHash: of it whole with part 0, else S3's multipart form, the
@@ -340,12 +354,12 @@ func localValue(path string, size int64, want string, newHash func() hash.Hash, 
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", errLocalRead, err)
 	}
 	defer func() { _ = f.Close() }()
 	digest, parts, err := digestParts(f, newHash, part)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", errLocalRead, err)
 	}
 	v := encode(digest)
 	if n > 0 {
@@ -367,6 +381,9 @@ func fileVsObject(path string, size int64, r *remoteObject) (sameContent, string
 			continue
 		}
 		got, err := localValue(path, size, want, a.newHash, base64.StdEncoding.EncodeToString, r)
+		if errors.Is(err, errLocalRead) {
+			return contentFailed, err.Error()
+		}
 		if err != nil {
 			why = a.name + ": " + err.Error()
 			continue
@@ -382,6 +399,9 @@ func fileVsObject(path string, size int64, r *remoteObject) (sameContent, string
 		return contentUnknown, why
 	}
 	got, err := localValue(path, size, r.etag, md5.New, hex.EncodeToString, r)
+	if errors.Is(err, errLocalRead) {
+		return contentFailed, err.Error()
+	}
 	if err != nil {
 		return contentUnknown, "ETag: " + err.Error()
 	}
@@ -460,7 +480,7 @@ func compareValues(a, b string, ra, rb *remoteObject) (sameContent, string) {
 func compareFileAndObject(svc objectHeader, path string, size int64, bucket, key string) (sameContent, string) {
 	r, err := headRemote(context.Background(), svc, bucket, key)
 	if err != nil {
-		return contentUnknown, "HeadObject: " + err.Error()
+		return contentFailed, "HeadObject: " + err.Error()
 	}
 	return fileVsObject(path, size, r)
 }
@@ -470,11 +490,11 @@ func compareObjects(srcSvc objectHeader, srcBucket, srcKey string, destSvc objec
 	ctx := context.Background()
 	src, err := headRemote(ctx, srcSvc, srcBucket, srcKey)
 	if err != nil {
-		return contentUnknown, "HeadObject: " + err.Error()
+		return contentFailed, "HeadObject: " + err.Error()
 	}
 	dst, err := headRemote(ctx, destSvc, destBucket, destKey)
 	if err != nil {
-		return contentUnknown, "HeadObject: " + err.Error()
+		return contentFailed, "HeadObject: " + err.Error()
 	}
 	return objectVsObject(src, dst)
 }

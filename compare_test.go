@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -242,6 +243,26 @@ func TestCompareChecksum(t *testing.T) {
 	wantLines(t, out, "same: s3://src/a", "same: s3://src/b")
 }
 
+// --checksum: a HeadObject that fails is a failure (exit 2), not a pair counted as the same.
+func TestCompareChecksumHeadFails(t *testing.T) {
+	stub := checksumStub()
+	failing := func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodHead && strings.HasPrefix(r.URL.Host, "dst.") && r.URL.Path == "/a" {
+			body := s3Error("AccessDenied")
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}, nil
+		}
+		return stub(r)
+	}
+	out, _, err := runCompareWith(t, "s3://src/", "s3://dst/", failing, true, compareChecksum, nil)
+	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "s3://src/a can't be compared") {
+		t.Fatalf("error %v, want exit 2 naming s3://src/a", err)
+	}
+	if strings.Contains(out, "src/a") {
+		t.Errorf("a reported %q, want it only as a failure", out)
+	}
+}
+
 // differencesFound exits 1 and prints nothing more: compare has listed the differences.
 func TestDifferencesFoundExit(t *testing.T) {
 	var buf bytes.Buffer
@@ -296,9 +317,9 @@ func TestCompareReporterJSON(t *testing.T) {
 
 // -q: nothing printed, the counts still kept for the exit code.
 func TestCompareReporterSilent(t *testing.T) {
-	c := newCompareReporter(silentReporter{}, os.Stdout, os.Stderr, true)
-	if c.out != nil || c.errOut != nil {
-		t.Fatal("silent compare has somewhere to print")
+	c := newCompareReporter(silentReporter{}, os.Stdout, io.Discard, true)
+	if c.out != nil || c.errOut == nil {
+		t.Fatal("silent compare prints on stdout, or has no stderr for its notes")
 	}
 	c.start(layoutCount)
 	c.done(objectEvent{op: opOnlySource, src: "s3://a/x"})

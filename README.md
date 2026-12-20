@@ -1222,8 +1222,10 @@ sides as `sync` does, maps each source key onto the destination as `sync` would 
 - the same: counted, and printed only with `-v`.
 
 Modification times are never compared: with `--checksum`, a same-sized pair that can't be compared by content (an
-SSE-KMS or SSE-C object with no additional checksum, objects in parts of different sizes, a HeadObject that fails) is
-the same by size alone, with a warning on stderr, where `sync` would fall back to size and modification time. The
+SSE-KMS or SSE-C object with no additional checksum, objects in parts of different sizes, a part size the server
+won't give) is the same by size alone, with a warning on stderr, where `sync` would fall back to size and
+modification time. A HeadObject that fails, or a local file that can't be read, is a failure (exit `2`), not a pair
+called the same. The
 exit code is `0` when the two match, `1` when they differ and `2` for any
 error, so a script can use it as a gate after a migration or a restore:
 
@@ -1241,7 +1243,7 @@ only in destination: s3://bucket/photos/old.jpg
 Compared 120 keys in 1.2s: 117 the same, 1 differ (4.0 KiB), 1 only in source (3.1 KiB), 1 only in destination (2.0 KiB)
 ```
 
-`-q` prints nothing but errors. `--output=json` gives a record for each difference (`op` `differs`, `only_source` or
+`-q` prints nothing on stdout; errors and warnings, such as `--checksum`'s fallback, still go to stderr. `--output=json` gives a record for each difference (`op` `differs`, `only_source` or
 `only_dest`; with `-v`, `same` too), with `size` (a pair's is the source's) and, for `differs`, `dst_size`, then a
 summary: the fields every summary has (`objects` and `bytes` count every key compared; `skipped`, `kept` and
 `deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).

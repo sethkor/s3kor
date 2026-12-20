@@ -67,8 +67,9 @@ func compareLocations(source, dest string) error {
 }
 
 // compare reports every key as the same, differing, or only on one side, then returns differencesFound if any
-// differ. A failure (a listing, a walk, an unreadable file) returns the failures, which exit 2, and then nothing is
-// reported as only in the destination: an incomplete source would make that list wrong.
+// differ. A failure (a listing, a walk, or with --checksum a HeadObject or a local file that can't be read) returns
+// the failures, which exit 2, and then nothing is reported as only in the destination: an incomplete source would
+// make that list wrong.
 func (sy *BucketSyncer) compare() error {
 	if err := sy.checkCompareSource(); err != nil {
 		if c, ok := sy.rep.(*compareReporter); ok {
@@ -176,8 +177,9 @@ func (c *compareCount) add(bytes int64) {
 
 // compareReporter is compare's output, whatever --output is: a line for each difference (and with -v each key that
 // is the same), then a summary of the counts. With --output=json those are JSON records on the command's
-// jsonReporter; with -q (silent) there is nothing but the exit code. sync's progress bars aren't shown: the lines
-// are what compare prints.
+// jsonReporter; with -q (silent) there is nothing on stdout, but notes (such as --checksum's fallback warning) still
+// go to stderr, since they say what the exit code rests on. sync's progress bars aren't shown: the lines are what
+// compare prints.
 type compareReporter struct {
 	json        *jsonReporter // --output=json, or nil
 	out, errOut io.Writer     // the text output: nil for silent
@@ -196,6 +198,7 @@ func newCompareReporter(base reporter, out, errOut io.Writer, verbose bool) *com
 	case *jsonReporter:
 		c.json = r
 	case silentReporter:
+		c.errOut = errOut
 	default:
 		c.out, c.errOut = out, errOut
 	}
