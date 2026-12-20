@@ -266,6 +266,10 @@ mv [<flags>] <source> <destination>
 presign [<flags>] <S3Uri>
     Print a presigned URL that downloads (GET) the object, or uploads it with
     --put
+
+restore [<flags>] <S3Uri>
+    Ask S3 to restore archived objects (GLACIER, DEEP_ARCHIVE,
+    Intelligent-Tiering archive tiers) so they can be read; it doesn't wait
 ```
 
 `--profile` will always look in the usual place for your aws `credentials` or `config` file. SSO (IAM Identity Center)
@@ -434,7 +438,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
 | `reason` | `skip`, `restore` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `not_archived` (`restore`: it can be read as it is). On a `restore`: `already_restored` (S3 had a restored copy and extended its expiry) or `in_progress` (a restore was already under way); none for a restore requested |
 | `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
-| `objects`, `bytes` | `summary` | Objects done (listed, for `ls`) and their bytes; skipped, kept and deleted ones not included |
+| `objects`, `bytes` | `summary` | Objects done (listed, for `ls`; restores requested, for `restore`) and their bytes; skipped, kept and deleted ones not included |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
@@ -466,9 +470,9 @@ bucket is then reached in its own region, and the copy still runs inside S3 (Cop
 elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway.
 
 ### Concurrency
-Every command (`cp`, `mv`, `sync`, `rm` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
-`sync` and 30 for `rm` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
-requests (each of up to 1,000 objects) at once. `ls` reads the listing one page at a time, so for it the value only sets
+Every command (`cp`, `mv`, `sync`, `rm`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
+`sync` and 30 for `rm`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
+requests (each of up to 1,000 objects) at once; for `restore`, the most RestoreObject requests at once. `ls` reads the listing one page at a time, so for it the value only sets
 how many pages are buffered.
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
@@ -1548,13 +1552,14 @@ s3kor rm -r --multi-part --older-than 7d s3://bucket/tmp/          # objects and
 ```
 
 `rm` without `-r` reads its one object's size and date with a HeadObject first, which needs `s3:GetObject` on it; an
-object that isn't there is left alone, with a note. `--all-versions` compares each version's own size and date, and a
+object that isn't there is left alone, with a note. `restore` without `-r` reads its one object with a HeadObject too
+(for its storage class as well), but an object that isn't there fails (exit 1). `--all-versions` compares each version's own size and date, and a
 delete marker's date (its size is 0): deleting a recent delete marker with `--newer-than` makes the version before it
 current again. `--multi-part`'s uploads have no size yet, so only the date filters apply to them, compared with when each
 started; `--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's
 objects or files, and `--delete` applies them to the destination too (below). An object or file they leave out is
 left out of the summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file,
-`mv` of one key, `cp --version-id`, `rm` without `-r`) gets a note.
+`mv` of one key, `cp --version-id`, `rm` or `restore` without `-r`) gets a note.
 
 **Key range: `--start-after` and `--stop-at`** (https://github.com/sethkor/s3kor/issues/190) bound a command to
 the keys after one key and up to another: to resume a large job that stopped part way, or to split one across

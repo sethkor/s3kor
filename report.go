@@ -185,6 +185,7 @@ type tally struct {
 	restoreRequested, restoreExtended, restoreInProgress, notArchived atomic.Int64
 	failures                                                          atomic.Int64
 	dryRun                                                            atomic.Bool // set by a --dry-run event, or up front (markDryRun)
+	restore                                                           atomic.Bool // restore's run, set up front (markRestore)
 }
 
 func (t *tally) begin() { t.started = time.Now() }
@@ -228,7 +229,8 @@ func (t *tally) add(ev objectEvent) {
 
 // restoring reports whether the events were restore's.
 func (t *tally) restoring() bool {
-	return t.restoreRequested.Load()+t.restoreExtended.Load()+t.restoreInProgress.Load()+t.notArchived.Load() > 0
+	return t.restore.Load() ||
+		t.restoreRequested.Load()+t.restoreExtended.Load()+t.restoreInProgress.Load()+t.notArchived.Load() > 0
 }
 
 // restoreSummary is restore's closing line: "Done: 2 objects restore requested, 1.5 GiB in 1.2s, 1 already restored
@@ -378,6 +380,9 @@ func (c *chattyReporter) done(ev objectEvent) {
 // markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
 func (c *chattyReporter) markDryRun() { c.t.dryRun.Store(true) }
 
+// markRestore makes the summary restore's, whatever the events (restoreMarker).
+func (c *chattyReporter) markRestore() { c.t.restore.Store(true) }
+
 func (c *chattyReporter) note(msg string) { c.println(c.errOut, "s3kor: "+msg) }
 
 func (c *chattyReporter) finish() { c.println(c.out, c.t.summary(time.Since(c.t.started), false)) }
@@ -465,6 +470,9 @@ func (p *prettyReporter) failed(error) { p.t.failures.Add(1) }
 
 // markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
 func (p *prettyReporter) markDryRun() { p.t.dryRun.Store(true) }
+
+// markRestore makes the summary restore's, whatever the events (restoreMarker).
+func (p *prettyReporter) markRestore() { p.t.restore.Store(true) }
 
 // dryRunMarker is a reporter whose summary can be marked as a dry run's up front (--dry-run), so a dry run with
 // nothing to do still says so.
@@ -625,6 +633,9 @@ func failedObject(err error) (src, dst, versionID string) {
 // markDryRun makes the summary a dry run's, whatever the events (dryRunMarker).
 func (j *jsonReporter) markDryRun() { j.t.dryRun.Store(true) }
 
+// markRestore makes the summary restore's: its objects are the restores requested (restoreMarker).
+func (j *jsonReporter) markRestore() { j.t.restore.Store(true) }
+
 func (j *jsonReporter) note(msg string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -634,6 +645,9 @@ func (j *jsonReporter) note(msg string) {
 func (j *jsonReporter) finish() {
 	objects, bytes, skipped, kept, deleted, failed := j.t.objects.Load(), j.t.bytes.Load(), j.t.skipped.Load(),
 		j.t.kept.Load(), j.t.deleted.Load(), j.t.failures.Load()
+	if j.t.restoring() {
+		objects = j.t.restoreRequested.Load() // with bytes, their size
+	}
 	j.finishWith(jsonRecord{Objects: &objects, Bytes: &bytes, Skipped: &skipped, Kept: &kept, Deleted: &deleted,
 		Archived: nonZero(j.t.archived.Load()), Failed: &failed, DryRun: j.t.dryRun.Load(),
 		Requested: nonZero(j.t.restoreRequested.Load()), AlreadyRestored: nonZero(j.t.restoreExtended.Load()),

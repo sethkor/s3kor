@@ -69,8 +69,15 @@ func runRestore(sess *awsSession, rep reporter) error {
 		return asSetupError(err)
 	}
 	r.rep, r.dryRun = rep, *pDryRun
+	if m, ok := rep.(restoreMarker); ok {
+		m.markRestore()
+	}
 	return r.run()
 }
+
+// restoreMarker is a reporter whose summary can be made restore's up front, so a restore with nothing to restore, or
+// only failures, still says so in restore's words.
+type restoreMarker interface{ markRestore() }
 
 // restorer restores the archived objects a restore names.
 type restorer struct {
@@ -159,7 +166,7 @@ func (r *restorer) restoreOne(key string) {
 	}
 	h, err := r.svc.HeadObject(context.Background(), in)
 	if err != nil {
-		r.fail(objectError{err: err, src: uri, versionID: r.versionID})
+		r.fail(objectError{err: fmt.Errorf("restoring %s: %w", uri, err), src: uri, versionID: r.versionID})
 		return
 	}
 	if !r.sel.keepAttrs(key, aws.ToInt64(h.ContentLength), aws.ToTime(h.LastModified)) {

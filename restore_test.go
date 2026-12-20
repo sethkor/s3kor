@@ -26,6 +26,8 @@ func init() {
 type restoreStub struct {
 	classes map[string]string
 	answer  func(key string) (int, string)
+	// listCode, when set, is the error code a listing fails with (403).
+	listCode string
 
 	mu       sync.Mutex
 	restores map[string]string // key to the request's body
@@ -38,6 +40,8 @@ func (s *restoreStub) client() *fakeS3 {
 		q := r.URL.Query()
 		key := path.Base(r.URL.Path)
 		switch {
+		case q.Get("list-type") == "2" && s.listCode != "":
+			return 403, nil, s3Error(s.listCode)
 		case q.Get("list-type") == "2":
 			var b strings.Builder
 			b.WriteString(`<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>`)
@@ -101,7 +105,14 @@ func (s *restoreStub) restored() []string {
 func runRestoreStub(t *testing.T, s *restoreStub, rep reporter, uri string, recursive, dryRun bool, versionID string,
 	days int32, tier string) error {
 	t.Helper()
-	r, err := newRestorer(offlineSessionWith(t, s.client()), false, uri, recursive, versionID, days, tier, 4, nil)
+	return runRestoreSelect(t, s, rep, uri, recursive, dryRun, versionID, days, tier, nil)
+}
+
+// runRestoreSelect is runRestoreStub with restore's wildcards and filters, sf.
+func runRestoreSelect(t *testing.T, s *restoreStub, rep reporter, uri string, recursive, dryRun bool, versionID string,
+	days int32, tier string, sf *selectFlags) error {
+	t.Helper()
+	r, err := newRestorer(offlineSessionWith(t, s.client()), false, uri, recursive, versionID, days, tier, 4, sf)
 	if err != nil {
 		t.Fatalf("newRestorer: %v", err)
 	}
@@ -345,6 +356,9 @@ func TestRestoreJSON(t *testing.T) {
 		t.Errorf("new's record has size %v, want 64", r.Size)
 	}
 	one := func(p *int64) bool { return p != nil && *p == 1 }
+	if !one(summary.Objects) {
+		t.Errorf("summary objects %v, want 1: the restore requested", summary.Objects)
+	}
 	if !one(summary.Requested) || !one(summary.AlreadyRestored) || !one(summary.InProgress) ||
 		!one(summary.NotArchived) || !one(summary.Failed) || summary.Bytes == nil || *summary.Bytes != 64 {
 		t.Errorf("summary %+v, want 1 each of requested, already_restored, in_progress, not_archived and failed, "+
@@ -382,5 +396,61 @@ func TestRestoreChattySummary(t *testing.T) {
 	dry.add(objectEvent{op: opRestore, dryRun: true})
 	if s := dry.summary(0, false); !strings.HasPrefix(s, "Dry run: 1 object to restore") {
 		t.Errorf("dry run summary %q", s)
+	}
+}
+
+// Without -r: a key the filters leave out gets a note and no request, a wildcard lists and restores only the keys it
+// matches, and a key that isn't there fails, naming it.
+func TestRestoreOneKeySelection(t *testing.T) {
+	s := &restoreStub{classes: map[string]string{"a.gz": "GLACIER", "b.txt": "GLACIER"}}
+	rec := &recordingReporter{}
+	sf := &selectFlags{attrs: attrFilter{minSize: 1024, hasMin: true}}
+	if err := runRestoreSelect(t, s, rec, "s3://bucket/a.gz", false, false, "", 7, "Standard", sf); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.restored(); len(got) != 0 || len(rec.notes) != 1 || !strings.Contains(rec.notes[0], "a.gz") {
+		t.Errorf("--min-size 1KB on a 64-byte object: RestoreObject for %v, notes %q; want none, and a note", got,
+			rec.notes)
+	}
+
+	rec = &recordingReporter{}
+	if err := runRestoreSelect(t, s, rec, "s3://bucket/*.gz", false, false, "", 7, "Standard", &selectFlags{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.restored(); !slices.Equal(got, []string{"a.gz"}) {
+		t.Errorf("*.gz: RestoreObject for %v, want a.gz", got)
+	}
+
+	rec = &recordingReporter{}
+	err := runRestoreStub(t, s, rec, "s3://bucket/missing", false, false, "", 7, "Standard")
+	if failureCount(err) != 1 || len(rec.failures) != 1 || !strings.Contains(rec.failures[0].Error(), "s3://bucket/missing") {
+		t.Errorf("a missing key: err %v, failures %v; want 1 failure naming it", err, rec.failures)
+	}
+}
+
+// A listing that fails is a failure (exit 1), first in the list, and nothing is restored.
+func TestRestoreListingFails(t *testing.T) {
+	s := &restoreStub{classes: map[string]string{"g": "GLACIER"}, listCode: "AccessDenied"}
+	rec := &recordingReporter{}
+	err := runRestoreStub(t, s, rec, "s3://bucket/", true, false, "", 7, "Standard")
+	if failureCount(err) != 1 || exitCode(err) != exitFailed || !strings.Contains(err.Error(), "listing s3://bucket") {
+		t.Fatalf("err %v, want the listing's failure, exit 1", err)
+	}
+	if got := s.restored(); len(got) != 0 {
+		t.Errorf("RestoreObject for %v after a failed listing", got)
+	}
+}
+
+// A restore with nothing to restore, or only failures, still closes with restore's summary (markRestore).
+func TestRestoreSummaryMarked(t *testing.T) {
+	var out bytes.Buffer
+	c := &chattyReporter{out: &out, errOut: io.Discard}
+	c.markRestore()
+	c.start(layoutCount)
+	c.failed(errors.New("e"))
+	c.finish()
+	if got := strings.TrimSpace(out.String()); !strings.HasPrefix(got, "Done: 0 objects restore requested in ") ||
+		!strings.HasSuffix(got, ", 1 failed") {
+		t.Errorf("summary %q, want restore's, with 1 failed", got)
 	}
 }
