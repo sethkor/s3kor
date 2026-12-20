@@ -115,7 +115,7 @@ whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
 (`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes
-any `sethkor-s3kor-mb-*` bucket more than a day old, which only a run that died can have left (no run lasts an hour),
+any `sethkor-s3kor-mb-*` bucket more than a day old, which only a run that died can have left (no run's job lasts more than 100 minutes),
 and only once the staging check has passed, so only in the test account; a run on your own machine never does.
 Failing to remove one is only a warning in the log, so a stuck leftover never turns a run, or a release, red.
 `S3KOR_AWS_RUN`, when set, mustn't end in `-all`. The build tag `awsintegration` keeps the tests out of
@@ -200,6 +200,89 @@ least 180 days, so overwriting the archived object early bills the rest of them:
 
 After changing the set: `go run ./tools/stagingset manifest > internal/stagingset/manifest.json`, commit it, and seed.
 
+### Test timings
+
+An early, approximate sign that a change made something slower, on every real-S3 run, pushes to any branch
+included. The job keeps each passing test's seconds (top-level tests and subtests, from the `-v` output) as its
+`test-timings` artifact (90 days), and compares them with each test's median in the last 5 successful `master` runs'
+artifacts. A test more than 2× **and** more than 10 seconds slower than its median gets a warning in the log and a
+table in the job summary. It never fails the run: the tests run 8 at a time against real S3 from a shared runner,
+so their timings are noisy. With no earlier `master` run's timings to read, it only says so
+([tools/benchgate/timings.go](tools/benchgate/timings.go); `go run ./tools/benchgate -timings tests.txt`).
+
+### Benchmarks
+
+`TestAWSBench` (`awsbench_test.go`) times s3kor's own commands against real S3, to track its performance from
+release to release: **nightly** on `master`, **by hand** (**Actions → Integration (AWS) → Run workflow**, on any
+branch), and in a **release that asks for them** (`benchmark`, below). Not on a push (the maintainer, 2026-12-21, departing
+from issue 198's "every run"): they take about 12 minutes, and the integration tests' one queue would hold every
+push behind them. It runs after the other tests, alone, so nothing else shares the runner's network, and records
+each operation's median, timing the s3kor command alone, without the setup or the aws CLI's checks.
+
+Each operation is chosen to time s3kor's own work (parts in flight, many objects at once, listing and comparing),
+not one request's round trip from GitHub's runner to ap-southeast-2; MiB/s is given only from 32 MiB up. A whole run
+is about 12 minutes.
+
+| Operation | What it measures | Size | Samples | Gated (floor) |
+|---|---|---|---:|---|
+| `copy-5.5GiB-server-side` | a multipart server-side copy (UploadPartCopy), staging to main | 1 object, 5.5 GiB | 3 | yes (20 s) |
+| `upload-128MiB` | a multipart upload | 1 object, 128 MiB | 3 | yes (15 s) |
+| `download-128MiB` | a ranged, parallel download | 1 object, 128 MiB | 3 | yes (15 s) |
+| `upload-1000-small` | `cp -r` up of many small files | 1,000 × 1 KiB, in 10 folders | 3 | yes (10 s) |
+| `download-1000-small` | `cp -r` down of many small objects | 1,000 × 1 KiB | 3 | yes (10 s) |
+| `copy-1000-small-s3-to-s3` | `cp -r` S3 to S3 of many small objects (CopyObject) | 1,000 × 1 KiB | 3 | yes (10 s) |
+| `rm-1000-small` | `rm -r --all-versions` of many objects | 1,000 objects | 3 | yes (10 s) |
+| `sync-up-1000-small` | `sync` up to an empty prefix | 1,000 × 1 KiB | 3 | yes (10 s) |
+| `sync-unchanged-1000-small` | a `sync` that copies nothing: listing and comparing alone | 1,000 × 1 KiB | 5 | yes (3 s) |
+| `ls-listing-big` | `ls` of `listing/big/` in staging (always serial) | 100,000 keys | 3 | no |
+| `du-listing-big` | `du` of `listing/big/` (parallel once [PR 194](https://github.com/sethkor/s3kor/pull/194) is in) | 100,000 keys | 3 | no |
+
+The names are what `gate.json` and every `benchmarks.json` know them by: renaming one starts its history again.
+
+- **Every benchmarked run:** a table in the run's summary, compared with the baseline (next), and the results kept
+  as the run's `benchmarks` artifact for 90 days.
+- **The baseline** is the newest three of the last 100 releases that have a `benchmarks.json` asset: each
+  benchmark's fastest median among them, a ratchet, so a slowdown spread over several releases still adds up. A
+  release without the asset is skipped. Until a release has one, a nightly or by-hand run compares with the newest
+  `benchmarks` artifact of a successful nightly or by-hand `master` run instead; with neither, the run is its own
+  baseline. To take one by hand: `gh workflow run integration-aws.yml --repo sethkor/s3kor --ref master`.
+- **A release with `benchmark` ticked** attaches its run's results as `benchmarks.json` (release assets don't
+  expire, so those releases are the history) and puts the table in its release notes.
+- **The gate** ([tools/benchgate](tools/benchgate), settings in [gate.json](tools/benchgate/gate.json)) applies to
+  such a release. A gated benchmark is over the line when its median is more than 1.5× the baseline's **and** more
+  than its floor slower. One over the line runs again (3 samples), and only slow twice counts. Holes count as a
+  slowdown too, so none slips through unseen: a gated benchmark the run didn't time, one in none of the releases
+  compared with, and a release's file that couldn't be fetched or read. Until `gate.json`'s `enforce` is `true`,
+  any of these is a warning. Then it stops the release before anything is tagged, unless the release is run with
+  `accept-slower` (below). The same goes for anything else that leaves nothing to compare (benchmarks that failed
+  or timed out, an unreadable `gate.json`): a warning while the gate only warns, and never a block with
+  `accept-slower`, so the release goes without benchmarks. Releases are immutable, so a bad asset must never block
+  every release after it without a way through. Once a slowdown is accepted, the faster releases stay in the
+  baseline until three newer ones with benchmarks replace them, so the next benchmarked releases need
+  `accept-slower` too.
+- **Starting out:** the floors are provisional and the gate warns only, until about two weeks of nightly runs show
+  each benchmark's spread ([issue 204](https://github.com/sethkor/s3kor/issues/204)).
+  [tools/benchgate/nightly.sh](tools/benchgate/nightly.sh) prints that spread from the nightly runs' artifacts.
+  Then each floor is set above it and `enforce` is turned on, after at least one release with `benchmark` ticked:
+  a release compares only with releases, and older ones have other benchmark names, so every gated benchmark would
+  otherwise be a hole.
+
+A run costs about US$0.13 in S3 requests and data transfer out (about 0.6 GB: the runner is outside AWS), about
+US$4 a month nightly; the PR that added this set ([PR 202](https://github.com/sethkor/s3kor/pull/202)) gives the sums.
+
+To run the benchmarks yourself, as the tests above, add the file their lines go to, which each run empties first
+(`S3KOR_AWS_BENCH_N` caps the samples, 5 by default; `S3KOR_AWS_BENCH_OPS` names only some, comma-separated, and adds
+to the file):
+
+```
+S3KOR_AWS_TEST=1 S3KOR_AWS_BENCH_FILE=$PWD/bench.jsonl go test -tags awsintegration -count=1 -timeout 33m -v -run '^TestAWSBench$' .
+```
+
+`go run ./tools/benchgate -run bench.jsonl -base benchmarks.json` compares a run's lines (yours, or from a run's
+artifact) with a release's file.
+
+Listing a large key set is benchmarked separately, branch against `master` (below).
+
 ### Listing benchmark
 
 [bench-listing.yml](.github/workflows/bench-listing.yml) times s3kor listing each layout of `listing/`: a branch's
@@ -231,9 +314,14 @@ Releases come only from `master`, and only the repository owner makes one: **Act
 `master` with a version such as `v0.1.0`. A tag push on its own releases nothing, and the workflow refuses anyone
 else, any other branch, or a version that isn't above the last tag. It runs the CI checks again on that commit, then
 the real-S3 integration tests (above; `integration-aws.yml`, called from `release.yml`), and only if both pass does
-the workflow tag it. GoReleaser then builds the binaries, archives and `checksums.txt`, writes the release notes from the merged
-pull requests' titles (grouped by `.github/release.yml`). A signed build provenance attestation is attached as
-`s3kor.sigstore.json` (README.md, "Verifying a download", says how to check it), the release is published, and only
+the workflow tag it. Releases are frequent, so the benchmarks run only in a release with **`benchmark`** ticked
+(about 15 minutes more; the maintainer, 2026-12-21): then the release goes ahead only if, once `gate.json` enforces, no
+benchmark is slower than the baseline's (the gate, above). A release with benchmarks that is meant to be slower is
+run with `accept-slower` set to the reason; its release notes then name the slower benchmarks and give that reason.
+Leave it empty otherwise. GoReleaser then builds the binaries, archives and `checksums.txt`, writes the release notes
+from the merged pull requests' titles (grouped by `.github/release.yml`). A signed build provenance attestation is
+attached as `s3kor.sigstore.json` (README.md, "Verifying a download", says how to check it), with `benchmarks.json`
+and its table in the notes in a release with benchmarks, the release is published, and only
 then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homebrew-tap) updated. While the tap still has the old
 `Formula/s3kor.rb`, that step then adds `"s3kor": "s3kor"` to the tap's `tap_migrations.json` (which moves formula
 installs to the cask on their next `brew update`, where the user trusts the cask) and deletes the formula, once.

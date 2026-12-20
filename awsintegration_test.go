@@ -71,7 +71,7 @@ var (
 const (
 	awsMbPrefix = "sethkor-s3kor-mb-"
 	// awsMbMaxAge: an mb bucket older than this is a leftover of a run that died, never a live run's (a run's job
-	// ends within an hour), so any run removes it.
+	// ends within 100 minutes), so any run removes it.
 	awsMbMaxAge = 24 * time.Hour
 )
 
@@ -134,7 +134,12 @@ func runAWS(m *testing.M) (code int, err error) {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	awsBinary = filepath.Join(dir, "s3kor")
-	build := exec.Command("go", "build", "-race", "-o", awsBinary, ".")
+	// With the race detector, except for the benchmarks (awsbench_test.go), which time the binary as it ships.
+	flags := []string{"build", "-race", "-o", awsBinary, "."}
+	if os.Getenv("S3KOR_AWS_BENCH_FILE") != "" {
+		flags = slices.Delete(flags, 1, 2)
+	}
+	build := exec.Command("go", flags...)
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	if err = build.Run(); err != nil {
 		return 0, fmt.Errorf("go build: %w", err)
