@@ -205,7 +205,7 @@ func storageOp(op string) bool { return op == "" }
 // requestUsage is the usage type of a restore request at the tier from the archive (S3 user guide, "Understanding
 // your AWS billing and usage reports for Amazon S3"); "" where the tier isn't offered.
 func requestUsage(class, archive string, tier types.Tier) string {
-	byTier := map[types.Tier]string{}
+	var byTier map[types.Tier]string
 	switch {
 	case types.StorageClass(class) == types.StorageClassDeepArchive:
 		byTier = map[types.Tier]string{types.TierStandard: "Requests-GDA-Tier3", types.TierBulk: "Requests-GDA-Tier5"}
