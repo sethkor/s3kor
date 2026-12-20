@@ -1244,6 +1244,7 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
   `-Tier5`), so that part always says `no estimate`; see the pricing page for it. `--no-verify-ssl` doesn't apply to
   the Price List endpoints: their TLS certificates are always verified, so no one on the path can change the prices.
+  Behind a TLS-intercepting proxy, a CA bundle (`AWS_CA_BUNDLE` or a profile's `ca_bundle`) is used for them too.
 
   ```
   Estimate at list price, USD, ap-southeast-2: at least 0.04, with parts unpriced
