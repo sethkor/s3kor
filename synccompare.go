@@ -170,6 +170,11 @@ func (sy *BucketSyncer) decide(found bool, dest objDateSize, srcModified time.Ti
 			}
 			same = contentUnknown
 		}
+		if same == contentUnknown && sy.strict {
+			sy.uncomparable.Add(1)
+			sy.errors <- copyError{error: fmt.Errorf("--checksum --strict: %s can't be compared by content: %s", name, why)}
+			return
+		}
 		if same == contentUnknown {
 			// compare (reportOnly) never compares times: a pair it can't compare by content, the same size, is
 			// the same.
