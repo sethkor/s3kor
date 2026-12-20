@@ -24,7 +24,10 @@ jobs:
   # test, lint and govulncheck skip every step, not the job, on a pull request that changes only Markdown (changes,
   # below): a matrix job skipped at job level reports as "test (${{ matrix.os }})", unexpanded, so the required
   # checks' names would never arrive. Each still reports green, in a few seconds. If changes itself fails, they're
-  # skipped and the pull request stays blocked, as does the integration check.
+  # skipped at job level and the pull request stays blocked by two things: the required integration check fails (it
+  # runs always() and wants changes to succeed), and test's required checks, expanded names of a matrix job, never
+  # arrive. lint and govulncheck, skipped at job level, would count as passed. Keep both, or give changes' failure
+  # another way to block.
   test:
     needs: changes
     name: test (${{ matrix.os }})
