@@ -365,7 +365,8 @@ for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
 
 The tests keep this section true to the code: `iam_test.go` lists every AWS API call s3kor makes with the IAM actions
 it can need, fails when the code makes a call that list lacks, and fails when this section leaves out an action from the
-list or names one that isn't in it.
+list or names one that isn't in it. A pull request that changes only Markdown skips the tests, so a change to this
+section alone is checked by the next run that tests code (a code pull request, or the push to `master`).
 
 ### Errors and exit codes
 
