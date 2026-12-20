@@ -1500,8 +1500,11 @@ sides as `sync` does, maps each source key onto the destination as `sync` would 
 Modification times are never compared: with `--checksum`, a same-sized pair that can't be compared by content (an
 SSE-KMS or SSE-C object with no additional checksum, objects in parts of different sizes, a part size the server
 won't give) is the same by size alone, with a warning on stderr, where `sync` would fall back to size and
-modification time. A HeadObject that fails, or a local file that can't be read, is a failure (exit `2`), not a pair
-called the same. The
+modification time. `--strict` (with `--checksum` only) makes each such pair a failure instead, named on stderr (exit
+`2`), for a gate that must see every pair's content: a plain `--checksum` stays usable on an SSE-KMS bucket. A
+HeadObject that fails, or a local file that can't be read, is a failure (exit `2`), not a pair called the same, and so
+is a key that a download would refuse, as `sync` reports it: one that would land outside the local folder (such as
+`../x`), or one that doesn't end in a file name (such as `a/..`). The
 exit code is `0` when the two match, `1` when they differ and `2` for any
 error, so a script can use it as a gate after a migration or a restore:
 
@@ -1525,7 +1528,7 @@ summary: the fields every summary has (`objects` and `bytes` count every key com
 `deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
 Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
 for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
-nothing is reported as only in the destination, since the source may not have been listed in full. `--dry-run` is
+other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been listed in full. `--dry-run` is
 refused: `compare` changes nothing.
 
 ```
@@ -1534,6 +1537,7 @@ refused: `compare` changes nothing.
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone
+      --[no-]strict             With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
