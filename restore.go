@@ -74,7 +74,10 @@ const (
 	reasonAlreadyRestored = "already_restored" // a restored copy is there to read
 	reasonInProgress      = "in_progress"      // a restore of the object is under way
 	reasonNotArchived     = "not_archived"     // the object can be read as it is
-	statusNotStarted      = "not_started"      // --status: archived, and no restore asked for
+	// reasonExpiryExtended is a RestoreObject that S3 answered 200 OK: a restored copy was there already (restored
+	// since the plan read the object), and S3 moved its expiry to --days.
+	reasonExpiryExtended = "expiry_extended"
+	statusNotStarted     = "not_started" // --status: archived, and no restore asked for
 )
 
 // restoreOptions are restore's flags, for newRestorer.
@@ -130,8 +133,12 @@ func runRestore(sess *awsSession, rep reporter) error {
 }
 
 // restoreMarker is a reporter whose summary can be made restore's up front, so a restore with nothing to restore, or
-// only failures, still says so in restore's words.
-type restoreMarker interface{ markRestore() }
+// only failures, still says so in restore's words. addNotArchived counts objects that needed no restore because they
+// aren't archived, without an event each: the plan keeps no item for them (restorePlan).
+type restoreMarker interface {
+	markRestore()
+	addNotArchived(n int64)
+}
 
 // asker asks the question and reports whether the answer was yes. errNoTerminal means it couldn't ask.
 type asker func(question string) (bool, error)
@@ -220,7 +227,8 @@ type restoreItem struct {
 	class          string // as the listing or HeadObject gives it, "" made STANDARD
 	archiveStatus  string // an archived Intelligent-Tiering object's tier (HeadObject's ArchiveStatus); "" otherwise
 	size           int64
-	// state is "" for one to restore, or why not: reasonNotArchived, reasonAlreadyRestored, reasonInProgress.
+	// state is "" for one to restore, or why not: reasonAlreadyRestored, reasonInProgress, or reasonNotArchived (which
+	// the plan only counts).
 	state  string
 	expiry time.Time // an already restored copy's expiry, when S3 gives one
 }
@@ -246,10 +254,13 @@ func (it restoreItem) noExpedited() bool {
 		types.ArchiveStatus(it.archiveStatus) == types.ArchiveStatusDeepArchiveAccess
 }
 
-// restorePlan is what one walk found: every object selected, with its state, and the failures to read any.
+// restorePlan is what one walk found: the archived objects selected, with their state, a count of the others, and
+// the failures to read any. Objects that aren't archived are only counted, so the plan's memory grows with the archived
+// objects, not with every key listed.
 type restorePlan struct {
-	items    []restoreItem // sorted by key
-	failures []error       // HeadObject failures; a listing's comes back from plan on its own
+	items       []restoreItem // the archived objects (to restore, already restored or in progress), sorted by key
+	notArchived int64         // the objects selected that aren't archived: no item each
+	failures    []error       // HeadObject failures; a listing's comes back from plan on its own
 }
 
 // planTotal is a count of objects and their bytes.
@@ -276,12 +287,9 @@ type planCounts struct {
 
 // counts adds the plan up.
 func (p *restorePlan) counts() planCounts {
-	var c planCounts
+	c := planCounts{notArchived: p.notArchived}
 	for _, it := range p.items {
 		switch it.state {
-		case reasonNotArchived:
-			c.notArchived++
-			continue
 		case reasonInProgress:
 			c.inProgress++
 			continue
@@ -351,6 +359,7 @@ func (r *restorer) run() error {
 	}
 	r.rep.start(layoutCount)
 	r.rep.found(int64(len(plan.items)), 0)
+	r.reportNotArchived(plan)
 	r.reportPlanFailures(plan)
 	r.restorePlanned(plan)
 	r.rep.finish()
@@ -383,11 +392,14 @@ func (r *restorer) plan() (*restorePlan, error) {
 	add := func(it restoreItem, err error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if err != nil {
+		switch {
+		case err != nil:
 			p.failures = append(p.failures, err)
-			return
+		case it.state == reasonNotArchived:
+			p.notArchived++
+		default:
+			p.items = append(p.items, it)
 		}
-		p.items = append(p.items, it)
 	}
 	var err error
 	if !r.recursive && !r.sel.hasPattern() {
@@ -533,6 +545,14 @@ func (r *restorer) restoreRequest(class string) *types.RestoreRequest {
 	return req
 }
 
+// reportNotArchived adds the plan's objects that aren't archived to the summary's count, in one go: the plan keeps no
+// item, so no skip event, for each.
+func (r *restorer) reportNotArchived(p *restorePlan) {
+	if m, ok := r.rep.(restoreMarker); ok && p.notArchived > 0 {
+		m.addNotArchived(p.notArchived)
+	}
+}
+
 // reportPlanFailures reports the HeadObject failures the plan met.
 func (r *restorer) reportPlanFailures(p *restorePlan) {
 	for _, err := range p.failures {
@@ -570,8 +590,8 @@ func (r *restorer) restorePlanned(p *restorePlan) {
 }
 
 // restoreObject sends one RestoreObject, and reports it. A restore that another got to first since the plan read the
-// object is reported as in progress, or already restored, not failed. SlowDown is retried, as every request is
-// (newRetryer).
+// object is reported as in progress, or as expiry_extended (S3 moved the restored copy's expiry), not failed.
+// SlowDown is retried, as every request is (newRetryer).
 func (r *restorer) restoreObject(it restoreItem, ev objectEvent) {
 	in := &s3.RestoreObjectInput{Bucket: aws.String(r.source.Host), Key: aws.String(it.key),
 		RestoreRequest: r.restoreRequest(it.class)}
@@ -598,7 +618,7 @@ func (r *restorer) restoreObject(it restoreItem, ev objectEvent) {
 	// 202 Accepted starts a restore; 200 OK means S3 had a restored copy already, and only moved its expiry.
 	if raw, ok := awsmiddleware.GetRawResponse(out.ResultMetadata).(*smithyhttp.Response); ok &&
 		raw.StatusCode == http.StatusOK {
-		ev.op, ev.reason = opSkip, reasonAlreadyRestored
+		ev.op, ev.reason = opSkip, reasonExpiryExtended
 	}
 	r.rep.done(ev)
 }
@@ -726,15 +746,16 @@ func skippedText(c planCounts) string {
 	return strings.Join(parts, ", ")
 }
 
-// reportStatus is --status: a line per archived object (chatty) or a record per object (json), then how many are
-// restored, in progress, not started and not archived. It restores nothing.
+// reportStatus is --status: a line (chatty) or a record (json) per archived object, then how many are restored, in
+// progress, not started and not archived. It restores nothing.
 func (r *restorer) reportStatus(p *restorePlan, listErr error, start time.Time) error {
 	if listErr != nil {
 		r.fail(listErr)
 	}
 	r.reportPlanFailures(p)
 	ir, _ := r.rep.(infoReporter)
-	var restored, inProgress, notStarted, notArchived int64
+	var restored, inProgress, notStarted int64
+	notArchived := p.notArchived
 	var earliest time.Time
 	for _, it := range p.items {
 		state, word := it.state, ""
@@ -751,8 +772,6 @@ func (r *restorer) reportStatus(p *restorePlan, listErr error, start time.Time) 
 		case reasonInProgress:
 			inProgress++
 			word = "in progress"
-		case reasonNotArchived:
-			notArchived++
 		default:
 			notStarted++
 			state, word = statusNotStarted, "not started"
@@ -761,12 +780,9 @@ func (r *restorer) reportStatus(p *restorePlan, listErr error, start time.Time) 
 			continue
 		}
 		uri := s3URI(r.source.Host, it.key)
-		text := ""
-		if word != "" { // the chatty mode lists only the archived objects, as it leaves out skips elsewhere
-			text = word + ": " + uri
-			if it.versionID != "" {
-				text += " (version " + it.versionID + ")"
-			}
+		text := word + ": " + uri
+		if it.versionID != "" {
+			text += " (version " + it.versionID + ")"
 		}
 		ir.info(text, true, &jsonRecord{Op: "status", Src: uri, VersionID: it.versionID, Size: &it.size,
 			StorageClass: it.class, ArchiveStatus: it.archiveStatus, Reason: state, Expiry: expiryJSON(it.expiry)})

@@ -493,7 +493,7 @@ failure with its own error, and exits `1`.
 #### JSON output
 
 `--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
-`sync`, `rm`, `restore` and `ls`: one per object listed, copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last; `restore` starts with a `plan` record, and `restore --status` gives a `status` record per object. Nothing
+`sync`, `rm`, `restore` and `ls`: one per object listed, copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last; `restore` starts with a `plan` record, and `restore --status` gives a `status` record per archived object. Nothing
 else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
 stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
 
@@ -520,11 +520,11 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
 | `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
-| `storage_class` | `list`, `skip`, `restore`, `status` | `STANDARD`, `STANDARD_IA`, … as S3 gives it (on a `restore` or `status` record, or a `skip` with one of `restore`'s reasons, the object's: from its HeadObject for an archived class, else from the listing); on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
+| `storage_class` | `list`, `skip`, `restore`, `status` | `STANDARD`, `STANDARD_IA`, … as S3 gives it (on a `restore` or `status` record, or a `skip` with one of `restore`'s reasons, the object's, from its HeadObject); on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `not_archived` (it can be read as it is), `already_restored` (a restored copy is there to read; also an object restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`) or `in_progress` (a restore is under way). On a `status` record, the object's state: one of those three, or `not_started` |
+| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `already_restored` (a restored copy is there to read), `expiry_extended` (restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`), `in_progress` (a restore is under way) or `not_archived` (an Intelligent-Tiering object that left its archive tier after the plan; the plan's own not-archived objects get no record, only the count). On a `status` record, the archived object's state: `already_restored`, `in_progress` or `not_started` |
 | `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
 | `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
@@ -533,7 +533,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
-| `requested`, `already_restored`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
+| `requested`, `already_restored`, `expiry_extended`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, expiry extended (S3 answered the restore with a 200), a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested` and `expiry_extended`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
 | `seconds` | `summary` | Time taken |
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
@@ -1209,8 +1209,10 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   objects and bytes, with the tier and `--days` that would be used. Only those are billed, and only those are
   restored: the restore sends exactly what the plan showed, with no second walk. So a re-run is safe, and restores
   only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`. The
-  plan holds every listed object in memory, not only the archived ones, and prints nothing until the walk ends, so a
-  `-r` over tens of millions of keys needs memory in proportion: narrow it with a prefix or filters.
+  plan keeps only the archived objects in memory, and counts the rest, so a `-r` over a bucket of mostly other classes
+  stays small, while one over millions of archived keys still needs memory in proportion (narrow it with a prefix or
+  filters). The listing isn't held back for the HeadObjects, though: on a bucket with many archived objects it can
+  run ahead of them, holding listed pages in memory until they're read. It prints nothing until the walk ends.
 - **The question** is `Restore N objects (X GiB) at tier T? [y/N]`, on stderr; `y` or `yes` restores, anything else
   restores nothing (exit `2`). `--yes` skips it. When stdin isn't a terminal (a script, cron), `restore` refuses at
   once, before the walk (exit `2`), unless `--yes` is given: it never assumes yes. With nothing to restore it asks
@@ -1245,8 +1247,9 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   Plans or private pricing, data transfer, or the plan's own HeadObjects. A lookup that fails, or a price the Price List doesn't carry, prints `no estimate (reason)`
   for the estimate or that part, and the total becomes `at least` the parts it could price; it never stops a restore
   or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
-  `-Tier5`), so that part always says `no estimate`; see the pricing page for it. `--no-verify-ssl` applies to the Price
-  List endpoints too, so with it anyone on the path could change the prices the estimate shows.
+  `-Tier5`), so that part always says `no estimate`; see the pricing page for it. `--no-verify-ssl` doesn't apply to
+  the Price List endpoints: their TLS certificates are always verified, so no one on the path can change the prices.
+  Behind a TLS-intercepting proxy, a CA bundle (`AWS_CA_BUNDLE` or a profile's `ca_bundle`) is used for them too.
 
   ```
   Estimate at list price, USD, ap-southeast-2: at least 0.04, with parts unpriced
@@ -1259,14 +1262,20 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   ```
 - **s3kor doesn't wait** for the restore. **`--status`** reads each matching object as the plan does and reports how
   many are restored (with the earliest expiry), in progress, not started and not archived; `-v` adds a line per
-  archived object, `--output=json` a `status` record per object. It restores nothing and asks nothing, so run it
-  until everything is restored, then copy.
+  archived object, and `--output=json` a `status` record per archived object (those not archived are only
+  counted). It restores nothing and asks nothing, so run it until everything is restored, then copy.
 - **What it reports:** a restore that another got to first, after the plan read the object, is counted as in
-  progress (`409 RestoreAlreadyInProgress`) or already restored, not as a failure. An object that can't be read for
-  the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed listing
-  restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a `restore`
-  record per restore requested and a `skip` record, with its reason, for each object that needed none
-  ([JSON output](#json-output)).
+  progress (`409 RestoreAlreadyInProgress`), not as a failure; one restored since then, whose `RestoreObject` S3
+  answers `200 OK` by moving that copy's expiry to `--days`, is counted as `expiry extended`. An object that can't be
+  read for the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed
+  listing restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a
+  `restore` record per restore requested and a `skip` record, with its reason, for each archived object that needed
+  none (already restored, in progress or expiry extended, or not archived for an Intelligent-Tiering object that left
+  its archive tier since the plan); objects not archived get no record each, only their count in the `plan` and
+  `summary` ([JSON output](#json-output)). Both changed after v0.14.1, which reported a `200 OK` as
+  `already_restored` and gave a `skip` record, `not_archived`, for every object not archived; `schema` is still `1`,
+  since no field was removed and `already_restored` still means a restored copy the plan found: the `200 OK` case
+  has a value and a summary field of its own.
 
 ```
   -q, --[no-]quiet          Print nothing but errors and the question: --output=silent.
