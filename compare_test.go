@@ -287,7 +287,7 @@ func TestCompareReporterJSON(t *testing.T) {
 			t.Errorf("differs record %+v, want size 2, dst_size 3", d)
 		}
 		s := recs[len(recs)-1]
-		if *s.Objects != 3 || *s.Same != 1 || *s.Differs != 1 || *s.OnlySource != 0 || *s.OnlyDest != 1 ||
+		if *s.Objects != 3 || s.Bytes == nil || *s.Bytes != 11 || s.Skipped == nil || *s.Skipped != 0 || *s.Same != 1 || *s.Differs != 1 || *s.OnlySource != 0 || *s.OnlyDest != 1 ||
 			*s.OnlyDestBytes != 5 || *s.Failed != 0 || s.Seconds == nil {
 			t.Errorf("summary %+v", s)
 		}

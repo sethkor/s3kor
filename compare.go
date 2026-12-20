@@ -282,11 +282,15 @@ func (c *compareReporter) note(msg string) {
 
 func (c *compareReporter) finish() {
 	if c.json != nil {
-		failed := c.failures.Load()
+		// The fields every summary has, then compare's own: objects and bytes are every key's, and compare skips,
+		// keeps and deletes nothing.
+		failed, zero := c.failures.Load(), int64(0)
 		total := c.same.keys.Load() + c.differences()
+		bytes := c.same.bytes.Load() + c.differs.bytes.Load() + c.onlySource.bytes.Load() + c.onlyDest.bytes.Load()
 		n := func(v *atomic.Int64) *int64 { x := v.Load(); return &x }
-		c.json.finishWith(jsonRecord{Objects: &total, Failed: &failed,
-			Same: n(&c.same.keys), Differs: n(&c.differs.keys), OnlySource: n(&c.onlySource.keys),
+		c.json.finishWith(jsonRecord{Objects: &total, Bytes: &bytes, Skipped: &zero, Kept: &zero, Deleted: &zero,
+			Failed: &failed,
+			Same:   n(&c.same.keys), Differs: n(&c.differs.keys), OnlySource: n(&c.onlySource.keys),
 			OnlyDest: n(&c.onlyDest.keys), SameBytes: n(&c.same.bytes), DiffersBytes: n(&c.differs.bytes),
 			OnlySourceBytes: n(&c.onlySource.bytes), OnlyDestBytes: n(&c.onlyDest.bytes)})
 		return

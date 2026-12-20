@@ -1243,7 +1243,8 @@ Compared 120 keys in 1.2s: 117 the same, 1 differ (4.0 KiB), 1 only in source (3
 
 `-q` prints nothing but errors. `--output=json` gives a record for each difference (`op` `differs`, `only_source` or
 `only_dest`; with `-v`, `same` too), with `size` (a pair's is the source's) and, for `differs`, `dst_size`, then a
-summary with `same`, `differs`, `only_source` and `only_dest` and the bytes of each (`same_bytes` and so on).
+summary: the fields every summary has (`objects` and `bytes` count every key compared; `skipped`, `kept` and
+`deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
 Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
 for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
 nothing is reported as only in the destination, since the source may not have been listed in full. `--dry-run` is
