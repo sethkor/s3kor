@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
@@ -342,5 +343,31 @@ func TestEstimateGovCloudChina(t *testing.T) {
 			t.Errorf("%s: estimate %+v after %d lookups, want no estimate (%s...) and no lookup", region, e,
 				prices.calls, want)
 		}
+	}
+}
+
+// The Price List client verifies TLS even under --no-verify-ssl, which is for an S3 endpoint's self-signed
+// certificate: an insecure client there would let anyone on the path change the prices. Without the flag it keeps
+// the session's own client.
+func TestPricingClientVerifiesTLS(t *testing.T) {
+	insecure := insecureHTTPClient()
+	c, ok := newPricingClient(&awsSession{cfg: aws.Config{HTTPClient: insecure}, insecure: true}, "ap-southeast-2").(*pricing.Client)
+	if !ok {
+		t.Fatal("newPricingClient isn't a *pricing.Client")
+	}
+	if got := c.Options().Region; got != "ap-south-1" {
+		t.Errorf("region %s, want ap-south-1", got)
+	}
+	b, ok := c.Options().HTTPClient.(*awshttp.BuildableClient)
+	if !ok || b == insecure {
+		t.Fatalf("--no-verify-ssl: HTTP client %T, want a new *awshttp.BuildableClient", c.Options().HTTPClient)
+	}
+	if tls := b.GetTransport().TLSClientConfig; tls != nil && tls.InsecureSkipVerify {
+		t.Error("--no-verify-ssl: the Price List client skips TLS verification")
+	}
+
+	c = newPricingClient(&awsSession{cfg: aws.Config{HTTPClient: insecure}}, "us-east-1").(*pricing.Client)
+	if c.Options().HTTPClient != insecure {
+		t.Errorf("without --no-verify-ssl: HTTP client %T, want the session's", c.Options().HTTPClient)
 	}
 }

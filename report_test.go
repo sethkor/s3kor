@@ -50,6 +50,15 @@ type recordingReporter struct {
 	eventsAfterFinish int
 	foundAfterFinish  int
 	eventsBeforeStart int
+	notArchived       int64 // restore's objects counted as not archived, without an event each (addNotArchived)
+}
+
+func (r *recordingReporter) markRestore() {}
+
+func (r *recordingReporter) addNotArchived(n int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notArchived += n
 }
 
 func (r *recordingReporter) start(l layout) {

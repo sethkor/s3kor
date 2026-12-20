@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	pricingtypes "github.com/aws/aws-sdk-go-v2/service/pricing/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -46,9 +47,16 @@ func pricingRegion(region string) string {
 }
 
 // newPricingClient is the Price List client for a bucket in region: its own client, in the nearest Region that
-// serves the API, with sess's credentials.
+// serves the API, with sess's credentials. It always verifies TLS: --no-verify-ssl is for an S3 endpoint's
+// self-signed certificate, and the Price List is AWS's own, so with sess's insecure client anyone on the path could
+// change the prices the estimate shows.
 func newPricingClient(sess *awsSession, region string) productsAPI {
-	return pricing.NewFromConfig(sess.cfg, func(o *pricing.Options) { o.Region = pricingRegion(region) })
+	return pricing.NewFromConfig(sess.cfg, func(o *pricing.Options) {
+		o.Region = pricingRegion(region)
+		if sess.insecure {
+			o.HTTPClient = awshttp.NewBuildableClient()
+		}
+	})
 }
 
 // listPrice is one listed price: a usage type, the operation it is for, and its first tier's USD price per unit.

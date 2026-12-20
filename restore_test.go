@@ -187,7 +187,7 @@ func TestRestoreState(t *testing.T) {
 
 // restore -r --yes asks for GLACIER, DEEP_ARCHIVE and archived Intelligent-Tiering objects only, with Days and the
 // tier, but no Days for Intelligent-Tiering; every other class, and Intelligent-Tiering not in an archive tier, is not
-// archived. Only the archived classes are headed.
+// archived, and only counted: no event each. Only the archived classes are headed.
 func TestRestoreRequests(t *testing.T) {
 	s := &restoreStub{classes: map[string]string{"g": "GLACIER", "d": "DEEP_ARCHIVE", "it": "INTELLIGENT_TIERING",
 		"warm": "INTELLIGENT_TIERING", "std": "", "ia": "STANDARD_IA", "ir": "GLACIER_IR"},
@@ -214,21 +214,44 @@ func TestRestoreRequests(t *testing.T) {
 	}
 	evs := eventsByKey(rec)
 	for k, want := range map[string]objectEvent{
-		"g":    {op: opRestore, storageClass: "GLACIER"},
-		"d":    {op: opRestore, storageClass: "DEEP_ARCHIVE"},
-		"it":   {op: opRestore, storageClass: "INTELLIGENT_TIERING"},
-		"warm": {op: opSkip, reason: reasonNotArchived, storageClass: "INTELLIGENT_TIERING"},
-		"std":  {op: opSkip, reason: reasonNotArchived, storageClass: "STANDARD"},
-		"ia":   {op: opSkip, reason: reasonNotArchived, storageClass: "STANDARD_IA"},
-		"ir":   {op: opSkip, reason: reasonNotArchived, storageClass: "GLACIER_IR"},
+		"g":  {op: opRestore, storageClass: "GLACIER"},
+		"d":  {op: opRestore, storageClass: "DEEP_ARCHIVE"},
+		"it": {op: opRestore, storageClass: "INTELLIGENT_TIERING"},
 	} {
 		ev := evs[k]
 		if ev.op != want.op || ev.reason != want.reason || ev.storageClass != want.storageClass || ev.src != "s3://bucket/"+k {
 			t.Errorf("%s: event %+v, want op %s, reason %q, class %s", k, ev, want.op, want.reason, want.storageClass)
 		}
 	}
+	if len(evs) != 3 || rec.notArchived != 4 || rec.objects != 3 {
+		t.Errorf("events %+v, %d counted not archived, %d found; want the 3 restores' events, 4 counted, 3 found", evs,
+			rec.notArchived, rec.objects)
+	}
 	if len(rec.failures) != 0 {
 		t.Errorf("failures %v", rec.failures)
+	}
+}
+
+// The plan keeps an item for each archived object only, and counts the rest, so its memory grows with the archived
+// objects, not with every key listed.
+func TestRestorePlanKeepsArchivedOnly(t *testing.T) {
+	s := &restoreStub{classes: map[string]string{"g": "GLACIER", "busy": "DEEP_ARCHIVE", "warm": "INTELLIGENT_TIERING",
+		"std": "", "ia": "STANDARD_IA", "ir": "GLACIER_IR"},
+		restoreField: map[string]string{"busy": `ongoing-request="true"`}}
+	r := testRestorer(t, s, &recordingReporter{}, "s3://bucket/", restoreOptions{recursive: true, days: 7})
+	p, err := r.plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, it := range p.items {
+		keys = append(keys, it.key)
+	}
+	if !slices.Equal(keys, []string{"busy", "g"}) || p.notArchived != 4 {
+		t.Errorf("plan items %v, %d not archived; want busy and g, 4 not archived", keys, p.notArchived)
+	}
+	if c := p.counts(); c.notArchived != 4 || c.inProgress != 1 || c.toRestore.objects != 1 {
+		t.Errorf("counts %+v, want 4 not archived, 1 in progress, 1 to restore", c)
 	}
 }
 
@@ -258,7 +281,7 @@ func TestRestorePlanSkips(t *testing.T) {
 }
 
 // S3's answers to a RestoreObject the plan sent: 202 a restore requested; 200 one restored since the plan (its expiry
-// moved), and 409 one started since, both skipped; an Intelligent-Tiering object that left its archive tier not
+// moved: expiry_extended), and 409 one started since, both skipped; an Intelligent-Tiering object that left its archive tier not
 // archived; and any other error a failure: exit 1.
 func TestRestoreResponses(t *testing.T) {
 	s := &restoreStub{classes: map[string]string{"new": "GLACIER", "done": "GLACIER", "busy": "DEEP_ARCHIVE",
@@ -295,7 +318,7 @@ func TestRestoreResponses(t *testing.T) {
 	evs := eventsByKey(rec)
 	for k, want := range map[string]objectEvent{
 		"new":  {op: opRestore},
-		"done": {op: opSkip, reason: reasonAlreadyRestored},
+		"done": {op: opSkip, reason: reasonExpiryExtended},
 		"busy": {op: opSkip, reason: reasonInProgress},
 		"warm": {op: opSkip, reason: reasonNotArchived},
 		"cool": {op: opSkip, reason: reasonNotArchived},
@@ -338,8 +361,8 @@ func TestRestoreDryRun(t *testing.T) {
 	if ev := evs["g"]; ev.op != opRestore || !ev.dryRun {
 		t.Errorf("g: event %+v, want a dry run restore", ev)
 	}
-	if ev := evs["std"]; ev.op != opSkip || ev.reason != reasonNotArchived {
-		t.Errorf("std: event %+v, want not archived", ev)
+	if ev, ok := evs["std"]; ok || rec.notArchived != 1 {
+		t.Errorf("std: event %+v, %d counted not archived; want no event, 1 counted", ev, rec.notArchived)
 	}
 }
 
@@ -481,8 +504,8 @@ func TestRestoreOneVersion(t *testing.T) {
 	if got := s.restored(); len(got) != 0 {
 		t.Errorf("RestoreObject for %v, want none: warm is STANDARD", got)
 	}
-	if ev := eventsByKey(rec)["warm"]; ev.op != opSkip || ev.reason != reasonNotArchived {
-		t.Errorf("event %+v, want not archived", ev)
+	if evs := eventsByKey(rec); len(evs) != 0 || rec.notArchived != 1 {
+		t.Errorf("events %+v, %d counted not archived; want none, 1 counted", evs, rec.notArchived)
 	}
 }
 
@@ -545,7 +568,8 @@ func TestRestorePlanText(t *testing.T) {
 }
 
 // --output=json: a plan record, then a restore record per object requested, a skip record with its reason for the
-// rest, an error record, and a summary with restore's counts.
+// archived rest, an error record, and a summary with restore's counts; an object not archived has no record, only its
+// count.
 func TestRestoreJSON(t *testing.T) {
 	s := &restoreStub{classes: map[string]string{"new": "GLACIER", "done": "GLACIER", "busy": "DEEP_ARCHIVE",
 		"std": "", "denied": "GLACIER"},
@@ -593,13 +617,15 @@ func TestRestoreJSON(t *testing.T) {
 		"new":    {Op: "restore", StorageClass: "GLACIER"},
 		"done":   {Op: "skip", StorageClass: "GLACIER", Reason: "already_restored"},
 		"busy":   {Op: "skip", StorageClass: "DEEP_ARCHIVE", Reason: "in_progress"},
-		"std":    {Op: "skip", StorageClass: "STANDARD", Reason: "not_archived"},
 		"denied": {Op: "error"},
 	} {
 		got := recs[k]
 		if got.Op != want.Op || got.StorageClass != want.StorageClass || got.Reason != want.Reason {
 			t.Errorf("%s: record %+v, want op %s, class %s, reason %q", k, got, want.Op, want.StorageClass, want.Reason)
 		}
+	}
+	if r, ok := recs["std"]; ok {
+		t.Errorf("std, not archived, has a record: %+v", r)
 	}
 	if r := recs["new"]; r.Size == nil || *r.Size != 64 {
 		t.Errorf("new's record has size %v, want 64", r.Size)
@@ -620,6 +646,8 @@ func TestRestoreChattySummary(t *testing.T) {
 	c.done(objectEvent{op: opSkip, src: "s3://b/b", reason: reasonAlreadyRestored})
 	c.done(objectEvent{op: opSkip, src: "s3://b/c", reason: reasonInProgress})
 	c.done(objectEvent{op: opSkip, src: "s3://b/d", reason: reasonNotArchived})
+	c.addNotArchived(2)
+	c.done(objectEvent{op: opSkip, src: "s3://b/e", reason: reasonExpiryExtended})
 	c.failed(errors.New("e"))
 	c.finish()
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -627,7 +655,7 @@ func TestRestoreChattySummary(t *testing.T) {
 		t.Fatalf("lines %q, want a's then the summary", lines)
 	}
 	for _, w := range []string{"Done: 1 object restore requested, 1.0 KiB in ", ", 1 already restored,",
-		", 1 in progress", ", 1 not archived", ", 1 failed"} {
+		", 1 expiry extended,", ", 1 in progress", ", 3 not archived", ", 1 failed"} {
 		if !strings.Contains(lines[1], w) {
 			t.Errorf("summary %q, want %q in it", lines[1], w)
 		}
@@ -794,7 +822,8 @@ func TestRestoreStatus(t *testing.T) {
 	}
 }
 
-// --status --output=json: a status record per object, with its state as the reason, then a summary of the states.
+// --status --output=json: a status record per archived object, with its state as the reason, then a summary of the
+// states; an object not archived has no record, only its count.
 func TestRestoreStatusJSON(t *testing.T) {
 	var out bytes.Buffer
 	rep := newReporter(outputJSON, &out, io.Discard, false)
@@ -823,13 +852,15 @@ func TestRestoreStatusJSON(t *testing.T) {
 		"later": {Op: "status", Reason: "already_restored", Expiry: "2026-12-27T00:00:00Z", StorageClass: "DEEP_ARCHIVE"},
 		"busy":  {Op: "status", Reason: "in_progress", StorageClass: "GLACIER"},
 		"cold":  {Op: "status", Reason: "not_started", StorageClass: "DEEP_ARCHIVE"},
-		"std":   {Op: "status", Reason: "not_archived", StorageClass: "STANDARD"},
 		"bad":   {Op: "error"},
 	} {
 		got := recs[k]
 		if got.Op != want.Op || got.Reason != want.Reason || got.Expiry != want.Expiry || got.StorageClass != want.StorageClass {
 			t.Errorf("%s: record %+v, want %+v", k, got, want)
 		}
+	}
+	if r, ok := recs["std"]; ok {
+		t.Errorf("std, not archived, has a record: %+v", r)
 	}
 	n := func(p *int64, want int64) bool { return p != nil && *p == want }
 	if len(summaries) != 1 {
@@ -839,5 +870,31 @@ func TestRestoreStatusJSON(t *testing.T) {
 	if !n(sum.AlreadyRestored, 2) || !n(sum.InProgress, 1) || !n(sum.NotStarted, 1) || !n(sum.NotArchived, 1) ||
 		!n(sum.Failed, 1) || sum.EarliestExpiry != "2026-12-26T00:00:00Z" || sum.Seconds == nil {
 		t.Errorf("summary %+v", sum)
+	}
+}
+
+// --output=json: a 200 from RestoreObject is a skip record with reason expiry_extended, counted in the summary's
+// expiry_extended, apart from already_restored; objects not archived count in not_archived without a record each.
+func TestRestoreJSONExpiryExtended(t *testing.T) {
+	var out bytes.Buffer
+	j, ok := newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
+	if !ok {
+		t.Fatal("not a *jsonReporter")
+	}
+	j.start(layoutCount)
+	j.addNotArchived(3)
+	j.done(objectEvent{op: opSkip, src: "s3://b/e", reason: reasonExpiryExtended, storageClass: "GLACIER"})
+	j.finish()
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("lines %q, want e's record and the summary", lines)
+	}
+	var rec, sum jsonRecord
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil || rec.Op != "skip" || rec.Reason != "expiry_extended" {
+		t.Errorf("record %q (%v), want a skip with reason expiry_extended", lines[0], err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &sum); err != nil || sum.ExpiryExtended == nil || *sum.ExpiryExtended != 1 ||
+		sum.AlreadyRestored != nil || sum.NotArchived == nil || *sum.NotArchived != 3 {
+		t.Errorf("summary %q (%v), want expiry_extended 1, no already_restored, not_archived 3", lines[1], err)
 	}
 }
