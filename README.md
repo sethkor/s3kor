@@ -70,9 +70,10 @@ faster too: 4.8 s against 6.3 s.
 setting makes little difference.
 
 **Listing large prefixes:** a prefix whose keys sit in big folders lists about 8 times as fast as one page at a
-time, by listing its folders in parallel ([Concurrency](#concurrency)); other layouts list as fast as before, within
-about 0.1 s. `du` times, beside the buckets (CodeBuild in ap-southeast-2), median of 3, before and after parallel
-listing (2026-12-21, https://github.com/sethkor/s3kor/pull/194):
+time, by listing its folders in parallel ([Concurrency](#concurrency)); other layouts list as fast as before (their
+differences below are within the spread between runs). `du` times, beside the buckets (CodeBuild in ap-southeast-2),
+median of 3, before and after the change that brought parallel listing (2026-12-21,
+https://github.com/sethkor/s3kor/pull/194):
 
 | Layout | Keys | One page at a time | In parallel |
 |---|---:|---:|---:|
