@@ -66,6 +66,9 @@ func TestAWSBench(t *testing.T) {
 	if os.Getenv("S3KOR_AWS_TEST") != "1" || file == "" {
 		t.Skip("S3KOR_AWS_TEST is not 1, or S3KOR_AWS_BENCH_FILE is unset")
 	}
+	if awsRaceBuilt { // -run named more than TestAWSBench (benchOnly): its timings would be a -race binary's
+		t.Skip("the binary was built with -race: run the benchmarks alone, -run '^TestAWSBench$'")
+	}
 	n := 5
 	if s := os.Getenv("S3KOR_AWS_BENCH_N"); s != "" {
 		var err error

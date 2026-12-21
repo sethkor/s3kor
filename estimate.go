@@ -54,6 +54,11 @@ func pricingRegion(region string) string {
 func newPricingClient(sess *awsSession, region string) productsAPI {
 	return pricing.NewFromConfig(sess.cfg, func(o *pricing.Options) {
 		o.Region = pricingRegion(region)
+		if o.BaseEndpoint != nil && sess.cfg.BaseEndpoint != nil && *o.BaseEndpoint == *sess.cfg.BaseEndpoint {
+			// A global endpoint_url (or AWS_ENDPOINT_URL) is meant for S3, not the Price List. Told apart by value:
+			// a Price List endpoint set on purpose to the same URL is dropped too.
+			o.BaseEndpoint = nil
+		}
 		if sess.insecure {
 			o.HTTPClient = verifyingHTTPClient(sess.cfg.HTTPClient)
 		}

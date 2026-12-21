@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -444,6 +447,95 @@ func TestSyncDeleteUpload(t *testing.T) {
 	}
 	if deletes != 1500 {
 		t.Errorf("%d delete events, want 1500", deletes)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/146: local to S3 with --delete, a key a symbolic link in the source names
+// (a linked file's), and every key under a linked folder's path, is kept and reported (kept, reason link, a note per
+// link), while a key that only shares the link's name as a prefix, and a plain missing one, are still deleted.
+func TestSyncDeleteUploadKeepsLinks(t *testing.T) {
+	src, outside := t.TempDir(), t.TempDir()
+	past := time.Now().Add(-time.Hour)
+	if err := os.WriteFile(filepath.Join(src, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(src, "a"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(src, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "f"), filepath.Join(src, "lf")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(src, "sub", "ld")); err != nil {
+		t.Fatal(err)
+	}
+	stub := &deleteStub{keys: []string{"p/a", "p/gone", "p/lf", "p/lfx", "p/sub/ld/f", "p/sub/ld/g/h", "p/sub/ldx"}}
+	rec := &recordingReporter{}
+	sy, err := NewSync(false, src, "s3://bucket/p", 4, rec, offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	waitOrFail(t, func() { err = sy.sync() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.check(t)
+	var deleted []string
+	for _, b := range stub.batches {
+		deleted = append(deleted, b...)
+	}
+	slices.Sort(deleted)
+	if want := []string{"p/gone", "p/lfx", "p/sub/ldx"}; !slices.Equal(deleted, want) {
+		t.Errorf("deleted %q, want %q: nothing a link names", deleted, want)
+	}
+	kept := map[string]string{}
+	for _, ev := range rec.events {
+		if ev.op == opKept && ev.reason == reasonLink {
+			kept[ev.dst] = ev.src
+		}
+	}
+	want := map[string]string{
+		"s3://bucket/p/lf":         filepath.Join(src, "lf"),
+		"s3://bucket/p/sub/ld/f":   filepath.Join(src, "sub", "ld"),
+		"s3://bucket/p/sub/ld/g/h": filepath.Join(src, "sub", "ld"),
+	}
+	if !maps.Equal(kept, want) {
+		t.Errorf("kept for links %v, want %v", kept, want)
+	}
+	var notes int
+	for _, n := range rec.notes {
+		if strings.Contains(n, "is a symbolic link") {
+			notes++
+		}
+	}
+	if notes != 2 || !slices.ContainsFunc(rec.notes, func(n string) bool {
+		return strings.Contains(n, filepath.Join(src, "sub", "ld")) && strings.Contains(n, "2 keys")
+	}) {
+		t.Errorf("notes %q, want one per link, sub/ld's naming 2 keys", rec.notes)
+	}
+}
+
+// A kept record for a link counts as linked, not kept, and has its own part of the summary line and JSON summary.
+func TestSummaryLinked(t *testing.T) {
+	var tl tally
+	tl.add(objectEvent{op: opKept, reason: reasonLink, dst: "s3://b/k", bytes: 3})
+	tl.add(objectEvent{op: opKept, dst: "s3://b/n", bytes: 3})
+	if got := tl.summary(time.Second, false); !strings.Contains(got, ", 1 not overwritten, 1 not deleted (a link in the source)") {
+		t.Errorf("summary %q, want 1 not overwritten and 1 not deleted for a link", got)
+	}
+	var out bytes.Buffer
+	j := &jsonReporter{enc: json.NewEncoder(&out), errOut: io.Discard}
+	j.done(objectEvent{op: opKept, reason: reasonLink, src: "l", dst: "s3://b/k", bytes: 3})
+	j.finish()
+	if got := out.String(); !strings.Contains(got, `"op":"kept","src":"l","dst":"s3://b/k","size":3,"reason":"link"`) ||
+		!strings.Contains(got, `"kept":0`) || !strings.Contains(got, `"linked":1`) {
+		t.Errorf("JSON %s, want a kept record with reason link, and the summary's linked 1, kept 0", got)
 	}
 }
 
