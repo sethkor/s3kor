@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
@@ -775,5 +777,141 @@ func TestSyncDestMapMemoryBounded(t *testing.T) {
 	}
 	if got*4 > control*3 {
 		t.Errorf("destination map holds %d MiB, want under three quarters of the old layout's %d MiB", got>>20, control>>20)
+	}
+}
+
+// genBucket is a ListObjectsV2 client of n generated keys, perFolder to a first-level folder, in key order, each
+// listed object's fields allocated as the SDK allocates them (sdkPage). It takes a prefix of "" only: the join's
+// listings of a whole bucket. With a delimiter it gives the folders; without, a page of pageSize keys after its
+// StartAfter or from its continuation token (a key's index).
+type genBucket struct {
+	n, perFolder, pageSize int
+	modified               time.Time
+	requests               atomic.Int64
+}
+
+func (g *genBucket) key(i int) string {
+	return fmt.Sprintf("d%03d/obj-%07d", i/g.perFolder, i)
+}
+
+func (g *genBucket) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	g.requests.Add(1)
+	if aws.ToString(in.Prefix) != "" {
+		return nil, fmt.Errorf("genBucket lists the whole bucket only, not prefix %q", aws.ToString(in.Prefix))
+	}
+	if aws.ToString(in.Delimiter) != "" {
+		out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}
+		for f := 0; f*g.perFolder < g.n; f++ {
+			out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String(fmt.Sprintf("d%03d/", f))})
+		}
+		return out, nil
+	}
+	first := sort.Search(g.n, func(i int) bool { return g.key(i) > aws.ToString(in.StartAfter) })
+	if t := aws.ToString(in.ContinuationToken); t != "" {
+		first, _ = strconv.Atoi(t)
+	}
+	end := min(first+g.pageSize, g.n)
+	page := make([]types.Object, end-first)
+	for i := range page {
+		k := first + i
+		page[i] = types.Object{
+			Key:               aws.String(g.key(k)),
+			ETag:              aws.String(fmt.Sprintf(`"%032x"`, k)),
+			LastModified:      aws.Time(g.modified),
+			Size:              aws.Int64(int64(k)),
+			StorageClass:      types.ObjectStorageClassStandard,
+			ChecksumAlgorithm: []types.ChecksumAlgorithm{types.ChecksumAlgorithmCrc64nvme},
+			ChecksumType:      types.ChecksumTypeFullObject,
+		}
+	}
+	out := &s3.ListObjectsV2Output{Contents: page, IsTruncated: aws.Bool(end < g.n)}
+	if end < g.n {
+		out.NextContinuationToken = aws.String(strconv.Itoa(end))
+	}
+	return out, nil
+}
+
+// https://github.com/sethkor/s3kor/issues/211, step 2: sync joins the source and the destination as both are listed,
+// a folder at a time, rather than holding the destination's whole listing (destMap) first. At 1M destination objects
+// (50 folders of 20,000) the join's peak heap stays at a few workers' pages, whatever the destination's size; the
+// control holds the same destination as the map path does (obj2Map, the layout step 1 left).
+func TestSyncJoinMemoryBounded(t *testing.T) {
+	const objects, perFolder, pageSize, workers = 1_000_000, 20_000, 1000, 4
+	// Pages in flight: per worker, each side's page being read, one handed over and one being listed, at about 300 B
+	// an object as the SDK allocates it: some 8 MiB. 32 MiB leaves room for -race and the process's other goroutines.
+	const maxPeak = 32 << 20
+	old, newer := time.Now().Add(-time.Hour), time.Now()
+
+	var pairs, missing atomic.Int64
+	var requests int64
+	got, err := peakHeap(func() error {
+		src := &genBucket{n: objects, perFolder: perFolder, pageSize: pageSize, modified: old}
+		dst := &genBucket{n: objects, perFolder: perFolder, pageSize: pageSize, modified: newer}
+		sy := &BucketSyncer{BucketCopier: &BucketCopier{rep: silentReporter{}}, destMap: make(map[string]objDateSize),
+			seen: make(map[string]struct{})} // --delete's tracking: every destination key matched, so none held
+		j := &syncJoin{sy: sy, workers: workers,
+			destKey: func(name string) string { return name },
+			srcKey:  func(e *joinEntry) string { return aws.ToString(e.obj.Key) }}
+		j.src = s3Side{api: src, bucket: "src", source: &BucketLister{}}.side(&BucketLister{})
+		j.dst = s3Side{api: dst, bucket: "dst"}.side(&BucketLister{})
+		j.ctx, j.cancel = context.WithCancel(context.Background())
+		j.run(func(s, d *joinEntry) {
+			pairs.Add(1)
+			if d == nil {
+				missing.Add(1)
+			}
+		})
+		requests = src.requests.Load() + dst.requests.Load()
+		if len(sy.destMap) != 0 {
+			return fmt.Errorf("%d destination entries held, want none: every one has its source", len(sy.destMap))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pairs.Load() != objects || missing.Load() != 0 {
+		t.Fatalf("%d pairs, %d without a destination; want %d, 0", pairs.Load(), missing.Load(), objects)
+	}
+	// Each side: its first page (which decides to join by folder) and its level listing, then a request per page of
+	// each folder (20 of 1,000) and per folder one more, which finds the folder's end on the next one's first page.
+	if want := int64(2 * (2 + (objects/perFolder)*(perFolder/pageSize+1))); requests > want {
+		t.Errorf("%d listing requests, want at most %d", requests, want)
+	}
+
+	control, err := peakHeap(func() error {
+		sy := &BucketSyncer{destObjects: make(chan []types.Object, 1), destMap: make(map[string]objDateSize)}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go sy.obj2Map(&wg)
+		dst := &genBucket{n: objects, perFolder: perFolder, pageSize: pageSize, modified: newer}
+		for first := 0; first < objects; first += pageSize {
+			in := &s3.ListObjectsV2Input{}
+			if first > 0 {
+				in.ContinuationToken = aws.String(strconv.Itoa(first))
+			}
+			out, err := dst.ListObjectsV2(context.Background(), in)
+			if err != nil {
+				return err
+			}
+			sy.destObjects <- out.Contents
+		}
+		close(sy.destObjects)
+		wg.Wait()
+		runtime.KeepAlive(sy.destMap)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("%d destination objects: the join's peak heap %d MiB (%d B an object), the map path's %d MiB (%d B an object)",
+		objects, got>>20, got/objects, control>>20, control/objects)
+	if got > maxPeak {
+		t.Errorf("the join's peak heap is %d MiB, want at most %d MiB", got>>20, maxPeak>>20)
+	}
+	if got*3 > control {
+		t.Errorf("the join's peak heap is %d MiB, want under a third of the map path's %d MiB", got>>20, control>>20)
 	}
 }

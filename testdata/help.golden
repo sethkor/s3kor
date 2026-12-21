@@ -643,6 +643,11 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
+      --[no-]merge-join          Compare the two sides as they are listed,
+                                 in key order; --no-merge-join holds the
+                                 destination's whole listing in memory instead,
+                                 for a store that doesn't list keys in order
+                                 (README: Memory and key order)
       --max-delete=N             With --delete, delete nothing (and exit 1) if
                                  there are more than N to delete
 
@@ -708,6 +713,11 @@ Flags:
                                  be compared by content (README: Comparing with
                                  --checksum) is a failure, exit 2, rather than
                                  the same by size alone
+      --[no-]merge-join          Compare the two sides as they are listed,
+                                 in key order; --no-merge-join holds the
+                                 destination's whole listing in memory instead,
+                                 for a store that doesn't list keys in order
+                                 (README: Memory and key order)
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches

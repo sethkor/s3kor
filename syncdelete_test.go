@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -508,6 +509,10 @@ func TestSyncDeleteUploadKeepsLinks(t *testing.T) {
 	if !maps.Equal(kept, want) {
 		t.Errorf("kept for links %v, want %v", kept, want)
 	}
+	// Every record is counted in the totals first, these kept ones too, so a progress bar never ends above its total.
+	if int64(len(rec.events)) > rec.objects {
+		t.Errorf("%d records but %d objects found: a record wasn't counted first", len(rec.events), rec.objects)
+	}
 	var notes int
 	for _, n := range rec.notes {
 		if strings.Contains(n, "is a symbolic link") {
@@ -549,12 +554,16 @@ type stubObject struct {
 // server-side CopyObject (recorded), and DeleteObjects (recorded).
 type bucketsStub struct {
 	buckets map[string][]stubObject
-	// failPage2 is a bucket whose listing gives its first object and a continuation token, then fails the next
-	// page with 403 AccessDenied: a listing that fails part way.
+	// failPage2 is a bucket whose listings each give their first page (as listing does) and a continuation token,
+	// then fail the next page with 403 AccessDenied: a listing that fails part way.
 	failPage2 string
-	mu        sync.Mutex
-	copied    []string // bucket/key written
-	deleted   []string // bucket/key deleted
+	// pageSize, if set, is the most keys and folders a page of a listing holds; the next page's continuation token
+	// is the last of them, as S3's names where its listing stopped.
+	pageSize int
+	lists    int // listing requests answered
+	mu       sync.Mutex
+	copied   []string // bucket/key written
+	deleted  []string // bucket/key deleted
 }
 
 func (s *bucketsStub) client() httpClientFunc {
@@ -566,19 +575,14 @@ func (s *bucketsStub) client() httpClientFunc {
 			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
 				Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}, nil
 		case r.URL.Query().Get("list-type") == "2" && bucket == s.failPage2:
-			o := s.buckets[bucket][0]
-			return okResponse(fmt.Sprintf(`<ListBucketResult><Name>%s</Name><IsTruncated>true</IsTruncated>`+
-				`<NextContinuationToken>next</NextContinuationToken><Contents><Key>%s</Key><LastModified>%s</LastModified>`+
-				`<ETag>"e"</ETag><Size>1</Size></Contents><KeyCount>1</KeyCount></ListBucketResult>`, bucket, o.key, o.modified)), nil
+			// The first page as S3 lists it, said to go on: every listing of the bucket fails at its second page.
+			return okResponse(strings.Replace(s.listing(bucket, r.URL.Query()), "<IsTruncated>false</IsTruncated>",
+				"<IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>", 1)), nil
 		case r.URL.Query().Get("list-type") == "2":
-			var b strings.Builder
-			fmt.Fprintf(&b, `<ListBucketResult><Name>%s</Name><IsTruncated>false</IsTruncated>`, bucket)
-			for _, o := range s.buckets[bucket] {
-				fmt.Fprintf(&b, `<Contents><Key>%s</Key><LastModified>%s</LastModified><ETag>"e"</ETag><Size>1</Size></Contents>`,
-					o.key, o.modified)
-			}
-			fmt.Fprintf(&b, "<KeyCount>%d</KeyCount></ListBucketResult>", len(s.buckets[bucket]))
-			return okResponse(b.String()), nil
+			s.mu.Lock()
+			s.lists++
+			s.mu.Unlock()
+			return okResponse(s.listing(bucket, r.URL.Query())), nil
 		case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":
 			s.mu.Lock()
 			s.copied = append(s.copied, bucket+"/"+strings.TrimPrefix(r.URL.Path, "/"))
@@ -604,6 +608,46 @@ func (s *bucketsStub) client() httpClientFunc {
 		}
 		return nil, fmt.Errorf("unexpected %s %s", r.Method, r.URL)
 	}
+}
+
+// listing is one page of bucket's keys as S3 lists them: those under the query's prefix, after its start-after, in
+// key order, those with its delimiter after the prefix rolled up into their CommonPrefixes.
+func (s *bucketsStub) listing(bucket string, q url.Values) string {
+	prefix, delimiter, after := q.Get("prefix"), q.Get("delimiter"), q.Get("start-after")
+	token := q.Get("continuation-token") // the last key or folder of the page before
+	objects := slices.Clone(s.buckets[bucket])
+	slices.SortFunc(objects, func(a, b stubObject) int { return strings.Compare(a.key, b.key) })
+	var b strings.Builder
+	fmt.Fprintf(&b, `<ListBucketResult><Name>%s</Name><IsTruncated>false</IsTruncated>`, bucket)
+	n, lastPrefix, last, truncated := 0, "", "", false
+	for _, o := range objects {
+		if !strings.HasPrefix(o.key, prefix) || (after != "" && o.key <= after) || (token != "" && o.key <= token) ||
+			(token != "" && delimiter != "" && strings.HasSuffix(token, delimiter) && strings.HasPrefix(o.key, token)) {
+			continue
+		}
+		if s.pageSize > 0 && n == s.pageSize {
+			truncated = true
+			break
+		}
+		if i := strings.Index(o.key[len(prefix):], delimiter); delimiter != "" && i >= 0 {
+			if p := o.key[:len(prefix)+i+len(delimiter)]; p != lastPrefix {
+				fmt.Fprintf(&b, `<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>`, p)
+				lastPrefix, last = p, p
+				n++
+			}
+			continue
+		}
+		fmt.Fprintf(&b, `<Contents><Key>%s</Key><LastModified>%s</LastModified><ETag>"e"</ETag><Size>1</Size></Contents>`,
+			o.key, o.modified)
+		last = o.key
+		n++
+	}
+	if truncated {
+		fmt.Fprintf(&b, `<NextContinuationToken>%s</NextContinuationToken>`, last)
+	}
+	fmt.Fprintf(&b, "<KeyCount>%d</KeyCount></ListBucketResult>", n)
+	return strings.Replace(b.String(), "<IsTruncated>false</IsTruncated>",
+		fmt.Sprintf("<IsTruncated>%t</IsTruncated>", truncated), 1)
 }
 
 // S3 to S3 with --delete, from start to finish: what the copy writes and what the delete compares are the same keys,

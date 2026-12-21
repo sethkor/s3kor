@@ -332,18 +332,8 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 			}
 			if bl.sel != nil {
 				listed := len(contents)
-				keyKept := 0
-				contents = slices.DeleteFunc(contents, func(o types.Object) bool {
-					key := aws.ToString(o.Key)
-					if !bl.sel.matchKey(key) {
-						if bl.onExcluded != nil {
-							bl.onExcluded(key)
-						}
-						return true
-					}
-					keyKept++
-					return !bl.sel.keepAttrs(key, aws.ToInt64(o.Size), aws.ToTime(o.LastModified))
-				})
+				var keyKept int
+				contents, keyKept = bl.selectPage(contents)
 				if bl.onlyKey != "" && listed > 0 && len(contents) == 0 {
 					bl.filteredOut.Store(true)
 					bl.attrOut.Store(keyKept > 0)
@@ -365,6 +355,28 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		bl.setListError(err)
 	}
 	return err
+}
+
+// selectPage keeps, in place, the objects of a listed page that sel selects: its key filters, then the size and date
+// filters (keepAttrs, which tells sel.onAttrOut of what they leave out). Each key the key filters leave out goes to
+// onExcluded, where set. keyKept counts the objects the key filters kept. Safe from several goroutines at once, as
+// listObjects' emit is.
+func (bl *BucketLister) selectPage(contents []types.Object) (kept []types.Object, keyKept int) {
+	if bl.sel == nil {
+		return contents, len(contents)
+	}
+	kept = slices.DeleteFunc(contents, func(o types.Object) bool {
+		key := aws.ToString(o.Key)
+		if !bl.sel.matchKey(key) {
+			if bl.onExcluded != nil {
+				bl.onExcluded(key)
+			}
+			return true
+		}
+		keyKept++
+		return !bl.sel.keepAttrs(key, aws.ToInt64(o.Size), aws.ToTime(o.LastModified))
+	})
+	return kept, keyKept
 }
 
 // filteredOutNote is the note for a single-key listing whose key the filters left out (filteredOut), as a

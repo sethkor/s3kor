@@ -19,8 +19,10 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   up to 16 at once: `du` of 100,000 keys in 16 folders takes under 1 s rather than about 7 s
   ([Performance](#performance)).
 - **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped
-  (about 1 GB for downloads, 1.5 GB for uploads, at the default part size). See [Concurrency](#concurrency). (`sync` also holds a list of the
-  destination's keys, so its memory grows with the destination.)
+  (about 1 GB for downloads, 1.5 GB for uploads, at the default part size). See [Concurrency](#concurrency). `sync`
+  and `compare` join the two sides as they list them rather than holding the destination's listing: about 12 MiB at a
+  million destination objects, where holding it took 96 MiB (about 100 B an object). With `--delete` or in `compare`
+  they also hold what only the destination has ([Memory and key order](#memory-and-key-order---no-merge-join)).
 - **Cross-account copy and sync** with `--dest-profile`: the destination bucket gets its own credentials, region and
   endpoint.
 - **Server-side copy of objects over 5 GiB** between buckets with the same credentials, in 5 GiB parts, 5 at once;
@@ -1427,6 +1429,7 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
       --older-than=WHEN         Work only on objects or files modified before WHEN.
       --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --[no-]merge-join         Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)
       --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
@@ -1539,6 +1542,46 @@ The safety rules:
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
 
+### Memory and key order (--no-merge-join)
+
+`sync` and `compare` compare the two sides as they list them, rather than holding either side's whole listing first.
+S3 lists keys in byte order, and a local folder is walked in that same order (`a.b` before `a/b`, as `.` sorts before
+`/`), so the two listings can be joined in one pass: each key is compared once both listings have reached it. Each
+side's first page decides how, as the parallel listing decides for `cp` ([Performance](#performance)): when it holds
+part of the keys and they fall in a few folders, the first level below the source and the destination is listed once
+on each side, then each folder either side has is joined by one of up to 16 workers, each listing that folder on both
+sides a page at a time, until most of the folders joined prove small (under 100 keys), when the rest of the level is
+listed serially; otherwise (small folders, or few keys) both sides are listed serially, a page at a time each.
+Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
+12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
+holds a few more pages.
+
+Some memory still grows:
+
+- With `--delete`, and in `compare`, what only the destination has: the keys or files to delete or report.
+- With `--delete` to a local folder, the paths of the source keys that had no file of their name yet (the new
+  downloads), whose case is folded to keep a file a case-insensitive file system holds under another case. A file
+  whose name a source key has exactly is never folded, so on a case-sensitive file system a file `A` beside an `a`
+  the source has is deleted, as it would be in a bucket.
+- A local folder's own entries, sorted before it is walked: a single folder of a million files holds a million names.
+
+If the destination's listing fails part way, the copies already decided against what it listed so far have been made;
+nothing is deleted, and `sync` fails (exit 1).
+
+Some syncs hold the destination's whole listing in memory and look each source up in it, as `sync` did before:
+
+- to or from a directory bucket, which lists its keys in no particular order;
+- S3 to S3, when the source has a key just below its folder that starts with `/` (copied without it, so out of order);
+- S3 to a local folder, when the destination folder is a symbolic link, or the source's folder isn't a path as it
+  stands (`a//b/`), or is there under another spelling (`P/` for the source's `p/`, on a file system that ignores
+  case);
+- from a local source that isn't a folder.
+
+`--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order: without it, such
+a store fails the sync with "the listing's keys aren't in ascending order". Every key a listing reads is checked, but
+a listing that stops early (at the end of a folder, or at `--stop-at`) can't check the keys it never reads: give
+`--no-merge-join` for such a store rather than rely on the check.
+
 ### Moving between providers
 
 `sync --dest-profile` moves a bucket from one S3-compatible provider to another: each side has a profile of its own,
@@ -1626,8 +1669,9 @@ Before you start:
   credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so run it close to
   the data.
 - Check the source provider's egress pricing, and any free allowance, first.
-- `sync` holds the destination's listing in memory, which grows with its object count: at millions of objects, see
-  https://github.com/sethkor/s3kor/issues/211.
+- `sync` compares the two sides as it lists them, so a destination of millions of objects needs no more memory than a
+  small one, if the other provider lists keys in byte order as S3 does; if it doesn't, give `--no-merge-join`
+  ([Memory and key order](#memory-and-key-order---no-merge-join)).
 - Only each object's current version is copied: older versions and delete markers stay behind.
 - Bucket settings aren't copied: set up versioning, lifecycle rules, the bucket policy and CORS on the new bucket
   yourself.
@@ -1694,6 +1738,7 @@ listed in full. `--dry-run` is refused: `compare` changes nothing.
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone
       --[no-]strict             With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone
+      --[no-]merge-join         Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
