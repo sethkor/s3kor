@@ -32,7 +32,7 @@ type restoreStub struct {
 	// headFails are keys whose HeadObject fails (403).
 	headFails map[string]bool
 	// reclassed is the class a HeadObject gives, by key, once a RestoreObject for the key was sent: an object
-	// overwritten or moved to another class between the plan and its restore.
+	// overwritten or moved to another class between the plan and its restore. It's then 128 bytes, not 64.
 	reclassed map[string]string
 	answer    func(key string) (int, string)
 	// listCode, when set, is the error code a listing fails with (403); with listLater, only its second page does,
@@ -82,16 +82,17 @@ func (s *restoreStub) client() *fakeS3 {
 			s.mu.Lock()
 			s.heads++
 			s.versions[key] = q.Get("versionId")
+			size := "64"
 			if c, ok := s.reclassed[key]; ok {
 				if _, sent := s.restores[key]; sent {
-					class = c
+					class, size = c, "128"
 				}
 			}
 			s.mu.Unlock()
 			if s.headFails[key] {
 				return 403, nil, ""
 			}
-			h := http.Header{"Content-Length": {"64"}, "Last-Modified": {"Mon, 01 Dec 2025 00:00:00 GMT"}}
+			h := http.Header{"Content-Length": {size}, "Last-Modified": {"Mon, 01 Dec 2025 00:00:00 GMT"}}
 			if class != "" {
 				h.Set("X-Amz-Storage-Class", class)
 			}
@@ -339,11 +340,12 @@ func TestRestoreResponses(t *testing.T) {
 		"busy":  {op: opSkip, reason: reasonInProgress},
 		"warm":  {op: opSkip, reason: reasonNotArchived},
 		"cool":  {op: opSkip, reason: reasonNotArchived},
-		"moved": {op: opSkip, reason: reasonNotArchived, storageClass: "STANDARD"},
+		"moved": {op: opSkip, reason: reasonNotArchived, storageClass: "STANDARD", bytes: 128},
 	} {
 		if ev := evs[k]; ev.op != want.op || ev.reason != want.reason ||
-			want.storageClass != "" && ev.storageClass != want.storageClass {
-			t.Errorf("%s: event %+v, want op %s, reason %q", k, ev, want.op, want.reason)
+			want.storageClass != "" && (ev.storageClass != want.storageClass || ev.bytes != want.bytes) {
+			t.Errorf("%s: event %+v, want op %s, reason %q, class %q, %d bytes", k, ev, want.op, want.reason,
+				want.storageClass, want.bytes)
 		}
 	}
 	for _, k := range []string{"denied", "stuck"} {

@@ -638,14 +638,14 @@ func (r *restorer) restoreObject(it restoreItem, ev objectEvent) {
 }
 
 // leftArchive reports whether the object, which S3 refused to restore with InvalidObjectState, is no longer archived:
-// a fresh HeadObject finds it in a class that is read as it is, which it then sets as ev's. Any other answer, a
-// failed HeadObject included, keeps the refusal a failure.
+// a fresh HeadObject finds it in a class that is read as it is, which it then sets as ev's, with the size it has now.
+// Any other answer, a failed HeadObject included, keeps the refusal a failure.
 func (r *restorer) leftArchive(it restoreItem, ev *objectEvent) bool {
 	h, err := r.head(it.key, it.versionID, "")
 	if err != nil || h.state != reasonNotArchived {
 		return false
 	}
-	ev.storageClass = h.class
+	ev.storageClass, ev.bytes = h.class, h.size
 	return true
 }
 
