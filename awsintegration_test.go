@@ -32,6 +32,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -81,12 +82,20 @@ func TestMain(m *testing.M) {
 	if os.Getenv("S3KOR_AWS_TEST") != "1" {
 		os.Exit(m.Run()) // each test skips itself
 	}
+	flag.Parse() // runAWS reads -run (benchOnly) before m.Run would parse it
 	code, err := runAWS(m)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aws integration:", err)
 		os.Exit(2)
 	}
 	os.Exit(code)
+}
+
+// benchOnly reports whether a run times the benchmarks alone, so the binary is built as it ships, without -race:
+// S3KOR_AWS_BENCH_FILE set (benchFile) and -run naming TestAWSBench only (run). With the variable exported, a run of
+// the whole suite keeps the race detector (https://github.com/sethkor/s3kor/issues/162).
+func benchOnly(benchFile, run string) bool {
+	return benchFile != "" && run == "^TestAWSBench$"
 }
 
 func runAWS(m *testing.M) (code int, err error) {
@@ -136,8 +145,9 @@ func runAWS(m *testing.M) (code int, err error) {
 	awsBinary = filepath.Join(dir, "s3kor")
 	// With the race detector, except for the benchmarks (awsbench_test.go), which time the binary as it ships.
 	flags := []string{"build", "-race", "-o", awsBinary, "."}
-	if os.Getenv("S3KOR_AWS_BENCH_FILE") != "" {
+	if benchOnly(os.Getenv("S3KOR_AWS_BENCH_FILE"), flag.Lookup("test.run").Value.String()) {
 		flags = slices.Delete(flags, 1, 2)
+		fmt.Fprintln(os.Stderr, "aws integration: built without -race, for the benchmarks only")
 	}
 	build := exec.Command("go", flags...)
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
@@ -709,6 +719,23 @@ func checkCopies(t *testing.T, bucket, dstPrefix, srcPrefix string) {
 }
 
 // TestAWSCopy: cp and mv up, down and S3 to S3 within main, the golden set's awkward keys included.
+// https://github.com/sethkor/s3kor/issues/162: only a run of the benchmarks alone builds without -race.
+func TestAWSBenchOnly(t *testing.T) {
+	for _, tt := range []struct {
+		benchFile, run string
+		want           bool
+	}{
+		{"b.jsonl", "^TestAWSBench$", true},
+		{"b.jsonl", "^TestAWS", false},
+		{"b.jsonl", "", false},
+		{"", "^TestAWSBench$", false},
+	} {
+		if got := benchOnly(tt.benchFile, tt.run); got != tt.want {
+			t.Errorf("benchOnly(%q, %q) = %v, want %v", tt.benchFile, tt.run, got, tt.want)
+		}
+	}
+}
+
 func TestAWSCopy(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
