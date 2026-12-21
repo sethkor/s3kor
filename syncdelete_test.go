@@ -509,6 +509,10 @@ func TestSyncDeleteUploadKeepsLinks(t *testing.T) {
 	if !maps.Equal(kept, want) {
 		t.Errorf("kept for links %v, want %v", kept, want)
 	}
+	// Every record is counted in the totals first, these kept ones too, so a progress bar never ends above its total.
+	if int64(len(rec.events)) > rec.objects {
+		t.Errorf("%d records but %d objects found: a record wasn't counted first", len(rec.events), rec.objects)
+	}
 	var notes int
 	for _, n := range rec.notes {
 		if strings.Contains(n, "is a symbolic link") {

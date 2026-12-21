@@ -298,6 +298,7 @@ func (sy *BucketSyncer) linkedKept() {
 	perLink := make(map[string]int)
 	for _, h := range sy.linkHits {
 		perLink[h.local]++
+		sy.rep.found(1, 0) // the walk counts regular files only: this key is counted here, as each delete is
 		sy.rep.done(objectEvent{op: opKept, src: h.local, dst: s3URI(sy.dest.Host, h.key), reason: reasonLink,
 			bytes: sy.destMap[h.key].size})
 	}
