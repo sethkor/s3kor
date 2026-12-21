@@ -573,7 +573,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		if err == nil && !kept {
 			var f *os.File
 			if f, newFile, err = cp.createFile(theFilePath); err == nil {
-				theFile = &downloadFile{f: f}
+				theFile = newDownloadFile(f)
 			}
 			kept = errors.Is(err, os.ErrExist) // --no-clobber: one made since keepFile looked
 		}
@@ -601,7 +601,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			size, etag, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
 		if err != nil {
-			if !newFile && theFile.changed.Load() {
+			if !newFile && theFile.regular && theFile.changed.Load() {
 				// The old file was emptied and part of the object written: empty it again, so a later sync or
 				// --if-size-differ doesn't take a part for the object.
 				_ = theFile.f.Truncate(0)
@@ -619,7 +619,9 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 
-		err = theFile.f.Truncate(size) // an empty object writes nothing, so its old file is emptied here
+		if theFile.regular {
+			err = theFile.f.Truncate(size) // an empty object writes nothing, so its old file is emptied here
+		}
 		if closeErr := theFile.f.Close(); err == nil {
 			err = closeErr
 		}
@@ -711,20 +713,30 @@ func (p *partProgress) listen(o *transfermanager.Options) {
 // downloadFile is a download's local file, opened without truncating one that was there before (createFile). The
 // first write empties it, as os.Create would have, so none of the old file's bytes are left among the object's; a
 // download that fails before that leaves the old file as it was. A run killed part way can still leave part of the
-// object (with gaps, where the transfer manager wrote parts out of order), as before. It has no ReadFrom, so io.Copy
-// writes through Write.
+// object (with gaps, where the transfer manager wrote parts out of order), as before. Only a regular file is
+// truncated: a device (/dev/null) or a pipe can't be, and needs no emptying (os.Create's O_TRUNC didn't touch one
+// either). It has no ReadFrom, so io.Copy writes through Write.
 type downloadFile struct {
 	f        *os.File
+	regular  bool // a regular file, which can be truncated
 	once     sync.Once
 	emptyErr error
-	changed  atomic.Bool // whether the download has emptied it
+	changed  atomic.Bool // whether the download has started changing it
+}
+
+// newDownloadFile wraps f, a download's file from createFile.
+func newDownloadFile(f *os.File) *downloadFile {
+	info, err := f.Stat()
+	return &downloadFile{f: f, regular: err == nil && info.Mode().IsRegular()}
 }
 
 // change empties the file before the download's first change to it, once.
 func (d *downloadFile) change() error {
 	d.once.Do(func() {
 		d.changed.Store(true)
-		d.emptyErr = d.f.Truncate(0)
+		if d.regular {
+			d.emptyErr = d.f.Truncate(0)
+		}
 	})
 	return d.emptyErr
 }
@@ -749,7 +761,7 @@ func (d *downloadFile) Seek(offset int64, whence int) (int64, error) { return d.
 // Truncate is downloadWhole's reset before a retry: before the first write there is nothing to undo, so the old file
 // is left as it was in case the retry is refused too.
 func (d *downloadFile) Truncate(size int64) error {
-	if !d.changed.Load() {
+	if !d.changed.Load() || !d.regular {
 		return nil
 	}
 	return d.f.Truncate(size)

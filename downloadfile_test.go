@@ -75,6 +75,7 @@ func TestCopyArchivedLeavesFileAsItWas(t *testing.T) {
 func TestCopyFailedDownloadOldFile(t *testing.T) {
 	const partsSize = transferPartSize + 1
 	stub := sizedObjectsStub(map[string]int64{"gone": 10, "reset": 10, "short": 10, "parts": partsSize})
+	var dest string // each run's, read by the stub while that run's copy is going
 	notFound := func() *http.Response {
 		resp := okResponse(`<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>`)
 		resp.StatusCode = http.StatusNotFound
@@ -95,8 +96,8 @@ func TestCopyFailedDownloadOldFile(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/short"):
 			return objectResponse(10, strings.NewReader("01234")), nil
 		case strings.HasSuffix(r.URL.Path, "/parts") && !strings.HasPrefix(r.Header.Get("Range"), "bytes=0-"):
-			// Refused only once the first part has had time to be written.
-			time.Sleep(time.Second)
+			// Refused only once the first part is written: the file, old or new, then starts with its zeros.
+			waitForZeros(filepath.Join(dest, "parts"))
 			resp := okResponse(`<Error><Code>AccessDenied</Code><Message>no</Message></Error>`)
 			resp.StatusCode = http.StatusForbidden
 			return resp, nil
@@ -104,7 +105,7 @@ func TestCopyFailedDownloadOldFile(t *testing.T) {
 		return stub(r)
 	})
 	for _, existing := range []bool{true, false} {
-		dest := t.TempDir()
+		dest = t.TempDir()
 		if existing {
 			for _, name := range []string{"gone", "reset", "short", "parts"} {
 				if err := os.WriteFile(filepath.Join(dest, name), []byte("old contents"), 0o600); err != nil {
@@ -145,7 +146,7 @@ func TestDownloadFileEmptiesAtFirstWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &downloadFile{f: f}
+	d := newDownloadFile(f)
 	if err := d.Truncate(0); err != nil || d.changed.Load() { // a retry's reset before any write
 		t.Fatalf("Truncate before a write: %v, changed %v; want nothing done", err, d.changed.Load())
 	}
@@ -185,5 +186,30 @@ func TestCopyEmptyObjectOverFile(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dest, "empty")); err != nil || len(b) != 0 {
 		t.Errorf("empty: %q, %v; want an empty file", b, err)
+	}
+}
+
+// waitForZeros waits, up to 10 s, until the file at path starts with a zero byte: the transfer manager has written
+// its first part there.
+func waitForZeros(path string) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if b, err := os.ReadFile(path); err == nil && len(b) > 0 && b[0] == 0 {
+			return
+		}
+	}
+}
+
+// A download to a destination that isn't a regular file, such as /dev/null, which can't be truncated, works as it
+// did with os.Create: nothing truncates it.
+func TestCopyToDevNull(t *testing.T) {
+	for _, size := range []int64{0, 10} {
+		cp, err := NewBucketCopier(false, "s3://bucket/obj", os.DevNull, 2, &recordingReporter{},
+			offlineSessionWith(t, sizedObjectsStub(map[string]int64{"obj": size})), uploadTemplate(), "", false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = cp.copy(); err != nil {
+			t.Errorf("cp of %d bytes to %s: %v, want no error", size, os.DevNull, err)
+		}
 	}
 }
