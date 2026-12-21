@@ -17,7 +17,7 @@
 # Needs HOMEBREW_TAP_TOKEN (for the cask and the Scoop manifest), a fine-grained token with contents: write on
 # sethkor/homebrew-tap only, as a secret of the `release` environment, which only master may deploy to: no workflow on
 # any other branch can read it. For winget, the same environment holds WINGET_GITHUB_TOKEN, a classic public_repo
-# token of a separate account that has Write on nothing of sethkor's and owns the fork, and the variable
+# token of the maintainer's machine account, which owns the fork and can't merge to master, and the variable
 # WINGET_FORK_OWNER, that account's name; without both, the winget step is skipped with a notice.
 name: Release
 

@@ -456,7 +456,7 @@ replaces it (or write it by hand from the previous one, with this version, its U
 `checksums.txt`). The winget step runs last, so it didn't run if an earlier step failed. If it failed after
 logging the manifests (other than on its amd64/arm64 check, which means they're wrong), copy its three manifests from
 the step's log into `manifests/s/sethkor/s3kor/<version>/` on a branch of the fork made from microsoft's `master`
-(the fork's own is never synced), push it as the bot account, and open the pull request to microsoft/winget-pkgs
+(the fork's own is never synced), push it as the account that owns the fork, and open the pull request to microsoft/winget-pkgs
 from it, its description copied from the step's log (or winget-pkgs' template, with only the true boxes ticked). If it didn't run, its log has none: write them by hand from the previous version's (in
 microsoft/winget-pkgs, or the last log), with this version, its URLs and the hashes from `checksums.txt`, or leave
 it, and the next release's pull request brings winget up to date.
@@ -464,8 +464,9 @@ it, and the next release's pull request brings winget up to date.
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
 writes the Scoop manifest too) is a secret of the `release` environment, which only `master` can deploy to. So is
-the winget token, `WINGET_GITHUB_TOKEN`: a classic token with only `public_repo`, of a separate account that has
-Write on nothing of sethkor's and owns the fork. It has to be classic: opening the pull request writes to
+the winget token, `WINGET_GITHUB_TOKEN`: a classic token with only `public_repo` and an expiry, of the maintainer's
+machine account, which owns the fork. That account has Write here, so the token could push branches or publish a
+release, but `master` takes only pull requests the maintainer approves. It has to be classic: opening the pull request writes to
 microsoft/winget-pkgs, and GitHub's docs list contributing to public repositories the user isn't a member of as
 something a fine-grained token can't do.
 
