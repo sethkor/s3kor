@@ -3,6 +3,11 @@
 # a second) slower on any layout (tools/benchlisting.sh). The role is integration-aws.yml's, through the same
 # aws-integration environment; the benchmark only reads the staging bucket.
 #
+# Where it runs follows the repository variable S3KOR_BENCH_WHERE, as integration-aws.yml's benchmarks do: github
+# (the default) on this runner, or codebuild in the CodeBuild project S3KOR_BENCH_CODEBUILD_PROJECT in ap-southeast-2,
+# beside the buckets (CONTRIBUTING.md, "Benchmarks on CodeBuild"; tools/benchgate/codebuild.sh listing): the build runs
+# this run's commit's tools/benchgate/run-bench.sh in listing mode on the two commits, and the job reads its table back.
+#
 # By hand (Actions → Benchmark listing → Run workflow) with a branch of this repo, never a fork's: the job runs that
 # branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push that changes the
 # benchmark itself, which times the pushed commit's build against master's. Never on pull_request or
@@ -23,6 +28,8 @@ on:
       - tools/benchlisting.sh
       - internal/stagingset/listing.go
       - tools/stagingset/main.go
+      - tools/benchgate/codebuild.sh
+      - tools/benchgate/run-bench.sh
 
 permissions:
   contents: read
@@ -41,7 +48,16 @@ jobs:
     permissions:
       contents: read
       id-token: write # the OIDC token the role trusts
-    timeout-minutes: 30
+    # On GitHub's runner about 20 minutes; in CodeBuild, codebuild.sh waits at most 52, then the cleanup.
+    timeout-minutes: ${{ vars.S3KOR_BENCH_WHERE == 'codebuild' && 70 || 30 }}
+    env:
+      WHERE: ${{ vars.S3KOR_BENCH_WHERE || 'github' }}
+      # CodeBuild's settings, the benchmarks job's (integration-aws.yml): the project and the results' prefix are
+      # repository variables, the results bucket the environment's secret (its name holds the account ID). The run's
+      # own prefix for the results, r<run>-<attempt>-l, apart from the benchmarks' -b.
+      S3KOR_AWS_RUN: r${{ github.run_id }}-${{ github.run_attempt }}-l
+      S3KOR_BENCH_PROJECT: ${{ vars.S3KOR_BENCH_CODEBUILD_PROJECT }}
+      S3KOR_BENCH_RESULTS: s3://${{ secrets.S3KOR_BENCH_RESULT_BUCKET }}/${{ vars.S3KOR_BENCH_RESULT_PREFIX }}
     steps:
       # This run's own commit, for the benchmark script and the listing set's layouts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,10 +75,30 @@ jobs:
           ref: refs/heads/master
           path: build/base
           persist-credentials: false
+      - name: Where, and what
+        id: plan
+        run: |
+          case $WHERE in
+            github | codebuild) ;;
+            *) echo "::error::S3KOR_BENCH_WHERE '$WHERE': want github or codebuild"; exit 1 ;;
+          esac
+          if [ "$WHERE" = codebuild ] && [[ ! $S3KOR_BENCH_PROJECT =~ ^s3kor-bench-[a-z]+$ ]]; then
+            echo "::error::the CodeBuild project '$S3KOR_BENCH_PROJECT': want s3kor-bench-NAME"
+            exit 1
+          fi
+          ref=$(git -C build/ref rev-parse HEAD) base=$(git -C build/base rev-parse HEAD)
+          echo "::notice::listing benchmark on $WHERE: ref ${ref:0:12} against master ${base:0:12}"
+          {
+            echo "where=$WHERE"
+            echo "ref=$ref"
+            echo "base=$base"
+          } >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.plan.outputs.where == 'github'
         with:
           go-version-file: go.mod
       - name: Build both
+        if: steps.plan.outputs.where == 'github'
         run: |
           echo "ref: $(git -C build/ref rev-parse HEAD), base (master): $(git -C build/base rev-parse HEAD)"
           (cd build/ref && go build -o "$RUNNER_TEMP/s3kor-ref" .)
@@ -76,6 +112,7 @@ jobs:
             exit 1
           fi
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        id: creds
         with:
           role-to-assume: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
           role-session-name: s3kor-bench-listing-${{ github.run_id }}
@@ -83,6 +120,7 @@ jobs:
           aws-region: ap-southeast-2
           mask-aws-account-id: true # the bucket's name holds it
       - name: Benchmark
+        if: steps.plan.outputs.where == 'github'
         # bash, not the default: GitHub sets pipefail only when the shell is named, and without it the script's
         # failure would be tee's success.
         shell: bash
@@ -91,6 +129,72 @@ jobs:
           {
             echo "## Listing: ref $(git -C build/ref rev-parse --short HEAD) against master $(git -C build/base rev-parse --short HEAD)"
             echo
+            echo "Ran on GitHub's runner (${RUNNER_ENVIRONMENT:-unknown}): the WAN to ap-southeast-2 is in the times."
+            echo
           } >>"$GITHUB_STEP_SUMMARY"
           tools/benchlisting.sh "sethkor-s3kor-test-staging-$account" "$RUNNER_TEMP/s3kor-ref" "$RUNNER_TEMP/s3kor-base" 3 |
             tee -a "$GITHUB_STEP_SUMMARY"
+      # The build runs this run's commit (GITHUB_SHA) for the scripts, and builds the two commits it's given. The
+      # project's own limits (45 minutes, 5 queued) bound it: codebuild.sh waits at most 52, and this step's timeout
+      # leaves the job time to stop a build left running.
+      - name: Benchmark in CodeBuild
+        if: steps.plan.outputs.where == 'codebuild'
+        timeout-minutes: 56
+        env:
+          S3KOR_BENCH_REF: ${{ steps.plan.outputs.ref }}
+          S3KOR_BENCH_BASE: ${{ steps.plan.outputs.base }}
+        run: tools/benchgate/codebuild.sh listing 52
+      # What the build wrote, and where it ran, whether it passed or not.
+      - name: Results from CodeBuild
+        if: ${{ !cancelled() && steps.plan.outputs.where == 'codebuild' }}
+        env:
+          REF: ${{ steps.plan.outputs.ref }}
+          BASE: ${{ steps.plan.outputs.base }}
+        run: |
+          {
+            echo "## Listing: ref ${REF:0:7} against master ${BASE:0:7}"
+            echo
+            if [ -s bench/context.json ]; then
+              jq -r '"Ran in CodeBuild: project \(.project // "unknown"), \(.location // "unknown"), " +
+                "compute \(.compute // "unknown"), build \(.build // "unknown")."' bench/context.json
+            else
+              echo "Ran in CodeBuild (project $S3KOR_BENCH_PROJECT); the build wrote no context."
+            fi
+            echo
+            if [ -s bench/gaps.txt ]; then
+              echo "What the build couldn't do:"
+              echo
+              sed 's/^/- /' bench/gaps.txt
+              echo
+            fi
+            if [ -s bench/listing.md ]; then
+              cat bench/listing.md
+            else
+              echo "No table: the build wrote none (its log has why)."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+      # Again, in case the build outlasted the session.
+      - name: Take the role again for the cleanup
+        if: always() && steps.creds.outcome == 'success' && steps.plan.outputs.where == 'codebuild'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
+          role-session-name: s3kor-bench-listing-${{ github.run_id }}-cleanup
+          role-duration-seconds: 3600
+          aws-region: ap-southeast-2
+          mask-aws-account-id: true
+      # A job cancelled or timed out mid-build leaves its CodeBuild build running (up to its 45 minutes), and a
+      # project builds one at a time: stop any still running (codebuild.sh lists each build it starts).
+      - name: Stop a CodeBuild build left running
+        if: always() && steps.creds.outcome == 'success' && steps.plan.outputs.where == 'codebuild'
+        run: |
+          [ -s "$RUNNER_TEMP/codebuild-ids" ] || exit 0
+          while read -r id; do
+            status=$(aws codebuild batch-get-builds --ids "$id" --query 'builds[0].buildStatus' --output text) ||
+              status=unknown
+            if [ "$status" != SUCCEEDED ] && [ "$status" != FAILED ] && [ "$status" != FAULT ] &&
+                [ "$status" != TIMED_OUT ] && [ "$status" != STOPPED ]; then
+              echo "::warning::stopping CodeBuild build $id ($status)"
+              aws codebuild stop-build --id "$id" --query build.buildStatus --output text || true
+            fi
+          done <"$RUNNER_TEMP/codebuild-ids"
