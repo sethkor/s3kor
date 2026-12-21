@@ -133,7 +133,7 @@ jobs:
           if ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow integration-aws.yml --branch master \
               --status success --limit 5 --json databaseId --jq '.[].databaseId'); then
             for id in $ids; do
-              if tools/benchgate/fetch-artifact.sh "$id" test-timings "bench/timings-base/$id" 2>/dev/null; then
+              if tools/benchgate/fetch-artifact.sh "$id" test-timings "bench/timings-base/$id"; then
                 args+=(-timings-base "bench/timings-base/$id/timings.json")
               fi
             done
@@ -227,7 +227,7 @@ jobs:
                 true
             done | sort -r >"$RUNNER_TEMP/runs"
             while read -r _ id; do
-              if tools/benchgate/fetch-artifact.sh "$id" benchmarks "bench/base/run-$id" 2>/dev/null &&
+              if tools/benchgate/fetch-artifact.sh "$id" benchmarks "bench/base/run-$id" &&
                   [ -s "bench/base/run-$id/benchmarks.json" ]; then
                 echo "bench/base/run-$id/benchmarks.json" >>bench/bases.txt
                 echo "::notice::no release has benchmarks.json: comparing with run $id's"
@@ -307,7 +307,8 @@ jobs:
       # benchmarks only if every one of them was timed. A failed run's numbers are in its job summary only. A re-run's
       # attempt replaces the last attempt's (overwrite: an artifact's name is unique in its run, attempts included);
       # tools/benchgate/fetch-artifact.sh reads only the latest attempt's. release.yml attaches benchmarks.json only
-      # after this job passed, and the gate passes a release only if nothing is slower or accept-slower gives a reason.
+      # after this job passed, so only once the gate passed the release: once gate.json enforces, only with nothing
+      # slower or a reason in accept-slower; until then, whatever the gate warns about.
       - name: Keep the test timings
         if: ${{ success() && hashFiles('bench/timings.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

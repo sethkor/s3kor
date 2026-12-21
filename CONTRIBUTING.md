@@ -205,8 +205,8 @@ After changing the set: `go run ./tools/stagingset manifest > internal/stagingse
 
 An early, approximate sign that a change made something slower, on every real-S3 run, pushes to any branch
 included. The job keeps each passing test's seconds (top-level tests and subtests, from the `-v` output) as its
-`test-timings` artifact (90 days; only a run that succeeded, below), and compares them with each test's median in the last 5 successful `master` runs'
-artifacts. A test more than 2× **and** more than 10 seconds slower than its median gets a warning in the log and a
+`test-timings` artifact (90 days; only a run that succeeded, below), and compares them with each test's median in
+the last 5 successful `master` runs' artifacts. A test more than 2× **and** more than 10 seconds slower than its median gets a warning in the log and a
 table in the job summary. It never fails the run: the tests run 8 at a time against real S3 from a shared runner,
 so their timings are noisy. With no earlier `master` run's timings to read, it only says so
 ([tools/benchgate/timings.go](tools/benchgate/timings.go); `go run ./tools/benchgate -timings tests.txt`).
@@ -240,22 +240,23 @@ is about 12 minutes.
 
 The names are what `gate.json` and every `benchmarks.json` know them by: renaming one starts its history again.
 
-- **Every benchmarked run:** a table in the run's summary, compared with the baseline (next), and the results kept
-  as the run's `benchmarks` artifact for 90 days.
-- **Only a run that succeeded is recorded** ([issue 243](https://github.com/sethkor/s3kor/issues/243)): the
-  `benchmarks` and `test-timings` artifacts are uploaded last, only when everything before them passed (the
-  benchmarks only when every one was timed). A failed, cancelled or timed-out run's numbers are in its job summary
-  only. A re-run's attempt replaces the last attempt's artifacts, and every lookup (the baselines, the test timings,
-  `nightly.sh`) reads a successful run's artifact only if its latest attempt uploaded it
-  ([fetch-artifact.sh](tools/benchgate/fetch-artifact.sh)). So a release's `benchmarks.json` comes only from a
-  benchmark job that passed: nothing slower, or `accept-slower` given.
+- **Every benchmarked run:** a table in the run's summary, compared with the baseline (next).
+- **Only a run that succeeded is recorded** ([issue 243](https://github.com/sethkor/s3kor/issues/243)): its results
+  are kept as the run's `benchmarks` artifact for 90 days, and its test timings as `test-timings`, uploaded last,
+  only when everything before them passed (the benchmarks only when every one was timed). A failed, cancelled or
+  timed-out run's numbers are in its job summary only. A re-run's attempt replaces the last attempt's artifacts, and
+  every lookup (the baselines, the test timings, `nightly.sh`) reads a successful run's artifact only if its latest
+  attempt uploaded it ([fetch-artifact.sh](tools/benchgate/fetch-artifact.sh)). So a release's `benchmarks.json`
+  comes only from a run whose gate passed it (below).
 - **The baseline** is the newest three of the last 100 releases that have a `benchmarks.json` asset: each
   benchmark's fastest median among them, a ratchet, so a slowdown spread over several releases still adds up. A
   release without the asset is skipped. Until a release has one, a nightly or by-hand run compares with the newest
   `benchmarks` artifact of a successful nightly or by-hand `master` run instead; with neither, the run is its own
   baseline. To take one by hand: `gh workflow run integration-aws.yml --repo sethkor/s3kor --ref master`.
 - **A release with `benchmark` ticked** attaches its run's results as `benchmarks.json` (release assets don't
-  expire, so those releases are the history) and puts the table in its release notes.
+  expire, so those releases are the history) and puts the table in its release notes, if every benchmark was timed.
+  One that wasn't (a warning while the gate only warns; let through with `accept-slower` once it enforces, below)
+  goes without both, on purpose: a partial set would leave holes in the next releases' baseline.
 - **The gate** ([tools/benchgate](tools/benchgate), settings in [gate.json](tools/benchgate/gate.json)) applies to
   such a release. A gated benchmark is over the line when its median is more than 1.5× the baseline's **and** more
   than its floor slower. One over the line runs again (3 samples), and only slow twice counts. Holes count as a
