@@ -118,7 +118,7 @@ whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
 (`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes
-any `sethkor-s3kor-mb-*` bucket more than a day old, which only a run that died can have left (no run's job lasts more than 100 minutes),
+any `sethkor-s3kor-mb-*` bucket more than a day old but the second provider's (below), which only a run that died can have left (no run's job lasts more than 100 minutes),
 and only once the staging check has passed, so only in the test account; a run on your own machine never does.
 Failing to remove one is only a warning in the log, so a stuck leftover never turns a run, or a release, red.
 `S3KOR_AWS_RUN`, when set, mustn't end in `-all`. The build tag `awsintegration` keeps the tests out of
@@ -128,6 +128,15 @@ credentials for the test account in the environment and the aws CLI:
 ```
 S3KOR_AWS_TEST=1 go test -tags awsintegration -count=1 -parallel 8 -timeout 40m -v -run '^TestAWS' .
 ```
+
+**A second provider** (`awsproviders_test.go`): `TestAWSTwoProviders` runs `sync --delete` and `compare --checksum
+--strict` both ways between AWS S3 and Backblaze B2, where the two buckets have the same name,
+`sethkor-s3kor-mb-two-providers`, and checks that one bucket reached two ways is refused. It runs on every run but a
+release's, and only where `S3KOR_B2_KEY_ID` and `S3KOR_B2_KEY` are set: in CI, secrets of the `aws-integration`
+environment. Any branch's run gets them, so they must be a B2 application key limited to that one bucket (read and
+write, with "allow list all bucket names"), in an account with a spending cap. The B2 bucket is made by hand: private,
+in `us-west-004`, with a lifecycle rule that deletes files after a day or so, for a run that dies before it cleans up.
+The AWS one is made by the first run and stays, holding nothing between runs.
 
 **Real restores** (`awsrestore_test.go`) cost money, so they run only where the workflow asks for them. Each run
 uploads its own objects of a few bytes straight into an archive class (a PutObject with the storage class archives at

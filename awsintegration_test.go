@@ -16,6 +16,8 @@
 // and two buckets of each run's own, which the tests make and remove: sethkor-s3kor-mb-<run> (us-east-1, mb and rb)
 // and sethkor-s3kor-mb-<run>-all (ap-southeast-2, rm of a whole bucket).
 //
+// and one that stays, shared by runs, each under its own prefix: awsTwoName (awsproviders_test.go).
+//
 // Each run removes what it made, every version, in TestMain once the tests end; integration-aws.yml's cleanup step
 // does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
 // may overlap: only sethkor-s3kor-mb-* buckets over a day old, which no live run can own, are removed as leftovers,
@@ -194,6 +196,7 @@ func awsCleanup(sweep bool) error {
 		awsEmpty(awsScratch, awsRun+"/", awsRegion),
 		awsEmpty(awsPayer, awsRun+"/", awsRegion),
 		awsEmpty(awsXReg, awsRun+"/", awsXRegion),
+		awsGone(awsEmpty(awsTwoName, awsRun+"/", awsRegion)), // there once a run with a B2 key has made it
 	}
 	// This run's own buckets whether or not they're listed yet (bucket listing is eventually consistent): gone is no
 	// error, so a run that never made them, or removed them itself, finds nothing to do.
@@ -221,6 +224,9 @@ func awsCleanup(sweep bool) error {
 	for _, b := range list.Buckets {
 		if b.Name == awsMbName || b.Name == awsMbAll {
 			continue // removed above
+		}
+		if b.Name == awsTwoName {
+			continue // kept
 		}
 		if b.CreationDate.IsZero() || time.Since(b.CreationDate) < awsMbMaxAge {
 			continue // another run's, which may still be going, or no age to go by

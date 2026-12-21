@@ -143,9 +143,17 @@ jobs:
         # output is kept for the timings below, and pipefail keeps the tests' exit status through the tee (a run step's
         # default bash has no pipefail).
         timeout-minutes: 25
+        env:
+          # A key for the one B2 test bucket (CONTRIBUTING.md, "A second provider"). Empty when not set, and in a
+          # release, which doesn't pass it (B2 being down mustn't stop one): TestAWSTwoProviders then skips itself.
+          S3KOR_B2_KEY_ID: ${{ secrets.S3KOR_B2_KEY_ID }}
+          S3KOR_B2_KEY: ${{ secrets.S3KOR_B2_KEY }}
         run: |
           set -o pipefail
           mkdir -p bench
+          if [ -z "$S3KOR_B2_KEY_ID" ] || [ -z "$S3KOR_B2_KEY" ]; then
+            echo "::notice::no B2 key, so TestAWSTwoProviders is skipped"
+          fi
           go test -tags awsintegration -count=1 -parallel 8 -timeout 23m -v -run '^TestAWS' -skip '^TestAWSBench$' . 2>&1 |
             tee bench/tests.txt
       # An early, approximate sign that a change made something slower, on every run (pushes to any branch too): each
