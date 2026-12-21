@@ -25,7 +25,7 @@ var (
 	compareDestProfile = compareCmd.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
 	compareChecksumOn  = compareCmd.Flag("checksum", "Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone").Default("false").Bool()
 	compareStrict      = compareCmd.Flag("strict", "With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone").Default("false").Bool()
-	compareNoMergeJoin = compareCmd.Flag("no-merge-join", "Hold the destination's whole listing in memory and look each source up in it, for a store that doesn't list keys in order (README: Memory and key order)").Default("false").Bool()
+	compareMergeJoin   = compareCmd.Flag("merge-join", "Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)").Default("true").Bool()
 	compareSelect      = selectFlagsFor(compareCmd)
 )
 
@@ -53,7 +53,7 @@ func runCompare(sess *awsSession, rep reporter) error {
 	}
 	sy.withCompare(mode)
 	sy.strict = *compareStrict
-	sy.noJoin = *compareNoMergeJoin
+	sy.noJoin = !*compareMergeJoin
 	return sy.compare()
 }
 

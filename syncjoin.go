@@ -98,7 +98,7 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 			return nil
 		}
 		destRoot, ok := mappedRoot(src.root, sy.s3DestKey)
-		if !ok || sy.renamesOutOfOrder(src.root) {
+		if !ok || (strings.HasPrefix(src.root+"/", src.root+src.q) && sy.renamesOutOfOrder(src.root)) {
 			return nil
 		}
 		j.src = src.side(sy.srcLister)
@@ -174,8 +174,8 @@ func (sy *BucketSyncer) renamesOutOfOrder(root string) bool {
 	return err != nil || len(out.Contents) > 0
 }
 
-// linkedBelow reports whether a folder from dir down to dir/rel is a symbolic link: the map path's walk doesn't go
-// into one, so the join takes that local side as empty too.
+// linkedBelow reports whether a folder from dir down to dir/rel is a symbolic link (or a Windows junction): the map
+// path's walk doesn't go into one, so the join takes what is below it as missing too.
 func linkedBelow(dir, rel string) bool {
 	for _, part := range strings.Split(strings.TrimSuffix(rel, "/"), "/") {
 		if part == "" {
@@ -186,7 +186,7 @@ func linkedBelow(dir, rel string) bool {
 		if err != nil {
 			return false // missing: an empty side anyway
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return true
 		}
 	}
@@ -436,7 +436,7 @@ func (j *syncJoin) merge(src, dst *joinStream, folder func(string) bool, pair fu
 // pairOne hands a source entry and the destination's of its name (nil: none) to pair.
 func (j *syncJoin) pairOne(s, d *joinEntry, pair func(src, dst *joinEntry)) bool {
 	if got, want := j.srcKey(s), j.destKey(s.name); got != want {
-		j.fail(j.src, fmt.Errorf("%w: %q is copied to %q, not %q", errKeyOrder, s.name, got, want))
+		j.fail(j.src, fmt.Errorf("%w: %q is copied to %q, not %q", errKeyMismatch, s.name, got, want))
 		return false
 	}
 	if d == nil && j.unmatched != nil {
@@ -473,11 +473,14 @@ func (j *syncJoin) fail(side joinSide, err error) {
 	if !j.failed.CompareAndSwap(false, true) {
 		return
 	}
-	if errors.Is(err, errKeyOrder) {
-		err = fmt.Errorf("%w; for a store that doesn't list keys in order, give --no-merge-join", err)
+	if errors.Is(err, errKeyOrder) || errors.Is(err, errKeyMismatch) {
+		err = fmt.Errorf("%w; give --no-merge-join to compare through the destination's whole listing instead", err)
 	}
 	side.fail(err)
 }
+
+// errKeyMismatch is a source entry the copy would name otherwise than the join does: the join can't compare it.
+var errKeyMismatch = errors.New("a key's destination isn't where the join looks for it")
 
 // s3Side is a bucket's side of a join: keys below root whose first level starts with q.
 type s3Side struct {
@@ -509,8 +512,17 @@ func (s s3Side) level(sub string) joinProducer {
 		if sub != "" {
 			prefix = s.root + sub
 		}
-		pages := newPager(s.api, s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(prefix),
-			Delimiter: aws.String("/")})
+		in := s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(prefix), Delimiter: aws.String("/")}
+		if a := s.ranged.startAfter(); strings.HasPrefix(a, prefix) {
+			// --start-after: from it, or from just before its folder at this level, which still has keys after it.
+			if i := strings.IndexByte(a[len(prefix):], '/'); i >= 0 {
+				a = a[:len(prefix)+i] + ".\U0010FFFF"
+			}
+			in.StartAfter = aws.String(a)
+		} else if a > prefix {
+			in.StartAfter = aws.String(a) // after every key of the level: it has none in range
+		}
+		pages := newPager(s.api, in)
 		lastFolder := ""
 		for pages.more() {
 			page, err := pages.next(ctx)
@@ -578,12 +590,12 @@ func (s s3Side) span(folders []string) joinProducer {
 			keep := page.Contents[:0]
 			for _, o := range page.Contents {
 				k := aws.ToString(o.Key)
-				if k < first || !strings.HasPrefix(k, s.root) {
-					continue
-				}
 				if (k > last && !strings.HasPrefix(k, last)) || s.ranged.pastRange(k) {
 					done = true
 					break
+				}
+				if k < first || !strings.HasPrefix(k, s.root) {
+					continue
 				}
 				if !inFolders(folders, k[len(s.root):]) {
 					continue
@@ -732,8 +744,8 @@ func (e localEntry) isFolder() bool {
 func (l localSide) level(sub string) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
 		b := batcher{emit: emit}
-		if sub != "" && !cleanFolder(sub) {
-			return nil
+		if sub != "" && (!cleanFolder(sub) || linkedBelow(l.root, sub)) {
+			return nil // a folder here only through a link, which the walk doesn't follow: nothing
 		}
 		for _, e := range l.read(sub) {
 			if sub == "" && !strings.HasPrefix(e.name, l.q) {
@@ -768,11 +780,11 @@ func (l localSide) span(folders []string) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
 		b := batcher{emit: emit}
 		for _, f := range folders {
-			if !cleanFolder(f) {
+			if !cleanFolder(f) || linkedBelow(l.root, f) {
 				continue
 			}
 			if !l.walk(ctx, f, &b) {
-				return nil
+				return ctx.Err()
 			}
 		}
 		b.flush()

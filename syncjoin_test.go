@@ -135,14 +135,15 @@ func TestSyncJoinLeadingSlashTakesMapPath(t *testing.T) {
 	}
 }
 
-// A store whose listing isn't in key order fails the join, naming --no-merge-join, and the sync deletes nothing.
+// A store whose listing isn't in key order (across pages: a page is sorted as it comes) fails the join, naming
+// --no-merge-join.
 func TestSyncJoinUnorderedFails(t *testing.T) {
 	sy := &BucketSyncer{BucketCopier: &BucketCopier{rep: &recordingReporter{}}, destMap: map[string]objDateSize{}}
 	srcLister, dstLister := &BucketLister{}, &BucketLister{}
 	j := &syncJoin{sy: sy, workers: 2,
 		destKey: func(name string) string { return name },
 		srcKey:  func(e *joinEntry) string { return *e.obj.Key }}
-	j.src = s3Side{api: &listStub{pages: [][]string{{"b", "a"}}}, bucket: "src", source: srcLister}.side(srcLister)
+	j.src = s3Side{api: &listStub{pages: [][]string{{"b"}, {"a"}}}, bucket: "src", source: srcLister}.side(srcLister)
 	j.dst = s3Side{api: &listStub{pages: [][]string{{"a", "b"}}}, bucket: "dst"}.side(dstLister)
 	j.ctx, j.cancel = context.WithCancel(context.Background())
 	j.run(func(s, d *joinEntry) {})
@@ -156,10 +157,10 @@ func TestSyncJoinUnorderedFails(t *testing.T) {
 }
 
 // The local walk gives paths in S3's key order, byte by byte with / between folders: "-" (0x2d) and "." (0x2e) sort
-// below "/" (0x2f), so a-c/x and a.b come before a/b, and a/c.e before a/c/d; B before a.
+// below "/" (0x2f), so a-c/x and a.b come before a/b, and a/c.e before a/c/d; B before a!.
 func TestLocalSideOrder(t *testing.T) {
 	dir := t.TempDir()
-	files := []string{"a", "a-c/x", "a.b", "a/b", "a/c/d", "a/c.e", "b", "B", "z/y/x"}
+	files := []string{"a!", "a-c/x", "a.b", "a/b", "a/c/d", "a/c.e", "b", "B", "z/y/x"}
 	for _, f := range files {
 		p := filepath.Join(dir, filepath.FromSlash(f))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -243,6 +244,28 @@ func TestLocalSideLinks(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"d/f"}) || !slices.Equal(links, []string{"d/loop"}) {
 		t.Errorf("walked %q, links %q; want [d/f], [d/loop]", names, links)
+	}
+
+	// Nor is a folder reached through a link, as the other side's folders name it: the join goes down into data/
+	// when the bucket has only data/x/ and data/y/, and the local data is a link.
+	if err := os.Symlink(filepath.Join(dir, "d"), filepath.Join(dir, "data")); err != nil {
+		t.Fatal(err)
+	}
+	var through []string
+	collect := func(b []joinEntry) bool {
+		for _, e := range b {
+			through = append(through, e.name)
+		}
+		return true
+	}
+	if err := side.level("data/")(context.Background(), collect); err != nil {
+		t.Fatal(err)
+	}
+	if err := side.span([]string{"data/", "data/loop/"})(context.Background(), collect); err != nil {
+		t.Fatal(err)
+	}
+	if len(through) != 0 {
+		t.Errorf("walked %q through a link, want nothing", through)
 	}
 }
 

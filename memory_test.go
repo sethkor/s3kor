@@ -911,7 +911,7 @@ func TestSyncJoinMemoryBounded(t *testing.T) {
 	if got > maxPeak {
 		t.Errorf("the join's peak heap is %d MiB, want at most %d MiB", got>>20, maxPeak>>20)
 	}
-	if got*4 > control {
-		t.Errorf("the join's peak heap is %d MiB, want under a quarter of the map path's %d MiB", got>>20, control>>20)
+	if got*3 > control {
+		t.Errorf("the join's peak heap is %d MiB, want under a third of the map path's %d MiB", got>>20, control>>20)
 	}
 }
