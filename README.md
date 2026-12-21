@@ -537,7 +537,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `requested`, `already_restored`, `expiry_extended`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, expiry extended (S3 answered the restore with a 200), a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested` and `expiry_extended`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
 | `seconds` | `summary` | Time taken |
 
-#### Upgrading: schema 2
+##### Upgrading: schema 2
 
 `schema` went from `1` to `2` for `restore`'s records alone; every other command's output
 (`cp`, `mv`, `sync`, `rm`, `ls`, `compare`) is as it was, so a script that checks `schema == 1` can accept `2` for
