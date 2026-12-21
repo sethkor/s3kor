@@ -1179,13 +1179,14 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 			return "", errFeedListing{err}
 		}
 		entries := levelEntries(page)
-		if len(entries) > 0 {
-			// Out of order or repeated: no links, and no more folders; the serial listing goes on.
-			if latest != "" && entries[0].name <= latest {
+		// Out of order across pages, or repeated on one (sorted, each page's own order can't be wrong): no links, and
+		// no more folders; the serial listing goes on. A repeated folder would link to itself.
+		for _, e := range entries {
+			if latest != "" && e.name <= latest {
 				return "", errFeedListing{fmt.Errorf("%w: listing %q with a delimiter, %q came after %q", errKeyOrder,
-					prefix, entries[0].name, latest)}
+					prefix, e.name, latest)}
 			}
-			latest = entries[len(entries)-1].name
+			latest = e.name
 		}
 		queue = queue[:0]
 		for _, e := range entries {
