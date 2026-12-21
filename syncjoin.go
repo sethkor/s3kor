@@ -46,6 +46,9 @@ type joinEntry struct {
 	ods    objDateSize // the destination's modification time and size
 	obj    types.Object
 	file   fileJob
+	// uncounted marks a source entry of a level listing, counted as found only when the level's merge reaches it:
+	// the listing reads ahead, and a tail lists again what it read past the tail's folder.
+	uncounted bool
 }
 
 // joinProducer lists a side's entries in name order, a batch at a time, to emit, until emit returns false.
@@ -54,6 +57,8 @@ type joinProducer func(ctx context.Context, emit func([]joinEntry) bool) error
 // joinSide is one side of a join.
 type joinSide struct {
 	level func(sub string) joinProducer // a level: the first ("") or folder sub's, its loose entries and folders
+	// count counts a source entry marked uncounted as found (nil: the destination's side).
+	count func(e *joinEntry)
 	// tail lists everything from folder from (its keys and the level's after it, loose ones too) to the listing's end.
 	tail func(from string) joinProducer
 	// listable, where set, reports whether folder sub's own prefix may be listed: a role may allow only the prefix
@@ -483,6 +488,7 @@ func (j *syncJoin) merge(src, dst *joinStream, folder func(string) bool, pair fu
 			return true
 		case d == nil || (s != nil && s.name < d.name):
 			folderEntry = s.folder
+			j.counted(s)
 			if s.folder {
 				ok = folder(s.name)
 			} else {
@@ -499,6 +505,7 @@ func (j *syncJoin) merge(src, dst *joinStream, folder func(string) bool, pair fu
 			dst.pop()
 		default: // the same name: a folder on both sides, or a key or file on both
 			folderEntry = s.folder
+			j.counted(s)
 			if s.folder {
 				ok = folder(s.name)
 			} else {
@@ -518,6 +525,13 @@ func (j *syncJoin) merge(src, dst *joinStream, folder func(string) bool, pair fu
 		}
 	}
 	return false
+}
+
+// counted counts a source entry a level listing marked uncounted as found, now the merge has reached it.
+func (j *syncJoin) counted(s *joinEntry) {
+	if s.uncounted && j.src.count != nil {
+		j.src.count(s)
+	}
 }
 
 // pairOne hands a source entry and the destination's of its name (nil: none) to pair.
@@ -591,6 +605,7 @@ func (s s3Side) side(lister *BucketLister) joinSide {
 		level:      s.level,
 		span:       s.span,
 		tail:       s.tail,
+		count:      s.count,
 		bigFolders: s.bigFolders,
 		listable:   s.listable,
 		fail: func(err error) {
@@ -671,7 +686,7 @@ func (s s3Side) level(sub string) joinProducer {
 				}
 				keys = append(keys, o)
 			}
-			batch := s.entries(keys)
+			batch := s.entriesCounted(keys, false)
 			for _, p := range page.CommonPrefixes {
 				if err := prefixOrd.next(aws.ToString(p.Prefix)); err != nil {
 					return err
@@ -701,6 +716,18 @@ func (s s3Side) level(sub string) joinProducer {
 // with the listing's own prefix (a folder's own prefix can be refused where the listing's isn't), up to the end of
 // the last. The keys between them (loose keys, which level joins) are left out.
 func (s s3Side) span(folders []string) joinProducer { return s.list(folders, "") }
+
+// count counts the source's level entry e as found.
+func (s s3Side) count(e *joinEntry) {
+	if s.found == nil {
+		return
+	}
+	var bytes int64
+	if s.countBytes {
+		bytes = aws.ToInt64(e.obj.Size)
+	}
+	s.found(1, bytes)
+}
 
 // tail lists the keys from folder from to the end of the listing: its own and every one after it.
 func (s s3Side) tail(from string) joinProducer { return s.list(nil, from) }
@@ -789,10 +816,13 @@ func (s s3Side) list(folders []string, from string) joinProducer {
 
 // entries makes listed objects entries: the source's, those its selection keeps (counted as found), the
 // destination's, all of them, by modification time and size.
-func (s s3Side) entries(objects []types.Object) []joinEntry {
+func (s s3Side) entries(objects []types.Object) []joinEntry { return s.entriesCounted(objects, true) }
+
+// entriesCounted is entries; a source's not yet counted unless count (marked uncounted, for a level's merge to count).
+func (s s3Side) entriesCounted(objects []types.Object, count bool) []joinEntry {
 	if s.source != nil {
 		objects, _ = s.source.selectPage(objects)
-		if len(objects) > 0 && s.found != nil {
+		if count && len(objects) > 0 && s.found != nil {
 			var bytes int64
 			if s.countBytes {
 				for _, o := range objects {
@@ -806,7 +836,7 @@ func (s s3Side) entries(objects []types.Object) []joinEntry {
 	for _, o := range objects {
 		e := joinEntry{name: aws.ToString(o.Key)[len(s.root):]}
 		if s.source != nil {
-			e.obj = o
+			e.obj, e.uncounted = o, !count
 		} else {
 			e.ods = newObjDateSize(aws.ToTime(o.LastModified), aws.ToInt64(o.Size))
 		}
@@ -858,6 +888,7 @@ func (l localSide) side() joinSide {
 		level: l.level,
 		span:  l.span,
 		tail:  l.tail,
+		count: l.count,
 		fail:  func(err error) { l.sy.errors <- copyError{error: err} },
 	}
 }
@@ -911,6 +942,11 @@ func (l localSide) read(rel string) []localEntry {
 // entry is a file's entry, false for anything else: a folder, a symbolic link (the source's goes to onLink), a file
 // the source's selection leaves out.
 func (l localSide) entry(rel string, e localEntry) (joinEntry, bool) {
+	return l.entryCounted(rel, e, true)
+}
+
+// entryCounted is entry; a source file not yet counted unless count (marked uncounted, for a level's merge to count).
+func (l localSide) entryCounted(rel string, e localEntry, count bool) (joinEntry, bool) {
 	mode := e.info.Mode()
 	path := filepath.FromSlash(rel + e.name)
 	if mode&(os.ModeSymlink|os.ModeIrregular) != 0 {
@@ -928,9 +964,14 @@ func (l localSide) entry(rel string, e localEntry) (joinEntry, bool) {
 	if !fileSelected(l.sy.sel, l.root, path, e.info) {
 		return joinEntry{}, false
 	}
-	l.sy.rep.found(1, e.info.Size())
-	return joinEntry{name: rel + e.name, file: fileJob{path: path, info: e.info}}, true
+	if count {
+		l.sy.rep.found(1, e.info.Size())
+	}
+	return joinEntry{name: rel + e.name, file: fileJob{path: path, info: e.info}, uncounted: !count}, true
 }
+
+// count counts the source's level entry e as found.
+func (l localSide) count(e *joinEntry) { l.sy.rep.found(1, e.file.info.Size()) }
 
 // isFolder reports whether the entry is a folder the walk goes into: not a link to one.
 func (e localEntry) isFolder() bool {
@@ -952,7 +993,7 @@ func (l localSide) level(sub string) joinProducer {
 				if !b.add(joinEntry{name: sub + e.name + "/", folder: true}) {
 					return nil
 				}
-			} else if x, ok := l.entry(sub, e); ok && !b.add(x) {
+			} else if x, ok := l.entryCounted(sub, e, false); ok && !b.add(x) {
 				return nil
 			}
 		}

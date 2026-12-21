@@ -394,6 +394,10 @@ func TestSyncJoinTail(t *testing.T) {
 			t.Fatal(err)
 		}
 		rec.check(t)
+		// Each source key counted once, those a level read ahead and the tail listed again too.
+		if rec.objects != int64(len(source)) {
+			t.Errorf("noJoin %v: found %d source objects, want %d", noJoin, rec.objects, len(source))
+		}
 		slices.Sort(stub.copied)
 		slices.Sort(stub.deleted)
 		results[noJoin] = result{stub.copied, stub.deleted, stub.lists}
