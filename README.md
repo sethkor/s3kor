@@ -1268,7 +1268,9 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   progress (`409 RestoreAlreadyInProgress`), not as a failure; one restored since then, whose `RestoreObject` S3
   answers `200 OK` by moving that copy's expiry to `--days`, is counted as `expiry extended`. An object that can't be
   read for the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed
-  listing restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a
+  listing restores nothing. `SlowDown` is retried, as every request is, but not `503
+  GlacierExpeditedRetrievalNotAvailable` (S3 has no Expedited capacity just then): that object fails at once, so
+  try again later or at another tier. `--output=json` gives a `plan` record, then a
   `restore` record per restore requested and a `skip` record, with its reason, for each archived object that needed
   none (already restored, in progress or expiry extended, or not archived for an Intelligent-Tiering object that left
   its archive tier since the plan); objects not archived get no record each, only their count in the `plan` and

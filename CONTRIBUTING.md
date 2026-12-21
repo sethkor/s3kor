@@ -99,7 +99,7 @@ cost, one run at a time per group: pushes share one, nightly and by-hand runs (t
 and so does a release's run, so no push can cancel a benchmark or a release. A run first checks that staging holds the
 golden set.
 
-Five buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
+Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
 | Bucket | Region | What the tests do there |
 |---|---|---|
@@ -108,6 +108,7 @@ Five buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 | `scratch` | ap-southeast-2 | versioned: S3 to S3 copies from main and staging and `sync --delete` (`TestAWSScratch`, under `RUN/TestAWSScratch/`) |
 | `payer` | ap-southeast-2 | Requester Pays: `--request-payer requester` on every command |
 | `xregion` | us-east-1 | `--detect-region`, and copies, `sync` and `mv` across Regions |
+| `restore` | ap-southeast-2 | unversioned, objects expire after about 7 days: real restores (below); the only bucket the role may restore in |
 
 Each run also makes, and removes, two buckets of its own: `sethkor-s3kor-mb-RUN` in us-east-1 (`mb` and `rb`), and
 `sethkor-s3kor-mb-RUN-all` in ap-southeast-2, where `TestAWSScratch` runs `rm -r --all-versions --multi-part` on the
@@ -125,6 +126,32 @@ credentials for the test account in the environment and the aws CLI:
 ```
 S3KOR_AWS_TEST=1 go test -tags awsintegration -count=1 -parallel 8 -timeout 40m -v -run '^TestAWS' .
 ```
+
+**Real restores** (`awsrestore_test.go`) cost money, so they run only where the workflow asks for them. Each run
+uploads its own objects of a few bytes straight into an archive class (a PutObject with the storage class archives at
+once), so nothing shared is restored and a run can be repeated at once, with no reset:
+
+- `TestAWSRestore` (`S3KOR_AWS_RESTORE=1`: the nightly, by-hand and release runs, not a push's): uploads
+  `restore/RUN/glacier.txt` as `GLACIER`, checks that `cp` fails it as archived and `cp --skip-archived` skips it,
+  restores it at tier `Expedited` for 1 day, checks that a second `restore` finds it in progress, waits for it (1 to 5
+  minutes, 15 at most), reads it back with `cp`, checks that `restore` then finds it already restored, and deletes it.
+  S3 may refuse Expedited when it has no capacity (`GlacierExpeditedRetrievalNotAvailable`): the test then skips.
+- `TestAWSRestorePending` (`S3KOR_AWS_RESTORE_PENDING=1`: the nightly and by-hand runs, one at a time) keeps its state
+  in the bucket, so never set it on your own machine, where it would race CI's runs over that state. Each run checks
+  every object under `restore/pending/` not yet tagged `s3kor-checked`: once restored, it's read back and `restore`
+  finds it already restored; one whose restore is still in progress 3 days after upload fails the test, naming it.
+  Either way it's then tagged, so it's checked once, and the bucket's expiry removes it. One with no restore asked for
+  is asked again if under a day old (the run that uploaded it died), and otherwise left (its restored copy expired
+  before a run checked it, after missed nights). When the newest object there is over 6.5 days old (or there is none),
+  the run uploads a new `DEEP_ARCHIVE` object and asks for a `Standard` restore (up to 12 hours) for 2 days, which a
+  later night's run checks: about once a week.
+
+Both skip while the test account has no `restore` bucket, or while S3 refuses their restore with `AccessDenied`. The
+role needs `s3:RestoreObject` on that bucket only, as well as what it has on every test bucket (`s3:ListBucket`,
+`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:GetObjectTagging` and `s3:PutObjectTagging`). A run with
+`TestAWSRestore` costs about US$0.012, nearly all of it the Expedited restore request (ap-southeast-2 list price,
+December 2026); the weekly `DEEP_ARCHIVE` object adds well under a cent. Intelligent-Tiering's archive tiers aren't
+tested on real S3: an object reaches Archive Access only after 90 days without access.
 
 Not covered, on purpose: `--acl` (the buckets have ACLs off), `--no-sign-request` (it would need a public bucket),
 `--accelerate`, SSE-KMS, and `--dest-profile` across accounts.
