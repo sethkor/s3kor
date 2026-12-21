@@ -205,14 +205,17 @@ func (cp *BucketCopier) writeOnce(key string, sourceCondition bool, write func(i
 	return false, err
 }
 
-// createFile opens the download's local file: with --no-clobber exclusively (O_EXCL), so a file made since keepFile
-// looked is never truncated, and the error is then os.ErrExist; otherwise creating it or opening the one that exists
-// without truncating it, which the download does only once it has succeeded (downloadObjects).
-func (cp *BucketCopier) createFile(path string) (*os.File, error) {
-	if cp.overwrite.noClobber {
-		return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+// createFile opens the download's local file, and says whether it made it (created), so a failed download can
+// remove it again. It creates it exclusively (O_EXCL); with --no-clobber a file that exists, made since keepFile
+// looked, is then never touched, and the error is os.ErrExist. Otherwise one that exists is opened without
+// truncating it: the download empties it at its first write (downloadFile).
+func (cp *BucketCopier) createFile(path string) (f *os.File, created bool, err error) {
+	f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+	if err == nil || cp.overwrite.noClobber || !errors.Is(err, os.ErrExist) {
+		return f, err == nil, err
 	}
-	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
+	f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666) // O_CREATE: a dangling link's target, as os.Create made
+	return f, false, err
 }
 
 // ifNoneMatch is the If-None-Match value of a write under --no-clobber, else nil.

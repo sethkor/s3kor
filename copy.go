@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -572,10 +571,8 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		var theFile *downloadFile
 		var newFile bool
 		if err == nil && !kept {
-			_, statErr := os.Lstat(theFilePath)
-			newFile = errors.Is(statErr, fs.ErrNotExist)
 			var f *os.File
-			if f, err = cp.createFile(theFilePath); err == nil {
+			if f, newFile, err = cp.createFile(theFilePath); err == nil {
 				theFile = &downloadFile{f: f}
 			}
 			kept = errors.Is(err, os.ErrExist) // --no-clobber: one made since keepFile looked
@@ -610,9 +607,9 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 				_ = theFile.f.Truncate(0)
 			}
 			_ = theFile.f.Close() // or every failed download holds a file descriptor until s3kor exits
-			if newFile || cp.overwrite.noClobber {
-				// The file was made for this download (with --no-clobber, O_EXCL): none is left, as for an object never
-				// copied; left partial, a re-run with --no-clobber would keep it.
+			if newFile {
+				// The file was made for this download (O_EXCL): none is left, as for an object never copied; left
+				// partial, a re-run with --no-clobber would keep it.
 				_ = os.Remove(theFilePath)
 			}
 			cp.errors <- copyError{
@@ -712,9 +709,10 @@ func (p *partProgress) listen(o *transfermanager.Options) {
 }
 
 // downloadFile is a download's local file, opened without truncating one that was there before (createFile). The
-// first write (or a retry's truncation) empties it, as os.Create would have, so a run interrupted part way leaves a
-// file shorter than the object rather than a mix of old and new bytes; a download that fails before that leaves the
-// old file as it was. It has no ReadFrom, so io.Copy writes through Write.
+// first write empties it, as os.Create would have, so none of the old file's bytes are left among the object's; a
+// download that fails before that leaves the old file as it was. A run killed part way can still leave part of the
+// object (with gaps, where the transfer manager wrote parts out of order), as before. It has no ReadFrom, so io.Copy
+// writes through Write.
 type downloadFile struct {
 	f        *os.File
 	once     sync.Once
@@ -748,9 +746,11 @@ func (d *downloadFile) WriteAt(p []byte, off int64) (int, error) {
 
 func (d *downloadFile) Seek(offset int64, whence int) (int64, error) { return d.f.Seek(offset, whence) }
 
+// Truncate is downloadWhole's reset before a retry: before the first write there is nothing to undo, so the old file
+// is left as it was in case the retry is refused too.
 func (d *downloadFile) Truncate(size int64) error {
-	if err := d.change(); err != nil {
-		return err
+	if !d.changed.Load() {
+		return nil
 	}
 	return d.f.Truncate(size)
 }

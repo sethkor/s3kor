@@ -1729,13 +1729,13 @@ ignore. `--tags` needs no directive: the copy gets those tags instead of the sou
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
 ```
 
-By default `cp` overwrites a destination that exists. A local file is emptied only when its download writes the
-first byte, so a download S3 refuses (an archived object, a key deleted since the listing, access denied) leaves the
-old file as it was; one that fails part way leaves it empty, so a later run never takes a part for the object, and
-neither leaves a file where there was none. These flags keep the
-destination instead, so a big copy can be run again safely without `sync`; the summary counts what they kept as "not
-overwritten". They work for uploads, downloads and S3 to S3 copies, with or without `--dest-profile` (refused with
-`--tar`, which writes one new archive).
+By default `cp` overwrites a destination that exists. A local file a download (`cp`, `mv` or `sync`) overwrites is
+emptied only when the download writes its first byte, so a download S3 refuses (an archived object, a key deleted
+since the listing, access denied) leaves the old file as it was. One that fails part way leaves it empty, so a later
+run doesn't take a part for the object, and neither leaves a file where there was none; a run killed part way (Ctrl-C)
+can still leave part of the object. These flags keep the destination instead, so a big copy can be run again safely
+without `sync`; the summary counts what they kept as "not overwritten". They work for uploads, downloads and S3 to S3
+copies, with or without `--dest-profile` (refused with `--tar`, which writes one new archive).
 
 - `--no-clobber` never overwrites. s3kor heads the destination first (so an existing object costs no transfer), then
   writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if

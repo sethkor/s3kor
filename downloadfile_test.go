@@ -8,11 +8,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Without --skip-archived, a download S3 refuses before anything is written (an archived object) fails, and leaves
 // the file it would have replaced as it was, or none where there was none, rather than an empty file: the file is
-// truncated only once its download has succeeded (https://github.com/sethkor/s3kor/issues/225). The object beside it
+// emptied only at the download's first write (https://github.com/sethkor/s3kor/issues/225). The object beside it
 // downloaded over a longer file ends at the object's size. Whole (one GetObject) and in parts (the transfer manager).
 func TestCopyArchivedLeavesFileAsItWas(t *testing.T) {
 	for _, tt := range []struct {
@@ -65,27 +66,47 @@ func TestCopyArchivedLeavesFileAsItWas(t *testing.T) {
 	}
 }
 
-// Any other download that fails before writing anything (here a key deleted since the listing, 404) leaves the old
-// file as it was too; one that fails after writing part of it (a body cut short on every read) empties it, as
-// os.Create did, so a later sync or --if-size-differ doesn't take a mix of old and new bytes for the object. Neither
-// leaves a file where there was none.
+// Any other download that fails before writing anything leaves the old file as it was too: a key deleted since the
+// listing (gone, 404), or one whose first body broke before its first byte and whose retry was refused (reset: the
+// retry's reset mustn't empty it). One that fails after writing part of it empties it, so a later sync or
+// --if-size-differ doesn't take a part for the object: a body cut short on every read (short), or a transfer manager
+// download whose second part is refused after its first was written (parts). None leaves a file where there was
+// none.
 func TestCopyFailedDownloadOldFile(t *testing.T) {
-	stub := sizedObjectsStub(map[string]int64{"gone": 10, "short": 10})
+	const partsSize = transferPartSize + 1
+	stub := sizedObjectsStub(map[string]int64{"gone": 10, "reset": 10, "short": 10, "parts": partsSize})
+	notFound := func() *http.Response {
+		resp := okResponse(`<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>`)
+		resp.StatusCode = http.StatusNotFound
+		return resp
+	}
 	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/gone") {
-			resp := okResponse(`<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>`)
-			resp.StatusCode = http.StatusNotFound
-			return resp, nil
+		if r.Method != http.MethodGet {
+			return stub(r)
 		}
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/short") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/gone"):
+			return notFound(), nil
+		case strings.HasSuffix(r.URL.Path, "/reset"):
+			if r.Header.Get("If-Match") == "" { // the first read; getWhole pins its retry to the ETag it gave
+				return objectResponse(10, failingBody{strings.NewReader("")}), nil
+			}
+			return notFound(), nil
+		case strings.HasSuffix(r.URL.Path, "/short"):
 			return objectResponse(10, strings.NewReader("01234")), nil
+		case strings.HasSuffix(r.URL.Path, "/parts") && !strings.HasPrefix(r.Header.Get("Range"), "bytes=0-"):
+			// Refused only once the first part has had time to be written.
+			time.Sleep(time.Second)
+			resp := okResponse(`<Error><Code>AccessDenied</Code><Message>no</Message></Error>`)
+			resp.StatusCode = http.StatusForbidden
+			return resp, nil
 		}
 		return stub(r)
 	})
 	for _, existing := range []bool{true, false} {
 		dest := t.TempDir()
 		if existing {
-			for _, name := range []string{"gone", "short"} {
+			for _, name := range []string{"gone", "reset", "short", "parts"} {
 				if err := os.WriteFile(filepath.Join(dest, name), []byte("old contents"), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -97,21 +118,18 @@ func TestCopyFailedDownloadOldFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err = cp.copy(); err == nil {
-			t.Fatal("cp: want both downloads' failures, got nil")
+			t.Fatal("cp: want the downloads' failures, got nil")
 		}
-		gone, goneErr := os.ReadFile(filepath.Join(dest, "gone"))
-		short, shortErr := os.ReadFile(filepath.Join(dest, "short"))
-		if existing {
-			if goneErr != nil || string(gone) != "old contents" {
-				t.Errorf("gone: %q, %v; want the old file as it was", gone, goneErr)
+		for name, kept := range map[string]bool{"gone": true, "reset": true, "short": false, "parts": false} {
+			b, err := os.ReadFile(filepath.Join(dest, name))
+			switch {
+			case !existing && !os.IsNotExist(err):
+				t.Errorf("%s: %d bytes, %v; want no file", name, len(b), err)
+			case existing && kept && (err != nil || string(b) != "old contents"):
+				t.Errorf("%s: %q, %v; want the old file as it was", name, b, err)
+			case existing && !kept && (err != nil || len(b) != 0):
+				t.Errorf("%s: %d bytes, %v; want it emptied", name, len(b), err)
 			}
-			if shortErr != nil || len(short) != 0 {
-				t.Errorf("short: %q, %v; want it emptied", short, shortErr)
-			}
-			continue
-		}
-		if !os.IsNotExist(goneErr) || !os.IsNotExist(shortErr) {
-			t.Errorf("gone: %v, short: %v; want no file of either", goneErr, shortErr)
 		}
 	}
 }
@@ -123,11 +141,14 @@ func TestDownloadFileEmptiesAtFirstWrite(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old contents"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := (&BucketCopier{}).createFile(path)
+	f, _, err := (&BucketCopier{}).createFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := &downloadFile{f: f}
+	if err := d.Truncate(0); err != nil || d.changed.Load() { // a retry's reset before any write
+		t.Fatalf("Truncate before a write: %v, changed %v; want nothing done", err, d.changed.Load())
+	}
 	if d.changed.Load() {
 		t.Fatal("changed before any write")
 	}
