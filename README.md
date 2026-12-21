@@ -20,9 +20,9 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   ([Performance](#performance)).
 - **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped
   (about 1 GB for downloads, 1.5 GB for uploads, at the default part size). See [Concurrency](#concurrency). `sync`
-  and `compare` join the two sides as they list them rather than holding the destination's listing, so they hold only
-  what differs: with `--delete` or in `compare`, what only the destination has ([Memory and key
-  order](#memory-and-key-order---no-merge-join)).
+  and `compare` join the two sides as they list them rather than holding the destination's listing: about 12 MiB at a
+  million destination objects, where holding it took 96 MiB (about 100 B an object). With `--delete` or in `compare`
+  they also hold what only the destination has ([Memory and key order](#memory-and-key-order---no-merge-join)).
 - **Cross-account copy and sync** with `--dest-profile`: the destination bucket gets its own credentials, region and
   endpoint.
 - **Server-side copy of objects over 5 GiB** between buckets with the same credentials, in 5 GiB parts, 5 at once;
@@ -1546,10 +1546,13 @@ The safety rules:
 
 `sync` and `compare` compare the two sides as they list them, rather than holding either side's whole listing first.
 S3 lists keys in byte order, and a local folder is walked in that same order (`a.b` before `a/b`, as `.` sorts before
-`/`), so the two listings can be joined in one pass: each key is compared once both listings have reached it. The
-first level below the source and the destination is listed once on each side; then each folder either side has is
-joined by one of up to 16 workers, each listing that folder on both sides a page at a time. Memory is then a few pages
-per worker, whatever the size of the destination.
+`/`), so the two listings can be joined in one pass: each key is compared once both listings have reached it. Each
+side's first page decides how, as the parallel listing decides for `cp` ([Performance](#performance)): when it holds
+part of the keys and they fall in a few folders, the first level below the source and the destination is listed once
+on each side, then each folder either side has is joined by one of up to 16 workers, each listing that folder on both
+sides a page at a time; otherwise (small folders, or few keys) both sides are listed serially, a page at a time each.
+Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
+12 MiB at its peak, where holding the destination's listing took 96 MiB.
 
 Some memory still grows:
 
