@@ -34,13 +34,9 @@ import (
 // joinPage is about one listing page: the most entries a local side hands on at once.
 const joinPage = 1000
 
-// joinJudge is how many folders are joined one at a time before runCap judges them: fewer than the listing's
+// joinJudge is how many folders are joined one at a time before mostlySmall judges them: fewer than the listing's
 // minFoldersToJudge, as each folder costs two requests here, one per side.
 const joinJudge = 8
-
-// joinRunMax is the most folders one run joins, once most folders have proved small: a run lists them all with one
-// request per side for each page, where one folder at a time would take a request per folder.
-const joinRunMax = 100
 
 // joinEntry is a key or file of one side, by its name below that side's root.
 type joinEntry struct {
@@ -57,6 +53,8 @@ type joinProducer func(ctx context.Context, emit func([]joinEntry) bool) error
 // joinSide is one side of a join.
 type joinSide struct {
 	level func(sub string) joinProducer // a level: the first ("") or folder sub's, its loose entries and folders
+	// tail lists everything from folder from (its keys and the level's after it, loose ones too) to the listing's end.
+	tail func(from string) joinProducer
 	// listable, where set, reports whether folder sub's own prefix may be listed: a role may allow only the prefix
 	// asked for, as PR 194's listing found (refused). The join then lists sub with the others, not as a level.
 	listable func(ctx context.Context, sub string) bool
@@ -238,14 +236,18 @@ func (j *syncJoin) run(pair func(src, dst *joinEntry)) {
 		j.streams.Wait()
 		return
 	}
-	runs := make(chan []string)
+	runs := make(chan joinWork)
 	var wg sync.WaitGroup
 	for range j.workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for folders := range runs {
-				j.joinRun(folders, pair)
+			for w := range runs {
+				if w.tail != "" {
+					j.joinTail(w.tail, pair)
+					continue
+				}
+				j.joinRun(w.folders, pair)
 			}
 		}()
 	}
@@ -349,25 +351,37 @@ func (s *joinStream) pop() {
 }
 
 // joinLevel merges the sides' first levels: a loose key or file is joined here, and each folder either side has
-// goes to the workers, in runs of up to runCap folders. A level of a single folder and nothing else is gone down into,
+// goes to a worker, until the folders joined have proved mostly small: then the rest of the level, from the next
+// folder on, goes to one worker's serial listing (a tail), as PR 194's listing stays serial for such a layout. A level of a single folder and nothing else is gone down into,
 // up to maxDescend levels, so that there are folders for the workers to share (as PR 194's listing goes down).
-func (j *syncJoin) joinLevel(runs chan<- []string, pair func(src, dst *joinEntry)) {
+func (j *syncJoin) joinLevel(runs chan<- joinWork, pair func(src, dst *joinEntry)) {
 	var run []string
-	flush := func() bool {
-		if len(run) == 0 {
-			return true
-		}
+	send := func(w joinWork) bool {
 		select {
-		case runs <- run:
-			run = nil
+		case runs <- w:
 			return true
 		case <-j.ctx.Done():
 			return false
 		}
 	}
+	flush := func() bool {
+		if len(run) == 0 {
+			return true
+		}
+		w := joinWork{folders: run}
+		run = nil
+		return send(w)
+	}
+	// tail is the folder from which the rest of the level goes to one serial listing, once the folders have proved
+	// small: each folder's listing costs a request a side, where a serial listing has hundreds of them in a page.
+	var tail string
 	add := func(name string) bool {
+		if j.mostlySmall() {
+			tail = name
+			return false // stops the level's listing here
+		}
 		run = append(run, name)
-		return len(run) < j.runCap() || flush()
+		return flush()
 	}
 	for sub, depth := "", 0; ; depth++ {
 		// held is the level's first folder, kept back while it may be the level's only entry; alone marks it so.
@@ -389,6 +403,9 @@ func (j *syncJoin) joinLevel(runs chan<- []string, pair func(src, dst *joinEntry
 		}
 		loose := func() { alone = false }
 		if !j.merge(j.open(j.src.level(sub)), j.open(j.dst.level(sub)), folder, pair, nil, loose) {
+			if tail != "" && j.ctx.Err() == nil && flush() {
+				send(joinWork{tail: tail}) // the level's streams, left part way, end with the join
+			}
 			return
 		}
 		if held == "" {
@@ -396,6 +413,9 @@ func (j *syncJoin) joinLevel(runs chan<- []string, pair func(src, dst *joinEntry
 		}
 		if !alone || !j.listable(held) {
 			if !add(held) {
+				if tail != "" && flush() {
+					send(joinWork{tail: tail})
+				}
 				return
 			}
 			break
@@ -403,6 +423,20 @@ func (j *syncJoin) joinLevel(runs chan<- []string, pair func(src, dst *joinEntry
 		sub = held // the level's only folder: its own level next
 	}
 	flush()
+}
+
+// joinWork is a worker's job: a run of folders, or the tail of a level from folder tail on.
+type joinWork struct {
+	folders []string
+	tail    string
+}
+
+// joinTail joins everything from folder from to the end of the listing, serially.
+func (j *syncJoin) joinTail(from string, pair func(src, dst *joinEntry)) {
+	if j.ctx.Err() != nil {
+		return
+	}
+	j.merge(j.open(j.src.tail(from)), j.open(j.dst.tail(from)), nil, pair, nil, nil)
 }
 
 // joinRun joins the given folders on both sides; nil: everything, serially.
@@ -418,14 +452,11 @@ func (j *syncJoin) joinRun(folders []string, pair func(src, dst *joinEntry)) {
 	}
 }
 
-// runCap is how many folders a run joins: one, until most of the folders joined so far have proved small (as PR
-// 194's listing judges them, mostlySmall).
-func (j *syncJoin) runCap() int {
+// mostlySmall reports whether, of at least joinJudge folders joined so far, three quarters have proved small, as PR
+// 194's listing judges them (mostlySmall).
+func (j *syncJoin) mostlySmall() bool {
 	listed := j.listed.Load()
-	if listed >= joinJudge && j.small.Load()*4 >= listed*3 {
-		return joinRunMax
-	}
-	return 1
+	return listed >= joinJudge && j.small.Load()*4 >= listed*3
 }
 
 // merge joins two streams in name order: pair for each source entry, with the destination's entry of its name or
@@ -558,6 +589,7 @@ func (s s3Side) side(lister *BucketLister) joinSide {
 	return joinSide{
 		level:      s.level,
 		span:       s.span,
+		tail:       s.tail,
 		bigFolders: s.bigFolders,
 		listable:   s.listable,
 		fail: func(err error) {
@@ -667,10 +699,20 @@ func (s s3Side) level(sub string) joinProducer {
 // span lists the keys of folders, which follow each other in the union of both sides' folders: from the first,
 // with the listing's own prefix (a folder's own prefix can be refused where the listing's isn't), up to the end of
 // the last. The keys between them (loose keys, which level joins) are left out.
-func (s s3Side) span(folders []string) joinProducer {
+func (s s3Side) span(folders []string) joinProducer { return s.list(folders, "") }
+
+// tail lists the keys from folder from to the end of the listing: its own and every one after it.
+func (s s3Side) tail(from string) joinProducer { return s.list(nil, from) }
+
+// list lists the given folders' keys; with none, every key below root+q from folder from on ("": all of them).
+func (s s3Side) list(folders []string, from string) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
-		all := len(folders) == 0 // everything below root+q, its loose keys too
+		all := len(folders) == 0 // everything below root+q from from, its loose keys too
 		var first, last, after string
+		if all && from != "" {
+			first = s.root + from
+			after = strings.TrimSuffix(first, "/") + ".\U0010FFFF"
+		}
 		if !all {
 			first, last = s.root+folders[0], s.root+folders[len(folders)-1]
 			// The greatest key before the first folder's that a listing is likely to hold: one starting with the
@@ -688,7 +730,7 @@ func (s s3Side) span(folders []string) joinProducer {
 		pages := newPager(s.api, in)
 		// A serial listing starts from the first page bigFolders listed with the same request, if it did.
 		var kept *s3.ListObjectsV2Output
-		if all && s.first != nil {
+		if all && from == "" && s.first != nil {
 			kept, s.first.page = s.first.page, nil
 		}
 		if kept != nil && aws.ToBool(kept.IsTruncated) {
@@ -811,6 +853,7 @@ func (l localSide) side() joinSide {
 	return joinSide{
 		level: l.level,
 		span:  l.span,
+		tail:  l.tail,
 		fail:  func(err error) { l.sy.errors <- copyError{error: err} },
 	}
 }
@@ -997,6 +1040,33 @@ func (l localSide) span(folders []string) joinProducer {
 				continue
 			}
 			if !l.walk(ctx, f, &b) {
+				return ctx.Err()
+			}
+		}
+		b.flush()
+		return nil
+	}
+}
+
+// tail walks the first level from folder from (ending in "/") on: its files and folders whose names start with q, from
+// it in S3's order. A level gone down into (from below a folder) has only that folder, so its tail is from's own
+// level's from from on.
+func (l localSide) tail(from string) joinProducer {
+	return func(ctx context.Context, emit func([]joinEntry) bool) error {
+		b := batcher{emit: emit}
+		rel := from[:strings.LastIndexByte(strings.TrimSuffix(from, "/"), '/')+1] // the level from is in
+		if rel != "" && !l.reached(rel) {
+			return nil
+		}
+		for _, e := range l.read(rel) {
+			if rel+e.sortKey() < from || (rel == "" && !strings.HasPrefix(e.name, l.q)) {
+				continue
+			}
+			if e.isFolder() {
+				if !l.walk(ctx, rel+e.name+"/", &b) {
+					return ctx.Err()
+				}
+			} else if x, ok := l.entry(rel, e); ok && !b.add(x) {
 				return ctx.Err()
 			}
 		}

@@ -560,6 +560,7 @@ type bucketsStub struct {
 	// pageSize, if set, is the most keys and folders a page of a listing holds; the next page's continuation token
 	// is the last of them, as S3's names where its listing stopped.
 	pageSize int
+	lists    int // listing requests answered
 	mu       sync.Mutex
 	copied   []string // bucket/key written
 	deleted  []string // bucket/key deleted
@@ -578,6 +579,9 @@ func (s *bucketsStub) client() httpClientFunc {
 			return okResponse(strings.Replace(s.listing(bucket, r.URL.Query()), "<IsTruncated>false</IsTruncated>",
 				"<IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>", 1)), nil
 		case r.URL.Query().Get("list-type") == "2":
+			s.mu.Lock()
+			s.lists++
+			s.mu.Unlock()
 			return okResponse(s.listing(bucket, r.URL.Query())), nil
 		case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":
 			s.mu.Lock()

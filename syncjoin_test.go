@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -346,5 +347,67 @@ func TestLocalSideCase(t *testing.T) {
 		if !slices.Equal(names, []string{"b/y"}) {
 			t.Errorf("walked %q, want [b/y]", names)
 		}
+	}
+}
+
+// A level of one big folder then many one-key folders (the listing benchmark's mixed layout) goes folder by folder
+// until the folders prove small, then lists the rest of the level serially: the map path's copies and deletes, in
+// fewer requests than two per folder.
+func TestSyncJoinTail(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	var source, dest []stubObject
+	for i := range 6 {
+		source = append(source, stubObject{fmt.Sprintf("p/a/%d", i), old})
+		dest = append(dest, stubObject{fmt.Sprintf("mirror/a/%d", i), newer})
+	}
+	for i := range 60 {
+		source = append(source, stubObject{fmt.Sprintf("p/f%02d/k", i), old})
+		switch i % 3 {
+		case 0: // the same
+			dest = append(dest, stubObject{fmt.Sprintf("mirror/f%02d/k", i), newer})
+		case 1: // only the destination's: deleted
+			dest = append(dest, stubObject{fmt.Sprintf("mirror/f%02d/j", i), newer})
+		} // case 2: only the source's: copied
+		if i == 30 {
+			source = append(source, stubObject{"p/g", old}) // a loose key after the tail starts
+			dest = append(dest, stubObject{"mirror/h", newer})
+		}
+	}
+	type result struct {
+		copied, deleted []string
+		lists           int
+	}
+	results := map[bool]result{}
+	for _, noJoin := range []bool{false, true} {
+		stub := &bucketsStub{pageSize: 5, buckets: map[string][]stubObject{"src": source, "dst": dest}}
+		rec := &recordingReporter{}
+		sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, rec, offlineSessionWith(t, stub.client()),
+			uploadTemplate(), "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sy.noJoin = noJoin
+		sy.withDelete(-1)
+		waitOrFail(t, func() { err = sy.sync() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.check(t)
+		slices.Sort(stub.copied)
+		slices.Sort(stub.deleted)
+		results[noJoin] = result{stub.copied, stub.deleted, stub.lists}
+	}
+	join, mapped := results[false], results[true]
+	if !slices.Equal(join.copied, mapped.copied) || !slices.Equal(join.deleted, mapped.deleted) {
+		t.Errorf("join copied %q, deleted %q; map path copied %q, deleted %q",
+			join.copied, join.deleted, mapped.copied, mapped.deleted)
+	}
+	if len(mapped.copied) != 41 || len(mapped.deleted) != 21 {
+		t.Errorf("map path copied %d, deleted %d; want 41 and 21", len(mapped.copied), len(mapped.deleted))
+	}
+	// Folder by folder all the way would take two listings of each of 61 folders, beside the level's; with the tail,
+	// about 10 folders' runs, a few pages of the level and 13 pages a side of the tail.
+	if join.lists >= 2*61 {
+		t.Errorf("the join made %d listing requests, want fewer than %d: the tail wasn't listed serially", join.lists, 2*61)
 	}
 }
