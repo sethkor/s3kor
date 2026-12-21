@@ -218,7 +218,7 @@ func TestCheckDelete(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/214: with --dest-profile, two buckets of one name overlap only if their
 // endpoints could be the same storage. "" is AWS, no custom endpoint.
 func TestCheckDeleteSameNameEndpoints(t *testing.T) {
-	const one, two = "https://s3.us-west-1.one.example", "https://s3.two.example"
+	const one, two = "https://s3.us-west-004.backblazeb2.com", "https://s3.wasabisys.com"
 	tests := []struct {
 		name, from, to string
 		wantErr        bool
@@ -229,8 +229,8 @@ func TestCheckDeleteSameNameEndpoints(t *testing.T) {
 		{"a provider to AWS by its URL", one, "https://s3.us-east-1.amazonaws.com", false},
 		{"AWS twice", "", "", true},
 		{"one endpoint", one, one, true},
-		{"one endpoint, written differently", one, "HTTPS://S3.US-WEST-1.ONE.EXAMPLE.:443/", true},
-		{"one provider's regions", one, "https://s3.eu-1.one.example", true},
+		{"one endpoint, written differently", one, "HTTPS://S3.US-WEST-004.BACKBLAZEB2.COM.:443/", true},
+		{"one provider's regions", one, "https://s3.eu-central-003.backblazeb2.com", true},
 		{"a domain under a two-label suffix", "https://s3.one.com.au", "https://s3.two.com.au", true},
 		{"AWS and its own URL", "", "https://s3.us-east-1.amazonaws.com", true},
 		{"AWS and a VPC endpoint", "", "https://bucket.vpce-1a2b.s3.us-east-1.vpce.amazonaws.com", true},
@@ -243,8 +243,12 @@ func TestCheckDeleteSameNameEndpoints(t *testing.T) {
 		{"a single-label host", one, "http://nas:9000", true},
 		{"two private names", "http://nas.lan:9000", "http://s3.lan:9000", true},
 		{"a private suffix", one, "http://s3.nas.internal:9000", true},
-		{"no scheme", one, "s3.two.example", true},
-		{"not a URL", one, "https://s3.two.example:port", true},
+		{"a Kubernetes service", one, "http://minio.storage.svc:9000", true},
+		{"a home network's name", one, "http://s3.nas.home.arpa:9000", true},
+		{"a name under no public top-level domain", one, "https://s3.provider.example", true},
+		{"AWS and an isolated partition", "", "https://s3.us-iso-east-1.c2s.ic.gov", true},
+		{"no scheme", one, "s3.wasabisys.com", true},
+		{"not a URL", one, "https://s3.wasabisys.com:port", true},
 	}
 	client := func(endpoint string) *s3.Client {
 		o := s3.Options{}
@@ -267,9 +271,9 @@ func TestCheckDeleteSameNameEndpoints(t *testing.T) {
 }
 
 // The endpoints checkDelete compares are the ones a real --dest-profile gives: the profile's endpoint_url on the
-// destination alone, or AWS_ENDPOINT_URL_S3 on both sides, whatever the profile says.
+// destination (its own, or its services section's), or AWS_ENDPOINT_URL_S3 over it, here the same as the source's.
 func TestCheckDeleteDestProfileEndpoint(t *testing.T) {
-	const one, two = "https://s3.one.example", "https://s3.two.example"
+	const one, two = "https://s3.us-west-004.backblazeb2.com", "https://s3.wasabisys.com"
 	check := func(t *testing.T, src *awsSession) error {
 		t.Helper()
 		dest, err := destinationSession(src, "other", false, true)
@@ -280,15 +284,19 @@ func TestCheckDeleteDestProfileEndpoint(t *testing.T) {
 		sy.svc, sy.destSvc = src.s3Client(), dest.s3Client()
 		return sy.checkDelete()
 	}
-	destProfileEnvWith(t, "region = us-east-1\nendpoint_url = "+two+"\n")
 	src := offlineSession(t)
 	src.endpoint = aws.String(one)
+	destProfileEnvWith(t, "region = us-east-1\nservices = s\n\n[services s]\ns3 =\n  endpoint_url = "+one+"\n")
+	if err := check(t, src); err == nil {
+		t.Error("the source's endpoint in a services section: checkDelete = nil, want refused")
+	}
+	destProfileEnvWith(t, "region = us-east-1\nendpoint_url = "+two+"\n")
 	if err := check(t, src); err != nil {
 		t.Errorf("the profile's own endpoint: checkDelete = %v, want nil", err)
 	}
 	t.Setenv("AWS_ENDPOINT_URL_S3", one)
 	if err := check(t, src); err == nil {
-		t.Error("AWS_ENDPOINT_URL_S3 on both sides: checkDelete = nil, want refused")
+		t.Error("AWS_ENDPOINT_URL_S3, the source's endpoint: checkDelete = nil, want refused")
 	}
 }
 

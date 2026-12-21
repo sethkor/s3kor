@@ -1537,9 +1537,9 @@ The safety rules:
   their endpoints are clearly different: public host names under different domains (the last two parts of the name),
   with AWS's own endpoints counting as one domain. Otherwise they could be one bucket, and the check applies:
   endpoints under one domain (two regions of a provider), an IP address, a name of one or two parts (`localhost`,
-  `nas.lan`), or a private one (`.internal`, `.local`, `.lan` and the like). It goes by the names alone: it can't tell
-  that a custom domain of your own leads to the other side's provider, so never use `--delete` between two names for
-  the same bucket.
+  `nas.lan`), or one under no public top-level domain (`.internal`, `.local`, `.svc`). It goes by the names alone: it
+  can't tell that two public domains lead to the same storage (a custom domain of your own, or a provider's second
+  domain), so never use `--delete` between two names for the same bucket.
 - Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
@@ -1668,7 +1668,7 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    ```
 
    Both buckets can have the same name, as long as the two endpoints are clearly different, such as two providers'
-   public host names. If they aren't (one is an IP address or a private name, or both are the same provider's), `sync
+   public host names. If they aren't (one is an IP address or a private name, or both are under one domain), `sync
    --delete` is refused (exit `2`), since the two could be one bucket ([the safety rules](#deleting-with---delete)).
    If you are sure they are two, run the sync without `--delete`, then `compare` (step 4), which has no such check:
    each `only in destination: s3://bucket/key` line is a key the old bucket lacks. Delete each one with `s3kor

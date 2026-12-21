@@ -14,6 +14,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"golang.org/x/net/publicsuffix"
 )
 
 // sync --delete: once every copy has ended without a failure, sync deletes what the destination has under the part
@@ -214,7 +215,8 @@ const awsDomain = "amazonaws.com"
 // clearlyDifferentEndpoints reports whether two clients' endpoints (nil: AWS's own) are clearly different storage, so
 // that a bucket name both have is two buckets: both are public DNS names, under different domains. Anything else could
 // be one server under two names, and isn't clear: the same domain (a provider's regions), an IP address (a VPC
-// endpoint, say, is AWS), a private name, or an endpoint that can't be read.
+// endpoint, say, is AWS), a private name, or an endpoint that can't be read. It goes by the names alone, so one store
+// with names under two public domains (a proxy's, or a provider's second domain) is taken as two: the README says so.
 func clearlyDifferentEndpoints(a, b *string) bool {
 	da, db := endpointDomain(a), endpointDomain(b)
 	return da != "" && db != "" && da != db
@@ -222,7 +224,8 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 
 // endpointDomain is the last two labels of an endpoint's host name, or awsDomain for any of AWS's; "" if the name
 // doesn't say whose server it is. Two labels are too few under a suffix such as com.au, where different providers then
-// look the same: the safe way round. A host of only one or two labels (localhost, nas.lan) is taken as private.
+// look the same: the safe way round. A host of only one or two labels (localhost, nas.lan), or under a top-level domain
+// that isn't a public one (.internal, Kubernetes' .svc), is taken as private.
 func endpointDomain(endpoint *string) string {
 	if endpoint == nil {
 		return awsDomain
@@ -239,21 +242,22 @@ func endpointDomain(endpoint *string) string {
 	if len(labels) < 3 || slices.Contains(labels, "") {
 		return ""
 	}
+	// home.arpa is for home networks. A number, in an IPv4 address's short form (127.0.1), isn't a public one either.
 	last := labels[len(labels)-1]
-	if strings.Trim(last, "0123456789") == "" {
-		return "" // an IPv4 address in a short form (127.0.1), which ParseAddr refuses and a resolver may take
-	}
-	switch last {
-	case "arpa", "corp", "home", "internal", "lan", "local", "localhost":
+	if _, icann := publicsuffix.PublicSuffix(last); !icann || last == "arpa" {
 		return ""
-	case "aws": // s3.<region>.api.aws, the dual-stack endpoints
+	}
+	domain := strings.Join(labels[len(labels)-2:], ".")
+	switch domain {
+	case "api.aws", // the dual-stack endpoints
+		"ic.gov", "sgov.gov", "adc-e.uk": // the isolated partitions
 		return awsDomain
 	}
 	// amazonaws.com, and the other partitions' amazonaws.com.cn, amazonwebservices.com.cn and amazonaws.eu.
 	if slices.Contains(labels, "amazonaws") || slices.Contains(labels, "amazonwebservices") {
 		return awsDomain
 	}
-	return strings.Join(labels[len(labels)-2:], ".")
+	return domain
 }
 
 // endpointName is an endpoint as an error message names it: its host, never any user info in the URL.
