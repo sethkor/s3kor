@@ -36,6 +36,7 @@ var (
 	syncChecksum                = syncOp.Flag("checksum", "Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)").Default("false").Bool()
 	syncSkipArchived            = skipArchivedFlag(syncOp)
 	syncSelect                  = selectFlagsFor(syncOp)
+	syncNoMergeJoin             = syncOp.Flag("no-merge-join", "Hold the destination's whole listing in memory and look each source up in it, for a store that doesn't list keys in order (README: Memory and key order)").Default("false").Bool()
 )
 
 // syncMaxDeleteSet is whether --max-delete was given: 0 is a limit too.
@@ -67,6 +68,7 @@ func runSync(sess *awsSession, rep reporter) error {
 	err = asSetupError(err)
 	if err == nil {
 		syncer.dryRun = *pDryRun
+		syncer.noJoin = *syncNoMergeJoin
 		syncer.withCompare(mode)
 		if *syncDelete {
 			syncer.withDelete(maxDelete)

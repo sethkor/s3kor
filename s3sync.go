@@ -52,6 +52,10 @@ type BucketSyncer struct {
 	// the destination has: the source was listed in full.
 	strict       bool
 	uncomparable atomic.Int64
+
+	// noJoin is --no-merge-join: the whole destination is held in destMap, for a store that doesn't list keys in
+	// order, rather than joined with the source as both are listed (syncjoin.go).
+	noJoin bool
 }
 
 // objDateSize stores mod time and sizes to use when checking if a file or object should by synced. It holds values,
@@ -119,6 +123,48 @@ func (sy *BucketSyncer) file2Map(wg *sync.WaitGroup) {
 func (sy *BucketSyncer) syncS3ToS3() {
 	defer sy.wg.Done()
 
+	copyObjectsFunc := sy.copyObjects()
+	if sy.serverSide {
+		sy.threads = make(semaphore, serverSideCopies(sy.srcLister.threads))
+	}
+	allThreads := cap(sy.threads)
+	rp := newRemoteCopier(sy.BucketCopier)
+
+	// pair decides one source object, given what the destination has under destKey (ok: anything).
+	pair := func(object types.Object, destKey string, details objDateSize, ok bool) {
+		key := aws.ToString(object.Key)
+		src := s3URI(sy.source.Host, key)
+		sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
+			func() string { return s3URI(sy.dest.Host, destKey) },
+			func() (sameContent, string) {
+				return compareObjects(sy.svc, sy.source.Host, key, sy.destSvc, sy.dest.Host, destKey)
+			},
+			func() {
+				sy.threads.acquire(1)
+				if sy.serverSide {
+					go copyObjectsFunc(object)
+				} else {
+					go rp.remoteCopyObject(object)
+				}
+			},
+			func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) })
+	}
+
+	if j := sy.newJoin(nil); j != nil {
+		j.run(func(s, d *joinEntry) {
+			pair(s.obj, j.destKey(s.name), d.details(), d != nil)
+		})
+	} else {
+		sy.mapS3ToS3(pair)
+	}
+	sy.checker.wait()
+	sy.threads.acquire(allThreads)
+	close(sy.errors)
+}
+
+// mapS3ToS3 is the map path of an S3 to S3 sync: the whole destination listed into destMap first, then each source
+// object looked up in it.
+func (sy *BucketSyncer) mapS3ToS3(pair func(object types.Object, destKey string, details objDateSize, ok bool)) {
 	// Start listing the destination bucket first thing.  drop the results into a map so we can compare later
 	go listObjectsReported(sy.destLister, false, "destination")
 	var wg sync.WaitGroup
@@ -130,53 +176,31 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	//list the source objects now, these drive the UI
 	go listObjectsReported(sy.srcLister, true, "source")
 
-	copyObjectsFunc := sy.copyObjects()
-
-	if sy.serverSide {
-		sy.threads = make(semaphore, serverSideCopies(sy.srcLister.threads))
-	}
-
-	allThreads := cap(sy.threads)
-
-	rp := newRemoteCopier(sy.BucketCopier)
-
 	//wait here until the destination listing is complete
 	wg.Wait()
 	if sy.destListingFailed() {
 		sy.srcLister.stop()       // nothing to compare against: stop listing the source (sethkor/s3kor#46)
 		for range sy.srcObjects { // drain what was listed; the destination's failure is reported by sync()
 		}
-		sy.threads.acquire(allThreads)
-		close(sy.errors)
 		return
 	}
 	for item := range sy.srcObjects {
 		for _, object := range item {
-			key := aws.ToString(object.Key)
 			// The destination's key, prefix and all, as the copy writes it (sethkor/s3kor#39).
-			destKey := sy.s3DestKey(key)
+			destKey := sy.s3DestKey(aws.ToString(object.Key))
 			sy.sawSource(destKey)
 			details, ok := sy.destMap[destKey]
-			src := s3URI(sy.source.Host, key)
-			sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
-				func() string { return s3URI(sy.dest.Host, destKey) },
-				func() (sameContent, string) {
-					return compareObjects(sy.svc, sy.source.Host, key, sy.destSvc, sy.dest.Host, destKey)
-				},
-				func() {
-					sy.threads.acquire(1)
-					if sy.serverSide {
-						go copyObjectsFunc(object)
-					} else {
-						go rp.remoteCopyObject(object)
-					}
-				},
-				func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) })
+			pair(object, destKey, details, ok)
 		}
 	}
-	sy.checker.wait()
-	sy.threads.acquire(allThreads)
-	close(sy.errors)
+}
+
+// details is the destination entry's modification time and size; none for nil, the destination having nothing.
+func (e *joinEntry) details() objDateSize {
+	if e == nil {
+		return objDateSize{}
+	}
+	return e.ods
 }
 
 // destListingFailed reports whether the destination listing failed. Without it there is nothing to compare against,
@@ -188,15 +212,7 @@ func (sy *BucketSyncer) destListingFailed() bool {
 func (sy *BucketSyncer) syncFileToS3() {
 	defer sy.wg.Done()
 
-	// Start listing the destination bucket first thing.  Drop the results into a map so we can compare later
-	go listObjectsReported(sy.destLister, false, "destination")
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go sy.obj2Map(&wg)
-
-	_, err := sy.checkPath(sy.source.Path)
-
-	if err != nil {
+	if _, err := sy.checkPath(sy.source.Path); err != nil {
 		sy.errors <- copyError{error: err}
 		close(sy.errors) // or sync() waits forever for the error collector
 		return
@@ -215,25 +231,10 @@ func (sy *BucketSyncer) syncFileToS3() {
 			sy.excludedMu.Unlock()
 		}
 	}
-	go walkFilesLinks(sy.source.Path, sy.sel, sy.files, sy.fileCounter, sy.errors, onLink)
-	sy.reportTotals(func() { foundFiles(sy.rep, sy.fileCounter) })
 
-	allThreads := cap(sy.threads)
-
-	//wait here until the destination listing is complete
-	wg.Wait()
-	if sy.destListingFailed() {
-		for range sy.files { // drain the walk, which may still report errors; the listing failure is reported by sync()
-		}
-		sy.threads.acquire(allThreads)
-		close(sy.errors)
-		return
-	}
 	u := sy.newUploader()
-	for file := range sy.files {
-		local, key := sy.uploadPaths(file) // the key the upload writes, prefix and all (sethkor/s3kor#39)
-		sy.sawSource(key)
-		details, ok := sy.destMap[key]
+	// pair decides one file, given what the destination has under its key (ok: anything).
+	pair := func(file fileJob, local, key string, details objDateSize, ok bool) {
 		sy.decide(ok, details, file.info.ModTime(), file.info.Size(), local,
 			func() string { return s3URI(sy.dest.Host, key) },
 			func() (sameContent, string) {
@@ -242,65 +243,106 @@ func (sy *BucketSyncer) syncFileToS3() {
 			func() { u.start(file) },
 			func() { sy.rep.done(objectEvent{op: opSkip, src: local, bytes: file.info.Size()}) })
 	}
+
+	if j := sy.newJoin(onLink); j != nil {
+		j.run(func(s, d *joinEntry) {
+			local, key := sy.uploadPaths(s.file)
+			pair(s.file, local, key, d.details(), d != nil)
+		})
+	} else {
+		sy.mapFileToS3(onLink, pair)
+	}
 	sy.checker.wait() // before u.wait: a comparison may still start an upload
 	u.wait()
 	close(sy.errors)
 }
 
+// mapFileToS3 is the map path of a sync from a local folder: the whole destination listed into destMap first, then
+// each walked file looked up in it.
+func (sy *BucketSyncer) mapFileToS3(onLink func(string),
+	pair func(file fileJob, local, key string, details objDateSize, ok bool)) {
+	// Start listing the destination bucket first thing.  Drop the results into a map so we can compare later
+	go listObjectsReported(sy.destLister, false, "destination")
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go sy.obj2Map(&wg)
+
+	go walkFilesLinks(sy.source.Path, sy.sel, sy.files, sy.fileCounter, sy.errors, onLink)
+	sy.reportTotals(func() { foundFiles(sy.rep, sy.fileCounter) })
+
+	//wait here until the destination listing is complete
+	wg.Wait()
+	if sy.destListingFailed() {
+		for range sy.files { // drain the walk, which may still report errors; the listing failure is reported by sync()
+		}
+		return
+	}
+	for file := range sy.files {
+		local, key := sy.uploadPaths(file) // the key the upload writes, prefix and all (sethkor/s3kor#39)
+		sy.sawSource(key)
+		details, ok := sy.destMap[key]
+		pair(file, local, key, details, ok)
+	}
+}
+
 func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(item []types.Object) {
 	return func(item []types.Object) {
 		defer wg.Done()
-
 		for _, object := range item {
-			key := aws.ToString(object.Key)
-			src := s3URI(sy.source.Host, key)
-			if sy.reportOnly {
-				// compare: a key a download refuses is a failure, exit 2, not a key only in the source
-				// (https://github.com/sethkor/s3kor/issues/219): one that would land outside the folder (localPath),
-				// or one that doesn't end in a file name and isn't a folder marker (namesFile). Named by its URI, as
-				// compare's other lines are.
-				if _, err := localPath(sy.dest.Path, key); err != nil {
-					sy.errors <- copyError{error: fmt.Errorf("%s: can't be compared, its key would put it outside %s",
-						src, sy.dest.Path)}
-					continue
-				}
-				if !isFolderMarker(object) && !namesFile(key) {
-					sy.errors <- copyError{error: fmt.Errorf("%s: can't be compared, its key doesn't end in a file name", src)}
-					continue
-				}
-			}
-			skip := func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) }
-			if isFolderMarker(object) {
-				upToDate := sy.markerUpToDate(object)
-				if sy.reportOnly { // compare: the folder is there (the same) or not (only in the source)
-					missing, there := sy.verdicts(upToDate, src, sy.downloadPath(key), 0, 0)
-					if upToDate {
-						there()
-					} else {
-						missing()
-					}
-					continue
-				}
-				if upToDate {
-					skip()
-				} else {
-					d.start(object)
-				}
-				continue
-			}
-			details, ok := sy.destMap[key]
-			sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
-				func() string { return sy.downloadPath(key) },
-				func() (sameContent, string) {
-					path, err := localPath(sy.dest.Path, key)
-					if err != nil {
-						return contentDiffers, "" // downloadObjects refuses it and reports it (sethkor/s3kor#77)
-					}
-					return compareFileAndObject(sy.svc, path, details.size, sy.source.Host, key)
-				},
-				func() { d.start(object) }, skip)
+			details, ok := sy.destMap[aws.ToString(object.Key)]
+			sy.pairDownload(d, object, details, ok)
 		}
 	}
+}
+
+// pairDownload decides one source object's download, given what the local folder has under its key (ok: a file).
+func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details objDateSize, ok bool) {
+	key := aws.ToString(object.Key)
+	src := s3URI(sy.source.Host, key)
+	if sy.reportOnly {
+		// compare: a key a download refuses is a failure, exit 2, not a key only in the source
+		// (https://github.com/sethkor/s3kor/issues/219): one that would land outside the folder (localPath),
+		// or one that doesn't end in a file name and isn't a folder marker (namesFile). Named by its URI, as
+		// compare's other lines are.
+		if _, err := localPath(sy.dest.Path, key); err != nil {
+			sy.errors <- copyError{error: fmt.Errorf("%s: can't be compared, its key would put it outside %s",
+				src, sy.dest.Path)}
+			return
+		}
+		if !isFolderMarker(object) && !namesFile(key) {
+			sy.errors <- copyError{error: fmt.Errorf("%s: can't be compared, its key doesn't end in a file name", src)}
+			return
+		}
+	}
+	skip := func() { sy.rep.done(objectEvent{op: opSkip, src: src, bytes: aws.ToInt64(object.Size)}) }
+	if isFolderMarker(object) {
+		upToDate := sy.markerUpToDate(object)
+		if sy.reportOnly { // compare: the folder is there (the same) or not (only in the source)
+			missing, there := sy.verdicts(upToDate, src, sy.downloadPath(key), 0, 0)
+			if upToDate {
+				there()
+			} else {
+				missing()
+			}
+			return
+		}
+		if upToDate {
+			skip()
+		} else {
+			d.start(object)
+		}
+		return
+	}
+	sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
+		func() string { return sy.downloadPath(key) },
+		func() (sameContent, string) {
+			path, err := localPath(sy.dest.Path, key)
+			if err != nil {
+				return contentDiffers, "" // downloadObjects refuses it and reports it (sethkor/s3kor#77)
+			}
+			return compareFileAndObject(sy.svc, path, details.size, sy.source.Host, key)
+		},
+		func() { d.start(object) }, skip)
 }
 
 // markerUpToDate reports whether a folder marker needs no download: its folder already exists, whatever the compare
@@ -318,14 +360,33 @@ func (sy *BucketSyncer) markerUpToDate(object types.Object) bool {
 func (sy *BucketSyncer) syncS3ToFile() {
 	defer sy.wg.Done()
 
-	if _, err := os.Lstat(sy.dest.Path); sy.dryRun && os.IsNotExist(err) {
-		close(sy.files) // a dry run doesn't make the folder (sync): there is nothing in it to compare with yet
-	} else {
+	// A dry run doesn't make the folder (sync): there is nothing in it to compare with yet.
+	_, err := os.Lstat(sy.dest.Path)
+	missing := sy.dryRun && os.IsNotExist(err)
+	if !missing {
 		if _, err := sy.checkPath(sy.dest.Path); err != nil {
 			sy.errors <- copyError{error: err}
 			close(sy.errors) // or sync() waits forever for the error collector
 			return
 		}
+	}
+	d := sy.newDownloader()
+	if j := sy.newJoin(nil); j != nil {
+		j.run(func(s, dst *joinEntry) { sy.pairDownload(d, s.obj, dst.details(), dst != nil) })
+	} else {
+		sy.mapS3ToFile(d, missing)
+	}
+	sy.checker.wait() // before d.wait: a comparison may still start a download
+	d.wait()
+	close(sy.errors)
+}
+
+// mapS3ToFile is the map path of a sync to a local folder: the whole folder walked into destMap first, then each
+// listed object looked up in it. missing: a dry run's folder that isn't there yet, which has nothing to walk.
+func (sy *BucketSyncer) mapS3ToFile(d *downloader, missing bool) {
+	if missing {
+		close(sy.files)
+	} else {
 		go walkFilesQuiet(sy.dest.Path, sy.files, sy.errors)
 	}
 	var wg sync.WaitGroup
@@ -335,7 +396,6 @@ func (sy *BucketSyncer) syncS3ToFile() {
 	// List Objects
 	go listObjectsReported(sy.srcLister, false, "source")
 
-	d := sy.newDownloader()
 	syncObjToFileFunc := sy.syncObjToFile(&wg, d)
 
 	wg.Wait()
@@ -353,10 +413,6 @@ func (sy *BucketSyncer) syncS3ToFile() {
 		go syncObjToFileFunc(item)
 	}
 	wg.Wait()
-	sy.checker.wait() // before d.wait: a comparison may still start a download
-	d.wait()
-	close(sy.errors)
-
 }
 
 func (sy *BucketSyncer) sync() error {

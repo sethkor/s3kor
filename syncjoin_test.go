@@ -1,0 +1,270 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// https://github.com/sethkor/s3kor/issues/211: an S3 to S3 sync --delete copies and deletes the same keys joined as
+// through the map path (--no-merge-join), with keys whose order trips a naive walk: a.b sorts before a/b in S3 (. is
+// below /), folders only one side has, loose keys between folders, and nested folders.
+func TestSyncJoinMatchesMapPath(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	source := []stubObject{
+		{"p/a", old}, {"p/a.b", old}, {"p/a/b", old}, {"p/a/c/d", old}, {"p/a-c/x", old}, {"p/m", newer},
+		{"p/only-src/k", old}, {"p/z", old},
+	}
+	dest := []stubObject{
+		{"mirror/a", newer}, {"mirror/a.b", old}, {"mirror/a/b", newer}, {"mirror/a/c/e", newer},
+		{"mirror/a-c/x", newer}, {"mirror/b", newer}, {"mirror/m", old}, {"mirror/only-dst/k", newer},
+		{"mirror/only-dst/l/m", newer}, {"other/x", newer},
+	}
+	wantCopied := []string{"dst/mirror/a.b", "dst/mirror/a/c/d", "dst/mirror/m", "dst/mirror/only-src/k", "dst/mirror/z"}
+	wantDeleted := []string{"dst/mirror/a/c/e", "dst/mirror/b", "dst/mirror/only-dst/k", "dst/mirror/only-dst/l/m"}
+	for _, noJoin := range []bool{false, true} {
+		t.Run(map[bool]string{false: "join", true: "map"}[noJoin], func(t *testing.T) {
+			stub := &bucketsStub{buckets: map[string][]stubObject{"src": source, "dst": dest}}
+			rec := &recordingReporter{}
+			sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, rec, offlineSessionWith(t, stub.client()),
+				uploadTemplate(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.noJoin = noJoin
+			sy.withDelete(-1)
+			if j := sy.newJoin(nil); (j != nil) == noJoin {
+				t.Fatalf("newJoin: %v, want a join %v", j, !noJoin)
+			}
+			waitOrFail(t, func() { err = sy.sync() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec.check(t)
+			slices.Sort(stub.copied)
+			slices.Sort(stub.deleted)
+			if !slices.Equal(stub.copied, wantCopied) || !slices.Equal(stub.deleted, wantDeleted) {
+				t.Errorf("copied %q, deleted %q; want copied %q, deleted %q", stub.copied, stub.deleted, wantCopied, wantDeleted)
+			}
+		})
+	}
+}
+
+// A bucket whose first level is one folder (top/) is joined from the level below it, whose folders the workers share;
+// the copies and deletes are the map path's.
+func TestSyncJoinDescends(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	for _, noJoin := range []bool{false, true} {
+		t.Run(map[bool]string{false: "join", true: "map"}[noJoin], func(t *testing.T) {
+			stub := &bucketsStub{buckets: map[string][]stubObject{
+				"src": {{"top/a/x", old}, {"top/b/y", old}, {"top/b/z/w", old}},
+				"dst": {{"top/a/x", newer}, {"top/c/z", newer}, {"top/b/z/w", newer}},
+			}}
+			sy, err := NewSync(false, "s3://src/", "s3://dst/", 4, &recordingReporter{},
+				offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.noJoin = noJoin
+			sy.withDelete(-1)
+			waitOrFail(t, func() { err = sy.sync() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(stub.copied)
+			slices.Sort(stub.deleted)
+			if want := []string{"dst/top/b/y"}; !slices.Equal(stub.copied, want) {
+				t.Errorf("copied %q, want %q", stub.copied, want)
+			}
+			if want := []string{"dst/top/c/z"}; !slices.Equal(stub.deleted, want) {
+				t.Errorf("deleted %q, want %q", stub.deleted, want)
+			}
+		})
+	}
+}
+
+// A destination listing that fails part way deletes nothing, and the sync fails (exit 1).
+func TestSyncJoinDestListingFails(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	stub := &bucketsStub{failPage2: "dst", buckets: map[string][]stubObject{
+		"src": {{"p/a", old}, {"p/b", old}},
+		"dst": {{"mirror/a", newer}, {"mirror/gone", newer}},
+	}}
+	sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, &recordingReporter{},
+		offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	if sy.newJoin(nil) == nil {
+		t.Fatal("newJoin took the map path, want a join")
+	}
+	waitOrFail(t, func() { err = sy.sync() })
+	if exitCode(err) != exitFailed {
+		t.Fatalf("sync: %v, want a failure (exit 1)", err)
+	}
+	if len(stub.deleted) != 0 {
+		t.Errorf("deleted %q after the destination listing failed, want nothing", stub.deleted)
+	}
+}
+
+// A source key just below the source folder that starts with "/" is copied to a key without it (joinKey), out of
+// the order the destination lists in: that sync takes the map path.
+func TestSyncJoinLeadingSlashTakesMapPath(t *testing.T) {
+	stub := &bucketsStub{buckets: map[string][]stubObject{
+		"src": {{"p//x", "2000-01-01T00:00:00.000Z"}, {"p/y", "2000-01-01T00:00:00.000Z"}},
+		"dst": {},
+	}}
+	sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, &recordingReporter{},
+		offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := sy.newJoin(nil); j != nil {
+		t.Errorf("newJoin made a join for a source with p//x, want the map path")
+	}
+}
+
+// A store whose listing isn't in key order fails the join, naming --no-merge-join, and the sync deletes nothing.
+func TestSyncJoinUnorderedFails(t *testing.T) {
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{rep: &recordingReporter{}}, destMap: map[string]objDateSize{}}
+	srcLister, dstLister := &BucketLister{}, &BucketLister{}
+	j := &syncJoin{sy: sy, workers: 2,
+		destKey: func(name string) string { return name },
+		srcKey:  func(e *joinEntry) string { return *e.obj.Key }}
+	j.src = s3Side{api: &listStub{pages: [][]string{{"b", "a"}}}, bucket: "src", source: srcLister}.side(srcLister)
+	j.dst = s3Side{api: &listStub{pages: [][]string{{"a", "b"}}}, bucket: "dst"}.side(dstLister)
+	j.ctx, j.cancel = context.WithCancel(context.Background())
+	j.run(func(s, d *joinEntry) {})
+	err := srcLister.listError()
+	if !errors.Is(err, errKeyOrder) || !strings.Contains(err.Error(), "--no-merge-join") {
+		t.Errorf("source listing error %v, want the key-order error naming --no-merge-join", err)
+	}
+	if dstLister.listError() != nil {
+		t.Errorf("destination listing error %v, want none", dstLister.listError())
+	}
+}
+
+// The local walk gives paths in S3's key order, byte by byte with / between folders: "-" (0x2d) and "." (0x2e) sort
+// below "/" (0x2f), so a-c/x and a.b come before a/b, and a/c.e before a/c/d; B before a.
+func TestLocalSideOrder(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{"a", "a-c/x", "a.b", "a/b", "a/c/d", "a/c.e", "b", "B", "z/y/x"}
+	for _, f := range files {
+		p := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10)}}
+	side := localSide{sy: sy, root: dir}
+	var levelNames, names []string
+	var folders []string
+	collect := func(to *[]string) func([]joinEntry) bool {
+		return func(batch []joinEntry) bool {
+			for _, e := range batch {
+				*to = append(*to, e.name)
+				if e.folder {
+					folders = append(folders, e.name)
+				}
+			}
+			return true
+		}
+	}
+	ctx := context.Background()
+	if err := side.level("")(ctx, collect(&levelNames)); err != nil {
+		t.Fatal(err)
+	}
+	if err := side.span(folders)(ctx, collect(&names)); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Clone(files)
+	slices.Sort(want) // byte order, as S3 lists keys
+	var got []string
+	for _, n := range levelNames {
+		if !strings.HasSuffix(n, "/") {
+			got = append(got, n)
+		}
+	}
+	got = append(got, names...)
+	slices.Sort(got) // the level's loose files and the folders' files, together
+	if !slices.Equal(got, want) {
+		t.Errorf("walked %q, want %q", got, want)
+	}
+	if !slices.IsSorted(levelNames) || !slices.IsSorted(names) {
+		t.Errorf("level %q, folders %q: want each in byte order", levelNames, names)
+	}
+	if wantFolders := []string{"a-c/", "a/", "z/"}; !slices.Equal(folders, wantFolders) {
+		t.Errorf("folders %q, want %q", folders, wantFolders)
+	}
+}
+
+// A symbolic link in a local source is neither walked nor joined; onLink hears of it, by its path below the root.
+func TestLocalSideLinks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "d", "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "d"), filepath.Join(dir, "d", "loop")); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10), rep: &recordingReporter{}}}
+	var mu sync.Mutex
+	var links []string
+	side := localSide{sy: sy, root: dir, source: true, onLink: func(rel string) {
+		mu.Lock()
+		links = append(links, filepath.ToSlash(rel))
+		mu.Unlock()
+	}}
+	var names []string
+	if err := side.span([]string{"d/"})(context.Background(), func(b []joinEntry) bool {
+		for _, e := range b {
+			names = append(names, e.name)
+		}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(names, []string{"d/f"}) || !slices.Equal(links, []string{"d/loop"}) {
+		t.Errorf("walked %q, links %q; want [d/f], [d/loop]", names, links)
+	}
+}
+
+// listStub lists the keys of pages, one page per request, whatever the request asks.
+type listStub struct {
+	mu    sync.Mutex
+	pages [][]string
+	next  int
+}
+
+func (l *listStub) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(l.next+1 < len(l.pages))}
+	if l.next < len(l.pages) {
+		for _, k := range l.pages[l.next] {
+			out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(1)})
+		}
+		l.next++
+	}
+	if aws.ToBool(out.IsTruncated) {
+		out.NextContinuationToken = aws.String(strconv.Itoa(l.next))
+	}
+	return out, nil
+}
