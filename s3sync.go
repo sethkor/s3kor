@@ -33,6 +33,12 @@ type BucketSyncer struct {
 	// goroutines, under excludedMu.
 	excludedAt map[string]struct{}
 	excludedMu sync.Mutex
+	// linked holds, local to S3 with --delete, each symbolic link the walk found below the source folder: its
+	// destination key, to the link's local path. --delete keeps that key and every key under it (linkedKept), as the
+	// walk neither uploads nor follows a link (https://github.com/sethkor/s3kor/issues/146). The walk adds to it in
+	// its own goroutines, under excludedMu.
+	linked   map[string]string
+	linkHits []linkHit // what deleteCandidates kept for linked, which linkedKept reports
 
 	// How it decides what to copy (synccompare.go): mode, and with --checksum the checker that compares content.
 	mode    compareMode
@@ -196,7 +202,17 @@ func (sy *BucketSyncer) syncFileToS3() {
 		return
 	}
 
-	go walkFiles(sy.source.Path, sy.sel, sy.files, sy.fileCounter, sy.errors)
+	var onLink func(string)
+	if sy.seen != nil { // --delete
+		sy.linked = make(map[string]string)
+		onLink = func(path string) {
+			local, key := sy.uploadPaths(fileJob{path: path})
+			sy.excludedMu.Lock()
+			sy.linked[key] = local
+			sy.excludedMu.Unlock()
+		}
+	}
+	go walkFilesLinks(sy.source.Path, sy.sel, sy.files, sy.fileCounter, sy.errors, onLink)
 	sy.reportTotals(func() { foundFiles(sy.rep, sy.fileCounter) })
 
 	allThreads := cap(sy.threads)

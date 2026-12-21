@@ -390,7 +390,7 @@ error, a failed listing included ([Compare](#compare---compare)).
 
 An archived source object (`GLACIER`, `DEEP_ARCHIVE`, or an Intelligent-Tiering archive tier) can't be read until it's
 restored: S3 refuses it with `InvalidObjectState`. `cp`, `mv` and `sync` count it as a failed object and carry on with
-the rest (a local file it would have replaced is left as it was), and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were archived and
+the rest, and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were archived and
 in which storage class, from S3's error (`s3kor: 2 objects are archived (DEEP_ARCHIVE: 1, GLACIER: 1) ...`; an
 Intelligent-Tiering object as `INTELLIGENT_TIERING (ARCHIVE_ACCESS)`). A store that doesn't give the class in its
 error gets the list of classes that can be archived instead; alongside known ones, it counts as `class not given`.
@@ -512,10 +512,10 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | Field | In | What |
 |---|---|---|
 | `schema` | every object | The schema's version, `1`. It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
-| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
-| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
+| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
-| `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
+| `size` | objects but `delete` | Bytes (a `kept` object's: the source's; with `reason` `link`, the destination's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
@@ -524,7 +524,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `already_restored` (a restored copy is there to read), `expiry_extended` (restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`), `in_progress` (a restore is under way) or `not_archived` (an Intelligent-Tiering object that left its archive tier after the plan; the plan's own not-archived objects get no record, only the count). On a `status` record, the archived object's state: `already_restored`, `in_progress` or `not_started` |
+| `reason` | `skip`, `kept`, `status` | On a `kept` record, `link` (`sync --delete`: kept for a symbolic link in the local source). On a `skip`, why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `already_restored` (a restored copy is there to read), `expiry_extended` (restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`), `in_progress` (a restore is under way) or `not_archived` (an Intelligent-Tiering object that left its archive tier after the plan; the plan's own not-archived objects get no record, only the count). On a `status` record, the archived object's state: `already_restored`, `in_progress` or `not_started` |
 | `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
 | `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
@@ -533,6 +533,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
+| `linked` | `summary` | Keys `sync --delete` didn't delete because a symbolic link in the local source names them or a folder they're under; left out when there were none. Not in `kept` |
 | `requested`, `already_restored`, `expiry_extended`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, expiry extended (S3 answered the restore with a 200), a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested` and `expiry_extended`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
 | `seconds` | `summary` | Time taken |
 
@@ -1434,8 +1435,10 @@ The safety rules:
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
   folder (the folder itself may be one): such a file is a failure instead. Folders left empty are kept.
-- Symbolic links in a local source are neither uploaded (the walk takes regular files only) nor kept from a delete:
-  a key at the destination that only a link in the source matches is deleted.
+- Symbolic links in a local source are neither uploaded nor followed (the walk takes regular files only), and what
+  they name is never deleted: a key at a link's path, and every key under it (a linked folder's), stays. Each such
+  key gets a `kept` record (`"reason":"link"`, counted as the summary's `linked`, and `N not deleted (a link in the
+  source)` in its line), and stderr a note per link. `compare` leaves them out of "only in the destination" too.
 - A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
   Windows by default) it is the file the download just wrote. So is a local file that is the same file as a source
   key's path under another name: names aren't Unicode-normalised, so a file whose file system stores its name in

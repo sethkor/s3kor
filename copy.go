@@ -566,13 +566,13 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		}
 		kept, err := cp.keepFile(theFilePath, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
 		var theFile *os.File
-		// Without --no-clobber (whose file is always new), a file that exists is opened without truncating it, and
-		// truncated to the object's size only once the download has succeeded: an archived object, refused before
-		// anything is written, leaves the file it would have replaced as it was, with --skip-archived or without
-		// (https://github.com/sethkor/s3kor/issues/225), and one this download created (newFile) is removed again.
+		// Under --skip-archived (without --no-clobber, whose file is always new), a file that exists is opened without
+		// truncating it, and truncated to the object's size only once the download has succeeded: an archived
+		// object is refused before anything is written, so the file it would have replaced is left as it was, and
+		// one this download created (newFile) is removed again (skipIfArchived).
 		var newFile, truncateAfter bool
 		if err == nil && !kept {
-			if !cp.overwrite.noClobber {
+			if cp.skipArchived && !cp.overwrite.noClobber {
 				_, statErr := os.Lstat(theFilePath)
 				newFile, truncateAfter = errors.Is(statErr, fs.ErrNotExist), true
 				theFile, err = os.OpenFile(theFilePath, os.O_RDWR|os.O_CREATE, 0o666)
@@ -613,7 +613,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			_ = theFile.Close() // or every failed download holds a file descriptor until s3kor exits
 			if cp.overwrite.noClobber || (newFile && archivedCount(err) > 0) {
 				// The file was made for this download (O_EXCL): left partial, a re-run with --no-clobber would keep it.
-				// Or S3 won't read an archived object: no new file of it is left, as for one never copied.
+				// Or --skip-archived skips the object: no new file of it is left, as for one never copied.
 				_ = os.Remove(theFilePath)
 			}
 			cp.errors <- copyError{

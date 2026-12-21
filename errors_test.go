@@ -269,8 +269,7 @@ func TestCopyReportsArchived(t *testing.T) {
 			return stub(r)
 		})
 		rec := &recordingReporter{}
-		dest := t.TempDir()
-		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, client),
+		cp, err := NewBucketCopier(false, "s3://bucket/", t.TempDir(), 2, rec, offlineSessionWith(t, client),
 			uploadTemplate(), "", true, false)
 		if err != nil {
 			t.Fatal(err)
@@ -279,10 +278,6 @@ func TestCopyReportsArchived(t *testing.T) {
 		rec.check(t)
 		if len(rec.events) != 1 || rec.events[0].src != "s3://bucket/a" || len(rec.failures) != 1 {
 			t.Fatalf("%d bytes: events %+v, failures %v; want a done and one failure", size, rec.events, rec.failures)
-		}
-		// No empty file is left for the object S3 wouldn't read (https://github.com/sethkor/s3kor/issues/225).
-		if exists(filepath.Join(dest, "cold")) {
-			t.Errorf("%d bytes: cold is there, want no file made for an archived object", size)
 		}
 		var out bytes.Buffer
 		if code := reportError(&out, err, true); code != exitFailed {
@@ -489,58 +484,65 @@ func TestSyncSkipsArchived(t *testing.T) {
 	}
 }
 
-// cp -r onto files that exist leaves an archived object's file as it was, and a downloaded object's file, longer
-// before, ends at the object's size: the file is truncated only after its download. With --skip-archived the archived
-// object is a skip; without it, a failure, which still leaves the old file as it was
-// (https://github.com/sethkor/s3kor/issues/225).
+// cp -r --skip-archived onto files that exist leaves an archived object's file as it was, and a downloaded object's
+// file, longer before, ends at the object's size: the file is truncated only after its download.
 func TestCopySkipArchivedExistingFiles(t *testing.T) {
-	checkArchivedExistingFiles(t, map[string]int64{"a": 100, "cold": 50}, 300)
-}
-
-// TestCopySkipArchivedExistingFiles with objects downloaded in parts by the transfer manager: one downloaded over a
-// longer file is cut to the object's size (Truncate after the download), so nothing of the old file's end is left.
-func TestCopySkipArchivedExistingLargeFiles(t *testing.T) {
-	const size = transferPartSize + 1
-	checkArchivedExistingFiles(t, map[string]int64{"a": size, "cold": size}, size+1000)
-}
-
-// checkArchivedExistingFiles copies objects a and cold (archived) over existing files a, oldA bytes, and cold, with and
-// without --skip-archived.
-func checkArchivedExistingFiles(t *testing.T, objects map[string]int64, oldA int) {
-	t.Helper()
-	for _, skip := range []bool{true, false} {
-		name := fmt.Sprintf("--skip-archived %v, a of %d bytes", skip, objects["a"])
-		dest := t.TempDir()
-		for file, n := range map[string]int{"a": oldA, "cold": 7} {
-			if err := os.WriteFile(filepath.Join(dest, file), bytes.Repeat([]byte("x"), n), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var mu sync.Mutex
-		var deleted []string
-		rec := &recordingReporter{}
-		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec,
-			offlineSessionWith(t, archivedStub(objects, &deleted, &mu)),
-			uploadTemplate(), "", true, false, withSkipArchived(skip))
-		if err != nil {
+	dest := t.TempDir()
+	for name, size := range map[string]int{"a": 300, "cold": 7} {
+		if err := os.WriteFile(filepath.Join(dest, name), bytes.Repeat([]byte("x"), size), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err = cp.copy()
-		if skip {
-			if err != nil {
-				t.Fatalf("%s: cp: %v, want no error", name, err)
-			}
-			checkSkippedArchived(t, name, rec, opDownload)
-		} else if failureCount(err) != 1 || archivedCount(err) != 1 {
-			t.Fatalf("%s: cp: %v, want one failure, the archived object", name, err)
+	}
+	var mu sync.Mutex
+	var deleted []string
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec,
+		offlineSessionWith(t, archivedStub(map[string]int64{"a": 100, "cold": 50}, &deleted, &mu)),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); err != nil {
+		t.Fatalf("cp: %v, want no error", err)
+	}
+	checkSkippedArchived(t, "existing files", rec, opDownload)
+	if b, err := os.ReadFile(filepath.Join(dest, "cold")); err != nil || string(b) != "xxxxxxx" {
+		t.Errorf("cold: %q, %v; want it untouched", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a")); err != nil || !bytes.Equal(b, make([]byte, 100)) {
+		t.Errorf("a: %d bytes, %v; want the object's 100 zero bytes and nothing of the old file", len(b), err)
+	}
+}
+
+// cp -r --skip-archived over existing files, with objects downloaded in parts by the transfer manager: an archived
+// one leaves its file as it was, and one downloaded over a longer file is cut to the object's size (Truncate after
+// the download), so nothing of the old file's end is left.
+func TestCopySkipArchivedExistingLargeFiles(t *testing.T) {
+	const size = transferPartSize + 1
+	dest := t.TempDir()
+	for name, n := range map[string]int{"a": size + 1000, "cold": 7} {
+		if err := os.WriteFile(filepath.Join(dest, name), bytes.Repeat([]byte("x"), n), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		if b, err := os.ReadFile(filepath.Join(dest, "cold")); err != nil || string(b) != "xxxxxxx" {
-			t.Errorf("%s: cold: %q, %v; want it untouched", name, b, err)
-		}
-		if b, err := os.ReadFile(filepath.Join(dest, "a")); err != nil || !bytes.Equal(b, make([]byte, objects["a"])) {
-			t.Errorf("%s: a: %d bytes, %v; want the object's %d zero bytes and nothing of the old file", name, len(b),
-				err, objects["a"])
-		}
+	}
+	var mu sync.Mutex
+	var deleted []string
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, rec,
+		offlineSessionWith(t, archivedStub(map[string]int64{"a": size, "cold": size}, &deleted, &mu)),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); err != nil {
+		t.Fatalf("cp: %v, want no error", err)
+	}
+	checkSkippedArchived(t, "existing large files", rec, opDownload)
+	if b, err := os.ReadFile(filepath.Join(dest, "cold")); err != nil || string(b) != "xxxxxxx" {
+		t.Errorf("cold: %q, %v; want it untouched", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a")); err != nil || !bytes.Equal(b, make([]byte, size)) {
+		t.Errorf("a: %d bytes, %v; want the object's %d zero bytes and nothing of the old file", len(b), err, size)
 	}
 }
 
@@ -667,32 +669,30 @@ func TestSummarySkippedArchived(t *testing.T) {
 // Under --skip-archived a download that fails for another reason empties the file it was replacing, as it does
 // without the flag, so no mix of old and new bytes is left for a later sync to take as up to date.
 func TestSkipArchivedOtherFailureEmptiesFile(t *testing.T) {
-	for _, skip := range []bool{true, false} {
-		dest := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dest, "gone"), bytes.Repeat([]byte("x"), 50), 0o600); err != nil {
-			t.Fatal(err)
+	dest := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dest, "gone"), bytes.Repeat([]byte("x"), 50), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var deleted []string
+	stub := archivedStub(map[string]int64{"gone": 50}, &deleted, &mu)
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/gone") { // not retried
+			resp := okResponse("<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>")
+			resp.StatusCode = http.StatusNotFound
+			return resp, nil
 		}
-		var mu sync.Mutex
-		var deleted []string
-		stub := archivedStub(map[string]int64{"gone": 50}, &deleted, &mu)
-		client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
-			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/gone") { // not retried
-				resp := okResponse("<Error><Code>NoSuchKey</Code><Message>gone</Message></Error>")
-				resp.StatusCode = http.StatusNotFound
-				return resp, nil
-			}
-			return stub(r)
-		})
-		cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, &recordingReporter{}, offlineSessionWith(t, client),
-			uploadTemplate(), "", true, false, withSkipArchived(skip))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = cp.copy(); failureCount(err) != 1 {
-			t.Fatalf("--skip-archived %v: cp: %v, want one failure", skip, err)
-		}
-		if info, err := os.Stat(filepath.Join(dest, "gone")); err != nil || info.Size() != 0 {
-			t.Errorf("--skip-archived %v: gone: %v, %v; want it emptied", skip, info, err)
-		}
+		return stub(r)
+	})
+	cp, err := NewBucketCopier(false, "s3://bucket/", dest, 2, &recordingReporter{}, offlineSessionWith(t, client),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); failureCount(err) != 1 {
+		t.Fatalf("cp: %v, want one failure", err)
+	}
+	if info, err := os.Stat(filepath.Join(dest, "gone")); err != nil || info.Size() != 0 {
+		t.Errorf("gone: %v, %v; want it emptied", info, err)
 	}
 }

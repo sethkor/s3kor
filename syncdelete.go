@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -208,6 +209,8 @@ func (sy *BucketSyncer) checkDelete() error {
 //     key or file they leave out (attrOutSource), which the source still has.
 //   - S3 to local, a file that is the same file as a path the source has (keepSameFiles): a file system that stores
 //     names in another Unicode form than the key's (HFS+) gives the walk a name that doesn't match the key's.
+//   - local to S3, a key a symbolic link in the source names, or one under it (linkedKey): the walk neither uploads
+//     nor follows a link, so it can't say what the link's file or folder holds.
 func (sy *BucketSyncer) deleteCandidates() []string {
 	scope := sy.deleteScope()
 	var folded map[string]bool
@@ -252,6 +255,10 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 				continue
 			}
 		}
+		if local, ok := sy.linkedKey(k); ok { // last: only what would otherwise be deleted is reported (linkedKept)
+			sy.linkHits = append(sy.linkHits, linkHit{key: k, local: local})
+			continue
+		}
 		out = append(out, k)
 	}
 	if sy.dest.Scheme != "s3" {
@@ -259,6 +266,45 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// linkedKey reports whether a symbolic link in the local source (linked) names destination key k, or a folder k is
+// under, and gives that link's local path.
+func (sy *BucketSyncer) linkedKey(k string) (string, bool) {
+	if len(sy.linked) == 0 {
+		return "", false
+	}
+	sy.excludedMu.Lock()
+	defer sy.excludedMu.Unlock()
+	for key := k; ; {
+		if local, ok := sy.linked[key]; ok {
+			return local, true
+		}
+		i := strings.LastIndex(key, "/")
+		if i < 0 {
+			return "", false
+		}
+		key = key[:i]
+	}
+}
+
+// linkHit is a destination key deleteCandidates kept for a symbolic link in the local source, at local.
+type linkHit struct{ key, local string }
+
+// linkedKept reports what --delete leaves for a symbolic link in the local source (linkedKey): a kept record for each
+// key, with reason "link", and one note per link on stderr.
+func (sy *BucketSyncer) linkedKept() {
+	slices.SortFunc(sy.linkHits, func(a, b linkHit) int { return strings.Compare(a.key, b.key) })
+	perLink := make(map[string]int)
+	for _, h := range sy.linkHits {
+		perLink[h.local]++
+		sy.rep.done(objectEvent{op: opKept, src: h.local, dst: s3URI(sy.dest.Host, h.key), reason: reasonLink,
+			bytes: sy.destMap[h.key].size})
+	}
+	for _, local := range slices.Sorted(maps.Keys(perLink)) {
+		sy.rep.note(fmt.Sprintf("--delete: %s is a symbolic link, which sync neither uploads nor follows: %s under "+
+			"its name not deleted", local, plural(int64(perLink[local]), "key")))
+	}
 }
 
 // keepSameFiles drops from candidates (paths below the local destination folder) each one that is the same file
@@ -331,6 +377,7 @@ func (sy *BucketSyncer) deleteMissing() {
 		return
 	}
 	candidates := sy.deleteCandidates()
+	sy.linkedKept()
 	if sy.maxDelete >= 0 && len(candidates) > sy.maxDelete {
 		sy.syncFailed(fmt.Errorf("--delete: %d to delete, more than --max-delete %d: nothing deleted", len(candidates), sy.maxDelete))
 		return
