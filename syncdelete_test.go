@@ -16,6 +16,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func TestSyncDeleteLimit(t *testing.T) {
@@ -43,7 +46,7 @@ func TestSyncDeleteLimit(t *testing.T) {
 }
 
 // syncerFor is a syncer from source to dest with --delete, holding destMap's keys and what the source has (seen),
-// without any client: for the parts of --delete that are only about keys.
+// with clients for AWS that nothing is sent through: for the parts of --delete that are only about keys.
 func syncerFor(t *testing.T, source, dest string, destKeys, seen []string) *BucketSyncer {
 	t.Helper()
 	src, err := parseLocation(source)
@@ -54,7 +57,9 @@ func syncerFor(t *testing.T, source, dest string, destKeys, seen []string) *Buck
 	if err != nil {
 		t.Fatal(err)
 	}
-	sy := &BucketSyncer{BucketCopier: &BucketCopier{source: *src, dest: *dst}, destMap: map[string]objDateSize{}}
+	svc := s3.New(s3.Options{})
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{source: *src, dest: *dst, svc: svc, destSvc: svc},
+		destMap: map[string]objDateSize{}}
 	sy.withDelete(-1)
 	for _, k := range destKeys {
 		sy.destMap[k] = objDateSize{}
@@ -207,6 +212,83 @@ func TestCheckDelete(t *testing.T) {
 	sy.deleteExtra = false
 	if err := sy.checkDelete(); err != nil {
 		t.Errorf("without --delete: checkDelete = %v, want nil", err)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/214: with --dest-profile, two buckets of one name overlap only if their
+// endpoints could be the same storage. "" is AWS, no custom endpoint.
+func TestCheckDeleteSameNameEndpoints(t *testing.T) {
+	const one, two = "https://s3.us-west-1.one.example", "https://s3.two.example"
+	tests := []struct {
+		name, from, to string
+		wantErr        bool
+	}{
+		{"two providers", one, two, false},
+		{"a provider to AWS", one, "", false},
+		{"AWS to a provider", "", two, false},
+		{"a provider to AWS by its URL", one, "https://s3.us-east-1.amazonaws.com", false},
+		{"AWS twice", "", "", true},
+		{"one endpoint", one, one, true},
+		{"one endpoint, written differently", one, "HTTPS://S3.US-WEST-1.ONE.EXAMPLE.:443/", true},
+		{"one provider's regions", one, "https://s3.eu-1.one.example", true},
+		{"a domain under a two-label suffix", "https://s3.one.com.au", "https://s3.two.com.au", true},
+		{"AWS and its own URL", "", "https://s3.us-east-1.amazonaws.com", true},
+		{"AWS and a VPC endpoint", "", "https://bucket.vpce-1a2b.s3.us-east-1.vpce.amazonaws.com", true},
+		{"AWS and its dual-stack URL", "", "https://s3.us-east-1.api.aws", true},
+		{"AWS and its China partition", "", "https://s3.cn-north-1.amazonaws.com.cn", true},
+		{"an IPv4 address", one, "http://127.0.0.1:8333", true},
+		{"a short IPv4 address", one, "http://127.0.1:8333", true},
+		{"an IPv6 address", one, "http://[::1]:8333", true},
+		{"two ports of one host", "http://localhost:8333", "http://localhost:5000", true},
+		{"a single-label host", one, "http://nas:9000", true},
+		{"two private names", "http://nas.lan:9000", "http://s3.lan:9000", true},
+		{"a private suffix", one, "http://s3.nas.internal:9000", true},
+		{"no scheme", one, "s3.two.example", true},
+		{"not a URL", one, "https://s3.two.example:port", true},
+	}
+	client := func(endpoint string) *s3.Client {
+		o := s3.Options{}
+		if endpoint != "" {
+			o.BaseEndpoint = aws.String(endpoint)
+		}
+		return s3.New(o)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, ends := range [][2]string{{tt.from, tt.to}, {tt.to, tt.from}} {
+				sy := syncerFor(t, "s3://b/", "s3://b/", nil, nil)
+				sy.svc, sy.destSvc = client(ends[0]), client(ends[1])
+				if err := sy.checkDelete(); (err != nil) != tt.wantErr {
+					t.Errorf("from %q to %q: checkDelete = %v, want an error %v", ends[0], ends[1], err, tt.wantErr)
+				}
+			}
+		})
+	}
+}
+
+// The endpoints checkDelete compares are the ones a real --dest-profile gives: the profile's endpoint_url on the
+// destination alone, or AWS_ENDPOINT_URL_S3 on both sides, whatever the profile says.
+func TestCheckDeleteDestProfileEndpoint(t *testing.T) {
+	const one, two = "https://s3.one.example", "https://s3.two.example"
+	check := func(t *testing.T, src *awsSession) error {
+		t.Helper()
+		dest, err := destinationSession(src, "other", false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sy := syncerFor(t, "s3://b/", "s3://b/", nil, nil)
+		sy.svc, sy.destSvc = src.s3Client(), dest.s3Client()
+		return sy.checkDelete()
+	}
+	destProfileEnvWith(t, "region = us-east-1\nendpoint_url = "+two+"\n")
+	src := offlineSession(t)
+	src.endpoint = aws.String(one)
+	if err := check(t, src); err != nil {
+		t.Errorf("the profile's own endpoint: checkDelete = %v, want nil", err)
+	}
+	t.Setenv("AWS_ENDPOINT_URL_S3", one)
+	if err := check(t, src); err == nil {
+		t.Error("AWS_ENDPOINT_URL_S3 on both sides: checkDelete = nil, want refused")
 	}
 }
 
