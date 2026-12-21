@@ -21,7 +21,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
+
+	"github.com/aws/smithy-go"
 )
 
 func TestValidateCpArgs(t *testing.T) {
@@ -533,6 +536,31 @@ func TestSpoolFallsThrough(t *testing.T) {
 	_, err = newTarArchive(io.Discard, nil, nil, []string{missing, filepath.Join(missing, "too")})
 	if !errors.Is(err, fs.ErrNotExist) || strings.Count(err.Error(), "; ") != 1 || strings.Contains(err.Error(), "\n") {
 		t.Errorf("with two folders that don't take it: %v, want both errors wrapped (fs.ErrNotExist), on one line", err)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/225: a read that fails with S3's InvalidObjectState after the entry has
+// started leaves a zero-filled entry, so its error mustn't count as archived: --skip-archived would call it skipped.
+func TestTarEntryStartedNotArchived(t *testing.T) {
+	a, err := newTarArchive(io.Discard, nil, nil, []string{t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = a.spool.Close()
+		if runtime.GOOS == "windows" {
+			_ = os.Remove(a.spool.Name())
+		}
+	}()
+	archived := &smithy.GenericAPIError{Code: "InvalidObjectState", Message: "not valid for the object's storage class"}
+	body := io.MultiReader(strings.NewReader("abcd"), iotest.ErrReader(archived))
+	err = a.add(&tar.Header{Name: "k", Typeflag: tar.TypeReg, Size: 10, Mode: 0o644}, body, "k", objectMeta{})
+	if err == nil || !strings.Contains(err.Error(), "archived as zeros after 4 of 10 bytes") ||
+		!errors.Is(err, archived) {
+		t.Fatalf("add: %v, want the read's error, archived as zeros after 4 of 10 bytes", err)
+	}
+	if n := archivedCount(err); n != 0 {
+		t.Errorf("archivedCount %d, want 0: the entry is in the archive", n)
 	}
 }
 

@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// jsonLines parses stdout as --output=json: every line a JSON object of schema 1. It returns the records but the
-// last, sorted by src (objects finish in any order), and the last, which must be the summary.
+// jsonLines parses stdout as --output=json: every line a JSON object of the current schema (jsonSchema). It returns
+// the records but the last, sorted by src (objects finish in any order), and the last, which must be the summary.
 func jsonLines(t *testing.T, stdout string) (records []jsonRecord, summary jsonRecord) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")

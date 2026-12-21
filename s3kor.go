@@ -149,7 +149,7 @@ func newRetryer() aws.Retryer {
 }
 
 // retryThrottles is what gets retryMaxAttempts: the SDK's throttle errors (SlowDown among them), any 503, which is how
-// S3 says slow down, and MinIO's SlowDownWrite and SlowDownRead.
+// S3 says slow down, but noRetryCodes' (never retried at all), and MinIO's SlowDownWrite and SlowDownRead.
 var retryThrottles = retry.IsErrorThrottles(append([]retry.IsErrorThrottle{
 	retry.IsErrorThrottleFunc(func(err error) aws.Ternary {
 		if noRetry(err) {

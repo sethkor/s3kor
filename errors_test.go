@@ -190,6 +190,8 @@ func TestArchivedCount(t *testing.T) {
 		{"a list, counted per object", copyErrorList{errorList: []copyError{
 			{error: archived}, {error: gone}, {error: fmt.Errorf("x: %w", archived)}}}, 2},
 		{"a wrapped list", fmt.Errorf("copy: %w", copyErrorList{errorList: []copyError{{error: archived}}}), 1},
+		// https://github.com/sethkor/s3kor/issues/225: a tar entry already started is archived as zeros, a failure.
+		{"after a tar entry started", fmt.Errorf("k: %w", entryStartedError{fmt.Errorf("zeros: %w", archived)}), 0},
 	}
 	for _, tt := range tests {
 		if got := archivedCount(tt.err); got != tt.want {
@@ -483,7 +485,7 @@ func TestSyncSkipsArchived(t *testing.T) {
 }
 
 // cp -r --skip-archived onto files that exist leaves an archived object's file as it was, and a downloaded object's
-// file, longer before, ends at the object's size: the file is truncated only after its download.
+// file, longer before, ends at the object's size: none of the old file is left.
 func TestCopySkipArchivedExistingFiles(t *testing.T) {
 	dest := t.TempDir()
 	for name, size := range map[string]int{"a": 300, "cold": 7} {
@@ -664,9 +666,9 @@ func TestSummarySkippedArchived(t *testing.T) {
 	}
 }
 
-// Under --skip-archived a download that fails for another reason empties the file it was replacing, as it does
-// without the flag, so no mix of old and new bytes is left for a later sync to take as up to date.
-func TestSkipArchivedOtherFailureEmptiesFile(t *testing.T) {
+// Under --skip-archived a download that fails for another reason before writing anything (here a 404) is a failure,
+// and leaves the file it was replacing as it was, as it does without the flag (TestCopyFailedDownloadOldFile).
+func TestSkipArchivedOtherFailureKeepsFile(t *testing.T) {
 	dest := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dest, "gone"), bytes.Repeat([]byte("x"), 50), 0o600); err != nil {
 		t.Fatal(err)
@@ -690,7 +692,7 @@ func TestSkipArchivedOtherFailureEmptiesFile(t *testing.T) {
 	if err = cp.copy(); failureCount(err) != 1 {
 		t.Fatalf("cp: %v, want one failure", err)
 	}
-	if info, err := os.Stat(filepath.Join(dest, "gone")); err != nil || info.Size() != 0 {
-		t.Errorf("gone: %v, %v; want it emptied", info, err)
+	if b, err := os.ReadFile(filepath.Join(dest, "gone")); err != nil || !bytes.Equal(b, bytes.Repeat([]byte("x"), 50)) {
+		t.Errorf("gone: %d bytes, %v; want the old file as it was", len(b), err)
 	}
 }

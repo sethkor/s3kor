@@ -26,12 +26,12 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags, or
   sets them from flags (`--metadata-directive REPLACE`, `--tags`). `cp --no-clobber`, `--if-size-differ` and
   `--if-source-newer` keep a destination that exists rather than overwrite it.
-- **Built to keep going:** a request the server throttles (SlowDown, any 503) is retried 30 times, backing off up to 5
-  minutes, with no shared retry quota, so a burst of errors across thousands of parallel transfers doesn't leave later
-  requests without retries. Other transient errors (a 500, a dropped connection) get 9 retries, backing off about 25
-  seconds in all, so a server that fails every write ends the copy with its error rather than leaving it running for
-  most of an hour. The other side of that: a network outage longer than about half a minute fails the files in flight
-  (run the sync again).
+- **Built to keep going:** a request the server throttles (SlowDown, any other 503 but a restore's
+  `GlacierExpeditedRetrievalNotAvailable`) is retried 30 times, backing off up to 5 minutes, with no shared retry
+  quota, so a burst of errors across thousands of parallel transfers doesn't leave later requests without retries. Other
+  transient errors (a 500, a dropped connection) get 9 retries, backing off about 25 seconds in all, so a server that
+  fails every write ends the copy with its error rather than leaving it running for most of an hour. The other side of
+  that: a network outage longer than about half a minute fails the files in flight (run the sync again).
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
   `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
   refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
@@ -499,23 +499,23 @@ stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exi
 
 ```
 $ s3kor --output=json cp -r s3://bucket/photos/ photos
-{"schema":1,"op":"download","src":"s3://bucket/photos/a.jpg","dst":"photos/a.jpg","size":52133}
-{"schema":1,"op":"error","src":"s3://bucket/photos/b.jpg","error":"photos/b.jpg operation error S3: GetObject, ... AccessDenied ..."}
-{"schema":1,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":1,"seconds":0.412}
+{"schema":2,"op":"download","src":"s3://bucket/photos/a.jpg","dst":"photos/a.jpg","size":52133}
+{"schema":2,"op":"error","src":"s3://bucket/photos/b.jpg","error":"photos/b.jpg operation error S3: GetObject, ... AccessDenied ..."}
+{"schema":2,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":1,"seconds":0.412}
 $ s3kor --output=json ls s3://bucket/photos/
-{"schema":1,"op":"list","src":"s3://bucket/photos/a.jpg","key":"photos/a.jpg","size":52133,"mtime":"2026-12-01T03:04:05Z","etag":"9b2cf535f27731c974343645a3985328","storage_class":"STANDARD"}
-{"schema":1,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":0,"seconds":0.087}
+{"schema":2,"op":"list","src":"s3://bucket/photos/a.jpg","key":"photos/a.jpg","size":52133,"mtime":"2026-12-01T03:04:05Z","etag":"9b2cf535f27731c974343645a3985328","storage_class":"STANDARD"}
+{"schema":2,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":0,"seconds":0.087}
 ```
 
 Every object has `schema` and `op`; a field that doesn't apply is left out.
 
 | Field | In | What |
 |---|---|---|
-| `schema` | every object | The schema's version, `1`. It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
-| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
-| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
+| `schema` | every object | The schema's version, `2` ([what changed from `1`](#upgrading-schema-2)). It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
+| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
-| `size` | objects but `delete` | Bytes (a `kept` object's: the source's). Not in a `delete` (rm doesn't know it) or a delete marker |
+| `size` | objects but `delete` | Bytes (a `kept` object's: the source's; with `reason` `link`, the destination's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
 | `key` | `list` | The key, without the bucket |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
@@ -524,7 +524,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `already_restored` (a restored copy is there to read), `expiry_extended` (restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`), `in_progress` (a restore is under way) or `not_archived` (an Intelligent-Tiering object that left its archive tier after the plan; the plan's own not-archived objects get no record, only the count). On a `status` record, the archived object's state: `already_restored`, `in_progress` or `not_started` |
+| `reason` | `skip`, `kept`, `status` | On a `kept` record, `link` (`sync --delete`: kept for a symbolic link in the local source). On a `skip`, why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `already_restored` (a restored copy is there to read), `expiry_extended` (restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`), `in_progress` (a restore is under way) or `not_archived` (an object that left its archive tier after the plan, its `storage_class` then the one it has now; the plan's own not-archived objects get no record, only the count). On a `status` record, the archived object's state: `already_restored`, `in_progress` or `not_started` |
 | `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
 | `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
@@ -533,8 +533,27 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
+| `linked` | `summary` | Keys `sync --delete` didn't delete because a symbolic link in the local source names them or a folder they're under; left out when there were none. Not in `kept` |
 | `requested`, `already_restored`, `expiry_extended`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, expiry extended (S3 answered the restore with a 200), a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested` and `expiry_extended`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
 | `seconds` | `summary` | Time taken |
+
+##### Upgrading: schema 2
+
+`schema` went from `1` to `2` for `restore`'s records alone; every other command's output
+(`cp`, `mv`, `sync`, `rm`, `ls`, `compare`) is as it was, so a script that checks `schema == 1` can accept `2` for
+them unchanged. For `restore`:
+
+- An object already restored is a `skip` (`already_restored`), not a `restore`, and restore no longer extends its
+  expiry. A `RestoreObject` that S3 answers `200 OK` is a `skip` with its own reason, `expiry_extended`, so the
+  summary's `already_restored` no longer counts those.
+- An object that isn't archived gets no `skip` record each, only its count in the `plan` and `summary`.
+- A `GLACIER` or `DEEP_ARCHIVE` object overwritten or moved to another class since the plan is a `skip`
+  (`not_archived`, with the class and size it has now), not an `error`, so `failed` no longer counts it.
+- An Intelligent-Tiering object with an archive status is archived even if its `Restore` header says a restore
+  finished (it was archived again since): it's restored, not skipped as `already_restored`, and `--status` reports it
+  `not_started`.
+
+The first two shipped in v0.15.0 with `schema` still `1`.
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
 on stdout. One found while reading the arguments (an unknown flag) or opening `--log-file` gives only its message on
@@ -1242,7 +1261,9 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
 - **The plan** lists and filters, then reads each archived object with a HeadObject (objects of other classes need
   none) and skips what needs no restore: objects not archived (any other class, `GLACIER_IR` included, and
   Intelligent-Tiering objects not in an archive tier), ones already restored (with the earliest expiry), and ones with
-  a restore in progress. The rest are broken down by storage class (Intelligent-Tiering's by archive tier), in
+  a restore in progress. An Intelligent-Tiering object with an archive status is archived, whatever its `Restore`
+  header says: S3 gives that status only while the object is in an archive tier, so it was archived again after an
+  earlier restore. The rest are broken down by storage class (Intelligent-Tiering's by archive tier), in
   objects and bytes, with the tier and `--days` that would be used. Only those are billed, and only those are
   restored: the restore sends exactly what the plan showed, with no second walk. So a re-run is safe, and restores
   only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`. The
@@ -1281,12 +1302,14 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   Region or another partition, whose credentials can't call it there; each prints `no estimate (reason)`. After a
   failed listing, or for a restore it refuses (without `--dry-run`), the plan has no estimate line at all (and no
   `estimate` field in JSON): nothing would be restored. It's an estimate: it can't see discounts, credits, Savings
-  Plans or private pricing, data transfer, or the plan's own HeadObjects. A lookup that fails, or a price the Price List doesn't carry, prints `no estimate (reason)`
-  for the estimate or that part, and the total becomes `at least` the parts it could price; it never stops a restore
-  or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
-  `-Tier5`), so that part always says `no estimate`; see the pricing page for it. `--no-verify-ssl` doesn't apply to
-  the Price List endpoints: their TLS certificates are always verified, so no one on the path can change the prices.
-  Behind a TLS-intercepting proxy, a CA bundle (`AWS_CA_BUNDLE` or a profile's `ca_bundle`) is used for them too.
+  Plans or private pricing, data transfer, or the plan's own HeadObjects. A lookup that fails, or a price the Price
+  List doesn't carry, prints `no estimate (reason)` for the estimate or that part, and the total becomes `at least`
+  the parts it could price; it never stops a restore or a dry run. With `-q` (`--output=silent`), which prints no
+  plan, `--estimate` is refused (exit `2`). The Price List carries no price for `DEEP_ARCHIVE` restore requests
+  (`Requests-GDA-Tier3` and `-Tier5`), so that part always says `no estimate`; see the pricing page for it.
+  `--no-verify-ssl` doesn't apply to the Price List endpoints: their TLS certificates are always verified, so no one on
+  the path can change the prices. Behind a TLS-intercepting proxy, a CA bundle (`AWS_CA_BUNDLE` or a profile's
+  `ca_bundle`) is used for them too.
 
   ```
   Estimate at list price, USD, ap-southeast-2: at least 0.04, with parts unpriced
@@ -1309,12 +1332,12 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   GlacierExpeditedRetrievalNotAvailable` (S3 has no Expedited capacity just then): that object fails at once, so
   try again later or at another tier. `--output=json` gives a `plan` record, then a
   `restore` record per restore requested and a `skip` record, with its reason, for each archived object that needed
-  none (already restored, in progress or expiry extended, or not archived for an Intelligent-Tiering object that left
-  its archive tier since the plan); objects not archived get no record each, only their count in the `plan` and
-  `summary` ([JSON output](#json-output)). Both changed after v0.14.1, which reported a `200 OK` as
-  `already_restored` and gave a `skip` record, `not_archived`, for every object not archived. v0.15.0 shipped this
-  with `schema` still `1`; under the rule in [JSON output](#json-output) as it now reads, a change like it raises
-  `schema`.
+  none (already restored, in progress or expiry extended, or not archived for an object that left its archive tier
+  since the plan: an Intelligent-Tiering one moved to an access tier, or a `GLACIER` or `DEEP_ARCHIVE` one overwritten
+  or moved to another class, which a fresh HeadObject confirms); objects not archived get no record each, only their
+  count in the `plan` and `summary` ([JSON output](#json-output)). Both changed after v0.14.1, which reported a `200 OK`
+  as `already_restored` and gave a `skip` record, `not_archived`, for every object not archived; `schema` is `2` for
+  these changes ([Upgrading: schema 2](#upgrading-schema-2)).
 
 ```
   -q, --[no-]quiet          Print nothing but errors and the question: --output=silent.
@@ -1418,10 +1441,10 @@ local file, at most 16 pairs at once (fewer if `--concurrent` is lower), with `-
 | SSE-KMS (or DSSE-KMS) or SSE-C, with no additional checksum: its ETag isn't an MD5 | nothing | falls back to the default rule |
 
 Current AWS SDKs and CLIs (s3kor included), and AWS S3 itself since December 2024, give new objects an additional
-checksum by default, so most recent objects on AWS S3 compare by one. The part size is read with a HeadObject for part 1 (`PartNumber=1`), one more request per such
-object; a file whose part count doesn't match is not compared that way. An object uploaded in parts of different sizes
-(the first part's size is assumed for all but the last) compares as different and is copied again; it never compares
-as the same.
+checksum by default, so most recent objects on AWS S3 compare by one. The part size is read with a HeadObject for
+part 1 (`PartNumber=1`), one more request per such object, and every part but the last is taken to be that size. A
+file whose part count doesn't fit that size can't be compared that way. An object uploaded in parts of uneven sizes
+whose part count still fits compares with a file as different and is copied again: it never compares as the same.
 
 A pair that can't be compared (the table's last row, values that differ only because the part sizes
 differ, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
@@ -1471,8 +1494,11 @@ The safety rules:
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
   folder (the folder itself may be one): such a file is a failure instead. Folders left empty are kept.
-- Symbolic links in a local source are neither uploaded (the walk takes regular files only) nor kept from a delete:
-  a key at the destination that only a link in the source matches is deleted.
+- Symbolic links (and Windows directory junctions) in a local source are neither uploaded nor followed (the walk
+  takes regular files only), and what they name is never deleted: a key at a link's path, and every key under it (a
+  linked folder's), stays, even where `--exclude` leaves the link out. Each such key gets a `kept` record
+  (`"reason":"link"`, counted as the summary's `linked`, and `N not deleted (a link in the source)` in its line),
+  and stderr a note per link. `compare` still reports such a key as only in the destination.
 - A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
   Windows by default) it is the file the download just wrote. So is a local file that is the same file as a source
   key's path under another name: names aren't Unicode-normalised, so a file whose file system stores its name in
@@ -1602,15 +1628,15 @@ sides as `sync` does, maps each source key onto the destination as `sync` would 
 - the same: counted, and printed only with `-v`.
 
 Modification times are never compared: with `--checksum`, a same-sized pair that can't be compared by content (an
-SSE-KMS or SSE-C object with no additional checksum, objects in parts of different sizes, a part size the server
-won't give) is the same by size alone, with a warning on stderr, where `sync` would fall back to size and
-modification time. `--strict` (with `--checksum` only) makes each such pair a failure instead, named on stderr (exit
-`2`), for a gate that must see every pair's content: a plain `--checksum` stays usable on an SSE-KMS bucket. A
-HeadObject that fails, or a local file that can't be read, is a failure (exit `2`), not a pair called the same, and so
-is a key that a download would refuse, as `sync` reports it: one that would land outside the local folder (such as
-`../x`), or one that doesn't end in a file name (such as `a/..`). The
-exit code is `0` when the two match, `1` when they differ and `2` for any
-error, so a script can use it as a gate after a migration or a restore:
+SSE-KMS or SSE-C object with no additional checksum, two objects in parts of different sizes, an object whose part
+count doesn't fit its first part's size, a part size the server won't give) is the same by size alone, with a warning
+on stderr, where `sync` would fall back to size and modification time. `--strict` (with `--checksum` only) makes each
+such pair a failure instead, named on stderr (exit `2`), for a gate that must see every pair's content: a plain
+`--checksum` stays usable on an SSE-KMS bucket. A HeadObject that fails, or a local file that can't be read, is a
+failure (exit `2`), not a pair called the same, and so is a key that a download would refuse, as `sync` reports it:
+one that would land outside the local folder (such as `../x`), or one that doesn't end in a file name (such as
+`a/..`). The exit code is `0` when the two match, `1` when they differ and `2` for any error, so a script can use it
+as a gate after a migration or a restore:
 
 ```
 s3kor compare -q photos s3://bucket/photos || echo "photos and the bucket differ, or compare failed"
@@ -1632,8 +1658,8 @@ summary: the fields every summary has (`objects` and `bytes` count every key com
 `deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
 Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
 for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
-other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been listed in full. `--dry-run` is
-refused: `compare` changes nothing.
+other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been
+listed in full. `--dry-run` is refused: `compare` changes nothing.
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent. The exit code still says whether they match.
@@ -1740,9 +1766,13 @@ ignore. `--tags` needs no directive: the copy gets those tags instead of the sou
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
 ```
 
-By default `cp` overwrites a destination that exists. These flags keep it instead, so a big copy can be run again
-safely without `sync`; the summary counts what they kept as "not overwritten". They work for uploads, downloads and S3
-to S3 copies, with or without `--dest-profile` (refused with `--tar`, which writes one new archive).
+By default `cp` overwrites a destination that exists. A local file a download (`cp`, `mv` or `sync`) overwrites is
+emptied only when the download writes its first byte, so a download S3 refuses (an archived object, a key deleted
+since the listing, access denied) leaves the old file as it was. One that fails part way leaves it empty, so a later
+run doesn't take a part for the object, and neither leaves a file where there was none; a run killed part way (Ctrl-C)
+can still leave part of the object. These flags keep the destination instead, so a big copy can be run again safely
+without `sync`; the summary counts what they kept as "not overwritten". They work for uploads, downloads and S3 to S3
+copies, with or without `--dest-profile` (refused with `--tar`, which writes one new archive).
 
 - `--no-clobber` never overwrites. s3kor heads the destination first (so an existing object costs no transfer), then
   writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if
