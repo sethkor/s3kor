@@ -81,6 +81,7 @@ if [ "$mode" = listing ]; then
 	timeout "${S3KOR_BENCH_TIMEOUT:-35m}" tools/benchlisting.sh "sethkor-s3kor-test-staging-$account" \
 		"$work/s3kor-ref" "$work/s3kor-base" 3 >bench/listing.md
 	code=$?
+	cat bench/listing.md # the tables in the build's log too, for reading a run without its results bucket
 	# Its ::error:: lines reach only the build's log: say why in the gaps, which the job's summary shows.
 	case $code in
 	0) ;;
@@ -88,6 +89,8 @@ if [ "$mode" = listing ]; then
 	*)
 		if grep -q '\*\*slower\*\*' bench/listing.md; then
 			gap "the listing: du or compare on the ref is slower than on the base on a layout (the table)"
+		elif grep -q '\*\*not faster\*\*\|\*\*no trace\*\*' bench/listing.md; then
+			gap "the listing: du or compare on the ref is over a layout's Faster bound of its ls, or left no trace (the table)"
 		else
 			gap "the listing failed (exit $code) before its table: a wrong key count, or see the build's log"
 		fi

@@ -560,16 +560,31 @@ type bucketsStub struct {
 	// pageSize, if set, is the most keys and folders a page of a listing holds; the next page's continuation token
 	// is the last of them, as S3's names where its listing stopped.
 	pageSize int
-	lists    int // listing requests answered
-	mu       sync.Mutex
-	copied   []string // bucket/key written
-	deleted  []string // bucket/key deleted
+	// noFolders, by bucket, is a root whose folders' own prefixes (root + name + "/") are refused with 403
+	// AccessDenied, as an IAM policy limiting s3:ListBucket to the prefix given (s3:prefix, StringEquals) refuses them.
+	noFolders map[string]string
+	refused   []string // bucket/prefix of each listing refused by noFolders
+	lists     int      // listing requests answered
+	prefixes  []string // bucket/prefix of each listing answered
+	mu        sync.Mutex
+	copied    []string // bucket/key written
+	deleted   []string // bucket/key deleted
 }
 
 func (s *bucketsStub) client() httpClientFunc {
 	return func(r *http.Request) (*http.Response, error) {
 		bucket, _, _ := strings.Cut(r.URL.Host, ".")
+		root, limited := s.noFolders[bucket]
+		name, below := strings.CutPrefix(r.URL.Query().Get("prefix"), root)
+		folder := limited && below && strings.IndexByte(name, '/') == len(name)-1 && len(name) > 1
 		switch {
+		case r.URL.Query().Get("list-type") == "2" && folder:
+			s.mu.Lock()
+			s.refused = append(s.refused, bucket+"/"+r.URL.Query().Get("prefix"))
+			s.mu.Unlock()
+			body := s3Error("AccessDenied")
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}, nil
 		case r.URL.Query().Get("list-type") == "2" && bucket == s.failPage2 && r.URL.Query().Has("continuation-token"):
 			body := s3Error("AccessDenied")
 			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
@@ -581,6 +596,7 @@ func (s *bucketsStub) client() httpClientFunc {
 		case r.URL.Query().Get("list-type") == "2":
 			s.mu.Lock()
 			s.lists++
+			s.prefixes = append(s.prefixes, bucket+"/"+r.URL.Query().Get("prefix"))
 			s.mu.Unlock()
 			return okResponse(s.listing(bucket, r.URL.Query())), nil
 		case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":

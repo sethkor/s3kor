@@ -178,7 +178,7 @@ without the objects ever being in the repo. Its test fails if the manifest and t
 | `golden/` | a small tree, keys with a space, UTF-8, `?`, `#`, `%2F` and `+`, an object with headers, metadata and tags, a 5 MiB object and a 12 MiB one in two parts with a CRC32 checksum | what each run copies |
 | `big/` | one 5.5 GiB object | a server-side copy over 5 GiB, which must go in parts (UploadPartCopy) |
 | `archive/` | one 64-byte `DEEP_ARCHIVE` object | what s3kor does with an archived object ([issue 187](https://github.com/sethkor/s3kor/issues/187)); never copied |
-| `listing/` | 135,000 1-byte objects in four layouts ([listing.go](internal/stagingset/listing.go)) | the listing benchmark (below); the tests never touch it |
+| `listing/` | 193,012 1-byte objects in six layouts ([listing.go](internal/stagingset/listing.go)) | the listing benchmark (below); the tests never touch it |
 
 The listing set is made by a rule (folder and key names, and counts), so the manifest holds only its key count and a
 SHA-256 of its sorted keys, not an entry per object.
@@ -198,10 +198,10 @@ from the repo's root, with `ADMIN_PROFILE` replaced by your profile's name.
 `seed` uploads every object with `aws s3api`, over any object already there: about 81 MiB in all, since the 5.5 GiB
 object is joined in the bucket from 88 copies of a 64 MiB block, which it then deletes, even if that fails. `seed -key KEY` does one
 object, and `seed -listing` only the listing set. After the golden set, `seed` syncs the listing set with
-`aws s3 sync --size-only --delete` from a local folder of the 135,000 1-byte files: the first time that's 135,000 PUTs
+`aws s3 sync --size-only --delete` from a local folder of the 193,012 1-byte files: the first time that's 193,012 PUTs
 (at US$0.0055 per 1,000 PUT or LIST requests in ap-southeast-2, AWS's price list of 2026-12-14, checked 2026-12-19:
-about US$0.75, A$1.26 incl. GST, and 10 to 20 minutes), and after that only
-the keys missing or no longer in the set. `verify` checks that the bucket holds the set and nothing else, each object's size, headers, metadata, tags,
+about US$1.06, A$1.78 incl. GST, and 15 to 30 minutes), and after that only
+the keys missing or no longer in the set (`smallfirst` and `medium`, added later, were 58,012 PUTs: about US$0.32). `verify` checks that the bucket holds the set and nothing else, each object's size, headers, metadata, tags,
 storage class, part count and whether it has a CRC32 checksum, and downloads every object up to 64 MiB to check its SHA-256; it says which key is
 wrong. Under `listing/` it checks the key count and checksum against the manifest, and that each object is 1 byte. A key dropped from the golden set has to be deleted by hand (`verify` lists it); under `listing/`, `seed` deletes it. `DEEP_ARCHIVE` is billed for at
 least 180 days, so overwriting the archived object early bills the rest of them: a fraction of a cent.
@@ -382,23 +382,36 @@ medians; the job fails if `du` or `compare` on the branch is slower than on `mas
 half a second on any layout (the floor keeps jitter on the short layouts from failing a run), or if any listing gives
 the wrong number of keys.
 
+Then each layout is listed once more with `du --debug` and `compare --debug` on the branch, untimed. With `--debug`,
+s3kor logs every listing request as `list request` (listtrace.go): its prefix, delimiter and start-after, whether it
+continued a listing, its keys and folders, when it started and how long it took, and whether its connection was new
+(with its TLS handshake's time). A second table counts those requests by kind (the first page, a level's delimited
+listings, folders, listings from a start-after, serial pages) with their median latency, the requests on new
+connections, and when the first started and the last ended: where a layout's time goes. A layout the parallel listing
+must speed up has a `Faster` bound ([listing.go](internal/stagingset/listing.go)): the job also fails if `du` or
+`compare` on the branch takes more than that fraction of its own `ls`'s time (`ls` lists serially in every build), so
+a threshold that judges a level mostly small too early, and lists it serially, fails the run instead of passing as no
+slower than `master`. The bound holds once the branch traces its listing; a layout it left no trace of fails too.
+
 What `du` should do with each, in a build with the parallel listing
 ([PR 194](https://github.com/sethkor/s3kor/pull/194); before it, `du` lists every layout serially, as `ls` does):
 
 | Layout | Keys | What `du`'s parallel listing should do |
 |---|---|---|
-| `listing/big/` | 16 folders of 6,250 | list the folders at once: several times as fast as `ls` |
+| `listing/big/` | 16 folders of 6,250 | list the folders at once: several times as fast as `ls` (`Faster`: 0.5 of `ls`) |
 | `listing/flat/` | 20,000, no folders | list serially: the same |
 | `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | list serially, with folders alongside it until they turn out small: about the same |
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
+| `listing/smallfirst/` | 1 folder of 2,000, 12 folders of 1, then 24 of 1,000 | list the folders of 1,000 alongside: faster, though the first folders listed are small (`Faster`: 0.6) |
+| `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
 
 `compare` should be about as fast as on `master` on big (folder by folder), flat and tiny (serially: their first pages
-say so). mixed goes folder by folder until its one-key folders prove small, then serially, and takes about 0.25 s
-more than on `master` (0.65 s against 0.41 s): the first-page decision, the level's first page and 8 folders joined
-one at a time before they are judged. Before that switch it took 0.78 s, a cost that grew with the number of small
-folders.
+say so). mixed goes folder by folder until 32 folders are joined and its one-key folders prove small, then serially:
+about 60 ms more than `ls`. On smallfirst and medium, `compare` lists the big folders folder by folder, as `du` does,
+within their `Faster` bounds; it judges on as many folders as `du` (`minFoldersToJudge`), since smallfirst's first 13
+folders are mixed's, and its one-key folders finish first.
 
-A run makes about 5,000 LIST requests, about US$0.03.
+A run makes about 12,000 LIST requests, about US$0.07.
 
 ## Releases (maintainers)
 

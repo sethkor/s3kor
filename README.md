@@ -652,11 +652,14 @@ already finish in none. How s3kor decides:
   It drops the keys of the folders taken that way (their own listings give them), and once a run of them has been
   listed it jumps past them (`start-after`) instead of paging through them. So it never makes more requests one after
   another than listing one page at a time would, and makes fewer where folders listed alongside save it pages. A folder it has already reached is never
-  taken, so nothing is missed or listed twice.
+  taken, so nothing is missed or listed twice. A folder taken whose first page hasn't come back by the time the listing
+  one page at a time reaches it is given back: that listing gives its keys, and the folder's own request is
+  cancelled, so the listing never waits for the first page of a folder it has already passed.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
   gone down into, up to 4 levels, to find folders to list alongside.
 - Once at least 32 of the folders listed alongside have been listed and 3 in 4 of them were small (one page of under
-  100 keys), no more are: a small folder listed on its own costs a request and saves nothing.
+  100 keys), no more are: a small folder listed on its own costs a request and saves nothing. A folder given back
+  counts as small too: it saved nothing either.
 - Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
   twice. The jumps past a run of folders trust the listing with `/` as the delimiter to have no key between them, so
   they are made only once that listing has read the whole level in order; until then, or if it reads only part of it,
@@ -670,9 +673,9 @@ already finish in none. How s3kor decides:
   goes on one page at a time (`--debug` says so).
 - If a folder's own listing is refused before it gives a key (`AccessDenied`: an IAM policy that limits
   `s3:ListBucket` to exactly the prefix given, with an `s3:prefix` condition and `StringEquals`), no more folders are
-  listed alongside. The listing one page at a time gives that folder's keys, or, if it has already passed into the
-  folder, the folder is listed from the prefix given instead; the command goes on as it would one page at a time
-  (`--debug` says so). A folder listed alongside that fails in any other way fails the command.
+  listed alongside. The listing one page at a time gives that folder's keys; the command goes on as it would one page
+  at a time (`--debug` says so). A folder listed alongside that fails in any other way fails the command,
+  unless it was given back first.
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
 `--start-after` or `--stop-at` (but for `sync --delete` and `compare` to a local folder, which list every key and keep
@@ -1550,8 +1553,9 @@ S3 lists keys in byte order, and a local folder is walked in that same order (`a
 side's first page decides how, as the parallel listing decides for `cp` ([Performance](#performance)): when it holds
 part of the keys and they fall in a few folders, the first level below the source and the destination is listed once
 on each side, then each folder either side has is joined by one of up to 16 workers, each listing that folder on both
-sides a page at a time, until most of the folders joined prove small (under 100 keys), when the rest of the level is
-listed serially; otherwise (small folders, or few keys) both sides are listed serially, a page at a time each.
+sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's prefix, from the side's own),
+until at least 32 folders have been joined and 3 in 4 of them prove small (under 100 keys), when the rest of the level
+is listed serially; otherwise (small folders, or few keys) both sides are listed serially, a page at a time each.
 Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
 12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
 holds a few more pages.
