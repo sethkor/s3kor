@@ -95,9 +95,9 @@ GitHub's OIDC token for the `aws-integration` environment, that may use only the
 `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which only secrets
 are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in buckets of
 its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group only limits
-cost, one run at a time per group: pushes share one, nightly and by-hand runs (the ones that benchmark) have their own,
-and so does a release's run, so no push can cancel a benchmark or a release. A run first checks that staging holds the
-golden set.
+cost, one run at a time per group: pushes to branches other than `master` share one; pushes to `master`, nightly and
+by-hand runs (the ones that benchmark), and a release's run each have their own, so no branch push can cancel
+`master`'s runs, a benchmark or a release. A run first checks that staging holds the golden set.
 
 Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
@@ -205,8 +205,8 @@ After changing the set: `go run ./tools/stagingset manifest > internal/stagingse
 
 An early, approximate sign that a change made something slower, on every real-S3 run, pushes to any branch
 included. The job keeps each passing test's seconds (top-level tests and subtests, from the `-v` output) as its
-`test-timings` artifact (90 days), and compares them with each test's median in the last 5 successful `master` runs'
-artifacts. A test more than 2× **and** more than 10 seconds slower than its median gets a warning in the log and a
+`test-timings` artifact (90 days; only a run that succeeded, below), and compares them with each test's median in
+the last 5 successful `master` runs' artifacts. A test more than 2× **and** more than 10 seconds slower than its median gets a warning in the log and a
 table in the job summary. It never fails the run: the tests run 8 at a time against real S3 from a shared runner,
 so their timings are noisy. With no earlier `master` run's timings to read, it only says so
 ([tools/benchgate/timings.go](tools/benchgate/timings.go); `go run ./tools/benchgate -timings tests.txt`).
@@ -216,8 +216,8 @@ so their timings are noisy. With no earlier `master` run's timings to read, it o
 `TestAWSBench` (`awsbench_test.go`) times s3kor's own commands against real S3, to track its performance from
 release to release: **nightly** on `master`, **by hand** (**Actions → Integration (AWS) → Run workflow**, on any
 branch), and in a **release that asks for them** (`benchmark`, below). Not on a push (the maintainer, 2026-12-21, departing
-from issue 198's "every run"): they take about 12 minutes, and the integration tests' one queue would hold every
-push behind them. It runs after the other tests, alone, so nothing else shares the runner's network, and records
+from issue 198's "every run"): they take about 12 minutes and cost about US$0.13 a run (below), too much for every
+push. It runs after the other tests, alone, so nothing else shares the runner's network, and records
 each operation's median, timing the s3kor command alone, without the setup or the aws CLI's checks.
 
 Each operation is chosen to time s3kor's own work (parts in flight, many objects at once, listing and comparing),
@@ -240,15 +240,23 @@ is about 12 minutes.
 
 The names are what `gate.json` and every `benchmarks.json` know them by: renaming one starts its history again.
 
-- **Every benchmarked run:** a table in the run's summary, compared with the baseline (next), and the results kept
-  as the run's `benchmarks` artifact for 90 days.
+- **Every benchmarked run:** a table in the run's summary, compared with the baseline (next).
+- **Only a run that succeeded is recorded** ([issue 243](https://github.com/sethkor/s3kor/issues/243)): its results
+  are kept as the run's `benchmarks` artifact for 90 days, and its test timings as `test-timings`, uploaded last,
+  only when everything before them passed (the benchmarks only when every one was timed). A failed, cancelled or
+  timed-out run's numbers are in its job summary only. A re-run's attempt replaces the last attempt's artifacts, and
+  every lookup (the baselines, the test timings, `nightly.sh`) reads a successful run's artifact only if its latest
+  attempt uploaded it ([fetch-artifact.sh](tools/benchgate/fetch-artifact.sh)). So a release's `benchmarks.json`
+  comes only from a run whose gate passed it (below).
 - **The baseline** is the newest three of the last 100 releases that have a `benchmarks.json` asset: each
   benchmark's fastest median among them, a ratchet, so a slowdown spread over several releases still adds up. A
   release without the asset is skipped. Until a release has one, a nightly or by-hand run compares with the newest
   `benchmarks` artifact of a successful nightly or by-hand `master` run instead; with neither, the run is its own
   baseline. To take one by hand: `gh workflow run integration-aws.yml --repo sethkor/s3kor --ref master`.
 - **A release with `benchmark` ticked** attaches its run's results as `benchmarks.json` (release assets don't
-  expire, so those releases are the history) and puts the table in its release notes.
+  expire, so those releases are the history) and puts the table in its release notes, if every benchmark was timed.
+  One that wasn't (a warning while the gate only warns; let through with `accept-slower` once it enforces, below)
+  goes without both, on purpose: a partial set would leave holes in the next releases' baseline.
 - **The gate** ([tools/benchgate](tools/benchgate), settings in [gate.json](tools/benchgate/gate.json)) applies to
   such a release. A gated benchmark is over the line when its median is more than 1.5× the baseline's **and** more
   than its floor slower. One over the line runs again (3 samples), and only slow twice counts. Holes count as a

@@ -16,11 +16,11 @@ trap 'rm -rf "$work"' EXIT
 gh run list --repo "$repo" --workflow integration-aws.yml --branch master --event schedule --status success \
 	--limit "$runs" --json databaseId --jq '.[].databaseId' >"$work/ids"
 while read -r id; do
-	if gh run download "$id" --repo "$repo" --name benchmarks --dir "$work/$id" 2>/dev/null &&
+	if GITHUB_REPOSITORY=$repo "$(dirname "$0")/fetch-artifact.sh" "$id" benchmarks "$work/$id" &&
 		[ -s "$work/$id/run.jsonl" ]; then
 		echo "run $id" >&2
 	else
-		echo "run $id: no benchmarks artifact (expired, or before the benchmarks)" >&2
+		echo "run $id: skipped" >&2
 	fi
 done <"$work/ids"
 
