@@ -1575,7 +1575,9 @@ Some syncs hold the destination's whole listing in memory and look each source u
 - from a local source that isn't a folder.
 
 `--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order: without it, such
-a store fails the sync with "the listing's keys aren't in ascending order".
+a store fails the sync with "the listing's keys aren't in ascending order". Every key a listing reads is checked, but
+a listing that stops early (at the end of a folder, or at `--stop-at`) can't check the keys it never reads: give
+`--no-merge-join` for such a store rather than rely on the check.
 
 ### Moving between providers
 
