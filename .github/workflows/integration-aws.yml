@@ -370,6 +370,11 @@ jobs:
         if: ${{ !cancelled() }}
         id: over
         run: |
+          # While the gate only warns, a second look (up to 30 minutes) could only change a warning.
+          if ! jq -e '.enforce == true' tools/benchgate/gate.json >/dev/null; then
+            echo "gate.json doesn't enforce: no second look"
+            exit 0
+          fi
           go run ./tools/benchgate -run bench/run.jsonl -over bench/over.txt >/dev/null
           echo "ops=$(paste -sd, bench/over.txt 2>/dev/null || true)" >>"$GITHUB_OUTPUT"
       # A fresh session for the second look too.

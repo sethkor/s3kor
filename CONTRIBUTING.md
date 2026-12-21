@@ -106,7 +106,7 @@ Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 | Bucket | Region | What the tests do there |
 |---|---|---|
 | `staging` | ap-southeast-2 | read the golden set (below); the role can't write to it |
-| `main` | ap-southeast-2 | versioned: each run copies the golden set into its own prefix (`S3KOR_AWS_RUN`) by server-side copy, the reset, and each test works under `RUN/TestName/` |
+| `main` | ap-southeast-2 | versioned: each run copies the golden set into its own prefix (`S3KOR_AWS_RUN`) by server-side copy, the reset, and each test works under `RUN/TestName/`; CodeBuild's benchmark results go under `bench-results/` (below). Everything here, noncurrent versions too, expires after a day |
 | `scratch` | ap-southeast-2 | versioned: S3 to S3 copies from main and staging and `sync --delete` (`TestAWSScratch`, under `RUN/TestAWSScratch/`) |
 | `payer` | ap-southeast-2 | Requester Pays: `--request-payer requester` on every command |
 | `xregion` | us-east-1 | `--detect-region`, and copies, `sync` and `mv` across Regions |
@@ -265,8 +265,8 @@ history again.
 
 - **The gate** ([tools/benchgate](tools/benchgate), settings in [gate.json](tools/benchgate/gate.json)): a gated
   benchmark is over the line when its median is more than **1.25×** the base binary's (`ratio`; a benchmark's own
-  `ratio` in `gate.json` replaces it). In a release, one over the line runs again (3 rounds, A/B again), and only slow
-  twice counts. Holes count as a slowdown too, so none slips through unseen: a gated benchmark not timed, one not
+  `ratio` in `gate.json` replaces it). In a release, once `gate.json` enforces, one over the line runs again (3 rounds,
+  A/B again), and only slow twice counts. Holes count as a slowdown too, so none slips through unseen: a gated benchmark not timed, one not
   timed on the base binary, and a base that couldn't be found or built. Until `gate.json`'s `enforce` is `true`, any
   of these is a warning; then it stops the release before anything is tagged, unless the release is run with
   `accept-slower` (below). The same goes for anything else that leaves nothing to compare (benchmarks that failed or
@@ -327,8 +327,9 @@ by name, as it does the role's ARN: a new CodeBuild setting kept as a secret nee
 The job records the project and the build's compute type with each run. The integration role needs
 `codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects and
 `s3:GetObject` and `s3:ListBucket` on the results prefix; the project's own role, what the tests' role has on the test
-buckets and `s3:PutObject` on the results prefix. The build removes what it made under its run's prefix when it ends,
-and the job's cleanup does it again.
+buckets and `s3:PutObject` on the results prefix. The build removes the test objects it made under its run's prefix
+(`S3KOR_AWS_RUN`) when it ends, and the job's cleanup does it again; neither touches its results under
+`bench-results/`, which only the bucket's expiry removes.
 
 #### Cost
 

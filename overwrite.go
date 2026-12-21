@@ -235,21 +235,37 @@ func (cp *BucketCopier) createFile(path string) (f *os.File, made string, err er
 	return f, "", err
 }
 
-// linkTarget is the path a chain of symbolic links starting at path ends at: path itself if it isn't a link. A
-// relative link is joined to its directory without cleaning the result, so a ".." in it is resolved as the system
-// does, through a linked directory. A chain longer than 40 ends where it got to, which the system then refuses.
+// linkTarget is the path a chain of symbolic links starting at path ends at: path itself if it isn't a link. A chain
+// longer than 40 ends where it got to, which the system then refuses.
 func linkTarget(path string) string {
 	for range 40 {
 		dest, err := os.Readlink(path)
 		if err != nil {
 			return path
 		}
-		if !filepath.IsAbs(dest) {
-			dest = filepath.Dir(path) + string(filepath.Separator) + dest
-		}
-		path = dest
+		path = linkedPath(path, dest)
 	}
 	return path
+}
+
+// linkedPath is the path that dest, what the link at path holds, names. A relative one is put after the link's folder,
+// everything up to path's last separator, with nothing cleaned: a ".." in either is then resolved as the system does,
+// through a linked folder, where filepath.Dir and Join would drop it with the name before it
+// (https://github.com/sethkor/s3kor/issues/225). On Windows, one rooted without a drive (\foo) is on the link's own
+// drive, and one relative to a drive's current folder (C:foo) is left to the system.
+func linkedPath(path, dest string) string {
+	volume := filepath.VolumeName(path)
+	switch {
+	case dest == "" || filepath.IsAbs(dest) || filepath.VolumeName(dest) != "":
+		return dest
+	case os.IsPathSeparator(dest[0]):
+		return volume + dest
+	}
+	end := len(path)
+	for end > len(volume) && !os.IsPathSeparator(path[end-1]) {
+		end--
+	}
+	return path[:end] + dest
 }
 
 // ifNoneMatch is the If-None-Match value of a write under --no-clobber, else nil.
