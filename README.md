@@ -1612,16 +1612,19 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    must match its endpoint (`us-west-004` for `https://s3.us-west-004.backblazeb2.com`). Unset `AWS_ENDPOINT_URL`
    and `AWS_ENDPOINT_URL_S3`, which would apply to both sides.
 
+   Moving to AWS S3 itself, leave out its `endpoint_url`. If the old provider has read-only keys, use one for `old`:
+   nothing before step 5 writes to the old bucket.
+
    `~/.aws/config`:
 
    ```
    [profile old]
-   region = us-east-1
-   endpoint_url = https://s3.old-provider.example
-
-   [profile new]
    region = us-west-004
    endpoint_url = https://s3.us-west-004.backblazeb2.com
+
+   [profile new]
+   region = us-east-1
+   endpoint_url = https://s3.new-provider.example
    ```
 
    `~/.aws/credentials` (no `profile` before the name here):
@@ -1649,7 +1652,7 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    s3kor --profile old sync s3://old-bucket/ s3://new-bucket/ --dest-profile new
    ```
 
-3. Cutover. From here until step 4's `compare` exits `0`, nothing may write to either bucket: stop every app that
+3. Cutover. From here until step 4 is complete, nothing may write to either bucket: stop every app that
    writes to the old one, and don't point anything at the new one yet. Then run the sync again with `--delete`, so
    that the new bucket has only what the old one has ([Deleting with --delete](#deleting-with---delete)). `--delete`
    removes anything in the new bucket that the old one lacks, including anything an app has already written there.
@@ -1666,21 +1669,35 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    without them a key containing `*` or `?` is a pattern that deletes every key it matches, and the shell splits a
    key containing a space.
 4. Finish with a `--checksum` pass, which compares same-sized pairs by content rather than by modification time
-   ([Comparing with --checksum](#comparing-with---checksum)), then check with `compare`, which exits `0` when the two
-   match. Move your apps to the new bucket only once it does.
+   ([Comparing with --checksum](#comparing-with---checksum)), then check with `compare --strict`, which exits `0` only
+   when the two match and every pair was compared by content. Move your apps to the new bucket only once it exits `0`,
+   or you have checked by hand every pair it couldn't compare (below) and it reports nothing else.
 
    ```
    s3kor --profile old sync --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
-   s3kor --profile old compare --checksum s3://old-bucket/ s3://new-bucket/ --dest-profile new
+   s3kor --profile old compare --checksum --strict s3://old-bucket/ s3://new-bucket/ --dest-profile new
    ```
 
    Watch stderr. A pair can't be compared by content when the two sides share no checksum and their ETags aren't
    both MD5s (SSE-KMS or SSE-C objects, or a provider whose ETags aren't MD5s), or when they were uploaded in parts
-   of different sizes. Such a pair falls back, with a warning, to the date rule in `sync` and to size alone in
-   `compare`. A copy with `--dest-profile` uploads large objects in 5 MiB parts ([Supports different AWS account
+   of different sizes. Such a pair falls back, with a warning, to the date rule in `sync`; `compare --strict` names it
+   and exits `2` (without `--strict`, `compare` goes by its size alone and can exit `0`). A copy
+   with `--dest-profile` uploads large objects in 5 MiB parts ([Supports different AWS account
    credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so an object the
-   source holds in parts of another size is usually checked by size alone. In `compare`, a HeadObject that fails is
-   a failure (exit `2`), not a fallback; `sync` falls back for it, as for any pair it can't compare.
+   source holds in parts of another size usually can't be compared by content. Check each one `--strict` names by
+   hand: download it from both sides and compare the two files (`cmp`). In `compare`, a HeadObject that fails is a
+   failure too (exit `2`); `sync` falls back for it, as for any pair it can't compare.
+5. Once your apps run on the new bucket and you no longer need the old one, empty it. This can't be undone, and it
+   needs a key that may delete. It also deletes the older versions, which `sync` didn't copy: download any you need
+   first. In a versioned bucket, which every Backblaze B2 bucket is, a plain `rm` leaves the old versions stored (and
+   billed), so delete every version ([Remove](#remove---rm)), after a dry run whose `-v` lists each one:
+
+   ```
+   s3kor --profile old rm -r --all-versions --dry-run -v s3://old-bucket/
+   s3kor --profile old rm -r --all-versions s3://old-bucket/
+   ```
+
+   Unfinished multipart uploads stay, and can be billed too: `--multi-part` aborts them as well (untested on B2).
 
 Before you start:
 
@@ -1688,7 +1705,11 @@ Before you start:
   again ([Supports different AWS account
   credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so run it close to
   the data.
-- Check the source provider's egress pricing, and any free allowance, first.
+- Check the source provider's egress pricing, and any free allowance or cap, first. Backblaze B2 refuses downloads
+  (403) once the account's cap on download bandwidth or transactions is reached, which can stop a move part way:
+  raise it on B2's Caps & Alerts page, then run the same `sync` again, which copies what is left.
+- Objects are copied as they are: s3kor doesn't encrypt them itself before uploading. For that, use a tool such as
+  restic or rclone's crypt.
 - `sync` compares the two sides as it lists them, so a destination of millions of objects needs no more memory than a
   small one, if the other provider lists keys in byte order as S3 does; if it doesn't, give `--no-merge-join`
   ([Memory and key order](#memory-and-key-order---no-merge-join)).
@@ -1699,10 +1720,18 @@ Before you start:
   (default `AES256`) and `--storage-class` (default `STANDARD`). The source object's own ACL, encryption and class
   aren't kept. You can pick other values from each flag's list, but not leave them out, so a provider that rejects
   one of them fails every upload, and one that ignores them applies its own.
-- s3kor is untested against Backblaze B2 (endpoint `https://s3.<region>.backblazeb2.com`) and every provider but AWS
-  S3 and the stores CI runs against, SeaweedFS and moto (https://github.com/sethkor/s3kor/issues/214). A feature a
-  provider doesn't support may fail, such as object tags, which a copy sends whenever the source object has them; an
-  issue saying what worked helps others.
+- A feature a provider doesn't support may fail, such as object tags, which a copy sends whenever the source object
+  has them: Backblaze B2 refuses an upload with tags.
+
+Moves tested (https://github.com/sethkor/s3kor/issues/214):
+
+| From | To | s3kor | Date | What was tested |
+|---|---|---|---|---|
+| Backblaze B2 | AWS S3 | 0.15.0, 0.19.0 | 2026-12-22 | 480 objects, 79 MiB, the largest 30 MiB: `sync`, `sync --delete`, `compare --checksum` (one object, uploaded in other part sizes, by size alone; `--strict` not run) |
+| Backblaze B2 | A local folder | 0.15.0, 0.19.0 | 2026-12-22 | The same objects: `sync`, and every file compared with the original (a restic repository with `restic check --read-data`) |
+
+On B2 itself, `cp` and `sync` uploads, `sync --delete`, `mv` and `rm -r --all-versions` of a prefix worked too. CI runs
+against AWS S3, SeaweedFS and moto. Any other provider is untested: an issue saying what worked helps others.
 
 ## Compare - compare
 
@@ -2039,9 +2068,9 @@ Please raise an issue for anything you'd like added.
 
 ## Tested with
 
-CI runs the tests on Linux, macOS and Windows. s3kor has been used against AWS S3, AWS Snowball and S3 through a VPC
-endpoint (see Custom Endpoints). If you run it against another S3-compatible store, an issue saying whether it worked
-helps others.
+CI runs the tests on Linux, macOS and Windows. s3kor has been used against AWS S3, AWS Snowball, S3 through a VPC
+endpoint (see Custom Endpoints) and Backblaze B2 ([what was tested](#moving-between-providers)). If you run it against
+another S3-compatible store, an issue saying whether it worked helps others.
 
 ## Contributing
 
