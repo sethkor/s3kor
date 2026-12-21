@@ -148,6 +148,9 @@ jobs:
           # release, which doesn't pass it (B2 being down mustn't stop one): TestAWSTwoProviders then skips itself.
           S3KOR_B2_KEY_ID: ${{ secrets.S3KOR_B2_KEY_ID }}
           S3KOR_B2_KEY: ${{ secrets.S3KOR_B2_KEY }}
+          # 1 once the key is set: its absence then fails the test, except in a release. An environment variable of
+          # aws-integration, so it's set without a PR.
+          S3KOR_B2_READY: ${{ !inputs.release && vars.S3KOR_B2_READY || '' }}
         run: |
           set -o pipefail
           mkdir -p bench

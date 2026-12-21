@@ -188,15 +188,20 @@ func runAWS(m *testing.M) (code int, err error) {
 // awsInCI reports whether the tests run in GitHub Actions.
 func awsInCI() bool { return os.Getenv("GITHUB_ACTIONS") == "true" }
 
-// awsCleanup removes everything this run made: its prefix in main, scratch, payer and xregion, every version and
-// multipart upload, and its mb buckets; and, with sweep, any mb bucket over awsMbMaxAge old, left by a run that died.
+// awsCleanup removes everything this run made: its prefix in main, scratch, payer, xregion and awsTwoName, every version
+// and multipart upload, and its mb buckets; and, with sweep, any mb bucket but awsTwoName over awsMbMaxAge old, left by
+// a run that died.
 func awsCleanup(sweep bool) error {
 	errs := []error{
 		awsEmpty(awsMain, awsRun+"/", awsRegion),
 		awsEmpty(awsScratch, awsRun+"/", awsRegion),
 		awsEmpty(awsPayer, awsRun+"/", awsRegion),
 		awsEmpty(awsXReg, awsRun+"/", awsXRegion),
-		awsGone(awsEmpty(awsTwoName, awsRun+"/", awsRegion)), // there once a run with a B2 key has made it
+	}
+	// Shared, and there only once a run with a B2 key has made it. A warning only: a run without the key, such as a
+	// release's, mustn't go red over it.
+	if err := awsGone(awsEmpty(awsTwoName, awsRun+"/", awsRegion)); err != nil {
+		fmt.Fprintf(os.Stderr, "aws integration: warning: emptying %s/%s: %v\n", awsTwoName, awsRun, err)
 	}
 	// This run's own buckets whether or not they're listed yet (bucket listing is eventually consistent): gone is no
 	// error, so a run that never made them, or removed them itself, finds nothing to do.

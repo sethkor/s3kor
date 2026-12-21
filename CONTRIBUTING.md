@@ -136,7 +136,9 @@ release's, and only where `S3KOR_B2_KEY_ID` and `S3KOR_B2_KEY` are set: in CI, s
 environment. Any branch's run gets them, so they must be a B2 application key limited to that one bucket (read and
 write, with "allow list all bucket names"), in an account with a spending cap. The B2 bucket is made by hand: private,
 in `us-west-004`, with a lifecycle rule that deletes files after a day or so, for a run that dies before it cleans up.
-The AWS one is made by the first run and stays, holding nothing between runs.
+The AWS one is made by the first run and stays, holding nothing between runs. Once the secrets are set, set the
+environment's variable `S3KOR_B2_READY` to `1`: a missing key then fails the test rather than skipping it. B2 being down,
+or refusing requests past a daily cap, fails the run too, and a nightly run then skips its benchmarks.
 
 **Real restores** (`awsrestore_test.go`) cost money, so they run only where the workflow asks for them. Each run
 uploads its own objects of a few bytes straight into an archive class (a PutObject with the storage class archives at

@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A move between two providers whose buckets have the same name (https://github.com/sethkor/s3kor/issues/214): AWS S3
@@ -90,6 +92,8 @@ func runProviders(env []string, name string, args ...string) (awsResult, error) 
 // not read).
 func providerCLI(env []string, profile string, v any, op string, args ...string) error {
 	args = append([]string{"--output", "json", "--profile", profile, "s3api", op, "--bucket", awsTwoName}, args...)
+	// Only the checksums S3 requires: which others B2 takes from the aws CLI isn't what's tested.
+	env = append(slices.Clone(env), "AWS_REQUEST_CHECKSUM_CALCULATION=when_required")
 	res, err := runProviders(env, "aws", args...)
 	if err != nil {
 		return err
@@ -125,14 +129,19 @@ func TestAWSTwoProviders(t *testing.T) {
 	needAWS(t)
 	b2ID, b2Key := os.Getenv("S3KOR_B2_KEY_ID"), os.Getenv("S3KOR_B2_KEY")
 	if b2ID == "" || b2Key == "" {
-		t.Skip("no B2 key: S3KOR_B2_KEY_ID and S3KOR_B2_KEY aren't both set")
+		const why = "no B2 key: S3KOR_B2_KEY_ID and S3KOR_B2_KEY aren't both set"
+		if os.Getenv("S3KOR_B2_READY") == "1" {
+			t.Fatal(why + ", though S3KOR_B2_READY says they are")
+		}
+		t.Skip(why)
 	}
 	env := providersEnv(t, b2ID, b2Key)
 	if err := awsMakeTwo(); err != nil {
 		t.Fatal(err)
 	}
 	root := strings.TrimSuffix(testPrefix(t), "/") // a plain prefix: the subtests' (root-<name>/) too
-	t.Cleanup(func() {                             // AWS's side again in awsCleanup, if the run dies first; B2's by its lifecycle rule
+	// AWS's side again in awsCleanup, if the run dies first; B2's by its lifecycle rule.
+	t.Cleanup(func() {
 		for _, p := range []string{profAWS, profB2} {
 			if err := emptyProvider(env, p, root); err != nil {
 				t.Errorf("cleaning up %s: %v", p, err)
@@ -202,6 +211,17 @@ func TestAWSTwoProviders(t *testing.T) {
 				if got, want := keys(list(t, d.to, p)), []string{p + "a", p + "sub/b c"}; !slices.Equal(got, want) {
 					t.Errorf("the destination has %q, want %q", got, want)
 				}
+				// Each is one PUT, so its ETag is its MD5 on both sides: the contents match, whatever compare says.
+				etags := func(objs []providerObject, prefix string) map[string]string {
+					m := make(map[string]string)
+					for _, o := range objs {
+						m[strings.TrimPrefix(o.Key, prefix)] = strings.Trim(o.ETag, `"`)
+					}
+					return m
+				}
+				if got, want := etags(list(t, d.to, p), p), etags(before, src); !maps.Equal(got, want) {
+					t.Errorf("the destination's ETags are %v, want the source's %v", got, want)
+				}
 				if after := list(t, d.from, p); !slices.Equal(before, after) {
 					t.Errorf("the source changed:\nbefore %v\nafter  %v", before, after)
 				}
@@ -231,14 +251,20 @@ func TestAWSTwoProviders(t *testing.T) {
 	}
 }
 
-// awsMakeTwo makes awsTwoName in the test account, unless it's there already.
+// awsMakeTwo makes awsTwoName in the test account, unless it's there already. OperationAborted means another run is
+// making it, or it was just deleted (a branch from before this test sweeps it as a leftover): tried again for a while.
 func awsMakeTwo() error {
-	_, err := awsOut(nil, "s3api", "create-bucket", "--region", awsRegion, "--bucket", awsTwoName,
-		"--create-bucket-configuration", "LocationConstraint="+awsRegion)
-	// OperationAborted: another run is making it.
-	if code := awsErrorCode(err); err != nil && code != "BucketAlreadyOwnedByYou" && code != "OperationAborted" {
-		return err
+	for try := 1; ; try++ {
+		_, err := awsOut(nil, "s3api", "create-bucket", "--region", awsRegion, "--bucket", awsTwoName,
+			"--create-bucket-configuration", "LocationConstraint="+awsRegion)
+		if err == nil || awsErrorCode(err) == "BucketAlreadyOwnedByYou" {
+			break
+		}
+		if awsErrorCode(err) != "OperationAborted" || try == 20 {
+			return err
+		}
+		time.Sleep(15 * time.Second)
 	}
-	_, err = awsOut(nil, "s3api", "wait", "bucket-exists", "--region", awsRegion, "--bucket", awsTwoName)
+	_, err := awsOut(nil, "s3api", "wait", "bucket-exists", "--region", awsRegion, "--bucket", awsTwoName)
 	return err
 }
