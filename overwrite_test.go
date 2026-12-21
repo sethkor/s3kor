@@ -454,7 +454,9 @@ func TestCreateFileDanglingLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	if made != filepath.Join(dir, "sub", "..", "target") || filepath.Clean(made) != target {
+	// Joined as the system resolves it, not cleaned (filepath.Join would drop "sub/..").
+	if want := filepath.Join(dir, "sub") + string(filepath.Separator) + filepath.Join("..", "target"); made != want ||
+		filepath.Clean(made) != target {
 		t.Errorf("made %q, want the link's target %q", made, target)
 	}
 	if _, err := os.Stat(target); err != nil {
