@@ -465,8 +465,11 @@ So give a pull request a title that reads well as a line of release notes. Fix a
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
 writes the Scoop manifest too) is a secret of the `release` environment, which only `master` can deploy to. So is
 the winget token, `WINGET_GITHUB_TOKEN`: a classic token with only `public_repo` and an expiry, of the maintainer's
-machine account, which owns the fork. That account has Write here, so the token could push branches or publish a
-release, but `master` takes only pull requests the maintainer approves. It has to be classic: opening the pull request writes to
+machine account, which owns the fork. That account has Write here and on other public repositories, so a leaked token
+could push branches there, or make a new tag and publish a release outside this workflow, with none of its checks
+(such a release has no attestation from this workflow on `master`, so README.md's "Verifying a download" fails it).
+It couldn't merge to `master`, whose ruleset wants the maintainer's approval as code owner. Only the winget step gets
+the token, and that step runs no third-party action. It has to be classic: opening the pull request writes to
 microsoft/winget-pkgs, and GitHub's docs list contributing to public repositories the user isn't a member of as
 something a fine-grained token can't do.
 
