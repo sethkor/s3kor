@@ -31,6 +31,9 @@ type restoreStub struct {
 	restoreField, archive map[string]string
 	// headFails are keys whose HeadObject fails (403).
 	headFails map[string]bool
+	// reclassed is the class a HeadObject gives, by key, once a RestoreObject for the key was sent: an object
+	// overwritten or moved to another class between the plan and its restore.
+	reclassed map[string]string
 	answer    func(key string) (int, string)
 	// listCode, when set, is the error code a listing fails with (403); with listLater, only its second page does,
 	// after a first page of every object, marked truncated.
@@ -79,6 +82,11 @@ func (s *restoreStub) client() *fakeS3 {
 			s.mu.Lock()
 			s.heads++
 			s.versions[key] = q.Get("versionId")
+			if c, ok := s.reclassed[key]; ok {
+				if _, sent := s.restores[key]; sent {
+					class = c
+				}
+			}
 			s.mu.Unlock()
 			if s.headFails[key] {
 				return 403, nil, ""
@@ -176,6 +184,8 @@ func TestRestoreState(t *testing.T) {
 		{"INTELLIGENT_TIERING", "ARCHIVE_ACCESS", "", "", time.Time{}},
 		{"INTELLIGENT_TIERING", "DEEP_ARCHIVE_ACCESS", `ongoing-request="true"`, reasonInProgress, time.Time{}},
 		{"INTELLIGENT_TIERING", "", `ongoing-request="false"`, reasonAlreadyRestored, time.Time{}},
+		// Archived again after an earlier restore: the archive status says it's in an archive tier now.
+		{"INTELLIGENT_TIERING", "ARCHIVE_ACCESS", `ongoing-request="false"`, "", time.Time{}},
 	} {
 		got, exp := restoreState(tc.class, tc.archive, tc.restore)
 		if got != tc.want || !exp.Equal(tc.expiry) {
@@ -281,12 +291,15 @@ func TestRestorePlanSkips(t *testing.T) {
 }
 
 // S3's answers to a RestoreObject the plan sent: 202 a restore requested; 200 one restored since the plan (its expiry
-// moved: expiry_extended), and 409 one started since, both skipped; an Intelligent-Tiering object that left its archive tier not
-// archived; and any other error a failure: exit 1.
+// moved: expiry_extended), and 409 one started since, both skipped; an Intelligent-Tiering object that left its
+// archive tier, or a GLACIER one a fresh HeadObject finds in another class, not archived (with its class now); and any
+// other error a failure, an InvalidObjectState for a GLACIER object that's still GLACIER included: exit 1.
 func TestRestoreResponses(t *testing.T) {
 	s := &restoreStub{classes: map[string]string{"new": "GLACIER", "done": "GLACIER", "busy": "DEEP_ARCHIVE",
-		"warm": "INTELLIGENT_TIERING", "cool": "INTELLIGENT_TIERING", "denied": "GLACIER"},
-		archive: map[string]string{"warm": "ARCHIVE_ACCESS", "cool": "ARCHIVE_ACCESS"},
+		"warm": "INTELLIGENT_TIERING", "cool": "INTELLIGENT_TIERING", "denied": "GLACIER", "moved": "GLACIER",
+		"stuck": "GLACIER"},
+		reclassed: map[string]string{"moved": "STANDARD"},
+		archive:   map[string]string{"warm": "ARCHIVE_ACCESS", "cool": "ARCHIVE_ACCESS"},
 		answer: func(key string) (int, string) {
 			switch key {
 			case "done":
@@ -295,7 +308,7 @@ func TestRestoreResponses(t *testing.T) {
 				return 409, "RestoreAlreadyInProgress"
 			case "warm":
 				return 403, "ObjectAlreadyInActiveTierError"
-			case "cool":
+			case "cool", "moved", "stuck":
 				return 403, "InvalidObjectState"
 			case "denied":
 				return 403, "AccessDenied"
@@ -304,31 +317,39 @@ func TestRestoreResponses(t *testing.T) {
 		}}
 	rec := &recordingReporter{}
 	err := runRestoreStub(t, s, rec, "s3://bucket/", restoreOptions{recursive: true, days: 7, yes: true})
-	if failureCount(err) != 1 || exitCode(err) != exitFailed {
-		t.Fatalf("err %v: %d failures, exit %d; want 1 failure, exit %d", err, failureCount(err), exitCode(err), exitFailed)
+	if failureCount(err) != 2 || exitCode(err) != exitFailed {
+		t.Fatalf("err %v: %d failures, exit %d; want 2 failures, exit %d", err, failureCount(err), exitCode(err), exitFailed)
 	}
 	rec.check(t)
-	if len(rec.failures) != 1 || !strings.Contains(rec.failures[0].Error(), "s3://bucket/denied") ||
-		!strings.Contains(rec.failures[0].Error(), "AccessDenied") {
-		t.Errorf("failures %v, want denied's AccessDenied", rec.failures)
+	failed := map[string]string{}
+	for _, f := range rec.failures {
+		src, _, _ := failedObject(f)
+		failed[src] = f.Error()
 	}
-	if src, _, _ := failedObject(rec.failures[0]); src != "s3://bucket/denied" {
-		t.Errorf("the failure names %q, want s3://bucket/denied", src)
+	for src, code := range map[string]string{"s3://bucket/denied": "AccessDenied",
+		"s3://bucket/stuck": "InvalidObjectState"} {
+		if !strings.Contains(failed[src], code) {
+			t.Errorf("failures %v, want %s's %s", rec.failures, src, code)
+		}
 	}
 	evs := eventsByKey(rec)
 	for k, want := range map[string]objectEvent{
-		"new":  {op: opRestore},
-		"done": {op: opSkip, reason: reasonExpiryExtended},
-		"busy": {op: opSkip, reason: reasonInProgress},
-		"warm": {op: opSkip, reason: reasonNotArchived},
-		"cool": {op: opSkip, reason: reasonNotArchived},
+		"new":   {op: opRestore},
+		"done":  {op: opSkip, reason: reasonExpiryExtended},
+		"busy":  {op: opSkip, reason: reasonInProgress},
+		"warm":  {op: opSkip, reason: reasonNotArchived},
+		"cool":  {op: opSkip, reason: reasonNotArchived},
+		"moved": {op: opSkip, reason: reasonNotArchived, storageClass: "STANDARD"},
 	} {
-		if ev := evs[k]; ev.op != want.op || ev.reason != want.reason {
+		if ev := evs[k]; ev.op != want.op || ev.reason != want.reason ||
+			want.storageClass != "" && ev.storageClass != want.storageClass {
 			t.Errorf("%s: event %+v, want op %s, reason %q", k, ev, want.op, want.reason)
 		}
 	}
-	if _, ok := evs["denied"]; ok {
-		t.Errorf("a failed object has an event too: %+v", evs["denied"])
+	for _, k := range []string{"denied", "stuck"} {
+		if _, ok := evs[k]; ok {
+			t.Errorf("a failed object has an event too: %+v", evs[k])
+		}
 	}
 }
 
@@ -762,6 +783,22 @@ func TestRestoreRefusesNullStdin(t *testing.T) {
 	err = runRestore(sess, &recordingReporter{})
 	if exitCode(err) != exitUsage || !errors.Is(err, errNoTerminalYes) || !strings.Contains(err.Error(), "--yes") {
 		t.Errorf("stdin on %s: %v, want the refusal naming --yes (exit 2)", os.DevNull, err)
+	}
+}
+
+// --estimate with -q (--output=silent) is refused at once (exit 2): the estimate is part of the plan, which the silent
+// reporter doesn't print. Nothing is listed or headed.
+func TestRestoreEstimateQuiet(t *testing.T) {
+	estimate, yes := *restoreEstimateFlag, *restoreYes
+	t.Cleanup(func() { *restoreEstimateFlag, *restoreYes = estimate, yes })
+	*restoreEstimateFlag, *restoreYes = true, true
+	sess := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("%s %s before the refusal", r.Method, r.URL)
+		return nil, errors.New("no request expected")
+	}))
+	err := runRestore(sess, silentReporter{})
+	if exitCode(err) != exitUsage || err == nil || !strings.Contains(err.Error(), "--estimate") {
+		t.Errorf("--estimate with -q: %v, want a refusal naming --estimate (exit 2)", err)
 	}
 }
 

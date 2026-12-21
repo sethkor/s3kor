@@ -26,12 +26,12 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags, or
   sets them from flags (`--metadata-directive REPLACE`, `--tags`). `cp --no-clobber`, `--if-size-differ` and
   `--if-source-newer` keep a destination that exists rather than overwrite it.
-- **Built to keep going:** a request the server throttles (SlowDown, any 503) is retried 30 times, backing off up to 5
-  minutes, with no shared retry quota, so a burst of errors across thousands of parallel transfers doesn't leave later
-  requests without retries. Other transient errors (a 500, a dropped connection) get 9 retries, backing off about 25
-  seconds in all, so a server that fails every write ends the copy with its error rather than leaving it running for
-  most of an hour. The other side of that: a network outage longer than about half a minute fails the files in flight
-  (run the sync again).
+- **Built to keep going:** a request the server throttles (SlowDown, any other 503 but a restore's
+  `GlacierExpeditedRetrievalNotAvailable`) is retried 30 times, backing off up to 5 minutes, with no shared retry
+  quota, so a burst of errors across thousands of parallel transfers doesn't leave later requests without retries. Other
+  transient errors (a 500, a dropped connection) get 9 retries, backing off about 25 seconds in all, so a server that
+  fails every write ends the copy with its error rather than leaving it running for most of an hour. The other side of
+  that: a network outage longer than about half a minute fails the files in flight (run the sync again).
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
   `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
   refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
@@ -524,7 +524,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `is_latest` | `list` with `--all-versions` | Whether this is the key's current version |
 | `delete_marker` | `list` with `--all-versions` | `true` for a delete marker |
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
-| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `already_restored` (a restored copy is there to read), `expiry_extended` (restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`), `in_progress` (a restore is under way) or `not_archived` (an Intelligent-Tiering object that left its archive tier after the plan; the plan's own not-archived objects get no record, only the count). On a `status` record, the archived object's state: `already_restored`, `in_progress` or `not_started` |
+| `reason` | `skip`, `status` | Why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `already_restored` (a restored copy is there to read), `expiry_extended` (restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`), `in_progress` (a restore is under way) or `not_archived` (an object that left its archive tier after the plan, its `storage_class` then the one it has now; the plan's own not-archived objects get no record, only the count). On a `status` record, the archived object's state: `already_restored`, `in_progress` or `not_started` |
 | `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
 | `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
@@ -1205,7 +1205,9 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
 - **The plan** lists and filters, then reads each archived object with a HeadObject (objects of other classes need
   none) and skips what needs no restore: objects not archived (any other class, `GLACIER_IR` included, and
   Intelligent-Tiering objects not in an archive tier), ones already restored (with the earliest expiry), and ones with
-  a restore in progress. The rest are broken down by storage class (Intelligent-Tiering's by archive tier), in
+  a restore in progress. An Intelligent-Tiering object with an archive status is archived, whatever its `Restore`
+  header says: S3 gives that status only while the object is in an archive tier, so it was archived again after an
+  earlier restore. The rest are broken down by storage class (Intelligent-Tiering's by archive tier), in
   objects and bytes, with the tier and `--days` that would be used. Only those are billed, and only those are
   restored: the restore sends exactly what the plan showed, with no second walk. So a re-run is safe, and restores
   only what's still needed. The HeadObjects need `s3:GetObject` on the objects, the restores `s3:RestoreObject`. The
@@ -1244,12 +1246,14 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   Region or another partition, whose credentials can't call it there; each prints `no estimate (reason)`. After a
   failed listing, or for a restore it refuses (without `--dry-run`), the plan has no estimate line at all (and no
   `estimate` field in JSON): nothing would be restored. It's an estimate: it can't see discounts, credits, Savings
-  Plans or private pricing, data transfer, or the plan's own HeadObjects. A lookup that fails, or a price the Price List doesn't carry, prints `no estimate (reason)`
-  for the estimate or that part, and the total becomes `at least` the parts it could price; it never stops a restore
-  or a dry run. The Price List carries no price for `DEEP_ARCHIVE` restore requests (`Requests-GDA-Tier3` and
-  `-Tier5`), so that part always says `no estimate`; see the pricing page for it. `--no-verify-ssl` doesn't apply to
-  the Price List endpoints: their TLS certificates are always verified, so no one on the path can change the prices.
-  Behind a TLS-intercepting proxy, a CA bundle (`AWS_CA_BUNDLE` or a profile's `ca_bundle`) is used for them too.
+  Plans or private pricing, data transfer, or the plan's own HeadObjects. A lookup that fails, or a price the Price
+  List doesn't carry, prints `no estimate (reason)` for the estimate or that part, and the total becomes `at least`
+  the parts it could price; it never stops a restore or a dry run. With `-q` (`--output=silent`), which prints no
+  plan, `--estimate` is refused (exit `2`). The Price List carries no price for `DEEP_ARCHIVE` restore requests
+  (`Requests-GDA-Tier3` and `-Tier5`), so that part always says `no estimate`; see the pricing page for it.
+  `--no-verify-ssl` doesn't apply to the Price List endpoints: their TLS certificates are always verified, so no one on
+  the path can change the prices. Behind a TLS-intercepting proxy, a CA bundle (`AWS_CA_BUNDLE` or a profile's
+  `ca_bundle`) is used for them too.
 
   ```
   Estimate at list price, USD, ap-southeast-2: at least 0.04, with parts unpriced
@@ -1272,10 +1276,11 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   GlacierExpeditedRetrievalNotAvailable` (S3 has no Expedited capacity just then): that object fails at once, so
   try again later or at another tier. `--output=json` gives a `plan` record, then a
   `restore` record per restore requested and a `skip` record, with its reason, for each archived object that needed
-  none (already restored, in progress or expiry extended, or not archived for an Intelligent-Tiering object that left
-  its archive tier since the plan); objects not archived get no record each, only their count in the `plan` and
-  `summary` ([JSON output](#json-output)). Both changed after v0.14.1, which reported a `200 OK` as
-  `already_restored` and gave a `skip` record, `not_archived`, for every object not archived. v0.15.0 shipped this
+  none (already restored, in progress or expiry extended, or not archived for an object that left its archive tier
+  since the plan: an Intelligent-Tiering one moved to an access tier, or a `GLACIER` or `DEEP_ARCHIVE` one overwritten
+  or moved to another class, which a fresh HeadObject confirms); objects not archived get no record each, only their
+  count in the `plan` and `summary` ([JSON output](#json-output)). Both changed after v0.14.1, which reported a `200 OK`
+  as `already_restored` and gave a `skip` record, `not_archived`, for every object not archived. v0.15.0 shipped this
   with `schema` still `1`; under the rule in [JSON output](#json-output) as it now reads, a change like it raises
   `schema`.
 

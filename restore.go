@@ -103,6 +103,9 @@ func runRestore(sess *awsSession, rep reporter) error {
 	if *restoreStatus && *restoreEstimateFlag {
 		return asSetupError(errors.New("--estimate can't be used with restore --status, which restores nothing"))
 	}
+	if _, prints := rep.(infoReporter); *restoreEstimateFlag && !prints {
+		return asSetupError(errors.New("--estimate adds to the plan, which -q (--output=silent) doesn't print"))
+	}
 	if restoreDaysSet && *restoreDays < 1 {
 		return asSetupError(fmt.Errorf("--days must be at least 1, not %d", *restoreDays))
 	}
@@ -517,19 +520,25 @@ var restoreHeader = regexp.MustCompile(`ongoing-request="(true|false)"(?:,\s*exp
 
 // restoreState is an object's state from its HeadObject: "" when it needs a restore, or reasonNotArchived,
 // reasonInProgress or reasonAlreadyRestored (with the restored copy's expiry, where S3 gives one). An
-// Intelligent-Tiering object is archived only with an archive status.
+// Intelligent-Tiering object is archived only with an archive status, which S3 gives only while the object is in an
+// archive tier: a finished restore moves it to the Frequent Access tier, so a finished Restore header next to an
+// archive status is from before it was archived again, and it needs a restore.
 func restoreState(class, archiveStatus, restore string) (string, time.Time) {
 	if !restorableClass(class) {
 		return reasonNotArchived, time.Time{}
 	}
+	intelligent := types.StorageClass(class) == types.StorageClassIntelligentTiering
 	if m := restoreHeader.FindStringSubmatch(restore); m != nil {
 		if m[1] == "true" {
 			return reasonInProgress, time.Time{}
 		}
+		if intelligent && archiveStatus != "" {
+			return "", time.Time{}
+		}
 		expiry, _ := http.ParseTime(m[2]) // zero when S3 gives none, as for Intelligent-Tiering
 		return reasonAlreadyRestored, expiry.UTC()
 	}
-	if types.StorageClass(class) == types.StorageClassIntelligentTiering && archiveStatus == "" {
+	if intelligent && archiveStatus == "" {
 		return reasonNotArchived, time.Time{}
 	}
 	return "", time.Time{}
@@ -590,7 +599,8 @@ func (r *restorer) restorePlanned(p *restorePlan) {
 }
 
 // restoreObject sends one RestoreObject, and reports it. A restore that another got to first since the plan read the
-// object is reported as in progress, or as expiry_extended (S3 moved the restored copy's expiry), not failed.
+// object is reported as in progress, or as expiry_extended (S3 moved the restored copy's expiry), and an object that
+// left its archive tier since then as not archived, not failed.
 // SlowDown is retried, as every request is (newRetryer).
 func (r *restorer) restoreObject(it restoreItem, ev objectEvent) {
 	in := &s3.RestoreObjectInput{Bucket: aws.String(r.source.Host), Key: aws.String(it.key),
@@ -610,6 +620,10 @@ func (r *restorer) restoreObject(it restoreItem, ev objectEvent) {
 			// It left its archive tier since the plan read it: it can be read as it is.
 			ev.op, ev.reason = opSkip, reasonNotArchived
 			r.rep.done(ev)
+		case errors.As(err, &ae) && ae.ErrorCode() == "InvalidObjectState" && r.leftArchive(it, &ev):
+			// A GLACIER or DEEP_ARCHIVE object overwritten, or moved to another class, since the plan read it.
+			ev.op, ev.reason = opSkip, reasonNotArchived
+			r.rep.done(ev)
 		default:
 			r.fail(objectError{err: fmt.Errorf("restoring %s: %w", ev.src, err), src: ev.src, versionID: it.versionID})
 		}
@@ -621,6 +635,18 @@ func (r *restorer) restoreObject(it restoreItem, ev objectEvent) {
 		ev.op, ev.reason = opSkip, reasonExpiryExtended
 	}
 	r.rep.done(ev)
+}
+
+// leftArchive reports whether the object, which S3 refused to restore with InvalidObjectState, is no longer archived:
+// a fresh HeadObject finds it in a class that is read as it is, which it then sets as ev's. Any other answer, a
+// failed HeadObject included, keeps the refusal a failure.
+func (r *restorer) leftArchive(it restoreItem, ev *objectEvent) bool {
+	h, err := r.head(it.key, it.versionID, "")
+	if err != nil || h.state != reasonNotArchived {
+		return false
+	}
+	ev.storageClass = h.class
+	return true
 }
 
 // fail records and reports an object's failure.

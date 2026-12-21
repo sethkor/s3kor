@@ -330,8 +330,9 @@ func TestFindPriceAmbiguous(t *testing.T) {
 	}
 }
 
-// A bucket in GovCloud (US), a China Region or another partition's (ISO, European Sovereign Cloud) gets no estimate, with the reason, and no lookup: their credentials
-// can't sign for the aws partition's Price List, and China's prices aren't in USD.
+// A bucket in GovCloud (US), a China Region or another partition's (ISO, European Sovereign Cloud) gets no estimate,
+// with the reason, and no lookup: their credentials can't sign for the aws partition's Price List, and China's prices
+// aren't in USD.
 func TestEstimateGovCloudChina(t *testing.T) {
 	for region, want := range map[string]string{"us-gov-west-1": "GovCloud (US) isn't priced",
 		"us-gov-east-1": "GovCloud (US) isn't priced", "cn-north-1": "China Regions aren't priced",
@@ -354,7 +355,8 @@ func TestEstimateGovCloudChina(t *testing.T) {
 // the session's own client.
 func TestPricingClientVerifiesTLS(t *testing.T) {
 	insecure := insecureHTTPClient()
-	c, ok := newPricingClient(&awsSession{cfg: aws.Config{HTTPClient: insecure}, insecure: true}, "ap-southeast-2").(*pricing.Client)
+	sess := &awsSession{cfg: aws.Config{HTTPClient: insecure}, insecure: true}
+	c, ok := newPricingClient(sess, "ap-southeast-2").(*pricing.Client)
 	if !ok {
 		t.Fatal("newPricingClient isn't a *pricing.Client")
 	}
@@ -411,5 +413,18 @@ func TestPricingClientKeepsCABundle(t *testing.T) {
 	c = newPricingClient(sess, "us-east-1").(*pricing.Client)
 	if _, ok := c.Options().HTTPClient.(*awshttp.BuildableClient); !ok {
 		t.Errorf("another client: HTTP client %T, want a new *awshttp.BuildableClient", c.Options().HTTPClient)
+	}
+}
+
+// A global endpoint_url (the session's BaseEndpoint), meant for an S3-compatible server, isn't used for the Price
+// List lookups, which go to AWS's own endpoint.
+func TestPricingClientIgnoresGlobalEndpoint(t *testing.T) {
+	sess := &awsSession{cfg: aws.Config{BaseEndpoint: aws.String("https://s3.example.com")}}
+	c, ok := newPricingClient(sess, "ap-southeast-2").(*pricing.Client)
+	if !ok {
+		t.Fatal("newPricingClient isn't a *pricing.Client")
+	}
+	if ep := c.Options().BaseEndpoint; ep != nil {
+		t.Errorf("the Price List client's BaseEndpoint is %q, want none", *ep)
 	}
 }
