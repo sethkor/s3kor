@@ -190,6 +190,8 @@ func TestArchivedCount(t *testing.T) {
 		{"a list, counted per object", copyErrorList{errorList: []copyError{
 			{error: archived}, {error: gone}, {error: fmt.Errorf("x: %w", archived)}}}, 2},
 		{"a wrapped list", fmt.Errorf("copy: %w", copyErrorList{errorList: []copyError{{error: archived}}}), 1},
+		// https://github.com/sethkor/s3kor/issues/225: a tar entry already started is archived as zeros, a failure.
+		{"after a tar entry started", fmt.Errorf("k: %w", entryStartedError{fmt.Errorf("zeros: %w", archived)}), 0},
 	}
 	for _, tt := range tests {
 		if got := archivedCount(tt.err); got != tt.want {

@@ -84,6 +84,10 @@ type objectEvent struct {
 // (skipIfArchived).
 const reasonArchived = "archived"
 
+// reasonLink is a kept record's reason when sync --delete keeps a destination key because a symbolic link in the
+// local source names it, or a folder it is under (linkedKept): the walk neither uploads nor follows links.
+const reasonLink = "link"
+
 // layout is what the progress bars show: an object count, and a byte count where the totals are known.
 type layout int
 
@@ -180,6 +184,7 @@ type tally struct {
 	deleted  atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
 	kept     atomic.Int64
 	archived atomic.Int64 // skipped by --skip-archived; not in skipped, which counts objects up to date
+	linked   atomic.Int64 // kept by sync --delete for a symbolic link in the source; not in kept (--no-clobber, --if-*)
 	// restore's (restore.go): restores requested, and the objects that needed none: already restored, a restore in
 	// progress, not archived; and the restores S3 answered by moving an existing copy's expiry. None of them is in
 	// objects.
@@ -220,7 +225,11 @@ func (t *tally) add(ev objectEvent) {
 		t.deleted.Add(1)
 		return
 	case opKept:
-		t.kept.Add(1)
+		if ev.reason == reasonLink {
+			t.linked.Add(1)
+		} else {
+			t.kept.Add(1)
+		}
 		return
 	}
 	t.objects.Add(1)
@@ -306,6 +315,9 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	}
 	if n := t.archived.Load(); n > 0 {
 		s += fmt.Sprintf(", %d skipped (archived)", n)
+	}
+	if n := t.linked.Load(); n > 0 {
+		s += fmt.Sprintf(", %d not deleted (a link in the source)", n)
 	}
 	return t.withFailures(s, color)
 }
@@ -536,7 +548,8 @@ type jsonRecord struct {
 	DeleteMarker bool   `json:"delete_marker,omitempty"`
 	Error        string `json:"error,omitempty"`
 	// Reason is why a skip record's object was skipped, where it wasn't up to date: "archived" (--skip-archived), or
-	// restore's reasons; on restore --status's status record, the object's state.
+	// restore's reasons; why a kept record's key was kept, "link" (sync --delete, reasonLink); on restore --status's
+	// status record, the object's state.
 	Reason string `json:"reason,omitempty"`
 	// restore's: an archived Intelligent-Tiering object's tier, and a restored copy's expiry (RFC 3339, UTC).
 	ArchiveStatus string `json:"archive_status,omitempty"`
@@ -550,7 +563,9 @@ type jsonRecord struct {
 	Kept    *int64 `json:"kept,omitempty"`
 	// Archived is the objects --skip-archived skipped: given only where there were any, as the flag is new.
 	Archived *int64 `json:"archived,omitempty"`
-	Deleted  *int64 `json:"deleted,omitempty"`
+	// Linked is the keys sync --delete kept for a symbolic link in the local source, given only where there were any.
+	Linked  *int64 `json:"linked,omitempty"`
+	Deleted *int64 `json:"deleted,omitempty"`
 	// restore's: restores requested (to request, with dry_run), and the objects that needed none: already restored, a
 	// restore in progress, not archived; with --status, those archived and not started; and the restores whose 200
 	// moved an existing copy's expiry. Each is given only where there were any, but in --status's summary, which gives
@@ -713,7 +728,7 @@ func (j *jsonReporter) finish() {
 		objects = j.t.restoreRequested.Load() // with bytes, their size
 	}
 	j.finishWith(jsonRecord{Objects: &objects, Bytes: &bytes, Skipped: &skipped, Kept: &kept, Deleted: &deleted,
-		Archived: nonZero(j.t.archived.Load()), Failed: &failed, DryRun: j.t.dryRun.Load(),
+		Archived: nonZero(j.t.archived.Load()), Linked: nonZero(j.t.linked.Load()), Failed: &failed, DryRun: j.t.dryRun.Load(),
 		Requested: nonZero(j.t.restoreRequested.Load()), AlreadyRestored: nonZero(j.t.alreadyRestored.Load()),
 		InProgress: nonZero(j.t.inProgress.Load()), NotArchived: nonZero(j.t.notArchived.Load()),
 		ExpiryExtended: nonZero(j.t.expiryExtended.Load())})
