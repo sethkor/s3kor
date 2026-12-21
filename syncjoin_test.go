@@ -296,3 +296,23 @@ func (l *listStub) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _
 	}
 	return out, nil
 }
+
+// A folder's listing stops at the first key past its folders, so a store out of byte order could hide keys after it:
+// that key, and the rest of its page, are checked too, and the join fails rather than miss a/2.
+func TestSyncJoinUnorderedAfterStopFails(t *testing.T) {
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{rep: &recordingReporter{}}, destMap: map[string]objDateSize{}}
+	srcLister, dstLister := &BucketLister{}, &BucketLister{}
+	j := &syncJoin{sy: sy, workers: 1,
+		destKey: func(name string) string { return name },
+		srcKey:  func(e *joinEntry) string { return *e.obj.Key }}
+	j.src = s3Side{api: &listStub{pages: [][]string{{"a/1", "b/x", "a/2"}}}, bucket: "src", source: srcLister}.side(srcLister)
+	j.dst = s3Side{api: &listStub{pages: [][]string{{"a/1", "a/2"}}}, bucket: "dst"}.side(dstLister)
+	j.ctx, j.cancel = context.WithCancel(context.Background())
+	var pairs int
+	j.joinRun([]string{"a/"}, func(s, d *joinEntry) { pairs++ })
+	j.cancel()
+	j.streams.Wait()
+	if err := srcLister.listError(); !errors.Is(err, errKeyOrder) {
+		t.Errorf("source listing error %v (after %d pairs), want the key-order error", err, pairs)
+	}
+}

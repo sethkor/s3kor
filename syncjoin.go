@@ -57,6 +57,9 @@ type joinProducer func(ctx context.Context, emit func([]joinEntry) bool) error
 // joinSide is one side of a join.
 type joinSide struct {
 	level func(sub string) joinProducer // a level: the first ("") or folder sub's, its loose entries and folders
+	// listable, where set, reports whether folder sub's own prefix may be listed: a role may allow only the prefix
+	// asked for, as PR 194's listing found (refused). The join then lists sub with the others, not as a level.
+	listable func(ctx context.Context, sub string) bool
 	// bigFolders, where set, lists the side's first page and reports whether its folders are worth a listing each
 	// (fewBigFolders).
 	bigFolders func(ctx context.Context) (bool, error)
@@ -246,6 +249,16 @@ func (j *syncJoin) run(pair func(src, dst *joinEntry)) {
 	j.streams.Wait()
 }
 
+// listable reports whether both sides may list folder sub's own prefix (joinSide.listable).
+func (j *syncJoin) listable(sub string) bool {
+	for _, side := range []joinSide{j.src, j.dst} {
+		if side.listable != nil && !side.listable(j.ctx, sub) {
+			return false
+		}
+	}
+	return true
+}
+
 // fanOut reports whether the join goes folder by folder, as PR 194's listing decides it: an S3 side's first page is
 // truncated and falls in few folders, so they are big enough to list one at a time. Otherwise (small folders, or few
 // keys) it joins everything serially, which takes fewer requests: a folder's listing costs a request however few keys
@@ -368,7 +381,7 @@ func (j *syncJoin) joinLevel(runs chan<- []string, pair func(src, dst *joinEntry
 		if held == "" {
 			break
 		}
-		if !alone {
+		if !alone || !j.listable(held) {
 			if !add(held) {
 				return
 			}
@@ -527,10 +540,19 @@ func (s s3Side) side(lister *BucketLister) joinSide {
 		level:      s.level,
 		span:       s.span,
 		bigFolders: s.bigFolders,
+		listable:   s.listable,
 		fail: func(err error) {
 			lister.setListError(fmt.Errorf("listing s3://%s: %w", s.bucket, err))
 		},
 	}
+}
+
+// listable asks for one key of folder sub's own prefix: false if it is refused (AccessDenied). Any other failure is
+// left to the level's listing to report.
+func (s s3Side) listable(ctx context.Context, sub string) bool {
+	_, err := s.api.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(s.root + sub),
+		Delimiter: aws.String("/"), MaxKeys: aws.Int32(1)})
+	return !accessDenied(err)
 }
 
 // bigFolders lists the first page of the side's keys, from its key range's start, and reports whether it is worth
@@ -569,6 +591,7 @@ func (s s3Side) level(sub string) joinProducer {
 		}
 		pages := newPager(s.api, in)
 		lastFolder := ""
+		var keyOrd, prefixOrd keyOrder
 		for pages.more() {
 			page, err := pages.next(ctx)
 			if err != nil {
@@ -576,20 +599,28 @@ func (s s3Side) level(sub string) joinProducer {
 			}
 			var past bool
 			var folders []string
-			keys := slices.DeleteFunc(page.Contents, func(o types.Object) bool {
+			keys := page.Contents[:0]
+			for _, o := range page.Contents {
 				k := aws.ToString(o.Key)
+				// Every key is checked, those after the stop too: the stop relies on the order.
+				if err := keyOrd.next(k); err != nil {
+					return err
+				}
 				past = past || s.ranged.pastRange(k)
 				if past || !strings.HasPrefix(k, prefix) {
-					return true
+					continue
 				}
 				if i := strings.IndexByte(k[len(prefix):], '/'); i >= 0 { // the delimiter ignored
 					folders = append(folders, k[:len(prefix)+i+1])
-					return true
+					continue
 				}
-				return false
-			})
+				keys = append(keys, o)
+			}
 			batch := s.entries(keys)
 			for _, p := range page.CommonPrefixes {
+				if err := prefixOrd.next(aws.ToString(p.Prefix)); err != nil {
+					return err
+				}
 				folders = append(folders, aws.ToString(p.Prefix))
 			}
 			for _, f := range folders {
@@ -633,6 +664,7 @@ func (s s3Side) span(folders []string) joinProducer {
 			in.StartAfter = aws.String(after)
 		}
 		pages := newPager(s.api, in)
+		var order keyOrder
 		for pages.more() {
 			page, err := pages.next(ctx)
 			if err != nil {
@@ -642,9 +674,16 @@ func (s s3Side) span(folders []string) joinProducer {
 			keep := page.Contents[:0]
 			for _, o := range page.Contents {
 				k := aws.ToString(o.Key)
+				// Every key is checked, those after the stop too: the stop relies on the order.
+				if err := order.next(k); err != nil {
+					return err
+				}
+				if done {
+					continue
+				}
 				if (!all && k > last && !strings.HasPrefix(k, last)) || s.ranged.pastRange(k) {
 					done = true
-					break
+					continue
 				}
 				if k < first || !strings.HasPrefix(k, s.root+s.q) {
 					continue
@@ -691,6 +730,23 @@ func (s s3Side) entries(objects []types.Object) []joinEntry {
 		out = append(out, e)
 	}
 	return out
+}
+
+// keyOrder checks that a listing's keys (or its folders) ascend, across its pages. A listing stops early on a key
+// past where it is wanted, so each key is checked before it is used for that, and the rest of its page after: a
+// store that doesn't list in byte order then fails, rather than having keys after the stop left out unseen. Keys the
+// listing never reads, after the stop, can't be checked.
+type keyOrder struct {
+	last    string
+	started bool
+}
+
+func (o *keyOrder) next(k string) error {
+	if o.started && k <= o.last {
+		return fmt.Errorf("%w: %q after %q", errKeyOrder, k, o.last)
+	}
+	o.started, o.last = true, k
+	return nil
 }
 
 // inFolders reports whether name is in one of folders (sorted, none inside another): the greatest folder up to name
