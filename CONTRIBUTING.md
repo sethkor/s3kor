@@ -299,7 +299,8 @@ runner: set `bench_where` to `codebuild` (a by-hand run's input, or the reposito
 every run; `github` is the default). The job then starts a build of the same commit
 ([tools/benchgate/codebuild.sh](tools/benchgate/codebuild.sh)), passing the commit, the run ID, the base commit, the
 version and, for a second look, the operations; waits for it, polling every 30 seconds for at most 52 minutes (then
-stops it); reads back what it wrote to S3; and goes on to the trend and the gate as on GitHub. Both run the same
+stops it); reads back what it wrote to S3; and goes on to the trend and the gate as on GitHub. The listing benchmark
+uses the same project and settings ("Listing benchmark" below). Both run the same
 script, [tools/benchgate/run-bench.sh](tools/benchgate/run-bench.sh), which builds the base binary, runs
 `TestAWSBench` with it, and writes `bench/run.jsonl`, `context.json`, `benchmarks.json` and `benchmarks.md`.
 
@@ -318,10 +319,10 @@ by name, as it does the role's ARN: a new CodeBuild setting kept as a secret nee
 
 | Name | What |
 |---|---|
-| `S3KOR_BENCH_WHERE` | `github` or `codebuild`: where nightly runs and releases benchmark (unset: `github`) |
-| `S3KOR_BENCH_CODEBUILD_PROJECT` | the project, `s3kor-bench-NAME`; a by-hand run's `bench_project` input replaces it, and the job refuses any other pattern |
+| `S3KOR_BENCH_WHERE` | `github` or `codebuild`: where nightly runs and releases benchmark, and where the listing benchmark runs (unset: `github`) |
+| `S3KOR_BENCH_CODEBUILD_PROJECT` | the project, `s3kor-bench-NAME`; a by-hand Integration (AWS) run's `bench_project` input replaces it (the listing benchmark has no such input), and both jobs refuse any other pattern |
 | `S3KOR_BENCH_RESULT_BUCKET` (environment secret) | the bucket builds write their results to: the test account's main test bucket, the only one the build may write results to |
-| `S3KOR_BENCH_RESULT_PREFIX` | `bench-results` (or a prefix under it; the build refuses any other). Each build writes under `PREFIX/RUN/run/` (or `/confirm/`); the job reads them back at once, and the bucket's 1-day expiry removes them |
+| `S3KOR_BENCH_RESULT_PREFIX` | `bench-results` (or a prefix under it; the build refuses any other). Each build writes under `PREFIX/RUN/run/` (or `/confirm/`, or `/listing/`); the job reads them back at once, and the bucket's 1-day expiry removes them |
 
 The job records the project and the build's compute type with each run. The integration role needs
 `codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects and
@@ -354,10 +355,23 @@ Listing a large key set is benchmarked separately, branch against `master` (belo
 ### Listing benchmark
 
 [bench-listing.yml](.github/workflows/bench-listing.yml) times s3kor listing each layout of `listing/`: a branch's
-build against `master`'s, on GitHub's runners, as the integration tests' role (read-only on staging). Run it by hand
+build against `master`'s, on GitHub's runner as the integration tests' role (read-only on staging), or in CodeBuild as
+the project's role (below; the integration role then only starts the build and reads its results). Run it by hand
 (**Actions → Benchmark listing → Run workflow**, with the branch's name), and before a release that changes how s3kor
-lists. A push that changes the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh) or the layouts)
-runs it too, on the pushed commit.
+lists. A push that
+changes the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh),
+[run-bench.sh or codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the
+benchmarks' concurrency group, so it never runs beside a benchmark.
+
+Where it runs follows the repository variable `S3KOR_BENCH_WHERE`, as the benchmarks do ("Benchmarks on CodeBuild"
+above): `github` (the default) on GitHub's runner, where the WAN to ap-southeast-2 is in the times, or `codebuild` in
+the CodeBuild project `S3KOR_BENCH_CODEBUILD_PROJECT`, beside the buckets. In CodeBuild the job runs
+`tools/benchgate/codebuild.sh listing 52`, which passes the build `S3KOR_BENCH_MODE=listing`, the branch's commit as
+`S3KOR_BENCH_REF` and `master`'s as `S3KOR_BENCH_BASE` (both full 40-hex commits; anything else is refused), with
+the run's own commit as `S3KOR_SHA`. The build runs that commit's `run-bench.sh`, which in listing mode builds both
+commits and runs that commit's `benchlisting.sh` on them, writing the table to `bench/listing.md` and the build's
+Region and ID to `bench/context.json`; the job reads them back under the results prefix's `RUN/listing/` and puts
+them in its summary. Either way the summary says where it ran.
 
 Each layout is listed 3 times, taking turns run by run: `ls` on the branch (always serial), `du` on the branch, and
 `du` on `master`. The job summary has the medians; the job fails if `du` on the branch is slower than on `master`
