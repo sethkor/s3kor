@@ -560,16 +560,28 @@ type bucketsStub struct {
 	// pageSize, if set, is the most keys and folders a page of a listing holds; the next page's continuation token
 	// is the last of them, as S3's names where its listing stopped.
 	pageSize int
-	lists    int // listing requests answered
-	mu       sync.Mutex
-	copied   []string // bucket/key written
-	deleted  []string // bucket/key deleted
+	// only, by bucket, is the one prefix its listings may use: any other is refused with 403 AccessDenied, as an IAM
+	// policy limiting s3:ListBucket to the prefix given (s3:prefix, StringEquals) refuses it.
+	only    map[string]string
+	refused int // listings refused by only
+	lists   int // listing requests answered
+	mu      sync.Mutex
+	copied  []string // bucket/key written
+	deleted []string // bucket/key deleted
 }
 
 func (s *bucketsStub) client() httpClientFunc {
 	return func(r *http.Request) (*http.Response, error) {
 		bucket, _, _ := strings.Cut(r.URL.Host, ".")
+		prefix, limited := s.only[bucket]
 		switch {
+		case r.URL.Query().Get("list-type") == "2" && limited && r.URL.Query().Get("prefix") != prefix:
+			s.mu.Lock()
+			s.refused++
+			s.mu.Unlock()
+			body := s3Error("AccessDenied")
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}, nil
 		case r.URL.Query().Get("list-type") == "2" && bucket == s.failPage2 && r.URL.Query().Has("continuation-token"):
 			body := s3Error("AccessDenied")
 			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},

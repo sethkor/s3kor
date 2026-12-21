@@ -437,9 +437,9 @@ func TestListAllObjects(t *testing.T) {
 	t.Run("a folder refused by a policy on the prefix given goes back to the serial listing", func(t *testing.T) {
 		// s3:ListBucket limited to exactly "x/" (s3:prefix, StringEquals): every folder's listing is refused. Refused at
 		// once, the serial listing (100 ms a page) hasn't reached the folder and gives its keys; refused only once the
-		// serial listing has had its last page, it has passed into it, dropping its keys, and the folder is listed
-		// from "x/" instead. Ten
-		// folders and four workers: once one is refused, no more are taken, so no more than four are refused.
+		// serial listing has had its last page, it has reached the folder first and taken it back (revoked), cancelling
+		// its request, and gives its keys all the same. Either way nothing is listed from "x/" again. Ten folders and
+		// four workers: once one is refused, no more are taken, so no more than four are refused.
 		folders := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}
 		for _, late := range []bool{false, true} {
 			t.Run(fmt.Sprint("refused after the serial listing: ", late), func(t *testing.T) {
@@ -467,19 +467,56 @@ func TestListAllObjects(t *testing.T) {
 				if want := wantUnder(fb, "x/"); !slices.Equal(got, want) {
 					t.Errorf("got %v; want every key once: %v", got, want)
 				}
-				// The serial listing makes no jump here (no folder is ever listed before it ends), so a listing of
-				// "x/" from a start-after is a refused folder's, listed from the prefix given.
-				from := slices.ContainsFunc(fb.lists, func(l string) bool {
+				// The serial listing makes no jump here (no folder is ever listed before it ends): no listing of "x/"
+				// from a start-after.
+				if slices.ContainsFunc(fb.lists, func(l string) bool {
 					return strings.HasPrefix(l, "x/||") && strings.Contains(l, "|after=")
-				})
-				if from != late {
-					t.Errorf("listings %v: a folder listed from x/ is %v; want it only once the serial listing has "+
-						"passed into the folder", fb.lists, from)
+				}) {
+					t.Errorf("listings %v: x/ listed from a start-after; want the serial listing's pages only", fb.lists)
 				}
-				if n := b.refused.Load(); n == 0 || n > 4 {
-					t.Errorf("%d folder listings refused; want 1 to 4: none taken after the first refusal", n)
+				// Late, the requests of the folders the serial listing reached first are cancelled, not refused.
+				if n := b.refused.Load(); n > 4 || (!late && n == 0) {
+					t.Errorf("%d folder listings refused; want 1 to 4 (late, 0 to 4): none taken after the first refusal",
+						n)
 				}
 			})
+		}
+	})
+
+	t.Run("a folder the serial listing reaches before its listing answers is given back, not waited for", func(t *testing.T) {
+		// Every folder's own listing hangs until it is cancelled: the serial listing reaches each folder taken first,
+		// gives its keys itself and cancels its request, so the listing ends, with every key once, and no folder's
+		// listing gives a key.
+		fb := &fakeBucket{keys: folderKeys("", []string{"a", "b", "c", "d", "e", "f"}, 30), pageSize: 10}
+		b := &hangingFolders{fakeBucket: fb}
+		var (
+			mu  sync.Mutex
+			got []string
+		)
+		done := make(chan error, 1)
+		go func() {
+			done <- listAllObjects(context.Background(), b, "bkt", "", 4, func(objects []types.Object) {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, o := range objects {
+					got = append(got, aws.ToString(o.Key))
+				}
+			})
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the listing waited for folders whose listing never answered")
+		}
+		slices.Sort(got)
+		if want := wantUnder(fb, ""); !slices.Equal(got, want) {
+			t.Errorf("got %d keys; want every key once: %d", len(got), len(want))
+		}
+		if n := b.hung.Load(); n == 0 {
+			t.Error("no folder was listed on its own: the test proves nothing")
 		}
 	})
 
@@ -796,6 +833,23 @@ func (b *noDelimiter) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inp
 		case <-time.After(5 * time.Second):
 			return nil, errors.New("the serial listing waited 5 s for a delimited listing to be refused")
 		}
+	}
+	return b.fakeBucket.ListObjectsV2(ctx, in, opts...)
+}
+
+// hangingFolders is a bucket whose listings of a folder of its top (a prefix other than "") wait until they are
+// cancelled.
+type hangingFolders struct {
+	*fakeBucket
+	hung atomic.Int32
+}
+
+func (b *hangingFolders) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if aws.ToString(in.Prefix) != "" {
+		b.hung.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	return b.fakeBucket.ListObjectsV2(ctx, in, opts...)
 }

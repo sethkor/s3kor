@@ -729,14 +729,21 @@ func firstLevelFolders(objects []types.Object, prefix string, limit int) int {
 const smallFolderKeys = 100
 
 // minFoldersToJudge is how many folders of a level must be listed before the level can be judged mostly small, and no
-// more of its folders are listed on their own. The judgement only saves requests: the serial listing goes on either
-// way, so a wrong one never makes the listing slower than a serial one.
+// more of its folders are listed on their own: by the parallel listing (where the judgement only saves requests, as
+// the serial listing goes on either way) and by sync's join (syncJoin.mostlySmall, which then lists the rest of the
+// level serially). Set from the listing benchmark's trace on several layouts (issue 259): fewer would judge the
+// smallfirst layout (a big folder, a dozen one-key folders, then folders of 1,000) by its small folders alone, which
+// finish first, and list its big ones serially; more would cost the mixed layout (thousands of one-key folders)
+// another round of requests before it goes serial.
 const minFoldersToJudge = 32
 
 // race is what the serial listing and the folders listed alongside it share, under mu. A folder is taken (claimed) for
-// listing on its own only while the serial listing has seen no key at or after it, so none of its keys; from then on
-// the serial listing drops its keys. A folder the serial listing reaches first is never taken. So each key is given
-// once: by the serial listing, or by the listing of the folder taken.
+// listing on its own only while the serial listing has seen no key at or after it, so none of its keys. Once the
+// folder's listing has its first page (owned), the serial listing drops the folder's keys. If the serial listing
+// reaches one of its keys first, the folder is given back (revoked): the serial listing gives its keys, and its own
+// listing is cancelled and gives none, so the listing never waits for a folder it has already passed (on a level of
+// one-key folders, the requests still in flight once the serial listing is done). A folder the serial listing reaches
+// first is never taken. So each key is given once: by the serial listing, or by the listing of the folder taken.
 type race struct {
 	mu     sync.Mutex
 	chosen bool   // a level is chosen: until then no folder may be taken
@@ -756,11 +763,16 @@ type race struct {
 }
 
 // taken is a folder listed on its own: done once listed, last its greatest key ("" if it had none). from is the
-// greatest key the serial listing had seen when the folder was taken: every key of the folder sorts after it.
+// greatest key the serial listing had seen when the folder was taken: every key of the folder sorts after it. owned
+// once its listing has its first page, from when the serial listing drops its keys; revoked if the serial listing
+// reached one of its keys before that, and gives them instead (stop cancels its listing).
 type taken struct {
-	done bool
-	last string
-	from string
+	done    bool
+	last    string
+	from    string
+	owned   bool
+	revoked bool
+	stop    context.CancelFunc
 }
 
 // folderOf is the folder of the chosen level that key is in, or "" for a key in none (at the level itself, or outside
@@ -786,6 +798,33 @@ func (r *race) take(folder string) (*taken, bool) {
 	t := &taken{from: r.seen}
 	r.taken[folder] = t
 	return t, true
+}
+
+// own is the first page of folder t's own listing arriving: false if the folder was revoked, and its listing is to give
+// nothing. Otherwise the folder is its listing's from now on: the serial listing drops its keys.
+func (r *race) own(t *taken) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t.revoked {
+		return false
+	}
+	t.owned = true
+	return true
+}
+
+// starting notes stop, the cancel of folder t's listing, before its first request: false if t was already revoked.
+func (r *race) starting(t *taken, stop context.CancelFunc) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t.stop = stop
+	return !t.revoked
+}
+
+// isRevoked says whether t was given back to the serial listing.
+func (r *race) isRevoked(t *taken) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return t.revoked
 }
 
 // listedFolder notes a taken folder listed: its greatest key, and whether it was small.
@@ -827,18 +866,14 @@ func (r *race) isRefused() bool {
 	return r.refused
 }
 
-// refuse notes folder's listing refused before any of its keys were given, and gives it back to the serial listing if
-// that has seen none of its keys yet (untaken: it gives them). Otherwise the serial listing has dropped some, and the
-// folder stays taken, for listFolder to list them another way.
-func (r *race) refuse(folder string) (untaken bool) {
+// refuse notes folder's listing refused before its first page, and gives the folder back to the serial listing: not
+// owned, none of its keys were dropped (the serial listing revokes a folder whose key it reaches first, and never
+// jumps past one not listed), so the serial listing gives them all.
+func (r *race) refuse(folder string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refused = true
-	if r.seen >= folder {
-		return false
-	}
 	delete(r.taken, folder)
-	return true
 }
 
 // done says whether the serial listing is done.
@@ -870,8 +905,20 @@ func (r *race) sift(keys []types.Object) (give []types.Object, after string, err
 		}
 		r.seen = key
 		if f := r.folderOf(key); f != "" && r.taken[f] != nil {
-			end = f
-			continue
+			if t := r.taken[f]; !t.owned {
+				// Reached before its listing's first page: the serial listing gives the folder's keys, and its own
+				// listing is cancelled. It saved the serial listing nothing: small, for the judgement.
+				t.revoked = true
+				delete(r.taken, f)
+				if t.stop != nil {
+					t.stop()
+				}
+				r.listed++
+				r.small++
+			} else {
+				end = f
+				continue
+			}
 		}
 		end = ""
 		give = append(give, o)
@@ -956,24 +1003,36 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 // listFolder lists folder, taken as t, in full, giving its pages to emit, then notes it listed.
 //
 // A folder whose first request is refused (AccessDenied: an IAM policy that limits s3:ListBucket to exactly the prefix
-// given, with s3:prefix and StringEquals) has given no key yet. It goes back to the serial listing if that hasn't
-// reached it (race.refuse); otherwise it is listed from the prefix given instead (listFolderFrom). Either way no more
-// folders are taken, and the command goes on as master's serial listing did under that policy, rather than failing
-// (for rm -r, after deleting some keys). A refusal after its first page, or any other failure, fails the listing.
+// given, with s3:prefix and StringEquals) has given no key yet. It goes back to the serial listing (race.refuse), no
+// more folders are taken, and the command goes on as master's serial listing did under that policy, rather than
+// failing (for rm -r, after deleting some keys). A refusal after its first page, or any other failure, fails the
+// listing. A folder revoked before its first page (race.sift) gives nothing, whatever its request returned.
 func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	folder string, t *taken, emit func([]types.Object)) error {
-	whole := input
 	input.Prefix = aws.String(folder)
 	pages := newPager(api, input)
 	n, listed, last := 0, 0, ""
+	own, stop := context.WithCancel(ctx) // its first request, cancelled if the serial listing reaches the folder first
+	defer stop()
+	if !r.starting(t, stop) {
+		return nil
+	}
 	for pages.more() {
-		page, err := pages.next(ctx)
+		pageCtx := ctx
+		if listed == 0 {
+			pageCtx = own
+		}
+		page, err := pages.next(pageCtx)
+		if listed == 0 && r.isRevoked(t) {
+			return nil // the serial listing gives its keys: this page, or the failure of its cancelled request, is dropped
+		}
+		if err == nil && listed == 0 && !r.own(t) {
+			return nil
+		}
 		if err != nil && listed == 0 && accessDenied(err) {
 			zap.S().Debugf("listing %q: refused, no more folders listed alongside: %v", folder, err)
-			if r.refuse(folder) {
-				return nil
-			}
-			return r.listFolderFrom(ctx, api, whole, folder, t, emit)
+			r.refuse(folder)
+			return nil
 		}
 		if err != nil {
 			return err
@@ -986,49 +1045,6 @@ func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, in
 		}
 	}
 	r.listedFolder(t, last, listed == 1 && n < smallFolderKeys)
-	return nil
-}
-
-// listFolderFrom lists folder, taken as t, from input's own prefix, the one given, rather than from the folder's: from
-// past t.from, whose keys the serial listing has given, up to the first key past the folder, giving only the folder's
-// keys to emit. It costs the requests for the keys between t.from and the folder again, so it is only for a folder
-// whose own listing was refused after the serial listing had dropped some of its keys.
-func (r *race) listFolderFrom(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
-	folder string, t *taken, emit func([]types.Object)) error {
-	if t.from != "" {
-		input.StartAfter = aws.String(t.from)
-	}
-	pages := newPager(api, input)
-	prev, last := t.from, ""
-	for pages.more() {
-		page, err := pages.next(ctx)
-		if err != nil {
-			return err
-		}
-		var give []types.Object
-		past := false
-		for _, o := range page.Contents {
-			key := aws.ToString(o.Key)
-			if prev != "" && key <= prev {
-				return fmt.Errorf("%w: %q after %q", errKeyOrder, key, prev)
-			}
-			prev = key
-			if strings.HasPrefix(key, folder) {
-				give = append(give, o)
-				last = key
-			} else if key > folder {
-				past = true // the folder's keys sort together: none follow
-				break
-			}
-		}
-		if len(give) > 0 {
-			emit(give)
-		}
-		if past {
-			break
-		}
-	}
-	r.listedFolder(t, last, false)
 	return nil
 }
 

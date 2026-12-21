@@ -406,11 +406,10 @@ What `du` should do with each, in a build with the parallel listing
 | `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
 
 `compare` should be about as fast as on `master` on big (folder by folder), flat and tiny (serially: their first pages
-say so). mixed goes folder by folder until its one-key folders prove small, then serially, and takes about 0.25 s
-more than on `master` (0.65 s against 0.41 s): the first-page decision, the level's first page and 8 folders joined
-one at a time before they are judged. Before that switch it took 0.78 s, a cost that grew with the number of small
-folders. On smallfirst and medium, `compare` should list the big folders folder by folder, as `du` does, within their
-`Faster` bounds.
+say so). mixed goes folder by folder until 32 folders are joined and its one-key folders prove small, then serially:
+about as fast as `ls`. On smallfirst and medium, `compare` lists the big folders folder by folder, as `du` does,
+within their `Faster` bounds; it judges on as many folders as `du` (`minFoldersToJudge`), since smallfirst's first 13
+folders are mixed's, and its one-key folders finish first.
 
 A run makes about 12,000 LIST requests, about US$0.07.
 

@@ -30,14 +30,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"go.uber.org/zap"
 )
 
 // joinPage is about one listing page: the most entries a local side hands on at once.
 const joinPage = 1000
-
-// joinJudge is how many folders are joined one at a time before mostlySmall judges them: fewer than the listing's
-// minFoldersToJudge, as each folder costs two requests here, one per side.
-const joinJudge = 8
 
 // joinEntry is a key or file of one side, by its name below that side's root.
 type joinEntry struct {
@@ -458,11 +455,11 @@ func (j *syncJoin) joinRun(folders []string, pair func(src, dst *joinEntry)) {
 	}
 }
 
-// mostlySmall reports whether, of at least joinJudge folders joined so far, three quarters have proved small, as PR
-// 194's listing judges them (mostlySmall).
+// mostlySmall reports whether, of at least minFoldersToJudge folders joined so far, three quarters have proved small,
+// as PR 194's listing judges them (race.mostlySmall).
 func (j *syncJoin) mostlySmall() bool {
 	listed := j.listed.Load()
-	return listed >= joinJudge && j.small.Load()*4 >= listed*3
+	return listed >= minFoldersToJudge && j.small.Load()*4 >= listed*3
 }
 
 // merge joins two streams in name order: pair for each source entry, with the destination's entry of its name or
@@ -594,6 +591,9 @@ type s3Side struct {
 	countBytes bool // found counts the bytes too (S3 to S3)
 	// first holds the first page bigFolders listed, for a serial join's listing to start from rather than list again.
 	first *firstPage
+	// ownRefused is set once a folder's own prefix is refused (AccessDenied): from then on the side's folders are
+	// listed from its own prefix, as span's comment says.
+	ownRefused *atomic.Bool
 }
 
 // firstPage is the first page of an S3 side's listing, kept from bigFolders for its serial listing.
@@ -601,6 +601,7 @@ type firstPage struct{ page *s3.ListObjectsV2Output }
 
 func (s s3Side) side(lister *BucketLister) joinSide {
 	s.first = &firstPage{}
+	s.ownRefused = &atomic.Bool{}
 	return joinSide{
 		level:      s.level,
 		span:       s.span,
@@ -712,10 +713,69 @@ func (s s3Side) level(sub string) joinProducer {
 	}
 }
 
-// span lists the keys of folders, which follow each other in the union of both sides' folders: from the first,
-// with the listing's own prefix (a folder's own prefix can be refused where the listing's isn't), up to the end of
-// the last. The keys between them (loose keys, which level joins) are left out.
-func (s s3Side) span(folders []string) joinProducer { return s.list(folders, "") }
+// span lists the keys of folders, which follow each other in the union of both sides' folders. A single folder is
+// listed by its own prefix (folder), so a folder of a few keys costs a request of a few keys, not a page of 1,000
+// that runs on into the folders after it, and a folder of 1,000 keys one request, not two. Several folders, or one
+// once a folder's own prefix has been refused (AccessDenied: an IAM policy that limits s3:ListBucket to the prefix
+// given), are listed with the listing's own prefix from the first, up to the end of the last. The keys between them
+// (loose keys, which level joins) are left out.
+func (s s3Side) span(folders []string) joinProducer {
+	whole := s.list(folders, "")
+	if len(folders) != 1 || s.ownRefused == nil {
+		return whole
+	}
+	return func(ctx context.Context, emit func([]joinEntry) bool) error {
+		if s.ownRefused.Load() {
+			return whole(ctx, emit)
+		}
+		gave, err := s.folder(ctx, folders[0], emit)
+		if err != nil && !gave && accessDenied(err) {
+			zap.S().Debugf("listing %q: refused, folders listed from %q instead: %v", s.root+folders[0],
+				s.root+s.q, err)
+			s.ownRefused.Store(true)
+			return whole(ctx, emit)
+		}
+		return err
+	}
+}
+
+// folder lists the keys of folder (below root) by its own prefix, from the key range's start, up to its end. gave
+// says whether a page was listed, so a failure after it can't be listed again another way.
+func (s s3Side) folder(ctx context.Context, folder string, emit func([]joinEntry) bool) (gave bool, err error) {
+	in := s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(s.root + folder)}
+	if a := s.ranged.startAfter(); a != "" {
+		in.StartAfter = aws.String(a)
+	}
+	pages := newPager(s.api, in)
+	var order keyOrder
+	for pages.more() {
+		page, err := pages.next(ctx)
+		if err != nil {
+			return gave, err
+		}
+		gave = true
+		keep := page.Contents[:0]
+		past := false
+		for _, o := range page.Contents {
+			k := aws.ToString(o.Key)
+			if err := order.next(k); err != nil {
+				return gave, err
+			}
+			if past || s.ranged.pastRange(k) {
+				past = true
+				continue
+			}
+			keep = append(keep, o)
+		}
+		if batch := s.entries(keep); len(batch) > 0 && !emit(batch) {
+			return gave, nil
+		}
+		if past {
+			return gave, nil
+		}
+	}
+	return gave, nil
+}
 
 // count counts the source's level entry e as found.
 func (s s3Side) count(e *joinEntry) {
