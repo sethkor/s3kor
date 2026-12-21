@@ -15,6 +15,9 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 ## Highlights
 
 - **Many small objects, fast:** each object is mostly a round trip, and s3kor runs 256 at once by default (`-c`).
+- **Large prefixes listed in parallel:** `cp`, `mv`, `rm`, `sync`, `restore` and `du` list a large prefix by folder,
+  up to 16 at once: `du` of 100,000 keys in 16 folders takes under 1 s rather than about 7 s
+  ([Performance](#performance)).
 - **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped
   (about 1 GB for downloads, 1.5 GB for uploads, at the default part size). See [Concurrency](#concurrency). (`sync` also holds a list of the
   destination's keys, so its memory grows with the destination.)
@@ -65,6 +68,18 @@ faster too: 4.8 s against 6.3 s.
 
 **Larger objects:** s3kor and s5cmd are level, all about twice as fast as the aws CLI: the link is full, so the
 setting makes little difference.
+
+**Listing large prefixes:** a prefix whose keys sit in big folders lists about 8 times as fast as one page at a
+time, by listing its folders in parallel ([Concurrency](#concurrency)); other layouts list as fast as before, within
+about 0.1 s. `du` times, beside the buckets (CodeBuild in ap-southeast-2), median of 3, before and after parallel
+listing (2026-12-21, https://github.com/sethkor/s3kor/pull/194):
+
+| Layout | Keys | One page at a time | In parallel |
+|---|---:|---:|---:|
+| 16 folders of 6,250 | 100,000 | 6.9 s | **0.86 s** |
+| No folders | 20,000 | 1.36 s | 1.16 s |
+| 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.31 s | 0.37 s |
+| 5,000 folders of 2 | 10,000 | 0.62 s | 0.53 s |
 
 1,973 small objects, 37 MB:
 
