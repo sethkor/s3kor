@@ -70,7 +70,8 @@ jobs:
     # to 85 minutes at worst (tests 25, timings 5, benchmarks 35, baselines 5, second look 15), leaving about 15 for
     # setup, the uploads and the cleanup. The tests' own -timeout ends them a little earlier still, so a hang prints
     # its goroutines. The tests, the benchmarks, the second look and the cleanup each have a one-hour role session of
-    # their own. A normal run takes about 17 minutes with the benchmarks, 5 without.
+    # their own. A normal run takes about 17 minutes with the benchmarks, 5 without; the nightly, by-hand and release
+    # runs add TestAWSRestore's Expedited restore, usually 1 to 5 minutes (10 at most, within the tests' 25).
     timeout-minutes: 100
     env:
       S3KOR_AWS_TEST: "1"
@@ -82,6 +83,9 @@ jobs:
       # workflow_dispatch is told apart by inputs.release.
       S3KOR_AWS_RESTORE: ${{ github.event_name != 'push' && '1' || '' }}
       S3KOR_AWS_RESTORE_PENDING: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.release && '1' || '' }}
+      # 1 once the restore bucket and the role's s3:RestoreObject on it exist (CONTRIBUTING.md): the restore tests'
+      # skips for their absence then fail instead. An aws-integration environment variable, so it's set without a PR.
+      S3KOR_AWS_RESTORE_READY: ${{ vars.S3KOR_AWS_RESTORE_READY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,9 +114,11 @@ jobs:
           mask-aws-account-id: true
       - run: aws --version
       - name: Tests
-        # About 3.5 minutes normally. Go's -timeout stays well over awsTimeout (10 minutes a command), so one slow
-        # command fails its own test rather than the whole binary. The output is kept for the timings below, and
-        # pipefail keeps the tests' exit status through the tee (a run step's default bash has no pipefail).
+        # About 3.5 minutes on a push; the nightly, by-hand and release runs add TestAWSRestore's Expedited restore,
+        # usually 1 to 5 minutes, whose wait ends at 10, or a minute before -timeout. Go's -timeout stays well over
+        # awsTimeout (10 minutes a command), so one slow command fails its own test rather than the whole binary. The
+        # output is kept for the timings below, and pipefail keeps the tests' exit status through the tee (a run step's
+        # default bash has no pipefail).
         timeout-minutes: 25
         run: |
           set -o pipefail
