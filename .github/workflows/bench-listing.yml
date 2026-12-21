@@ -27,15 +27,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # One at a time, so two runs don't share the link and skew each other's times.
-  group: bench-listing
-  cancel-in-progress: false
-
 jobs:
   bench:
     runs-on: ubuntu-latest
     environment: aws-integration
+    # One benchmark at a time, everywhere: the same group as integration-aws.yml's benchmarks job, at job level as
+    # there, so no two benchmarks of either workflow share S3 and skew each other; queue: max keeps up to 100 waiting
+    # rather than cancelling all but the newest.
+    concurrency:
+      group: s3kor-benchmarks
+      queue: max
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write # the OIDC token the role trusts
