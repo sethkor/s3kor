@@ -18,7 +18,8 @@
 # sethkor/homebrew-tap only, as a secret of the `release` environment, which only master may deploy to: no workflow on
 # any other branch can read it. For winget, the same environment holds WINGET_GITHUB_TOKEN, a classic public_repo
 # token of the maintainer's machine account, which owns the fork and has Write here (CONTRIBUTING.md, Releases, says
-# what the token could do), given to the winget step alone, and the variable WINGET_FORK_OWNER, that account's name; without both, the winget step is skipped with a notice.
+# what the token could do), and the variable WINGET_FORK_OWNER, that account's name; without both, the winget step is
+# skipped with a notice.
 name: Release
 
 on:
