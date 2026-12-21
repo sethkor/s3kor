@@ -436,12 +436,16 @@ func TestListAllObjects(t *testing.T) {
 
 	t.Run("a folder refused by a policy on the prefix given goes back to the serial listing", func(t *testing.T) {
 		// s3:ListBucket limited to exactly "x/" (s3:prefix, StringEquals): every folder's listing is refused. Refused at
-		// once, the serial listing hasn't reached the folder and gives its keys; refused after 500 ms, it has passed
-		// into it (13 pages, 20 ms each), dropping its keys, and the folder is listed from "x/" instead.
+		// once, the serial listing (100 ms a page) hasn't reached the folder and gives its keys; refused after 500 ms,
+		// it has passed into it (20 ms a page), dropping its keys, and the folder is listed from "x/" instead. Ten
+		// folders and four workers: once one is refused, no more are taken, so no more than four are refused.
+		folders := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}
 		for _, wait := range []time.Duration{0, 500 * time.Millisecond} {
 			t.Run(wait.String(), func(t *testing.T) {
-				fb := &fakeBucket{keys: append(folderKeys("x/", []string{"a", "b", "c", "d"}, 30), "x/top"),
-					pageSize: 10}
+				fb := &fakeBucket{keys: append(folderKeys("x/", folders, 30), "x/top"), pageSize: 10}
+				if wait == 0 {
+					fb.serialDelay = 100 * time.Millisecond
+				}
 				b := &refusing{fakeBucket: fb, only: "x/", code: "AccessDenied", wait: wait}
 				var (
 					mu  sync.Mutex
@@ -477,11 +481,33 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
-	t.Run("delimited pages out of order are an error, never a jump past a key", func(t *testing.T) {
-		b := overlapping{&fakeBucket{keys: folderKeys("", []string{"a", "b", "c", "d"}, 30), pageSize: 10}}
-		err := listAllObjects(context.Background(), b, "bkt", "", 4, func([]types.Object) {})
-		if !errors.Is(err, errKeyOrder) {
-			t.Errorf("error %v; want errKeyOrder", err)
+	t.Run("delimited pages out of order, or read in part, never make a jump past a key", func(t *testing.T) {
+		// The delimited listing gives a/ b/ d/, then c/ e/: linked as it gave them, b/ and d/ (both taken) would have
+		// the serial listing jump from b/ past d/, and c/ would be missed. The second page is out of order, or never
+		// comes (it waits until the listing is done).
+		for _, hang := range []bool{false, true} {
+			t.Run(fmt.Sprint("second page never comes: ", hang), func(t *testing.T) {
+				fb := &fakeBucket{keys: folderKeys("", []string{"a", "b", "c", "d", "e"}, 30), pageSize: 10}
+				b := overlapping{fakeBucket: fb, hang: hang}
+				var (
+					mu  sync.Mutex
+					got []string
+				)
+				err := listAllObjects(context.Background(), b, "bkt", "", 4, func(objects []types.Object) {
+					mu.Lock()
+					defer mu.Unlock()
+					for _, o := range objects {
+						got = append(got, aws.ToString(o.Key))
+					}
+				})
+				if err != nil {
+					t.Fatalf("error %v; want the listing to go on without the links", err)
+				}
+				slices.Sort(got)
+				if want := wantUnder(fb, ""); !slices.Equal(got, want) {
+					t.Errorf("got %d keys; want every key once (%d): %v", len(got), len(want), fb.lists)
+				}
+			})
 		}
 	})
 
@@ -791,9 +817,13 @@ func (b *refusing) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input,
 	return b.fakeBucket.ListObjectsV2(ctx, in, opts...)
 }
 
-// overlapping is a bucket whose "/"-delimited listing of its top gives a/ and c/ on its first page, then b/ and d/,
-// as no S3 does: in order on each page, out of order across them.
-type overlapping struct{ *fakeBucket }
+// overlapping is a bucket whose "/"-delimited listing of its top gives a/, b/ and d/ on its first page, then c/ and
+// e/, as no S3 does: in order on each page, out of order across them. With hang, the second page waits until the
+// listing is cancelled.
+type overlapping struct {
+	*fakeBucket
+	hang bool
+}
 
 func (b overlapping) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
 	*s3.ListObjectsV2Output, error) {
@@ -808,10 +838,14 @@ func (b overlapping) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inpu
 		return out
 	}
 	if in.ContinuationToken == nil {
-		return &s3.ListObjectsV2Output{CommonPrefixes: folders("a/", "c/"), IsTruncated: aws.Bool(true),
-			NextContinuationToken: aws.String("2")}, nil
+		return &s3.ListObjectsV2Output{CommonPrefixes: folders("a/", "b/", "d/"), IsTruncated: aws.Bool(true),
+			NextContinuationToken: aws.String("3")}, nil
 	}
-	return &s3.ListObjectsV2Output{CommonPrefixes: folders("b/", "d/"), IsTruncated: aws.Bool(false)}, nil
+	if b.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return &s3.ListObjectsV2Output{CommonPrefixes: folders("c/", "e/"), IsTruncated: aws.Bool(false)}, nil
 }
 
 // unordered is a bucket whose listings without a delimiter give their first two keys the wrong way round, as no S3
