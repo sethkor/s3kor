@@ -2,14 +2,14 @@
 # such as v0.1.0 (works from the GitHub mobile app too). Never on a pushed tag: the README's verify pins
 # --source-ref refs/heads/master, which a tag-push release's provenance (refs/tags/…) wouldn't match.
 # The CI checks run again on that commit, then the real-S3 integration tests (integration-aws.yml), with the
-# benchmarks only when the benchmark input asks for them (releases are frequent: the maintainer, 2026-12-21). Only if both
-# pass, and, with benchmarks, (once tools/benchgate/gate.json enforces) no benchmark is slower than the last release's
-# binary, timed beside it, unless accept-slower gives a reason, does the workflow tag it, and GoReleaser build the binaries, archives and
-# checksums, and make a draft release with notes generated from the merged pull requests (.github/release.yml). A
-# signed build provenance attestation of every archive goes to GitHub's attestation store and is attached as
-# s3kor.sigstore.json (OpenSSF Scorecard's Signed-Releases looks for it), with the release run's benchmarks.json if it
-# has one, and their table goes into the notes; then the draft is published, after which immutable releases keep it
-# as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
+# benchmarks only when the benchmark input asks for them (releases are frequent: the maintainer, 2026-12-21). Only if
+# both pass, and, with benchmarks, (once tools/benchgate/gate.json enforces) no benchmark is slower than the last
+# release's binary, timed beside it, unless accept-slower gives a reason, does the workflow tag it, and GoReleaser
+# build the binaries, archives and checksums, and make a draft release with notes generated from the merged pull
+# requests (.github/release.yml). A signed build provenance attestation of every archive goes to GitHub's attestation
+# store and is attached as s3kor.sigstore.json (OpenSSF Scorecard's Signed-Releases looks for it), with the
+# release run's benchmarks.json if it has one, and their table goes into the notes; then the draft is published, after
+# which immutable releases keep it as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
 # (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the
 # Scoop manifest as bucket/s3kor.json in the same repository, and last the winget manifest, pushed to a fork of
 # microsoft/winget-pkgs with a pull request to microsoft/winget-pkgs.
@@ -65,6 +65,8 @@ jobs:
           VERSION: ${{ inputs.version }}
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
+          BENCHMARK: ${{ inputs.benchmark }}
+          ACCEPT_SLOWER: ${{ inputs.accept-slower }}
         run: |
           fail() { echo "::error::$*"; exit 1; }
           [ "$ACTOR" = "$OWNER" ] || fail "only $OWNER releases (this run is $ACTOR's)"
@@ -76,6 +78,9 @@ jobs:
           last=$(git tag -l 'v*' --sort=-v:refname | head -1)
           if [ -n "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$tag" | sort -V | tail -1)" != "$tag" ]; then
             fail "$tag isn't above the last tag, $last"
+          fi
+          if [ -n "$ACCEPT_SLOWER" ] && [ "$BENCHMARK" != true ]; then
+            echo "::warning::accept-slower is ignored: benchmark isn't ticked, so no benchmark runs"
           fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
 

@@ -612,7 +612,7 @@ elsewhere answers with a redirect (301). With no region configured at all, each 
 
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
-`sync` and 30 for `rm`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
+`sync` and 30 for `rm`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm` and `sync --delete` to S3, the most delete
 requests (each of up to 1,000 objects) at once; for `restore`, the most RestoreObject requests at once. `ls` reads the listing one page at a time, so for it the value only sets
 how many pages are buffered. The other commands list a large prefix by folder in parallel (below).
 
@@ -1568,10 +1568,11 @@ S3 lists keys in byte order, and a local folder is walked in that same order (`a
 `/`), so the two listings can be joined in one pass: each key is compared once both listings have reached it. Each
 side's first page decides how, as the parallel listing decides for `cp` ([Performance](#performance)): when it holds
 part of the keys and they fall in a few folders, the first level below the source and the destination is listed once
-on each side, then each folder either side has is joined by one of up to 16 workers, each listing that folder on both
-sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's prefix, from the side's own),
-until at least 32 folders have been joined and 3 in 4 of them prove small (under 100 keys), when the rest of the level
-is listed serially; otherwise (small folders, or few keys) both sides are listed serially, a page at a time each.
+on each side, then each folder either side has is joined by one of up to 16 workers (fewer if `-c` is lower), each
+listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
+prefix, from the side's own), until at least 32 folders have been joined and 3 in 4 of them prove small (under 100
+keys), when the rest of the level is listed serially; otherwise (small folders, few keys, or `-c 1`) both sides are
+listed serially, a page at a time each.
 Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
 12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
 holds a few more pages.
@@ -1704,9 +1705,13 @@ Before you start:
   again ([Supports different AWS account
   credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so run it close to
   the data.
-- Check the source provider's egress pricing, and any free allowance or cap, first. Backblaze B2 refuses downloads
-  (403) once the account's cap on download bandwidth or transactions is reached, which can stop a move part way:
-  raise it on B2's Caps & Alerts page, then run the same `sync` again, which copies what is left.
+- Check the source provider's egress pricing, and any free allowance or cap, first. Backblaze B2 refuses every
+  download and HeadObject (403) once an account's daily request limit is reached, which can stop a move part way. On
+  2026-12-22, an account with no payment card was limited to 2,500 Class B requests (and 1 GB of downloads) a day. An
+  object up to 5 MiB takes one to copy, a larger one takes one per 5 MiB plus one, and each `--checksum` pass (step 4
+  has two) takes at least one per object compared. Adding a card removed the request limit within minutes, but also
+  the account's spending caps: set your own on B2's Caps & Alerts page, and raise them if a move reaches them. Then,
+  or after the daily reset (midnight GMT), run the same `sync` again, which copies what is left.
 - Objects are copied as they are: s3kor doesn't encrypt them itself before uploading. For that, use a tool such as
   restic or rclone's crypt.
 - `sync` compares the two sides as it lists them, so a destination of millions of objects needs no more memory than a
@@ -1729,7 +1734,8 @@ Moves tested (https://github.com/sethkor/s3kor/issues/214):
 | Backblaze B2 | AWS S3 | 0.15.0, 0.19.0 | 2026-12-22 | 480 objects, 79 MiB, the largest 30 MiB: `sync`, `sync --delete`, `compare --checksum` (one object, uploaded in other part sizes, by size alone; `--strict` not run) |
 | Backblaze B2 | A local folder | 0.15.0, 0.19.0 | 2026-12-22 | The same objects: `sync`, and every file compared with the original (a restic repository with `restic check --read-data`) |
 
-On B2 itself, `cp` and `sync` uploads, `sync --delete`, `mv` and `rm -r --all-versions` of a prefix worked too. CI runs
+On B2 itself, `cp` and `sync` uploads, `sync --delete`, `mv` and `rm -r --all-versions` of a prefix worked too, and
+`compare --checksum --strict` between two folders named the object uploaded in other part sizes (exit `2`). CI runs
 against AWS S3, SeaweedFS and moto. Any other provider is untested: an issue saying what worked helps others.
 
 ## Compare - compare
