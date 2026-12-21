@@ -403,14 +403,15 @@ func TestDestProfileCompleteNoClobber(t *testing.T) {
 	}
 }
 
-// --no-clobber creates a download's file exclusively; without it the file is truncated.
+// --no-clobber creates a download's file exclusively; without it one that exists is opened without truncating it
+// (the download empties it at its first write) and isn't counted as made for the download.
 func TestCreateFileNoClobber(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f")
 	if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cp := &BucketCopier{overwrite: overwritePolicy{noClobber: true}}
-	if f, err := cp.createFile(path); !errors.Is(err, os.ErrExist) {
+	if f, _, err := cp.createFile(path); !errors.Is(err, os.ErrExist) {
 		if f != nil {
 			_ = f.Close()
 		}
@@ -423,13 +424,13 @@ func TestCreateFileNoClobber(t *testing.T) {
 	if err != nil || !kept {
 		t.Errorf("keepFile: %v, %v; want kept", kept, err)
 	}
-	f, err := (&BucketCopier{}).createFile(path)
-	if err != nil {
-		t.Fatal(err)
+	f, created, err := (&BucketCopier{}).createFile(path)
+	if err != nil || created {
+		t.Fatalf("created %v, %v; want the existing file opened", created, err)
 	}
 	_ = f.Close()
-	if b, _ := os.ReadFile(path); len(b) != 0 {
-		t.Errorf("without --no-clobber the file wasn't truncated: %q", b)
+	if b, _ := os.ReadFile(path); string(b) != "keep" {
+		t.Errorf("without --no-clobber the file is now %q, want it as it was until the download succeeds", b)
 	}
 }
 
