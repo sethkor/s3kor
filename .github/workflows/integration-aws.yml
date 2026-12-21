@@ -60,6 +60,9 @@ on:
       S3KOR_INTEGRATION_ROLE_ARN:
         description: "The role the tests assume: release.yml passes it by name (GitHub doesn't give a called job its environment's secrets otherwise)"
         required: true
+      S3KOR_BENCH_RESULT_BUCKET:
+        description: "With bench_where codebuild: the results bucket, an environment secret release.yml passes by name too"
+        required: false
 
 permissions:
   contents: read

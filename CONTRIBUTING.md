@@ -312,7 +312,8 @@ holes; the first builds' phase times tell); and with no base (no release tag in 
 input that isn't a tag or commit here) the build compares against the newest `vX.Y.Z` tag, where GitHub's runner
 compares against nothing. Three repository variables (Settings → Secrets and variables → Actions → Variables) and
 one secret of the `aws-integration` environment, the results bucket, a secret because its name holds the account ID
-(as `S3KOR_INTEGRATION_ROLE_ARN` is):
+(as `S3KOR_INTEGRATION_ROLE_ARN` is). A release reaches it only because release.yml passes it to the called workflow
+by name, as it does the role's ARN: a new CodeBuild setting kept as a secret needs the same.
 
 | Name | What |
 |---|---|
