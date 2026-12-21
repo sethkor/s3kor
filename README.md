@@ -612,7 +612,7 @@ elsewhere answers with a redirect (301). With no region configured at all, each 
 
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
-`sync` and 30 for `rm`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, the most delete
+`sync` and 30 for `rm`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm` and `sync --delete` to S3, the most delete
 requests (each of up to 1,000 objects) at once; for `restore`, the most RestoreObject requests at once. `ls` reads the listing one page at a time, so for it the value only sets
 how many pages are buffered. The other commands list a large prefix by folder in parallel (below).
 
@@ -1568,10 +1568,11 @@ S3 lists keys in byte order, and a local folder is walked in that same order (`a
 `/`), so the two listings can be joined in one pass: each key is compared once both listings have reached it. Each
 side's first page decides how, as the parallel listing decides for `cp` ([Performance](#performance)): when it holds
 part of the keys and they fall in a few folders, the first level below the source and the destination is listed once
-on each side, then each folder either side has is joined by one of up to 16 workers, each listing that folder on both
-sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's prefix, from the side's own),
-until at least 32 folders have been joined and 3 in 4 of them prove small (under 100 keys), when the rest of the level
-is listed serially; otherwise (small folders, or few keys) both sides are listed serially, a page at a time each.
+on each side, then each folder either side has is joined by one of up to 16 workers (fewer if `-c` is lower), each
+listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
+prefix, from the side's own), until at least 32 folders have been joined and 3 in 4 of them prove small (under 100
+keys), when the rest of the level is listed serially; otherwise (small folders, few keys, or `-c 1`) both sides are
+listed serially, a page at a time each.
 Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
 12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
 holds a few more pages.

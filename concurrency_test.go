@@ -147,6 +147,46 @@ func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 	}
 }
 
+// sync --delete's DeleteObjects calls are bounded by -c too, for a server-side sync, whose copies run at many times -c
+// (https://github.com/sethkor/s3kor/issues/146).
+func TestSyncDeleteObjectsBoundedByConcurrent(t *testing.T) {
+	const limit, batches = 2, 12
+	var inFlight, peak int32
+	rep := &recordingReporter{}
+	sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", limit, rep,
+		offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			n := atomic.AddInt32(&inFlight, 1)
+			for {
+				p := atomic.LoadInt32(&peak)
+				if n <= p || atomic.CompareAndSwapInt32(&peak, p, n) {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+			atomic.AddInt32(&inFlight, -1)
+			return okResponse("<DeleteResult></DeleteResult>"), nil
+		})), uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.threads = make(semaphore, serverSideCopies(limit)) // as syncS3ToS3 has left it when the deletes start
+	keys := make([]string, batches*deleteBatchSize)
+	for i := range keys {
+		keys[i] = "mirror/" + strconv.Itoa(i)
+	}
+	atomic.StoreInt32(&peak, 0)
+	waitOrFail(t, func() { sy.deleteObjects(keys) })
+	if len(sy.errorList.errorList) > 0 {
+		t.Fatalf("deleteObjects: %v", sy.errorList.errorList)
+	}
+	if n := len(rep.events); n != len(keys) {
+		t.Errorf("deleted %d objects, want %d", n, len(keys))
+	}
+	if peak > limit {
+		t.Errorf("%d DeleteObjects calls ran at once, want at most %d", peak, limit)
+	}
+}
+
 // sethkor/s3kor#76: an S3 to S3 copy with the same credentials runs 1,000 times --concurrent copies, at most 30,000.
 func TestServerSideCopies(t *testing.T) {
 	saved := openFileLimit
