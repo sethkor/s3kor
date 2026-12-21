@@ -370,9 +370,10 @@ jobs:
         if: ${{ !cancelled() }}
         id: over
         run: |
-          # While the gate only warns, a second look (up to 30 minutes) could only change a warning.
+          # While the gate only warns, a second look (up to 30 minutes) can't change whether a release goes ahead: one
+          # over the line once is then a warning, and "slower" in its table.
           if ! jq -e '.enforce == true' tools/benchgate/gate.json >/dev/null; then
-            echo "gate.json doesn't enforce: no second look"
+            echo "gate.json doesn't enforce, or can't be read: no second look"
             exit 0
           fi
           go run ./tools/benchgate -run bench/run.jsonl -over bench/over.txt >/dev/null
@@ -388,7 +389,7 @@ jobs:
           role-duration-seconds: 3600
           aws-region: ap-southeast-2
           mask-aws-account-id: true
-      # A release's benchmarks over the line run again, A/B as before, 3 rounds: only slow twice counts.
+      # Once gate.json enforces, a release's benchmarks over the line run again, A/B as before, 3 rounds: only slow twice counts.
       - name: A second look
         if: ${{ !cancelled() && inputs.release && steps.over.outputs.ops != '' }}
         continue-on-error: true # one it missed counts as over the line once

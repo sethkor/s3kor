@@ -6,11 +6,10 @@
 # both pass, and, with benchmarks, (once tools/benchgate/gate.json enforces) no benchmark is slower than the last
 # release's binary, timed beside it, unless accept-slower gives a reason, does the workflow tag it, and GoReleaser
 # build the binaries, archives and checksums, and make a draft release with notes generated from the merged pull
-# requests (.github/release.yml). A
-# signed build provenance attestation of every archive goes to GitHub's attestation store and is attached as
-# s3kor.sigstore.json (OpenSSF Scorecard's Signed-Releases looks for it), with the release run's benchmarks.json if it
-# has one, and their table goes into the notes; then the draft is published, after which immutable releases keep it
-# as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
+# requests (.github/release.yml). A signed build provenance attestation of every archive goes to GitHub's attestation
+# store and is attached as s3kor.sigstore.json (OpenSSF Scorecard's Signed-Releases looks for it), with the
+# release run's benchmarks.json if it has one, and their table goes into the notes; then the draft is published, after
+# which immutable releases keep it as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
 # (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the
 # Scoop manifest as bucket/s3kor.json in the same repository, and last the winget manifest, pushed to a fork of
 # microsoft/winget-pkgs with a pull request to microsoft/winget-pkgs.
