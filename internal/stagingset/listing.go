@@ -17,8 +17,13 @@ const ListingContent = "x"
 
 // Layout is one listing layout: a prefix under ListingPrefix, its folders in order, then its keys outside any folder.
 type Layout struct {
-	Name    string // the prefix under ListingPrefix, without its /
-	Expect  string // what the parallel listing should do with it, for the benchmark's summary
+	Name   string // the prefix under ListingPrefix, without its /
+	Expect string // what the parallel listing should do with it, for the benchmark's summary
+	// Faster, when set, is the most du or compare on the benchmark's ref may take as a fraction of ls's time on the
+	// same build (ls lists serially in every build), once the ref traces its listing (--debug logs "list request"):
+	// a layout the parallel listing must speed up, so that a level judged mostly small too early, and listed
+	// serially, fails the run instead of passing as no slower than master.
+	Faster  float64
 	Folders []Folder
 	Flat    int // keys directly under the layout's prefix, after its folders
 }
@@ -41,7 +46,7 @@ func Layouts() []Layout {
 	}
 	return []Layout{
 		// The first page is all in one folder, so du lists the 16 folders at once.
-		{Name: "big", Expect: "du several times faster than ls", Folders: folders("f", 16, 6250)},
+		{Name: "big", Expect: "du several times faster than ls", Faster: 0.5, Folders: folders("f", 16, 6250)},
 		// No folders to fan out to, so du lists serially.
 		{Name: "flat", Expect: "the same: serial", Flat: 20000},
 		// The first page is all in the big folder, so du lists folders alongside its serial listing, until they
@@ -50,6 +55,16 @@ func Layouts() []Layout {
 			Folders: append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 3000, 1)...)},
 		// The first page spreads over 500 folders (more than 4), so du lists serially.
 		{Name: "tiny", Expect: "about the same: serial", Folders: folders("f", 5000, 2)},
+		// The first page is all in the big folder; then a few one-key folders before folders of 1,000. The folders
+		// listed first are mostly small, but the level isn't: a judgement made on too few folders lists the big ones
+		// serially.
+		{Name: "smallfirst", Expect: "faster: the folders of 1,000 still listed alongside", Faster: 0.6,
+			Folders: append(append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 12, 1)...),
+				folders("g", 24, 1000)...)},
+		// The first page is all in the big folder; then 200 folders of 150 keys, each one page but over
+		// smallFolderKeys: not small, so they are listed alongside, 16 at a time.
+		{Name: "medium", Expect: "faster: folders of 150 listed alongside", Faster: 0.6,
+			Folders: append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 200, 150)...)},
 	}
 }
 

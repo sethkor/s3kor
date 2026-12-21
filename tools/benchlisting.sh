@@ -8,11 +8,16 @@
 #   the build has the merge-join, https://github.com/sethkor/s3kor/issues/211; before it, it holds the destination's).
 # Writes the medians as a Markdown table to stdout, and fails if any layout's du or compare on REF_BIN is slower than
 # on BASE_BIN by more than 10% and more than half a second, or if any listing gives the wrong number of keys.
+# Then lists each layout once more with du --debug and compare --debug on REF_BIN, untimed, and writes a second table
+# from their trace ("list request" lines, logged by a build with the trace: listtrace.go): requests by kind with
+# their median latency, new connections, and when the first started and the last ended. A layout with a Faster bound
+# (internal/stagingset/listing.go) also fails the run if REF_BIN traces its listing and its du or compare takes more
+# than that fraction of its own ls's time (ls lists serially in every build), or leaves no trace of that layout.
 #
 #   tools/benchlisting.sh BUCKET REF_BIN BASE_BIN [RUNS]
 #
-# Needs credentials that may read BUCKET, and go (for the layouts: go run ./tools/stagingset layouts), from the repo's
-# root. Linux only (GNU date's %N), as on GitHub's runners.
+# Needs credentials that may read BUCKET, go (for the layouts: go run ./tools/stagingset layouts) and jq, from the
+# repo's root. Linux only (GNU date's %N), as on GitHub's runners.
 set -euo pipefail
 
 if [ $# -lt 3 ] || [ $# -gt 4 ]; then
@@ -50,7 +55,7 @@ timed() {
 }
 
 for run in $(seq "$runs"); do
-	while IFS=$'\t' read -r layout keys _; do
+	while IFS=$'\t' read -r layout keys _ _; do
 		echo "run $run of $runs: $layout" >&2
 		uri="s3://$bucket/$layout"
 		timed ls-ref "$layout" "$keys" "$ref" ls "$uri"
@@ -60,6 +65,28 @@ for run in $(seq "$runs"); do
 		timed cmp-base "$layout" "$keys" "$base" compare "$uri" "$uri"
 	done <"$work/layouts"
 done
+
+# The trace: one more du --debug and compare --debug on REF_BIN per layout, untimed. A build without the trace logs no
+# "list request". A trace run that fails is noted, not the end of the run: the timings above still get their table.
+traced=0 # REF_BIN traced some layout: it has the trace, so a Faster layout without one fails rather than passes
+trace_failed=0
+while IFS=$'\t' read -r layout _ _ _; do
+	f=${layout//\//_}
+	uri="s3://$bucket/$layout"
+	for cmd in du compare; do
+		echo "trace: $cmd $layout" >&2
+		args=("$uri")
+		[ "$cmd" = compare ] && args+=("$uri")
+		if ! "$ref" --debug "$cmd" "${args[@]}" >/dev/null 2>"$work/trace.$cmd.$f" </dev/null; then
+			echo "::warning::$cmd --debug on $layout failed: no trace for it" >&2
+			trace_failed=1
+		fi
+		sed -n 's/^.*\tlist request\t//p' "$work/trace.$cmd.$f" >"$work/requests.$cmd.$f"
+		if [ -s "$work/requests.$cmd.$f" ]; then
+			traced=1
+		fi
+	done
+done <"$work/layouts"
 
 median() { sort -n "$1" | awk '{v[NR] = $1} END {m = (NR % 2) ? v[(NR + 1) / 2] : (v[NR / 2] + v[NR / 2 + 1]) / 2; printf "%.2f", m}'; }
 
@@ -74,24 +101,85 @@ versus() {
 	echo "$ratio"
 }
 
-failed=0
+# beyond TIME LS BOUND REQUESTS: " **not faster**" if TIME is over BOUND of LS, " **no trace**" if REQUESTS is empty.
+beyond() {
+	if awk -v t="$1" -v s="$2" -v m="$3" 'BEGIN {exit !(t / s > m)}'; then
+		echo " **not faster**"
+	elif [ ! -s "$4" ]; then
+		echo " **no trace**"
+	fi
+}
+
+failed=0 not_faster=0
 
 echo "| Layout | Keys | ls, ref | du, ref | du, base | du ref / base | compare, ref | compare, base | compare ref / base | Expected |"
 echo "|---|---|---|---|---|---|---|---|---|---|"
-while IFS=$'\t' read -r layout keys expect; do
+while IFS=$'\t' read -r layout keys faster expect; do
 	f=${layout//\//_}
 	lsr=$(median "$work/ls-ref.$f") dur=$(median "$work/du-ref.$f") dub=$(median "$work/du-base.$f")
 	cmr=$(median "$work/cmp-ref.$f") cmb=$(median "$work/cmp-base.$f")
 	du=$(versus "$dur" "$dub")
 	cmp=$(versus "$cmr" "$cmb")
 	case "$du$cmp" in *slower*) failed=1 ;; esac
+	# The Faster bound holds once REF_BIN traces its listing. It fails open only if no layout at all is traced (a
+	# build without the trace, or the log line renamed): the second table then says "no trace" on every row.
+	if [ "$faster" != 0 ]; then
+		expect="$expect (du and compare at most $faster of ls)"
+		if [ "$traced" -eq 1 ]; then
+			du+=$(beyond "$dur" "$lsr" "$faster" "$work/requests.du.$f")
+			cmp+=$(beyond "$cmr" "$lsr" "$faster" "$work/requests.compare.$f")
+			case "$du$cmp" in *"not faster"* | *"no trace"*) not_faster=1 ;; esac
+		fi
+	fi
 	# shellcheck disable=SC2016 # the backticks are Markdown
 	printf '| `%s` | %d | %s s | %s s | %s s | %s | %s s | %s s | %s | %s |\n' "$layout" "$keys" "$lsr" "$dur" "$dub" \
 		"$du" "$cmr" "$cmb" "$cmp" "$expect"
 done <"$work/layouts"
 echo
 echo "Medians of $runs runs each, the five taking turns run by run. compare compares each layout with itself."
+echo
+echo "Where the ref's time goes: one more du --debug and compare --debug on it, untimed (compare lists the layout twice,"
+echo "once a side). Requests by kind, each count × median latency: the first page; the delimited listings of a level;"
+echo "folders (with a level gone down into, its first page and serial pages); listings from start-after (the serial"
+echo "listing's jumps, a join's tail); serial pages after the first. New: the requests on a new connection, and their"
+echo "median TLS handshake. Start and end: the first request's start and the last one's end, since the process started."
+echo
+echo "| Layout | Command | Requests | New | First | Delimited | Folders | Start-after | Serial | Start | End |"
+echo "|---|---|---|---|---|---|---|---|---|---|---|"
+while IFS=$'\t' read -r layout _ _ _; do
+	f=${layout//\//_}
+	for cmd in du compare; do
+		r="$work/requests.$cmd.$f"
+		if [ ! -s "$r" ]; then
+			# shellcheck disable=SC2016 # the backticks are Markdown
+			printf '| `%s` | %s | no trace |||||||||\n' "$layout" "$cmd"
+			continue
+		fi
+		# shellcheck disable=SC2016 # the backticks are Markdown; $p and the rest are jq's
+		jq -rs --arg p "$layout" --arg c "$cmd" '
+			def kind: if (.delimiter // "") != "" then "delimited" elif (.start_after // "") != "" then "after"
+				elif .prefix != $p then "folder" elif .continued == true then "serial" else "first" end;
+			def median: if length % 2 == 1 then .[(length - 1) / 2] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
+			def cell($k): [.[] | select(kind == $k) | .ms // 0] | sort |
+				if length == 0 then "-" else "\(length) × \(median) ms" end;
+			([.[] | select(.reused == false)]) as $new |
+			"| `\($p)` | \($c) | \(length) | " +
+				(if ($new | length) == 0 then "0" else "\($new | length), TLS \([$new[] | .tls_ms // 0] | sort | median) ms" end) +
+				" | \(cell("first")) | \(cell("delimited")) | \(cell("folder")) | \(cell("after")) | \(cell("serial")) | " +
+				"\(map(.at_ms // 0) | min) ms | \(map((.at_ms // 0) + (.ms // 0)) | max) ms |"' "$r" ||
+			printf '| `%s` | %s | trace unreadable (jq failed) |||||||||\n' "$layout" "$cmd"
+	done
+done <"$work/layouts"
+if [ "$trace_failed" -ne 0 ]; then
+	echo
+	echo "A --debug trace run failed (the job's warnings): its row shows what it logged before failing, if anything."
+fi
 if [ "$failed" -ne 0 ]; then
 	echo "::error::du or compare on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the table)" >&2
+fi
+if [ "$not_faster" -ne 0 ]; then
+	echo "::error::du or compare on the ref takes more than a layout's Faster bound of its ls's time, or left no trace (the table)" >&2
+fi
+if [ "$failed" -ne 0 ] || [ "$not_faster" -ne 0 ]; then
 	exit 1
 fi
