@@ -80,7 +80,20 @@ if [ "$mode" = listing ]; then
 	# Inside the build's 45 minutes, leaving it time for the upload.
 	timeout "${S3KOR_BENCH_TIMEOUT:-35m}" tools/benchlisting.sh "sethkor-s3kor-test-staging-$account" \
 		"$work/s3kor-ref" "$work/s3kor-base" 3 >bench/listing.md
-	exit
+	code=$?
+	# Its ::error:: lines reach only the build's log: say why in the gaps, which the job's summary shows.
+	case $code in
+	0) ;;
+	124) gap "the listing ran past its timeout, ${S3KOR_BENCH_TIMEOUT:-35m}" ;;
+	*)
+		if grep -q '\*\*slower\*\*' bench/listing.md; then
+			gap "the listing: du on the ref is slower than on the base on a layout (the table)"
+		else
+			gap "the listing failed (exit $code) before its table: a wrong key count, or see the build's log"
+		fi
+		;;
+	esac
+	exit "$code"
 fi
 
 if [ -n "$base" ]; then
