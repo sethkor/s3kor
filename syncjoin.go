@@ -3,8 +3,8 @@ package main
 // sync's merge-join (https://github.com/sethkor/s3kor/issues/211): the source and the destination are listed in key
 // order and compared as they come, a first-level folder at a time, rather than the whole destination being held in
 // a map (destMap) first. Each side's first level (its loose keys and folders) is read once, the two merged by name;
-// each folder on either side is then joined by one of up to listWorkers workers, each listing that folder on both
-// sides, a page at a time. Memory is then about the workers' pages, not the destination's size.
+// each folder on either side is then joined by one of up to listWorkers workers (fewer with a lower -c), each
+// listing that folder on both sides, a page at a time. Memory is then about the workers' pages, not the destination's size.
 //
 // What isn't joined takes the map path, as before: a directory bucket on either side (its listings aren't in key
 // order), a local source that isn't a folder, the keys an S3 to S3 copy renames out of order (joinKey drops a "/"
@@ -101,7 +101,7 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		(sy.dest.Scheme == "s3" && isDirectoryBucket(sy.dest.Host)) {
 		return nil
 	}
-	j := &syncJoin{sy: sy, workers: max(1, min(listWorkers, cap(sy.threads))), scope: sy.deleteScope()}
+	j := &syncJoin{sy: sy, workers: sy.joinWorkers(), scope: sy.deleteScope()}
 	switch {
 	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
 		src, ok := sy.s3SourceSide()
@@ -173,6 +173,17 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 	}
 	j.ctx, j.cancel = context.WithCancel(base)
 	return j
+}
+
+// joinWorkers is how many folders the join joins at once: listWorkers, or -c if that is lower. A server-side sync's own
+// semaphore holds many times -c (serverSideCopies), so the S3 source's lister says what -c is, as for the parallel
+// listing.
+func (sy *BucketSyncer) joinWorkers() int {
+	threads := cap(sy.threads)
+	if sy.srcLister != nil {
+		threads = sy.srcLister.threads
+	}
+	return max(1, min(listWorkers, threads))
 }
 
 // mappedRoot is the destination's root for a source root: rename maps root+name to it plus name for any name, a
@@ -275,7 +286,11 @@ func (j *syncJoin) listable(sub string) bool {
 // truncated and falls in few folders, so they are big enough to list one at a time. Otherwise (small folders, or few
 // keys) it joins everything serially, which takes fewer requests: a folder's listing costs a request however few keys
 // it has. A first page that fails goes folder by folder, whose listings report the failure.
+// With one worker (-c 1) it is always serial: folder by folder would only cost more requests.
 func (j *syncJoin) fanOut() bool {
+	if j.workers == 1 {
+		return false
+	}
 	var wg sync.WaitGroup
 	var big [2]bool
 	for i, side := range []joinSide{j.src, j.dst} { // both at once: each is a full page's listing

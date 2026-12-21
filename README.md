@@ -1568,10 +1568,10 @@ S3 lists keys in byte order, and a local folder is walked in that same order (`a
 `/`), so the two listings can be joined in one pass: each key is compared once both listings have reached it. Each
 side's first page decides how, as the parallel listing decides for `cp` ([Performance](#performance)): when it holds
 part of the keys and they fall in a few folders, the first level below the source and the destination is listed once
-on each side, then each folder either side has is joined by one of up to 16 workers, each listing that folder on both
-sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's prefix, from the side's own),
+on each side, then each folder either side has is joined by one of up to 16 workers (fewer if `-c` is lower),
+each listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's prefix, from the side's own),
 until at least 32 folders have been joined and 3 in 4 of them prove small (under 100 keys), when the rest of the level
-is listed serially; otherwise (small folders, or few keys) both sides are listed serially, a page at a time each.
+is listed serially; otherwise (small folders, few keys, or `-c 1`) both sides are listed serially, a page at a time each.
 Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
 12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
 holds a few more pages.
