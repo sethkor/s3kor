@@ -874,9 +874,9 @@ func TestSyncJoinMemoryBounded(t *testing.T) {
 	if pairs.Load() != objects || missing.Load() != 0 {
 		t.Fatalf("%d pairs, %d without a destination; want %d, 0", pairs.Load(), missing.Load(), objects)
 	}
-	// Each side: its level listing, then a request per page of each folder (20 of 1,000) and per folder one more,
-	// which finds the folder's end on the next one's first page.
-	if want := int64(2 * (1 + (objects/perFolder)*(perFolder/pageSize+1))); requests > want {
+	// Each side: its first page (which decides to join by folder) and its level listing, then a request per page of
+	// each folder (20 of 1,000) and per folder one more, which finds the folder's end on the next one's first page.
+	if want := int64(2 * (2 + (objects/perFolder)*(perFolder/pageSize+1))); requests > want {
 		t.Errorf("%d listing requests, want at most %d", requests, want)
 	}
 

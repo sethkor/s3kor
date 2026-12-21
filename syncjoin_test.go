@@ -32,9 +32,16 @@ func TestSyncJoinMatchesMapPath(t *testing.T) {
 	}
 	wantCopied := []string{"dst/mirror/a.b", "dst/mirror/a/c/d", "dst/mirror/m", "dst/mirror/only-src/k", "dst/mirror/z"}
 	wantDeleted := []string{"dst/mirror/a/c/e", "dst/mirror/b", "dst/mirror/only-dst/k", "dst/mirror/only-dst/l/m"}
-	for _, noJoin := range []bool{false, true} {
-		t.Run(map[bool]string{false: "join", true: "map"}[noJoin], func(t *testing.T) {
-			stub := &bucketsStub{buckets: map[string][]stubObject{"src": source, "dst": dest}}
+	// In one page, each side's first page is the whole listing, so the join goes serially; in pages of 2, the source's
+	// first page (p/a, p/a-c/x) is truncated with its keys in one folder, so it goes folder by folder.
+	for _, tc := range []struct {
+		name     string
+		noJoin   bool
+		pageSize int
+	}{{"join serially", false, 0}, {"join by folder", false, 2}, {"map", true, 0}} {
+		noJoin := tc.noJoin
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &bucketsStub{pageSize: tc.pageSize, buckets: map[string][]stubObject{"src": source, "dst": dest}}
 			rec := &recordingReporter{}
 			sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, rec, offlineSessionWith(t, stub.client()),
 				uploadTemplate(), "", false)
@@ -66,7 +73,7 @@ func TestSyncJoinDescends(t *testing.T) {
 	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
 	for _, noJoin := range []bool{false, true} {
 		t.Run(map[bool]string{false: "join", true: "map"}[noJoin], func(t *testing.T) {
-			stub := &bucketsStub{buckets: map[string][]stubObject{
+			stub := &bucketsStub{pageSize: 2, buckets: map[string][]stubObject{ // first pages in one folder: by folder
 				"src": {{"top/a/x", old}, {"top/b/y", old}, {"top/b/z/w", old}},
 				"dst": {{"top/a/x", newer}, {"top/c/z", newer}, {"top/b/z/w", newer}},
 			}}
@@ -269,25 +276,23 @@ func TestLocalSideLinks(t *testing.T) {
 	}
 }
 
-// listStub lists the keys of pages, one page per request, whatever the request asks.
+// listStub lists the keys of pages, the page its continuation token names (the first without one), whatever else the
+// request asks.
 type listStub struct {
-	mu    sync.Mutex
 	pages [][]string
-	next  int
 }
 
-func (l *listStub) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(l.next+1 < len(l.pages))}
-	if l.next < len(l.pages) {
-		for _, k := range l.pages[l.next] {
+func (l *listStub) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	i, _ := strconv.Atoi(aws.ToString(in.ContinuationToken)) // the page to list: 0 for a listing's first
+	out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(i+1 < len(l.pages))}
+	if i < len(l.pages) {
+		for _, k := range l.pages[i] {
 			out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(1)})
 		}
-		l.next++
 	}
 	if aws.ToBool(out.IsTruncated) {
-		out.NextContinuationToken = aws.String(strconv.Itoa(l.next))
+		out.NextContinuationToken = aws.String(strconv.Itoa(i + 1))
 	}
 	return out, nil
 }
