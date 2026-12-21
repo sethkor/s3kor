@@ -33,6 +33,12 @@ type BucketSyncer struct {
 	// goroutines, under excludedMu.
 	excludedAt map[string]struct{}
 	excludedMu sync.Mutex
+	// linked holds, local to S3 with --delete, each symbolic link the walk found below the source folder: its
+	// destination key, to the link's local path. --delete keeps that key and every key under it (linkedKept), as the
+	// walk neither uploads nor follows a link (https://github.com/sethkor/s3kor/issues/146). The walk adds to it in
+	// its own goroutines, under excludedMu.
+	linked   map[string]string
+	linkHits []linkHit // what deleteCandidates kept for linked, which linkedKept reports
 
 	// How it decides what to copy (synccompare.go): mode, and with --checksum the checker that compares content.
 	mode    compareMode
@@ -196,7 +202,20 @@ func (sy *BucketSyncer) syncFileToS3() {
 		return
 	}
 
-	go walkFiles(sy.source.Path, sy.sel, sy.files, sy.fileCounter, sy.errors)
+	var onLink func(string)
+	// sync --delete only: compare (seen without deleteExtra) still reports a key under a link as only in the
+	// destination, never as agreement. Recorded before the selection, so a link --exclude leaves out still keeps its
+	// keys: what --delete can't see, it doesn't delete.
+	if sy.deleteExtra {
+		sy.linked = make(map[string]string)
+		onLink = func(path string) {
+			local, key := sy.uploadPaths(fileJob{path: path})
+			sy.excludedMu.Lock()
+			sy.linked[key] = local
+			sy.excludedMu.Unlock()
+		}
+	}
+	go walkFilesLinks(sy.source.Path, sy.sel, sy.files, sy.fileCounter, sy.errors, onLink)
 	sy.reportTotals(func() { foundFiles(sy.rep, sy.fileCounter) })
 
 	allThreads := cap(sy.threads)
@@ -236,15 +255,17 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 			key := aws.ToString(object.Key)
 			src := s3URI(sy.source.Host, key)
 			if sy.reportOnly {
-				// compare: a key a download refuses is a failure, exit 2, with sync's error, not a key only in the
-				// source (https://github.com/sethkor/s3kor/issues/219): one that would land outside the folder
-				// (localPath), or one that doesn't end in a file name and isn't a folder marker (namesFile).
+				// compare: a key a download refuses is a failure, exit 2, not a key only in the source
+				// (https://github.com/sethkor/s3kor/issues/219): one that would land outside the folder (localPath),
+				// or one that doesn't end in a file name and isn't a folder marker (namesFile). Named by its URI, as
+				// compare's other lines are.
 				if _, err := localPath(sy.dest.Path, key); err != nil {
-					sy.errors <- copyError{error: err}
+					sy.errors <- copyError{error: fmt.Errorf("%s: can't be compared, its key would put it outside %s",
+						src, sy.dest.Path)}
 					continue
 				}
 				if !isFolderMarker(object) && !namesFile(key) {
-					sy.errors <- copyError{error: fmt.Errorf("%s: not copied, its key doesn't end in a file name", key)}
+					sy.errors <- copyError{error: fmt.Errorf("%s: can't be compared, its key doesn't end in a file name", src)}
 					continue
 				}
 			}
