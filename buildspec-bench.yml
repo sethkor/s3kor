@@ -1,0 +1,28 @@
+# The benchmarks in a CodeBuild build (CONTRIBUTING.md, "Benchmarks on CodeBuild"): integration-aws.yml's benchmarks
+# job starts it (tools/benchgate/codebuild.sh) with bench_where codebuild, in ap-southeast-2 beside the test buckets,
+# and reads its results back from S3KOR_BENCH_RESULT_URI. The project and its role are set up outside this repo; the
+# role needs what the tests' role has on the test buckets, and s3:PutObject under the results prefix.
+#
+# Environment, from start-build's overrides: S3KOR_AWS_RUN (the run's prefix), GITHUB_SHA (this commit),
+# S3KOR_BENCH_BASE and S3KOR_BENCH_BASE_NAME (the base binary's commit and its tag), S3KOR_AWS_BENCH_VERSION, and for
+# a second look S3KOR_AWS_BENCH_OPS and S3KOR_AWS_BENCH_N; S3KOR_BENCH_RESULT_URI, s3://BUCKET/PREFIX/RUN/LABEL/.
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    S3KOR_AWS_TEST: "1"
+
+phases:
+  install:
+    commands:
+      # The image's Go fetches the toolchain go.mod asks for (GOTOOLCHAIN=auto, checked against the checksum
+      # database), so any recent image works.
+      - go version
+  build:
+    commands:
+      - tools/benchgate/run-bench.sh
+    finally:
+      # Whatever happened: what was made under the run's prefixes goes, and the results go to S3.
+      - S3KOR_AWS_CLEANUP_ONLY=1 go test -tags awsintegration -count=1 -run '^$' . || true
+      - aws s3 cp --recursive --only-show-errors bench/ "$S3KOR_BENCH_RESULT_URI"

@@ -465,12 +465,18 @@ type awsResult struct {
 // (--detect-region, when given, overrides it).
 func runS3korAWS(t *testing.T, stdin []byte, args ...string) awsResult {
 	t.Helper()
+	return runBinAWS(t, awsBinary, stdin, args...)
+}
+
+// runBinAWS is runS3korAWS with another s3kor binary: the benchmarks' base (awsbench_test.go).
+func runBinAWS(t *testing.T, bin string, stdin []byte, args ...string) awsResult {
+	t.Helper()
 	if !slices.Contains(args, "--region") {
 		args = append([]string{"--region", awsRegion}, args...)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), awsTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, awsBinary, args...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(os.Environ(), "AWS_PAGER=")
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)

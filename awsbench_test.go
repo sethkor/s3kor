@@ -1,14 +1,17 @@
 //go:build awsintegration
 
 // TestAWSBench times s3kor's own commands against real S3, for tracking its performance across releases
-// (CONTRIBUTING.md, "Benchmarks"). It runs only with S3KOR_AWS_BENCH_FILE set, and alone: integration-aws.yml runs it
-// in a step of its own after the other tests, so nothing else shares the runner's network while it times.
+// (CONTRIBUTING.md, "Benchmarks"). It runs only with S3KOR_AWS_BENCH_FILE set, and alone: tools/benchgate/run-bench.sh
+// runs it, in integration-aws.yml's benchmarks job (one benchmark at a time, everywhere) or in a CodeBuild build.
 //
-// Each named operation runs S3KOR_AWS_BENCH_N times (default 5; fewer for the slowest, benchOp.n) and writes one JSON
-// line to S3KOR_AWS_BENCH_FILE, which it empties first:
-// its samples, their median, its bytes and objects, and MiB/s where it applies. Only the s3kor command is timed;
-// the setup before it and the aws CLI's checks and removals after it are not. S3KOR_AWS_BENCH_OPS, a comma-separated
-// list of names, runs only those (the release's second look at a benchmark over the line), and appends to the file.
+// It runs in rounds, S3KOR_AWS_BENCH_N of them (default 5; fewer for the slowest, benchOp.n): each round runs every
+// named operation once. With S3KOR_AWS_BENCH_BASE_BIN, another s3kor binary (the last release's), each round runs
+// each operation on the base binary too, the two taking turns at going first, so both see the same network and S3
+// within seconds of each other: the gate compares their medians (an A/B), not this run's with another day's. Each
+// operation writes one JSON line to S3KOR_AWS_BENCH_FILE, which it empties first: its samples and their median, the
+// base's if there is one, its bytes and objects, and MiB/s where it applies. Only the s3kor command is timed; the
+// setup before it and the aws CLI's checks and removals after it are not. S3KOR_AWS_BENCH_OPS, a comma-separated list
+// of names, runs only those (the release's second look at a benchmark over the line), and appends to the file.
 package main
 
 import (
@@ -26,30 +29,35 @@ import (
 	"github.com/sethkor/s3kor/internal/stagingset"
 )
 
+// benchSchema is benchLine's schema: 2 added the base binary's samples.
+const benchSchema = 2
+
 // benchLine is one operation's line in S3KOR_AWS_BENCH_FILE; tools/benchgate reads it.
 type benchLine struct {
-	Schema  int       `json:"schema"`
-	Op      string    `json:"op"`
-	Run     string    `json:"run"`
-	Commit  string    `json:"commit"`
-	Version string    `json:"version"`
-	Seconds []float64 `json:"seconds"`
-	Median  float64   `json:"median_seconds"`
-	Bytes   int64     `json:"bytes"`
-	Objects int       `json:"objects"`
-	MiBs    float64   `json:"mib_per_s,omitempty"`
+	Schema      int       `json:"schema"`
+	Op          string    `json:"op"`
+	Run         string    `json:"run"`
+	Commit      string    `json:"commit"`
+	Version     string    `json:"version"`
+	Seconds     []float64 `json:"seconds"`
+	Median      float64   `json:"median_seconds"`
+	BaseSeconds []float64 `json:"base_seconds,omitempty"`
+	BaseMedian  float64   `json:"base_median_seconds,omitempty"`
+	Bytes       int64     `json:"bytes"`
+	Objects     int       `json:"objects"`
+	MiBs        float64   `json:"mib_per_s,omitempty"`
 }
 
 // benchOp is one named operation. prepare runs before each sample, untimed, and returns the s3kor arguments to time;
-// after runs after each sample, untimed (checks and removal).
+// after runs after each sample, untimed (checks and removal). A sample's i is unique in the run: twice its round, plus
+// 1 for the base binary's.
 type benchOp struct {
 	name       string
 	bytes      int64
 	objects    int
 	throughput bool // MiB/s means something: the bytes cross the network or are copied in S3
-	n          int  // samples, if fewer than S3KOR_AWS_BENCH_N's
+	n          int  // rounds, if fewer than S3KOR_AWS_BENCH_N's
 	prepare    func(t *testing.T, i int) []string
-	out        func(t *testing.T, stdout string) // checks the command's output, untimed
 	after      func(t *testing.T, i int)
 }
 
@@ -66,6 +74,12 @@ func TestAWSBench(t *testing.T) {
 		var err error
 		if n, err = strconv.Atoi(s); err != nil || n < 1 || n > 20 {
 			t.Fatalf("S3KOR_AWS_BENCH_N %q: want 1 to 20", s)
+		}
+	}
+	baseBin := os.Getenv("S3KOR_AWS_BENCH_BASE_BIN")
+	if baseBin != "" {
+		if _, err := os.Stat(baseBin); err != nil {
+			t.Fatalf("S3KOR_AWS_BENCH_BASE_BIN: %v", err)
 		}
 	}
 	var only []string
@@ -88,52 +102,101 @@ func TestAWSBench(t *testing.T) {
 		}
 	}()
 
-	ops := benchOps(t)
+	all := benchOps(t)
 	for _, name := range only {
-		if !slices.ContainsFunc(ops, func(o benchOp) bool { return o.name == name }) {
+		if !slices.ContainsFunc(all, func(o benchOp) bool { return o.name == name }) {
 			t.Fatalf("S3KOR_AWS_BENCH_OPS: no benchmark %q", name)
 		}
 	}
-	for _, op := range ops {
-		if only != nil && !slices.Contains(only, op.name) {
+	var ops []benchOp
+	for _, op := range all {
+		if only == nil || slices.Contains(only, op.name) {
+			ops = append(ops, op)
+		}
+	}
+	lines := make([]benchLine, len(ops))
+	failed := make([]bool, len(ops))
+	for i, op := range ops {
+		lines[i] = benchLine{Schema: benchSchema, Op: op.name, Run: awsRun, Commit: os.Getenv("GITHUB_SHA"),
+			Version: os.Getenv("S3KOR_AWS_BENCH_VERSION"), Bytes: op.bytes, Objects: op.objects}
+	}
+	// bin is a binary timed in a round, its sample's i, and where its seconds go.
+	type bin struct {
+		path    string
+		i       int
+		seconds *[]float64
+	}
+	// baseFailed: the base binary failed a sample of that benchmark, so it times this build alone after that, and the
+	// gate reports the missing base as a hole rather than losing this build's times too.
+	baseFailed := make([]bool, len(ops))
+	var last time.Duration // the last round's time
+	for round := range n {
+		// Go's -timeout panics and loses every line; stop before a round that wouldn't finish, and keep the rest.
+		if dl, ok := t.Deadline(); ok && round > 0 && time.Until(dl) < last*3/2 {
+			t.Logf("stopping after %d rounds: another would take about %s, and %s is left", round, last,
+				time.Until(dl).Round(time.Second))
+			break
+		}
+		roundStart := time.Now()
+		for i, op := range ops {
+			if failed[i] || (op.n > 0 && round >= op.n) {
+				continue
+			}
+			// The head's binary first in even rounds, the base's in odd ones.
+			bins := []bin{{awsBinary, 2 * round, &lines[i].Seconds}}
+			if baseBin != "" && !baseFailed[i] {
+				bins = append(bins, bin{baseBin, 2*round + 1, &lines[i].BaseSeconds})
+				if round%2 == 1 {
+					slices.Reverse(bins)
+				}
+			}
+			// A benchmark that fails is left out of the file, and out of the rounds after it: the gate reports it as
+			// a hole.
+			failed[i] = !t.Run(fmt.Sprintf("%s-round%d", op.name, round+1), func(t *testing.T) {
+				for _, b := range bins {
+					args := op.prepare(t, b.i)
+					start := time.Now()
+					res := runBinAWS(t, b.path, nil, args...)
+					took := time.Since(start).Seconds()
+					if res.code != 0 && b.path == baseBin {
+						t.Logf("the base binary: %s: exit %d, so no base for %s\nstderr: %s", strings.Join(args, " "),
+							res.code, op.name, res.stderr)
+						baseFailed[i], lines[i].BaseSeconds = true, nil
+						continue
+					}
+					if res.code != 0 {
+						t.Fatalf("%s %s: exit %d\nstderr: %s", b.path, strings.Join(args, " "), res.code, res.stderr)
+					}
+					*b.seconds = append(*b.seconds, took)
+					if op.after != nil {
+						op.after(t, b.i)
+					}
+				}
+			})
+		}
+		last = time.Since(roundStart)
+	}
+	for i, op := range ops {
+		line := lines[i]
+		if failed[i] || len(line.Seconds) == 0 {
 			continue
 		}
-		t.Run(op.name, func(t *testing.T) {
-			line := benchLine{Schema: 1, Op: op.name, Run: awsRun, Commit: os.Getenv("GITHUB_SHA"),
-				Version: os.Getenv("S3KOR_AWS_BENCH_VERSION"), Bytes: op.bytes, Objects: op.objects}
-			samples := n
-			if op.n > 0 {
-				samples = min(op.n, n)
-			}
-			for i := range samples {
-				args := op.prepare(t, i)
-				start := time.Now()
-				res := runS3korAWS(t, nil, args...)
-				took := time.Since(start).Seconds()
-				if res.code != 0 {
-					t.Fatalf("s3kor %s: exit %d\nstderr: %s", strings.Join(args, " "), res.code, res.stderr)
-				}
-				line.Seconds = append(line.Seconds, took)
-				if op.out != nil {
-					op.out(t, res.stdout)
-				}
-				if op.after != nil {
-					op.after(t, i)
-				}
-			}
-			line.Median = median(line.Seconds)
-			if op.throughput && line.Median > 0 {
-				line.MiBs = float64(op.bytes) / (1 << 20) / line.Median
-			}
-			b, err := json.Marshal(line)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = out.Write(append(b, '\n')); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("%s: median %.2f s of %v", op.name, line.Median, line.Seconds)
-		})
+		line.Median = median(line.Seconds)
+		if !baseFailed[i] && len(line.BaseSeconds) > 0 {
+			line.BaseMedian = median(line.BaseSeconds)
+		}
+		if op.throughput && line.Median > 0 {
+			line.MiBs = float64(op.bytes) / (1 << 20) / line.Median
+		}
+		b, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = out.Write(append(b, '\n')); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: median %.2f s of %v; base median %.2f s of %v", op.name, line.Median, line.Seconds,
+			line.BaseMedian, line.BaseSeconds)
 	}
 }
 
@@ -165,7 +228,7 @@ func median(xs []float64) float64 {
 // benchOps are the named operations, as CONTRIBUTING.md's table ("Benchmarks") lists them. Their names are what
 // tools/benchgate's gate.json and every release's benchmarks.json know them by: renaming one starts its history
 // again. Each times s3kor's own work (parts in flight, many objects at once, listing and comparing), not a single
-// request's round trip from GitHub's runner to ap-southeast-2.
+// request's round trip to ap-southeast-2.
 func benchOps(t *testing.T) []benchOp {
 	p := awsRun + "/TestAWSBench/"
 	big := manifest(t)[stagingset.BigKey]
@@ -207,24 +270,6 @@ func benchOps(t *testing.T) []benchOp {
 		return dst
 	}
 
-	// The listing set's big layout (internal/stagingset, read-only in staging): 100,000 keys in 16 folders, which a
-	// build with the parallel listing lists at once in du (https://github.com/sethkor/s3kor/issues/199), and ls
-	// always serially.
-	var listing stagingset.Layout
-	for _, l := range stagingset.Layouts() {
-		if l.Name == "big" {
-			listing = l
-		}
-	}
-	listingKeys := len(listing.Keys())
-	listingURI := s3uri(awsStaging, listing.Prefix())
-	// counted checks a listing found every key: an unseeded or reseeded staging bucket would time something else.
-	counted := func(t *testing.T, got int) {
-		if got != listingKeys {
-			t.Fatalf("listed %d keys of %s, want %d: seed it (CONTRIBUTING.md, \"The staging bucket's golden set\")",
-				got, listingURI, listingKeys)
-		}
-	}
 	// empty removes, every version, what a sample made under the prefix prefix(i).
 	empty := func(bucket, region string, prefix func(i int) string) func(t *testing.T, i int) {
 		return func(t *testing.T, i int) {
@@ -243,29 +288,29 @@ func benchOps(t *testing.T) []benchOp {
 			after: empty(awsMain, awsRegion, func(int) string { return p + "big.bin" }),
 		},
 		{
-			name: "upload-128MiB", bytes: benchBig, objects: 1, throughput: true, n: 3,
+			name: "upload-128MiB", bytes: benchBig, objects: 1, throughput: true,
 			prepare: func(*testing.T, int) []string { return []string{"cp", upBigFile, s3uri(awsMain, p+"up128.bin")} },
 		},
 		{
-			name: "download-128MiB", bytes: benchBig, objects: 1, throughput: true, n: 3,
+			name: "download-128MiB", bytes: benchBig, objects: 1, throughput: true,
 			prepare: func(t *testing.T, _ int) []string {
 				return []string{"cp", upBig(t), filepath.Join(t.TempDir(), "down128.bin")}
 			},
 		},
 		{
-			name: "upload-1000-small", bytes: smallBytes, objects: benchSmall, n: 3,
+			name: "upload-1000-small", bytes: smallBytes, objects: benchSmall,
 			prepare: func(_ *testing.T, i int) []string {
 				return []string{"cp", "-r", small, s3uri(awsMain, fmt.Sprintf(p+"small-up-%d/", i))}
 			},
 		},
 		{
-			name: "download-1000-small", bytes: smallBytes, objects: benchSmall, n: 3,
+			name: "download-1000-small", bytes: smallBytes, objects: benchSmall,
 			prepare: func(t *testing.T, _ int) []string {
 				return []string{"cp", "-r", seeded(t, "cp", "small/"), t.TempDir()}
 			},
 		},
 		{
-			name: "copy-1000-small-s3-to-s3", bytes: smallBytes, objects: benchSmall, n: 3,
+			name: "copy-1000-small-s3-to-s3", bytes: smallBytes, objects: benchSmall,
 			prepare: func(t *testing.T, i int) []string {
 				return []string{"cp", "-r", seeded(t, "cp", "small/"), s3uri(awsMain, fmt.Sprintf(p+"small-copy-%d/", i))}
 			},
@@ -273,13 +318,13 @@ func benchOps(t *testing.T) []benchOp {
 		{
 			// Removes what copy-1000-small-s3-to-s3 made, one copy a sample: with S3KOR_AWS_BENCH_OPS naming it
 			// alone, it makes its own first.
-			name: "rm-1000-small", objects: benchSmall, n: 3,
+			name: "rm-1000-small", objects: benchSmall,
 			prepare: func(t *testing.T, i int) []string {
 				return []string{"rm", "-r", "--all-versions", seeded(t, "cp", fmt.Sprintf("small-copy-%d/", i))}
 			},
 		},
 		{
-			name: "sync-up-1000-small", bytes: smallBytes, objects: benchSmall, n: 3,
+			name: "sync-up-1000-small", bytes: smallBytes, objects: benchSmall,
 			prepare: func(_ *testing.T, i int) []string {
 				return []string{"sync", small, s3uri(awsMain, fmt.Sprintf(p+"small-sync-%d/", i))}
 			},
@@ -291,25 +336,6 @@ func benchOps(t *testing.T) []benchOp {
 			name: "sync-unchanged-1000-small", objects: benchSmall,
 			prepare: func(t *testing.T, _ int) []string {
 				return []string{"sync", small, seeded(t, "sync", "small-unchanged/")}
-			},
-		},
-		{
-			// Listing alone, read-only: not gated until the parallel listing has a release to compare with.
-			name: "ls-listing-big", objects: listingKeys, n: 3,
-			prepare: func(*testing.T, int) []string { return []string{"ls", listingURI} },
-			out:     func(t *testing.T, stdout string) { counted(t, strings.Count(stdout, "\n")) },
-		},
-		{
-			name: "du-listing-big", objects: listingKeys, n: 3,
-			prepare: func(*testing.T, int) []string { return []string{"du", listingURI} },
-			out: func(t *testing.T, stdout string) {
-				got := -1
-				for l := range strings.Lines(stdout) {
-					if s, ok := strings.CutPrefix(strings.TrimSpace(l), "Total Objects: "); ok {
-						got, _ = strconv.Atoi(s)
-					}
-				}
-				counted(t, got)
 			},
 		},
 	}

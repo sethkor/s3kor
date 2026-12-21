@@ -1,21 +1,23 @@
-// Command benchgate compares a real-S3 run's benchmarks (TestAWSBench's JSON lines) with the last releases'
-// benchmarks.json files, and decides whether a release may go ahead (CONTRIBUTING.md, "Benchmarks").
+// Command benchgate compares a real-S3 run's benchmarks (TestAWSBench's JSON lines) with the base binary timed in
+// the same rounds (an A/B), and decides whether a release may go ahead (CONTRIBUTING.md, "Benchmarks").
 //
-//	go run ./tools/benchgate -run bench.jsonl [-confirm confirm.jsonl] [-base newest/benchmarks.json -base ...] \
-//	    [-gaps gaps.txt] [-enforce] [-accept-slower REASON] [-out benchmarks.json] [-md table.md] [-over over.txt]
+//	go run ./tools/benchgate -run bench.jsonl [-confirm confirm.jsonl] [-trend nightly/benchmarks.json -trend ...] \
+//	    [-context context.json] [-gaps gaps.txt] [-enforce] [-accept-slower REASON] [-out benchmarks.json] \
+//	    [-md table.md] [-over over.txt]
 //	go run ./tools/benchgate -check benchmarks.json
 //	go run ./tools/benchgate -timings tests.txt [-timings-base earlier/timings.json ...] [-timings-out timings.json] \
 //	    [-md timings.md]
 //
-// -base, given once for each of the last releases (newest first; or, for a run that isn't a release while no
-// release has the file, the last benchmarked master run's), is what the run is compared with: each benchmark's
-// fastest median among them. -gaps names what the caller couldn't fetch, one per line (a latest release
-// without benchmarks.json). -over writes the benchmarks over the line in -run, one per line, for a second look
-// (-confirm). -enforce is given only by a release: then, if gate.json enforces, a regression or a hole (a gap, an
-// unreadable -base or -confirm, a gated benchmark not timed or in no -base) blocks unless -accept-slower gives a
-// reason. Without that, nothing here stops a run: an error reading or writing the files is a warning, and the run
-// goes ahead with no comparison (a release with no benchmarks). Releases are immutable, so a bad file in one must
-// never block every release after it.
+// A gated benchmark is over the line when its median is more than gate.json's ratio times the base binary's.
+// -trend, given once for each recent successful nightly run's benchmarks.json, adds each benchmark's trend, the
+// median of their medians, counting only runs from the same place as this one (-context's where, and its project on
+// CodeBuild): more than trend_ratio times it is a warning, never a block. -context is a JSON object of strings
+// (where, location, project, compute, build, base, others_at_start, others_at_end) kept in benchmarks.json and shown
+// above the table. -gaps names what the caller couldn't do, one per line (the base binary's build). -over writes the benchmarks over the line in -run,
+// one per line, for a second look (-confirm). -enforce is given only by a release: then, if gate.json enforces, a
+// regression or a hole (a gap, an unreadable -confirm, a gated benchmark not timed, or not timed on the base binary)
+// blocks unless -accept-slower gives a reason. Without that, nothing here stops a run: an error reading or writing
+// the files is a warning, and the run goes ahead with no comparison (a release with no benchmarks).
 //
 // -timings reads the real-S3 tests' -v output, writes each passing test's seconds to -timings-out, and warns of any
 // test notably slower than its median in the -timings-base files (timings.go). It never blocks: it exits 0, whatever
@@ -65,10 +67,11 @@ func run(args []string, stdout io.Writer) (int, error) {
 		overFile    = fs.String("over", "", "write the benchmarks over the line here, one per line")
 		timingsFile = fs.String("timings", "", "the real-S3 tests' -v output: compare their timings")
 		timingsOut  = fs.String("timings-out", "", "write the tests' timings.json here")
-		baseFiles   stringsFlag
+		contextFile = fs.String("context", "", "where the run ran, a JSON object of strings")
+		trendFiles  stringsFlag
 		timingBases stringsFlag
 	)
-	fs.Var(&baseFiles, "base", "a last release's benchmarks.json, newest first; any number")
+	fs.Var(&trendFiles, "trend", "a recent nightly run's benchmarks.json; any number")
 	fs.Var(&timingBases, "timings-base", "an earlier run's timings.json; any number")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
@@ -142,23 +145,33 @@ func run(args []string, stdout io.Writer) (int, error) {
 			confirm = nil
 		}
 	}
-	var bases []Doc
-	for _, f := range baseFiles {
+	var ctx map[string]string
+	if *contextFile != "" {
+		if ctx, err = readWith(*contextFile, readContext); err != nil {
+			_, _ = fmt.Fprintf(stdout, "::warning::benchgate: the run's context: %s\n", oneLineText(err.Error()))
+		}
+	}
+	// The trend only from runs in the same place: GitHub's runners and each CodeBuild project time differently.
+	var trend []Doc
+	for _, f := range trendFiles {
 		d, err := readWith(f, ReadDoc)
 		if err != nil {
-			gaps = append(gaps, "a release's benchmarks.json, skipped: "+oneLineText(err.Error()))
+			_, _ = fmt.Fprintf(stdout, "::warning::benchgate: a trend run, skipped: %s\n", oneLineText(err.Error()))
 			continue
 		}
-		bases = append(bases, d)
+		if place(d.Context) == place(ctx) {
+			trend = append(trend, d)
+		}
 	}
 
-	res := Compare(cfg, runLines, confirm, bases, gaps)
+	res := Compare(cfg, runLines, confirm, trend, gaps)
+	res.Context = ctx
 	v := Decide(res, mayBlock, reason)
 	md := Markdown(res, v, cfg, reason)
 	_, _ = fmt.Fprint(stdout, md)
 
 	if *outFile != "" {
-		doc, err := Bundle(runLines, confirm)
+		doc, err := Bundle(runLines, confirm, ctx)
 		if err == nil {
 			err = writeJSON(*outFile, doc)
 		}
@@ -180,6 +193,10 @@ func run(args []string, stdout io.Writer) (int, error) {
 			return fail(err)
 		}
 	}
+	if len(res.TrendSlower) > 0 {
+		_, _ = fmt.Fprintf(stdout, "::warning::slower than the trend (warning only): %s\n",
+			strings.Join(res.TrendSlower, ", "))
+	}
 	for _, h := range res.Holes() {
 		_, _ = fmt.Fprintf(stdout, "::warning::not compared: %s\n", strings.ReplaceAll(h, "`", ""))
 	}
@@ -187,13 +204,13 @@ func run(args []string, stdout io.Writer) (int, error) {
 	switch v {
 	case Warn:
 		if slower != "" {
-			_, _ = fmt.Fprintf(stdout, "::warning::slower than the last releases: %s (warning only)\n", slower)
+			_, _ = fmt.Fprintf(stdout, "::warning::slower than the base binary: %s (warning only)\n", slower)
 		}
 	case Accepted:
-		_, _ = fmt.Fprintf(stdout, "::warning::slower than the last releases, or not compared, accepted: %s\n",
+		_, _ = fmt.Fprintf(stdout, "::warning::slower than the base binary, or not compared, accepted: %s\n",
 			orDash(slower))
 	case Block:
-		_, _ = fmt.Fprintf(stdout, "::error::slower than the last releases, or not compared: %s; to release anyway, "+
+		_, _ = fmt.Fprintf(stdout, "::error::slower than the base binary, or not compared: %s; to release anyway, "+
 			"give accept-slower a reason\n", orDash(slower))
 		return 3, nil
 	}
@@ -237,6 +254,13 @@ func runTimings(file, out, mdFile string, baseFiles []string, stdout io.Writer) 
 		}
 	}
 	return 0
+}
+
+// readContext reads -context: a JSON object of strings.
+func readContext(r io.Reader) (map[string]string, error) {
+	var ctx map[string]string
+	err := json.NewDecoder(r).Decode(&ctx)
+	return ctx, err
 }
 
 func readWith[T any](name string, read func(io.Reader) (T, error)) (T, error) {
