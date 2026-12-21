@@ -340,9 +340,11 @@ func TestCompareDownloadRefusedKey(t *testing.T) {
 	}
 	out, _, err := runCompareTest(t, "s3://bucket/", dest,
 		sizedObjectsStub(map[string]int64{"a": 1, "../x": 2, "../": 0, "b/..": 3}), true)
-	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "would put it outside") ||
-		!strings.Contains(err.Error(), "b/..: not copied, its key doesn't end in a file name") {
-		t.Fatalf("error %v, want exit 2: keys outside the folder, and b/.. not ending in a file name", err)
+	if exitCode(err) != exitUsage ||
+		!strings.Contains(err.Error(), "s3://bucket/../x: can't be compared, its key would put it outside") ||
+		!strings.Contains(err.Error(), "s3://bucket/b/..: can't be compared, its key doesn't end in a file name") {
+		t.Fatalf("error %v, want exit 2: keys outside the folder, and b/.. not ending in a file name, each by its URI",
+			err)
 	}
 	if strings.Contains(out, "only in source") {
 		t.Errorf("stdout %q, want the refused keys only as failures", out)

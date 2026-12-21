@@ -390,7 +390,7 @@ error, a failed listing included ([Compare](#compare---compare)).
 
 An archived source object (`GLACIER`, `DEEP_ARCHIVE`, or an Intelligent-Tiering archive tier) can't be read until it's
 restored: S3 refuses it with `InvalidObjectState`. `cp`, `mv` and `sync` count it as a failed object and carry on with
-the rest, and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were archived and
+the rest (a local file it would have replaced is left as it was), and `cat` fails. Either way the exit is `1`, with a note on stderr giving how many objects were archived and
 in which storage class, from S3's error (`s3kor: 2 objects are archived (DEEP_ARCHIVE: 1, GLACIER: 1) ...`; an
 Intelligent-Tiering object as `INTELLIGENT_TIERING (ARCHIVE_ACCESS)`). A store that doesn't give the class in its
 error gets the list of classes that can be archived instead; alongside known ones, it counts as `class not given`.
@@ -1381,10 +1381,10 @@ local file, at most 16 pairs at once (fewer if `--concurrent` is lower), with `-
 | SSE-KMS (or DSSE-KMS) or SSE-C, with no additional checksum: its ETag isn't an MD5 | nothing | falls back to the default rule |
 
 Current AWS SDKs and CLIs (s3kor included), and AWS S3 itself since December 2024, give new objects an additional
-checksum by default, so most recent objects on AWS S3 compare by one. The part size is read with a HeadObject for part 1 (`PartNumber=1`), one more request per such
-object; a file whose part count doesn't match is not compared that way. An object uploaded in parts of different sizes
-(the first part's size is assumed for all but the last) compares as different and is copied again; it never compares
-as the same.
+checksum by default, so most recent objects on AWS S3 compare by one. The part size is read with a HeadObject for
+part 1 (`PartNumber=1`), one more request per such object, and every part but the last is taken to be that size. A
+file whose part count doesn't fit that size can't be compared that way. An object uploaded in parts of uneven sizes
+whose part count still fits compares with a file as different and is copied again: it never compares as the same.
 
 A pair that can't be compared (the table's last row, values that differ only because the part sizes
 differ, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
@@ -1565,15 +1565,15 @@ sides as `sync` does, maps each source key onto the destination as `sync` would 
 - the same: counted, and printed only with `-v`.
 
 Modification times are never compared: with `--checksum`, a same-sized pair that can't be compared by content (an
-SSE-KMS or SSE-C object with no additional checksum, objects in parts of different sizes, a part size the server
-won't give) is the same by size alone, with a warning on stderr, where `sync` would fall back to size and
-modification time. `--strict` (with `--checksum` only) makes each such pair a failure instead, named on stderr (exit
-`2`), for a gate that must see every pair's content: a plain `--checksum` stays usable on an SSE-KMS bucket. A
-HeadObject that fails, or a local file that can't be read, is a failure (exit `2`), not a pair called the same, and so
-is a key that a download would refuse, as `sync` reports it: one that would land outside the local folder (such as
-`../x`), or one that doesn't end in a file name (such as `a/..`). The
-exit code is `0` when the two match, `1` when they differ and `2` for any
-error, so a script can use it as a gate after a migration or a restore:
+SSE-KMS or SSE-C object with no additional checksum, two objects in parts of different sizes, an object whose part
+count doesn't fit its first part's size, a part size the server won't give) is the same by size alone, with a warning
+on stderr, where `sync` would fall back to size and modification time. `--strict` (with `--checksum` only) makes each
+such pair a failure instead, named on stderr (exit `2`), for a gate that must see every pair's content: a plain
+`--checksum` stays usable on an SSE-KMS bucket. A HeadObject that fails, or a local file that can't be read, is a
+failure (exit `2`), not a pair called the same, and so is a key that a download would refuse, as `sync` reports it:
+one that would land outside the local folder (such as `../x`), or one that doesn't end in a file name (such as
+`a/..`). The exit code is `0` when the two match, `1` when they differ and `2` for any error, so a script can use it
+as a gate after a migration or a restore:
 
 ```
 s3kor compare -q photos s3://bucket/photos || echo "photos and the bucket differ, or compare failed"
@@ -1595,8 +1595,8 @@ summary: the fields every summary has (`objects` and `bytes` count every key com
 `deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
 Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
 for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
-other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been listed in full. `--dry-run` is
-refused: `compare` changes nothing.
+other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been
+listed in full. `--dry-run` is refused: `compare` changes nothing.
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent. The exit code still says whether they match.

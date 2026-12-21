@@ -236,15 +236,17 @@ func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(it
 			key := aws.ToString(object.Key)
 			src := s3URI(sy.source.Host, key)
 			if sy.reportOnly {
-				// compare: a key a download refuses is a failure, exit 2, with sync's error, not a key only in the
-				// source (https://github.com/sethkor/s3kor/issues/219): one that would land outside the folder
-				// (localPath), or one that doesn't end in a file name and isn't a folder marker (namesFile).
+				// compare: a key a download refuses is a failure, exit 2, not a key only in the source
+				// (https://github.com/sethkor/s3kor/issues/219): one that would land outside the folder (localPath),
+				// or one that doesn't end in a file name and isn't a folder marker (namesFile). Named by its URI, as
+				// compare's other lines are.
 				if _, err := localPath(sy.dest.Path, key); err != nil {
-					sy.errors <- copyError{error: err}
+					sy.errors <- copyError{error: fmt.Errorf("%s: can't be compared, its key would put it outside %s",
+						src, sy.dest.Path)}
 					continue
 				}
 				if !isFolderMarker(object) && !namesFile(key) {
-					sy.errors <- copyError{error: fmt.Errorf("%s: not copied, its key doesn't end in a file name", key)}
+					sy.errors <- copyError{error: fmt.Errorf("%s: can't be compared, its key doesn't end in a file name", src)}
 					continue
 				}
 			}

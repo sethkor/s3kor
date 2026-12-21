@@ -113,6 +113,10 @@ func archivedClasses(err error) []string {
 			}
 			return classes
 		}
+		// An object whose tar entry had started when its read failed is archived as zeros, not refused (tar.go).
+		if _, ok := err.(entryStartedError); ok {
+			return nil
+		}
 		// Checked one link at a time rather than with errors.As, which would look past a list without counting it.
 		if ae, ok := err.(smithy.APIError); ok && ae.ErrorCode() == "InvalidObjectState" {
 			return []string{archivedClass(ae)}
