@@ -316,3 +316,34 @@ func TestSyncJoinUnorderedAfterStopFails(t *testing.T) {
 		t.Errorf("source listing error %v (after %d pairs), want the key-order error", err, pairs)
 	}
 }
+
+// A folder the other side spells differently isn't walked: on a file system that ignores case (macOS's and Windows's
+// by default, where CI runs this too) root/B would open b, and give b/y a second time as B/y.
+func TestLocalSideCase(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b", "y"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10)}}
+	for _, side := range []localSide{{sy: sy, root: dir}, {sy: sy, root: dir, names: &folderNames{byDir: map[string]map[string]bool{}}}} {
+		var names []string
+		collect := func(b []joinEntry) bool {
+			for _, e := range b {
+				names = append(names, e.name)
+			}
+			return true
+		}
+		if err := side.level("B/")(context.Background(), collect); err != nil {
+			t.Fatal(err)
+		}
+		if err := side.span([]string{"B/", "b/"})(context.Background(), collect); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(names, []string{"b/y"}) {
+			t.Errorf("walked %q, want [b/y]", names)
+		}
+	}
+}

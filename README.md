@@ -1552,7 +1552,8 @@ part of the keys and they fall in a few folders, the first level below the sourc
 on each side, then each folder either side has is joined by one of up to 16 workers, each listing that folder on both
 sides a page at a time; otherwise (small folders, or few keys) both sides are listed serially, a page at a time each.
 Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
-12 MiB at its peak, where holding the destination's listing took 96 MiB.
+12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
+holds a few more pages.
 
 Some memory still grows:
 

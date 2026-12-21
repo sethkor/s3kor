@@ -766,9 +766,11 @@ type localSide struct {
 	source  bool             // the source: sync's selection picks its files, which are counted as found
 	onLink  func(rel string) // the source's: told of each symbolic link, by its path below root
 	missing bool             // the side is empty: root is below a symbolic link, which the walk doesn't go into
+	names   *folderNames     // the names each folder reached holds, as reached (nil: read them each time)
 }
 
 func (l localSide) side() joinSide {
+	l.names = &folderNames{byDir: map[string]map[string]bool{}}
 	return joinSide{
 		level: l.level,
 		span:  l.span,
@@ -852,8 +854,8 @@ func (e localEntry) isFolder() bool {
 func (l localSide) level(sub string) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
 		b := batcher{emit: emit}
-		if sub != "" && (!cleanFolder(sub) || linkedBelow(l.root, sub)) {
-			return nil // a folder here only through a link, which the walk doesn't follow: nothing
+		if sub != "" && !l.reached(sub) {
+			return nil // not a folder here by that name, or only through a link: nothing
 		}
 		for _, e := range l.read(sub) {
 			if sub == "" && !strings.HasPrefix(e.name, l.q) {
@@ -870,6 +872,56 @@ func (l localSide) level(sub string) joinProducer {
 		b.flush()
 		return nil
 	}
+}
+
+// reached reports whether rel, a folder the other side has (ending in "/"), is a folder here by that same name: clean
+// (cleanFolder), not below a symbolic link (linkedBelow), and spelled so in each folder above it. On a file system
+// that ignores case (macOS's and Windows's by default), root/B would otherwise open folder b, whose files the walk
+// would then give as B/..., beside the b/... the walk of b gives, so --delete could remove a file the source has.
+func (l localSide) reached(rel string) bool {
+	if !cleanFolder(rel) || linkedBelow(l.root, rel) {
+		return false
+	}
+	dir := l.root
+	for _, part := range strings.Split(strings.TrimSuffix(rel, "/"), "/") {
+		if !l.names.has(dir, part) {
+			return false
+		}
+		dir = filepath.Join(dir, part)
+	}
+	return true
+}
+
+// folderNames keeps the names each folder holds, read once each: reached checks every folder a run names against its
+// parent's names, and a run may name thousands of folders of one parent.
+type folderNames struct {
+	mu    sync.Mutex
+	byDir map[string]map[string]bool
+}
+
+// has reports whether folder dir holds an entry spelled name, byte for byte.
+func (n *folderNames) has(dir, name string) bool {
+	if n == nil {
+		return readNames(dir)[name]
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	names, ok := n.byDir[dir]
+	if !ok {
+		names = readNames(dir)
+		n.byDir[dir] = names
+	}
+	return names[name]
+}
+
+// readNames reads the names folder dir holds; none if it can't be read.
+func readNames(dir string) map[string]bool {
+	entries, _ := os.ReadDir(dir)
+	names := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		names[e.Name()] = true
+	}
+	return names
 }
 
 // cleanFolder reports whether rel (ending in "/") names a folder below the root by the same path: no part of it is
@@ -904,7 +956,7 @@ func (l localSide) span(folders []string) joinProducer {
 			return nil
 		}
 		for _, f := range folders {
-			if !cleanFolder(f) || linkedBelow(l.root, f) {
+			if !l.reached(f) {
 				continue
 			}
 			if !l.walk(ctx, f, &b) {
