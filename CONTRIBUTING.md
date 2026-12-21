@@ -354,8 +354,10 @@ Listing a large key set is benchmarked separately, branch against `master` (belo
 ### Listing benchmark
 
 [bench-listing.yml](.github/workflows/bench-listing.yml) times s3kor listing each layout of `listing/`: a branch's
-build against `master`'s, as the integration tests' role (read-only on staging). Run it by hand (**Actions → Benchmark
-listing → Run workflow**, with the branch's name), and before a release that changes how s3kor lists. A push that
+build against `master`'s, on GitHub's runner as the integration tests' role (read-only on staging), or in CodeBuild as
+the project's role (below; the integration role then only starts the build and reads its results). Run it by hand
+(**Actions → Benchmark listing → Run workflow**, with the branch's name), and before a release that changes how s3kor
+lists. A push that
 changes the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh),
 [run-bench.sh or codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the
 benchmarks' concurrency group, so it never runs beside a benchmark.

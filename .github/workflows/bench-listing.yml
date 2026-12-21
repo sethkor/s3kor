@@ -1,7 +1,8 @@
 # The listing benchmark (CONTRIBUTING.md, "Listing benchmark"; issue 199): times s3kor listing the staging bucket's
 # listing set on real S3, a branch's build against master's, and fails if du on the branch is more than 10% (and half
 # a second) slower on any layout (tools/benchlisting.sh). The role is integration-aws.yml's, through the same
-# aws-integration environment; the benchmark only reads the staging bucket.
+# aws-integration environment (in CodeBuild, the project's role runs the benchmark, and this job's only starts and
+# reads the build); the benchmark only reads the staging bucket.
 #
 # Where it runs follows the repository variable S3KOR_BENCH_WHERE, as integration-aws.yml's benchmarks do: github
 # (the default) on this runner, or codebuild in the CodeBuild project S3KOR_BENCH_CODEBUILD_PROJECT in ap-southeast-2,
