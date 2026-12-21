@@ -511,7 +511,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 
 | Field | In | What |
 |---|---|---|
-| `schema` | every object | The schema's version, `1`. It goes up only if a field changes meaning or is removed; new fields and new `op` values can be added without it, so ignore what you don't know. |
+| `schema` | every object | The schema's version, `1`. It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
 | `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key`. In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
@@ -1305,14 +1305,16 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   progress (`409 RestoreAlreadyInProgress`), not as a failure; one restored since then, whose `RestoreObject` S3
   answers `200 OK` by moving that copy's expiry to `--days`, is counted as `expiry extended`. An object that can't be
   read for the plan, or whose restore S3 refuses, fails (exit `1`) and the rest carry on, as with `rm`; a failed
-  listing restores nothing. `SlowDown` is retried, as every request is. `--output=json` gives a `plan` record, then a
+  listing restores nothing. `SlowDown` is retried, as every request is, but not `503
+  GlacierExpeditedRetrievalNotAvailable` (S3 has no Expedited capacity just then): that object fails at once, so
+  try again later or at another tier. `--output=json` gives a `plan` record, then a
   `restore` record per restore requested and a `skip` record, with its reason, for each archived object that needed
   none (already restored, in progress or expiry extended, or not archived for an Intelligent-Tiering object that left
   its archive tier since the plan); objects not archived get no record each, only their count in the `plan` and
   `summary` ([JSON output](#json-output)). Both changed after v0.14.1, which reported a `200 OK` as
-  `already_restored` and gave a `skip` record, `not_archived`, for every object not archived; `schema` is still `1`,
-  since no field was removed and `already_restored` still means a restored copy the plan found: the `200 OK` case
-  has a value and a summary field of its own.
+  `already_restored` and gave a `skip` record, `not_archived`, for every object not archived. v0.15.0 shipped this
+  with `schema` still `1`; under the rule in [JSON output](#json-output) as it now reads, a change like it raises
+  `schema`.
 
 ```
   -q, --[no-]quiet          Print nothing but errors and the question: --output=silent.

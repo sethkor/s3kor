@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -136,6 +137,12 @@ func newRetryer() aws.Retryer {
 			o.MaxAttempts = retryMaxAttempts
 			o.MaxBackoff = 300 * time.Second
 			o.RateLimiter = ratelimit.None
+			o.Retryables = append([]retry.IsErrorRetryable{retry.IsErrorRetryableFunc(func(err error) aws.Ternary {
+				if noRetry(err) {
+					return aws.FalseTernary
+				}
+				return aws.UnknownTernary
+			})}, o.Retryables...)
 		}),
 		throttle: retryThrottles,
 	}
@@ -144,6 +151,12 @@ func newRetryer() aws.Retryer {
 // retryThrottles is what gets retryMaxAttempts: the SDK's throttle errors (SlowDown among them), any 503, which is how
 // S3 says slow down, and MinIO's SlowDownWrite and SlowDownRead.
 var retryThrottles = retry.IsErrorThrottles(append([]retry.IsErrorThrottle{
+	retry.IsErrorThrottleFunc(func(err error) aws.Ternary {
+		if noRetry(err) {
+			return aws.FalseTernary
+		}
+		return aws.UnknownTernary
+	}),
 	retry.ThrottleErrorCode{Codes: map[string]struct{}{"SlowDownWrite": {}, "SlowDownRead": {}}},
 	retry.IsErrorThrottleFunc(func(err error) aws.Ternary {
 		var status interface{ HTTPStatusCode() int }
@@ -153,6 +166,21 @@ var retryThrottles = retry.IsErrorThrottles(append([]retry.IsErrorThrottle{
 		return aws.UnknownTernary
 	}),
 }, retry.DefaultThrottles...))
+
+// noRetryCodes are errors no retry soon can fix, though S3 sends them with a 503, its slow-down status:
+// GlacierExpeditedRetrievalNotAvailable is a restore at tier Expedited when S3 has no Expedited capacity, which
+// retrying for up to an hour (retryMaxAttempts) wouldn't make any likelier than trying again later, or another tier.
+var noRetryCodes = map[string]struct{}{"GlacierExpeditedRetrievalNotAvailable": {}}
+
+// noRetry reports whether err is one of noRetryCodes: never retried, nor counted as throttling.
+func noRetry(err error) bool {
+	var ae smithy.APIError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	_, ok := noRetryCodes[ae.ErrorCode()]
+	return ok
+}
 
 // boundedRetryer is retry.Standard that stops retrying an error that isn't throttling after retryMaxAttemptsOther
 // attempts. The SDK asks RetryDelay before every retry, with the attempt that failed, and an error from it ends the

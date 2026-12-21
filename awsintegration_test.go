@@ -5,12 +5,13 @@
 // CI runs them in integration-aws.yml, as a role that may use only the test buckets; CONTRIBUTING.md says how.
 //
 // They need the build tag awsintegration and S3KOR_AWS_TEST=1, with credentials for the test account in the
-// environment. Five buckets, named sethkor-s3kor-test-<name>-<account>:
+// environment. Six buckets, named sethkor-s3kor-test-<name>-<account>:
 //   - staging: the golden set (internal/stagingset), read-only to the tests.
 //   - main: versioned, ap-southeast-2. Each run works under its own prefix, the run ID (S3KOR_AWS_RUN), and starts by
 //     copying staging's golden/ there server-side (the reset). Each test works under <run>/<test name>/.
 //   - scratch: versioned, ap-southeast-2: TestAWSScratch's S3 to S3 copies, under <run>/TestAWSScratch/.
 //   - payer: Requester Pays. xregion: us-east-1.
+//   - restore: unversioned, ap-southeast-2, objects expire after about 7 days: awsrestore_test.go's real restores.
 //
 // and two buckets of each run's own, which the tests make and remove: sethkor-s3kor-mb-<run> (us-east-1, mb and rb)
 // and sethkor-s3kor-mb-<run>-all (ap-southeast-2, rm of a whole bucket).
@@ -70,7 +71,7 @@ var (
 const (
 	awsMbPrefix = "sethkor-s3kor-mb-"
 	// awsMbMaxAge: an mb bucket older than this is a leftover of a run that died, never a live run's (a run's job
-	// ends within an hour), so any run removes it.
+	// ends within 100 minutes), so any run removes it.
 	awsMbMaxAge = 24 * time.Hour
 )
 
@@ -108,6 +109,7 @@ func runAWS(m *testing.M) (code int, err error) {
 	}
 	awsStaging, awsMain, awsScratch = bucket("staging"), bucket("main"), bucket("scratch")
 	awsPayer, awsXReg = bucket("payer"), bucket("xregion")
+	awsRestore = bucket("restore")
 	awsMbName = awsMbPrefix + awsRun
 	awsMbAll = awsMbName + "-all"
 
@@ -132,7 +134,12 @@ func runAWS(m *testing.M) (code int, err error) {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	awsBinary = filepath.Join(dir, "s3kor")
-	build := exec.Command("go", "build", "-race", "-o", awsBinary, ".")
+	// With the race detector, except for the benchmarks (awsbench_test.go), which time the binary as it ships.
+	flags := []string{"build", "-race", "-o", awsBinary, "."}
+	if os.Getenv("S3KOR_AWS_BENCH_FILE") != "" {
+		flags = slices.Delete(flags, 1, 2)
+	}
+	build := exec.Command("go", flags...)
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	if err = build.Run(); err != nil {
 		return 0, fmt.Errorf("go build: %w", err)
