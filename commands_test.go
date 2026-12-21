@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -496,4 +498,184 @@ func TestPresignSigns(t *testing.T) {
 		!strings.HasPrefix(out.String(), "https://") {
 		t.Errorf("presign: %v, printed %q; want a URL", err, out.String())
 	}
+}
+
+// fakeBucket is a bucket of keys (in key order) for listing tests. Its answer is a fakeS3 answer to ListObjectsV2,
+// honouring prefix, delimiter, start-after and continuation-token with pages of pageSize entries; its ListObjectsV2 gives the same
+// pages without HTTP, for a bucket name the SDK would send elsewhere (a directory bucket's). A listing of failPrefix
+// is refused with AccessDenied. lists records each listing as "prefix|delimiter|token", with "|after=<key>" added for
+// one with a start-after.
+type fakeBucket struct {
+	keys       []string
+	pageSize   int
+	failPrefix string
+	// serialDelay slows the serial listing: each of its pages after the first (a listing without a delimiter, from a
+	// token or a start, of the prefix the first listing without one asked for) waits this long first, so the folders a
+	// parallel listing lists alongside it are taken before it reaches them. 0 is 20 ms; below 0, none.
+	serialDelay time.Duration
+	mu          sync.Mutex
+	lists       []string
+	serial      string // the prefix of the first listing without a delimiter
+	serialSet   bool
+	// delimitedTried counts the listings with a delimiter that a wrapper (noDelimiter) refused before they got here.
+	delimitedTried int
+}
+
+// page is the listing of prefix with delimiter ("" for none) of the keys after startAfter ("" for all), from token (""
+// for the first page).
+func (b *fakeBucket) page(prefix, delimiter, startAfter, token string) (*s3.ListObjectsV2Output, error) {
+	l := prefix + "|" + delimiter + "|" + token
+	if startAfter != "" {
+		l += "|after=" + startAfter
+	}
+	b.mu.Lock()
+	b.lists = append(b.lists, l)
+	if !b.serialSet && delimiter == "" {
+		b.serial, b.serialSet = prefix, true
+	}
+	slow := delimiter == "" && prefix == b.serial && (token != "" || startAfter != "")
+	b.mu.Unlock()
+	if slow && b.serialDelay >= 0 {
+		d := b.serialDelay
+		if d == 0 {
+			d = 20 * time.Millisecond
+		}
+		time.Sleep(d)
+	}
+	if b.failPrefix != "" && prefix == b.failPrefix {
+		return nil, errors.New("AccessDenied")
+	}
+	type entry struct{ key, folder string }
+	var entries []entry
+	for _, k := range b.keys {
+		if !strings.HasPrefix(k, prefix) || k <= startAfter {
+			continue
+		}
+		if i := strings.Index(k[len(prefix):], delimiter); delimiter != "" && i >= 0 {
+			folder := k[:len(prefix)+i+len(delimiter)]
+			if len(entries) == 0 || entries[len(entries)-1].folder != folder {
+				entries = append(entries, entry{folder: folder})
+			}
+			continue
+		}
+		entries = append(entries, entry{key: k})
+	}
+	start := 0
+	if token != "" {
+		start, _ = strconv.Atoi(token)
+	}
+	end := min(start+b.pageSize, len(entries))
+	out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(end < len(entries))}
+	if end < len(entries) {
+		out.NextContinuationToken = aws.String(strconv.Itoa(end))
+	}
+	for _, e := range entries[start:end] {
+		if e.folder != "" {
+			out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String(e.folder)})
+		} else {
+			out.Contents = append(out.Contents, types.Object{Key: aws.String(e.key), Size: aws.Int64(1)})
+		}
+	}
+	return out, nil
+}
+
+func (b *fakeBucket) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // as a cancelled request fails
+	}
+	return b.page(aws.ToString(in.Prefix), aws.ToString(in.Delimiter), aws.ToString(in.StartAfter),
+		aws.ToString(in.ContinuationToken))
+}
+
+func (b *fakeBucket) answer(r *http.Request) (int, http.Header, string) {
+	q := r.URL.Query()
+	if q.Get("list-type") != "2" {
+		return 501, nil, s3Error("NotImplemented")
+	}
+	out, err := b.page(q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"))
+	if err != nil {
+		return 403, nil, s3Error("AccessDenied")
+	}
+	var x strings.Builder
+	x.WriteString("<ListBucketResult><IsTruncated>" + strconv.FormatBool(aws.ToBool(out.IsTruncated)) + "</IsTruncated>")
+	if out.NextContinuationToken != nil {
+		x.WriteString("<NextContinuationToken>" + *out.NextContinuationToken + "</NextContinuationToken>")
+	}
+	for _, o := range out.Contents {
+		x.WriteString("<Contents><Key>" + aws.ToString(o.Key) + "</Key><Size>1</Size></Contents>")
+	}
+	for _, p := range out.CommonPrefixes {
+		x.WriteString("<CommonPrefixes><Prefix>" + aws.ToString(p.Prefix) + "</Prefix></CommonPrefixes>")
+	}
+	x.WriteString("</ListBucketResult>")
+	return 200, nil, x.String()
+}
+
+// listed says whether a listing of prefix (with any delimiter, from any page) was made.
+func (b *fakeBucket) listed(prefix string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, l := range b.lists {
+		if strings.Split(l, "|")[0] == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+// serialPages counts the serial listing's requests (prefix, no delimiter, any page), and says how many a listing of
+// it one page after another would make: the parallel listing must never make more.
+func (b *fakeBucket) serialPages(prefix string) (made, plain int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, l := range b.lists {
+		if f := strings.Split(l, "|"); f[0] == prefix && f[1] == "" {
+			made++
+		}
+	}
+	n := 0
+	for _, k := range b.keys {
+		if strings.HasPrefix(k, prefix) {
+			n++
+		}
+	}
+	return made, max(1, (n+b.pageSize-1)/b.pageSize)
+}
+
+// resumed says whether a listing with a start-after was made: the serial listing jumping past folders listed on their
+// own.
+func (b *fakeBucket) resumed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, l := range b.lists {
+		if strings.Contains(l, "|after=") {
+			return true
+		}
+	}
+	return false
+}
+
+// delimited counts the listings with a delimiter, the ones a parallel listing makes.
+func (b *fakeBucket) delimited() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, l := range b.lists {
+		if strings.Split(l, "|")[1] != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// folderKeys is n keys in each of folders, each under prefix, in key order.
+func folderKeys(prefix string, folders []string, n int) []string {
+	var keys []string
+	for _, f := range folders {
+		for i := range n {
+			keys = append(keys, fmt.Sprintf("%s%s/%04d", prefix, f, i))
+		}
+	}
+	return keys
 }

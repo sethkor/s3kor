@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -88,7 +89,8 @@ func (t *duTotals) write(out io.Writer, humanize, byClass bool) {
 }
 
 // countObjects adds up the objects under prefix that sel selects (nil: all): the current ones, or with allVersions
-// every version.
+// every version. The current ones are listed by folder in parallel where that pays (listAllObjects); versions one page
+// at a time.
 func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, sel *selection, allVersions bool) (
 	*duTotals, error) {
 	t := &duTotals{}
@@ -124,24 +126,19 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 		}
 		return t, nil
 	}
-	pages := s3.NewListObjectsV2Paginator(svc, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: p,
-		StartAfter: after})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("listing s3://%s: %w", bucket, err)
-		}
-		for _, o := range page.Contents {
-			if !sel.matchKey(aws.ToString(o.Key)) ||
-				!sel.keepAttrs(aws.ToString(o.Key), aws.ToInt64(o.Size), aws.ToTime(o.LastModified)) {
-				continue
+	var mu sync.Mutex // listRange gives pages from several goroutines at once
+	err := listRange(ctx, svc, bucket, prefix, rl, listWorkers, func(contents []types.Object) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, o := range contents {
+			if sel.matchKey(aws.ToString(o.Key)) &&
+				sel.keepAttrs(aws.ToString(o.Key), aws.ToInt64(o.Size), aws.ToTime(o.LastModified)) {
+				t.add(aws.ToInt64(o.Size), string(o.StorageClass))
 			}
-			t.add(aws.ToInt64(o.Size), string(o.StorageClass))
 		}
-		rl.keys(len(page.Contents), func(i int) string { return aws.ToString(page.Contents[i].Key) })
-		if n := len(page.Contents); n > 0 && rl.stop(aws.ToString(page.Contents[n-1].Key)) {
-			break
-		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing s3://%s: %w", bucket, err)
 	}
 	return t, nil
 }
