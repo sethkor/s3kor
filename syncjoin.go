@@ -264,15 +264,21 @@ func (j *syncJoin) listable(sub string) bool {
 // keys) it joins everything serially, which takes fewer requests: a folder's listing costs a request however few keys
 // it has. A first page that fails goes folder by folder, whose listings report the failure.
 func (j *syncJoin) fanOut() bool {
-	for _, side := range []joinSide{j.src, j.dst} {
+	var wg sync.WaitGroup
+	var big [2]bool
+	for i, side := range []joinSide{j.src, j.dst} { // both at once: each is a full page's listing
 		if side.bigFolders == nil {
 			continue
 		}
-		if big, err := side.bigFolders(j.ctx); err != nil || big {
-			return true
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, err := side.bigFolders(j.ctx)
+			big[i] = err != nil || b
+		}()
 	}
-	return false
+	wg.Wait()
+	return big[0] || big[1]
 }
 
 // open starts produce in a goroutine, checking that its names ascend.
@@ -533,9 +539,15 @@ type s3Side struct {
 	ranged     *selection    // the source's key range, where it bounds the listings
 	found      func(objects, bytes int64)
 	countBytes bool // found counts the bytes too (S3 to S3)
+	// first holds the first page bigFolders listed, for a serial join's listing to start from rather than list again.
+	first *firstPage
 }
 
+// firstPage is the first page of an S3 side's listing, kept from bigFolders for its serial listing.
+type firstPage struct{ page *s3.ListObjectsV2Output }
+
 func (s s3Side) side(lister *BucketLister) joinSide {
+	s.first = &firstPage{}
 	return joinSide{
 		level:      s.level,
 		span:       s.span,
@@ -566,6 +578,9 @@ func (s s3Side) bigFolders(ctx context.Context) (bool, error) {
 	page, err := s.api.ListObjectsV2(ctx, in)
 	if err != nil {
 		return false, err
+	}
+	if s.first != nil {
+		s.first.page = page
 	}
 	return fewBigFolders(page, s.root), nil
 }
@@ -664,11 +679,26 @@ func (s s3Side) span(folders []string) joinProducer {
 			in.StartAfter = aws.String(after)
 		}
 		pages := newPager(s.api, in)
+		// A serial listing starts from the first page bigFolders listed with the same request, if it did.
+		var kept *s3.ListObjectsV2Output
+		if all && s.first != nil {
+			kept, s.first.page = s.first.page, nil
+		}
+		if kept != nil && aws.ToBool(kept.IsTruncated) {
+			pages.input.ContinuationToken = kept.NextContinuationToken
+		} else if kept != nil {
+			pages.done = true
+		}
 		var order keyOrder
-		for pages.more() {
-			page, err := pages.next(ctx)
-			if err != nil {
-				return err
+		for kept != nil || pages.more() {
+			page := kept
+			if kept != nil {
+				kept = nil
+			} else {
+				var err error
+				if page, err = pages.next(ctx); err != nil {
+					return err
+				}
 			}
 			var done bool
 			keep := page.Contents[:0]

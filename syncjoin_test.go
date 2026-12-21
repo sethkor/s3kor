@@ -33,12 +33,13 @@ func TestSyncJoinMatchesMapPath(t *testing.T) {
 	wantCopied := []string{"dst/mirror/a.b", "dst/mirror/a/c/d", "dst/mirror/m", "dst/mirror/only-src/k", "dst/mirror/z"}
 	wantDeleted := []string{"dst/mirror/a/c/e", "dst/mirror/b", "dst/mirror/only-dst/k", "dst/mirror/only-dst/l/m"}
 	// In one page, each side's first page is the whole listing, so the join goes serially; in pages of 2, the source's
-	// first page (p/a, p/a-c/x) is truncated with its keys in one folder, so it goes folder by folder.
+	// first page (p/a, p/a-c/x) is truncated with its keys in one folder, so it goes folder by folder; in pages of 1,
+	// both first pages are a loose key, so it goes serially from the pages the decision listed, then page by page.
 	for _, tc := range []struct {
 		name     string
 		noJoin   bool
 		pageSize int
-	}{{"join serially", false, 0}, {"join by folder", false, 2}, {"map", true, 0}} {
+	}{{"join serially", false, 0}, {"join by folder", false, 2}, {"join in pages of 1", false, 1}, {"map", true, 0}} {
 		noJoin := tc.noJoin
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &bucketsStub{pageSize: tc.pageSize, buckets: map[string][]stubObject{"src": source, "dst": dest}}
