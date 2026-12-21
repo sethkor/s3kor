@@ -502,13 +502,11 @@ func TestPresignSigns(t *testing.T) {
 
 // fakeBucket is a bucket of keys (in key order) for listing tests. Its answer is a fakeS3 answer to ListObjectsV2,
 // honouring prefix, delimiter, start-after and continuation-token with pages of pageSize entries; its ListObjectsV2 gives the same
-// pages without HTTP, for a bucket name the SDK would send elsewhere (a directory bucket's). A listing of failPrefix
-// is refused with AccessDenied. lists records each listing as "prefix|delimiter|token", with "|after=<key>" added for
+// pages without HTTP, for a bucket name the SDK would send elsewhere (a directory bucket's). lists records each listing as "prefix|delimiter|token", with "|after=<key>" added for
 // one with a start-after.
 type fakeBucket struct {
-	keys       []string
-	pageSize   int
-	failPrefix string
+	keys     []string
+	pageSize int
 	// serialDelay slows the serial listing: each of its pages after the first (a listing without a delimiter, from a
 	// token or a start, of the prefix the first listing without one asked for) waits this long first, so the folders a
 	// parallel listing lists alongside it are taken before it reaches them. 0 is 20 ms; below 0, none.
@@ -541,9 +539,6 @@ func (b *fakeBucket) page(prefix, delimiter, startAfter, token string) (*s3.List
 			d = 20 * time.Millisecond
 		}
 		time.Sleep(d)
-	}
-	if b.failPrefix != "" && prefix == b.failPrefix {
-		return nil, errors.New("AccessDenied")
 	}
 	type entry struct{ key, folder string }
 	var entries []entry

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"go.uber.org/zap"
 )
 
@@ -725,22 +727,28 @@ const minFoldersToJudge = 32
 // once: by the serial listing, or by the listing of the folder taken.
 type race struct {
 	mu     sync.Mutex
-	chosen bool              // a level is chosen: until then no folder may be taken
-	level  string            // the chosen level's prefix ("" for a bucket's top)
-	seen   string            // the greatest key the serial listing has seen ("" before any)
-	over   bool              // the serial listing is done: no folder may be taken
-	taken  map[string]*taken // the folders taken, by name (level + name + "/")
+	chosen bool   // a level is chosen: until then no folder may be taken
+	level  string // the chosen level's prefix ("" for a bucket's top)
+	seen   string // the greatest key the serial listing has seen ("" before any)
+	over   bool   // the serial listing is done: no folder may be taken
+	// refused is set once a folder's listing is refused (AccessDenied): a policy that limits s3:ListBucket to the
+	// prefix given refuses every folder's, so no more are taken.
+	refused bool
+	taken   map[string]*taken // the folders taken, by name (level + name + "/")
 	// next is, after a folder of the level, the folder right after it with no key between, as the delimited listing
-	// gave them ("" if a key or the level's end comes next).
+	// gave them ("" if a key or the level's end comes next). It is set only once the whole level has been read, in
+	// order (feedLevel): until then the serial listing jumps past one folder at a time.
 	next   map[string]string
 	listed int // folders taken and listed
 	small  int // of those, the ones of one page of under smallFolderKeys keys
 }
 
-// taken is a folder listed on its own: done once listed, last its greatest key ("" if it had none).
+// taken is a folder listed on its own: done once listed, last its greatest key ("" if it had none). from is the
+// greatest key the serial listing had seen when the folder was taken: every key of the folder sorts after it.
 type taken struct {
 	done bool
 	last string
+	from string
 }
 
 // folderOf is the folder of the chosen level that key is in, or "" for a key in none (at the level itself, or outside
@@ -760,10 +768,10 @@ func (r *race) folderOf(key string) string {
 func (r *race) take(folder string) (*taken, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.chosen || r.over || r.seen >= folder { // Go compares strings by bytes: S3's UTF-8 binary key order
+	if !r.chosen || r.over || r.refused || r.seen >= folder { // Go compares strings by bytes: S3's UTF-8 binary key order
 		return nil, false
 	}
-	t := &taken{}
+	t := &taken{from: r.seen}
 	r.taken[folder] = t
 	return t, true
 }
@@ -787,11 +795,38 @@ func (r *race) mostlySmall() bool {
 	return r.listed >= minFoldersToJudge && r.small*4 >= r.listed*3
 }
 
-// passed says whether the serial listing has seen a key at or after folder, or is done: folder can't be taken.
+// passed says whether the serial listing has seen a key at or after folder, or is done, or a folder was refused:
+// folder can't be taken.
 func (r *race) passed(folder string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.over || r.seen >= folder
+	return r.over || r.refused || r.seen >= folder
+}
+
+// stopped says whether no more folders are to be listed alongside: they turned out mostly small, or one was refused.
+func (r *race) stopped() bool {
+	return r.mostlySmall() || r.isRefused()
+}
+
+// isRefused says whether a folder's listing was refused.
+func (r *race) isRefused() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refused
+}
+
+// refuse notes folder's listing refused before any of its keys were given, and gives it back to the serial listing if
+// that has seen none of its keys yet (untaken: it gives them). Otherwise the serial listing has dropped some, and the
+// folder stays taken, for listFolder to list them another way.
+func (r *race) refuse(folder string) (untaken bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused = true
+	if r.seen >= folder {
+		return false
+	}
+	delete(r.taken, folder)
+	return true
 }
 
 // done says whether the serial listing is done.
@@ -852,8 +887,8 @@ func (r *race) sift(keys []types.Object) (give []types.Object, after string, err
 	return give, after, nil
 }
 
-// errFeedListing is a failure of a request of the delimited listing that finds the folders to list alongside (any
-// error of its pager: refused, throttled, a malformed reply).
+// errFeedListing is a failure of the delimited listing that finds the folders to list alongside: any error of its
+// pager (refused, throttled, a malformed reply), or its pages out of order.
 type errFeedListing struct{ err error }
 
 func (e errFeedListing) Error() string { return e.err.Error() }
@@ -907,13 +942,27 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 }
 
 // listFolder lists folder, taken as t, in full, giving its pages to emit, then notes it listed.
+//
+// A folder whose first request is refused (AccessDenied: an IAM policy that limits s3:ListBucket to exactly the prefix
+// given, with s3:prefix and StringEquals) has given no key yet. It goes back to the serial listing if that hasn't
+// reached it (race.refuse); otherwise it is listed from the prefix given instead (listFolderFrom). Either way no more
+// folders are taken, and the command goes on as master's serial listing did under that policy, rather than failing
+// (for rm -r, after deleting some keys). A refusal after its first page, or any other failure, fails the listing.
 func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	folder string, t *taken, emit func([]types.Object)) error {
+	whole := input
 	input.Prefix = aws.String(folder)
 	pages := newPager(api, input)
 	n, listed, last := 0, 0, ""
 	for pages.more() {
 		page, err := pages.next(ctx)
+		if err != nil && listed == 0 && accessDenied(err) {
+			zap.S().Debugf("listing %q: refused, no more folders listed alongside: %v", folder, err)
+			if r.refuse(folder) {
+				return nil
+			}
+			return r.listFolderFrom(ctx, api, whole, folder, t, emit)
+		}
 		if err != nil {
 			return err
 		}
@@ -926,6 +975,55 @@ func (r *race) listFolder(ctx context.Context, api s3.ListObjectsV2APIClient, in
 	}
 	r.listedFolder(t, last, listed == 1 && n < smallFolderKeys)
 	return nil
+}
+
+// listFolderFrom lists folder, taken as t, from input's own prefix, the one given, rather than from the folder's: from
+// past t.from, whose keys the serial listing has given, up to the first key past the folder, giving only the folder's
+// keys to emit. It costs the requests for the keys between t.from and the folder again, so it is only for a folder
+// whose own listing was refused after the serial listing had dropped some of its keys.
+func (r *race) listFolderFrom(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
+	folder string, t *taken, emit func([]types.Object)) error {
+	if t.from != "" {
+		input.StartAfter = aws.String(t.from)
+	}
+	pages := newPager(api, input)
+	prev, last := t.from, ""
+	for pages.more() {
+		page, err := pages.next(ctx)
+		if err != nil {
+			return err
+		}
+		var give []types.Object
+		past := false
+		for _, o := range page.Contents {
+			key := aws.ToString(o.Key)
+			if prev != "" && key <= prev {
+				return fmt.Errorf("%w: %q after %q", errKeyOrder, key, prev)
+			}
+			prev = key
+			if strings.HasPrefix(key, folder) {
+				give = append(give, o)
+				last = key
+			} else if key > folder {
+				past = true // the folder's keys sort together: none follow
+				break
+			}
+		}
+		if len(give) > 0 {
+			emit(give)
+		}
+		if past {
+			break
+		}
+	}
+	r.listedFolder(t, last, false)
+	return nil
+}
+
+// accessDenied says whether err is S3's AccessDenied.
+func accessDenied(err error) bool {
+	var ae smithy.APIError
+	return errors.As(err, &ae) && ae.ErrorCode() == "AccessDenied"
 }
 
 // listWithFolders lists input's prefix serially from first (race.serial), and alongside it lists with up to workers
@@ -982,8 +1080,9 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 	// A failure of the delimited listing's requests (refused by an IAM policy on the delimiter, a server that doesn't
 	// take one, throttling or errors left after retries, a malformed reply) only stops the folders being listed
 	// alongside: the serial listing gives the keys of every folder not taken, and each folder taken is listed in full.
-	// Anything else wrong with it (a folder outside the level) fails the listing, as does any failure of a folder
-	// taken.
+	// Its pages out of order are the same: the jumps it would link (race.next) are only set once its whole level is
+	// read in order. Anything else wrong with it (a folder outside the level) fails the listing, as does any failure
+	// of a folder taken but a refused first request (listFolder).
 	if err := r.feed(feedCtx, side, input, folders); err != nil && feedCtx.Err() == nil && !r.done() {
 		if fe := (errFeedListing{}); errors.As(err, &fe) {
 			zap.S().Debugf("listing %q: no more folders listed alongside: %v", aws.ToString(input.Prefix), fe.err)
@@ -1018,8 +1117,8 @@ func (r *race) feed(ctx context.Context, api s3.ListObjectsV2APIClient, input s3
 }
 
 // feedLevel lists prefix with Delimiter "/" and sends its folders, noting for each the folder right after it, if the
-// level has no key between them (race.next). With descend, a level of a single folder sends none and returns that
-// folder, for feed to go down into.
+// level has no key between them (race.next), once the whole level has been read. With descend, a level of a single
+// folder sends none and returns that folder, for feed to go down into.
 func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	prefix string, descend bool, folders chan<- string) (only string, err error) {
 	level := input
@@ -1030,6 +1129,12 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 		first  string // with descend, the level's first folder, held until a second shows there are several
 		after  *entry // the entry right after first, once read
 		prev   string // the folder before the entry being read, once chosen
+		latest string // the greatest entry of the pages read so far
+		// links is race.next for the level, set there only at its end: each page is sorted, but a jump along a link
+		// also trusts that no later page has an entry between its two folders. A server whose pages overlap would
+		// have the serial listing skip a key without a word, and sync --delete delete its copy; one read only in part
+		// (the serial listing done first, or the level's folders mostly small) can't be trusted either.
+		links = map[string]string{}
 	)
 	note := func(e entry) {
 		if prev != "" {
@@ -1037,50 +1142,54 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 			if e.folder {
 				next = e.name
 			}
-			r.mu.Lock()
-			r.next[prev] = next
-			r.mu.Unlock()
+			links[prev] = next
 		}
 		prev = ""
 		if e.folder {
 			prev = e.name
 		}
 	}
-	send := func(e entry) error {
+	var queue []string // the page's folders to send, once its entries are all noted
+	add := func(e entry) {
 		note(e)
-		if !e.folder || r.passed(e.name) {
-			return nil
-		}
-		select {
-		case folders <- e.name:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+		if e.folder {
+			queue = append(queue, e.name)
 		}
 	}
-	choose := func() error {
+	choose := func() {
 		r.mu.Lock()
 		r.chosen, r.level = true, prefix
 		r.mu.Unlock()
 		chosen = true
 		if first == "" {
-			return nil
+			return
 		}
-		if err := send(entry{name: first, folder: true}); err != nil {
-			return err
-		}
+		add(entry{name: first, folder: true})
 		if after != nil && !after.folder {
 			note(*after) // a key after first: no jump past first on to the next folder
 		}
-		return nil
 	}
 	pages := newPager(api, level)
 	for pages.more() {
+		if chosen && r.stopped() {
+			return "", nil
+		}
 		page, err := pages.next(ctx)
 		if err != nil {
 			return "", errFeedListing{err}
 		}
-		for _, e := range levelEntries(page) {
+		entries := levelEntries(page)
+		// Out of order across pages, or repeated on one (sorted, each page's own order can't be wrong): no links, and
+		// no more folders; the serial listing goes on. A repeated folder would link to itself.
+		for _, e := range entries {
+			if latest != "" && e.name <= latest {
+				return "", errFeedListing{fmt.Errorf("%w: listing %q with a delimiter, %q came after %q", errKeyOrder,
+					prefix, e.name, latest)}
+			}
+			latest = e.name
+		}
+		queue = queue[:0]
+		for _, e := range entries {
 			if e.folder && (len(e.name) <= len(prefix) || !strings.HasPrefix(e.name, prefix) ||
 				strings.IndexByte(e.name[len(prefix):], '/') != len(e.name)-len(prefix)-1) {
 				return "", fmt.Errorf("listing %q: the server gave the folder %q, which isn't one level below it",
@@ -1100,26 +1209,36 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 					continue
 				}
 				// A second folder, or the first without descend: the level is the one to list by folder.
-				if err := choose(); err != nil {
-					return "", err
-				}
+				choose()
 			}
-			if r.mostlySmall() {
+			add(e)
+		}
+		if chosen && !pages.more() {
+			// The level read in full, each page after the one before: its links hold, before its last folders are
+			// sent, which waits for workers.
+			note(entry{}) // the level's end
+			r.mu.Lock()
+			maps.Copy(r.next, links)
+			r.mu.Unlock()
+		}
+		for _, f := range queue {
+			if r.stopped() {
 				return "", nil
 			}
-			if err := send(e); err != nil {
-				return "", err
+			if r.passed(f) {
+				continue
+			}
+			select {
+			case folders <- f:
+			case <-ctx.Done():
+				return "", ctx.Err()
 			}
 		}
 	}
-	if !chosen {
-		if first != "" {
-			return first, nil // descend is set: first was held only then
-		}
-		return "", nil // no folders
+	if !chosen && first != "" {
+		return first, nil // descend is set: first was held only then
 	}
-	note(entry{}) // the level's end
-	return "", nil
+	return "", nil // the level's folders sent, or none
 }
 
 // entry is one of a delimited listing's keys or folders.

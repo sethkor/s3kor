@@ -15,6 +15,9 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 ## Highlights
 
 - **Many small objects, fast:** each object is mostly a round trip, and s3kor runs 256 at once by default (`-c`).
+- **Large prefixes listed in parallel:** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder,
+  up to 16 at once: `du` of 100,000 keys in 16 folders takes under 1 s rather than about 7 s
+  ([Performance](#performance)).
 - **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped
   (about 1 GB for downloads, 1.5 GB for uploads, at the default part size). See [Concurrency](#concurrency). (`sync` also holds a list of the
   destination's keys, so its memory grows with the destination.)
@@ -65,6 +68,19 @@ faster too: 4.8 s against 6.3 s.
 
 **Larger objects:** s3kor and s5cmd are level, all about twice as fast as the aws CLI: the link is full, so the
 setting makes little difference.
+
+**Listing large prefixes:** a prefix whose keys sit in big folders lists about 8 times as fast as one page at a
+time, by listing its folders in parallel ([Concurrency](#concurrency)); other layouts list as fast as before (their
+differences below are within the spread between runs). `du` times, beside the buckets (CodeBuild in ap-southeast-2),
+median of 3, before and after the change that brought parallel listing (2026-12-21,
+https://github.com/sethkor/s3kor/pull/194):
+
+| Layout | Keys | One page at a time | In parallel |
+|---|---:|---:|---:|
+| 16 folders of 6,250 | 100,000 | 6.9 s | **0.86 s** |
+| No folders | 20,000 | 1.36 s | 1.16 s |
+| 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.31 s | 0.37 s |
+| 5,000 folders of 2 | 10,000 | 0.62 s | 0.53 s |
 
 1,973 small objects, 37 MB:
 
@@ -295,7 +311,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Command or flag | IAM actions |
 |---|---|
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
-| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter, the listing goes on one page at a time |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time |
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
@@ -640,13 +656,21 @@ already finish in none. How s3kor decides:
 - Once at least 32 of the folders listed alongside have been listed and 3 in 4 of them were small (one page of under
   100 keys), no more are: a small folder listed on its own costs a request and saves nothing.
 - Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
-  twice.
+  twice. The jumps past a run of folders trust the listing with `/` as the delimiter to have no key between them, so
+  they are made only once that listing has read the whole level in order; until then, or if it reads only part of it,
+  the listing jumps past one folder at a time. Pages of that listing out of order, or repeating an entry, stop the
+  folders listed alongside, as its failure does (next).
 - The listings alongside use HTTP connections of their own, so the listing one page at a time doesn't compete with
   them for its connection, which would cost it a new one, or one that has carried only small replies and is still slow
   to send a full page. Theirs close 10 seconds after the listing is done with them.
 - If the listing with `/` as the delimiter fails (refused by an IAM policy with an `s3:delimiter` condition, a server
   that doesn't take a delimiter, throttling, any other error), no more folders are listed alongside, and the listing
-  goes on one page at a time (`--debug` says so). A folder listed alongside that fails fails the command.
+  goes on one page at a time (`--debug` says so).
+- If a folder's own listing is refused before it gives a key (`AccessDenied`: an IAM policy that limits
+  `s3:ListBucket` to exactly the prefix given, with an `s3:prefix` condition and `StringEquals`), no more folders are
+  listed alongside. The listing one page at a time gives that folder's keys, or, if it has already passed into the
+  folder, the folder is listed from the prefix given instead; the command goes on as it would one page at a time
+  (`--debug` says so). A folder listed alongside that fails in any other way fails the command.
 
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
 `--start-after` or `--stop-at` (but for `sync --delete` and `compare` to a local folder, which list every key and keep
@@ -1146,13 +1170,15 @@ too, so it empties a versioned bucket. A bucket that has never had versioning is
 ## Disk usage - du
 
 `s3kor du s3://bucket/prefix` adds up the objects under the prefix, matched as `ls` matches it (`s3://bucket/photos`
-counts `photos/` and `photos.txt` alike), and prints the totals as `aws s3 ls --summarize` does. It lists a large
-prefix by folder, 16 at once ([Concurrency](#concurrency)), and every version (`--all-versions`) one page at a time:
+counts `photos/` and `photos.txt` alike), and prints the totals as `aws s3 ls --summarize` does:
 
 ```
 Total Objects: 3
    Total Size: 42
 ```
+
+It lists a large prefix by folder, 16 at once ([Concurrency](#concurrency)), and every version (`--all-versions`) one
+page at a time.
 
 ```
       --[no-]humanize       Sizes in binary units (KiB, MiB, GiB), rather than bytes
