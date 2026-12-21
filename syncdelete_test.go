@@ -65,6 +65,75 @@ func syncerFor(t *testing.T, source, dest string, destKeys, seen []string) *Buck
 	return sy
 }
 
+// On a case-sensitive file system, a sync to a local folder deletes the same files through the join and the map path
+// (--no-merge-join): a file beside the one a source key has exactly, but for case, goes; one that differs only in case
+// from a key with no file of its own stays (https://github.com/sethkor/s3kor/issues/146).
+func TestSyncDeleteDownloadCase(t *testing.T) {
+	for _, noJoin := range []bool{false, true} {
+		t.Run(map[bool]string{false: "join", true: "map"}[noJoin], func(t *testing.T) {
+			dest := t.TempDir()
+			for _, name := range []string{"Report.pdf", "report.pdf", "NEW.txt"} {
+				if err := os.WriteFile(filepath.Join(dest, name), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if entries, err := os.ReadDir(dest); err != nil {
+				t.Fatal(err)
+			} else if len(entries) != 3 {
+				t.Skip("the file system ignores case")
+			}
+			rec := &recordingReporter{}
+			stub := sizedObjectsStub(map[string]int64{"report.pdf": 10, "new.txt": 5})
+			sy, err := NewSync(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, stub), uploadTemplate(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.noJoin = noJoin
+			sy.withDelete(-1)
+			if err := sy.sync(); err != nil {
+				t.Fatal(err)
+			}
+			rec.check(t)
+			for name, want := range map[string]bool{"Report.pdf": false, "report.pdf": true, "NEW.txt": true, "new.txt": true} {
+				if got := exists(filepath.Join(dest, name)); got != want {
+					t.Errorf("%s: there %v, want %v", name, got, want)
+				}
+			}
+		})
+	}
+}
+
+// A file whose name differs only in case from a key with no file of its own is never deleted, through the join or the map
+// path: where the file system ignores case (macOS, Windows), it is the file the download just wrote.
+func TestSyncDeleteDownloadKeepsOtherCase(t *testing.T) {
+	for _, noJoin := range []bool{false, true} {
+		t.Run(map[bool]string{false: "join", true: "map"}[noJoin], func(t *testing.T) {
+			dest := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dest, "NEW.txt"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rec := &recordingReporter{}
+			sy, err := NewSync(false, "s3://bucket/", dest, 2, rec,
+				offlineSessionWith(t, sizedObjectsStub(map[string]int64{"new.txt": 5})), uploadTemplate(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.noJoin = noJoin
+			sy.withDelete(-1)
+			if err := sy.sync(); err != nil {
+				t.Fatal(err)
+			}
+			rec.check(t)
+			if !exists(filepath.Join(dest, "NEW.txt")) {
+				t.Error("NEW.txt: deleted, want kept")
+			}
+			if info, err := os.Stat(filepath.Join(dest, "new.txt")); err != nil || info.Size() != 5 {
+				t.Errorf("new.txt: %v, %v; want the 5 bytes downloaded", info, err)
+			}
+		})
+	}
+}
+
 // --delete deletes only within the part of the destination the source maps onto, and only what the source lacks.
 func TestDeleteCandidates(t *testing.T) {
 	tests := []struct {
@@ -89,6 +158,8 @@ func TestDeleteCandidates(t *testing.T) {
 		{"S3 to local: the source prefix below the folder; a case-only match is left", "s3://src/from", "out",
 			[]string{"from/a", "from/B.txt", "fromage", "other"}, []string{"from/a", "from/b.txt"},
 			"from", []string{"fromage"}},
+		{"S3 to local: a key with a file of exactly its name keeps no other case", "s3://src", "out",
+			[]string{"A", "a", "B"}, []string{"a", "b"}, "", []string{"A"}},
 		{"S3 to local, the whole bucket", "s3://src", "out",
 			[]string{"a", "b/c"}, []string{"a"}, "", []string{"b/c"}},
 	}

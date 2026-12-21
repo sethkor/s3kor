@@ -200,8 +200,11 @@ func (sy *BucketSyncer) checkDelete() error {
 // deleteCandidates is what --delete would delete, sorted: what the destination has in deleteScope that the source
 // doesn't. Left alone:
 //   - local to S3, a key ending in /: a walk lists files only, so it can't say whether its folder is still there.
-//   - S3 to local, a file whose path matches one the source has but for case: on a case-insensitive file system
-//     (macOS, Windows) it is the file just downloaded.
+//   - S3 to local, a file whose path matches, but for case, a source key that had no file of exactly its name before
+//     the copies: on a case-insensitive file system (macOS, Windows) it is the file just downloaded. A key that had
+//     one is that file's, so another file whose name differs only in case is one the source doesn't have, as in a
+//     bucket. The map path has such keys in both seen and destMap; the join leaves them out of seen, but for an
+//     unclean key's (a//b, for the file a/b).
 //   - what the source's wildcards and --include/--exclude don't select (selectedAtDest), or, S3 to local, a file a
 //     key they leave out maps to (excludedSource): the listing and the walk leave it out of seen, so it must be left
 //     out here too.
@@ -215,12 +218,15 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 	scope := sy.deleteScope()
 	var folded map[string]bool
 	if sy.dest.Scheme != "s3" {
-		folded = make(map[string]bool, len(sy.seen))
+		folded = make(map[string]bool)
 		for k := range sy.seen {
-			folded[strings.ToLower(k)] = true
+			if _, exact := sy.destMap[k]; !exact {
+				folded[strings.ToLower(k)] = true
+			}
 		}
-		// What --delete keeps for the source (excludedAt) is matched as loosely as what it has (seen): a file
-		// system that ignores case, or stores another Unicode form, may hold it under another name.
+		// What --delete keeps for the source (excludedAt) is always folded, a file of exactly its name or not: a
+		// file system that ignores case, or stores another Unicode form, may hold it under another name, and
+		// keeping too much is the safe side.
 		sy.excludedMu.Lock()
 		for k := range sy.excludedAt {
 			folded[strings.ToLower(k)] = true
