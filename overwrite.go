@@ -205,13 +205,14 @@ func (cp *BucketCopier) writeOnce(key string, sourceCondition bool, write func(i
 	return false, err
 }
 
-// createFile creates the download's local file: with --no-clobber exclusively (O_EXCL), so a file made since keepFile
-// looked is never truncated, and the error is then os.ErrExist; otherwise as os.Create, truncating one that exists.
+// createFile opens the download's local file: with --no-clobber exclusively (O_EXCL), so a file made since keepFile
+// looked is never truncated, and the error is then os.ErrExist; otherwise creating it or opening the one that exists
+// without truncating it, which the download does only once it has succeeded (downloadObjects).
 func (cp *BucketCopier) createFile(path string) (*os.File, error) {
 	if cp.overwrite.noClobber {
 		return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 	}
-	return os.Create(path)
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
 }
 
 // ifNoneMatch is the If-None-Match value of a write under --no-clobber, else nil.

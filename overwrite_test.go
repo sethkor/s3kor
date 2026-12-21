@@ -403,7 +403,8 @@ func TestDestProfileCompleteNoClobber(t *testing.T) {
 	}
 }
 
-// --no-clobber creates a download's file exclusively; without it the file is truncated.
+// --no-clobber creates a download's file exclusively; without it the file is opened without truncating it (the
+// download truncates it once it has succeeded).
 func TestCreateFileNoClobber(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f")
 	if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
@@ -428,8 +429,8 @@ func TestCreateFileNoClobber(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	if b, _ := os.ReadFile(path); len(b) != 0 {
-		t.Errorf("without --no-clobber the file wasn't truncated: %q", b)
+	if b, _ := os.ReadFile(path); string(b) != "keep" {
+		t.Errorf("without --no-clobber the file is now %q, want it as it was until the download succeeds", b)
 	}
 }
 
