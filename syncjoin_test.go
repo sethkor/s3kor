@@ -444,7 +444,7 @@ func TestSyncJoinFolderPrefixRefused(t *testing.T) {
 	for _, run := range []string{"map path", "join, own prefixes", "join, refused"} {
 		stub := &bucketsStub{pageSize: 5, buckets: map[string][]stubObject{"src": source, "dst": dest}}
 		if run == "join, refused" {
-			stub.only = map[string]string{"src": "p/", "dst": "mirror/"}
+			stub.noFolders = map[string]string{"src": "p/", "dst": "mirror/"}
 		}
 		rec := &recordingReporter{}
 		sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 4, rec, offlineSessionWith(t, stub.client()),
