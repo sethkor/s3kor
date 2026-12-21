@@ -906,7 +906,7 @@ func TestSyncJoinMemoryBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Logf("%d destination objects: the join's peak heap %d MiB (%d B an object), the map path's %d MiB (%d B an object)",
+	t.Errorf("TEMPORARY, to read the numbers in CI (reverted next push): %d destination objects: the join's peak heap %d MiB (%d B an object), the map path's %d MiB (%d B an object)",
 		objects, got>>20, got/objects, control>>20, control/objects)
 	if got > maxPeak {
 		t.Errorf("the join's peak heap is %d MiB, want at most %d MiB", got>>20, maxPeak>>20)
