@@ -1435,10 +1435,11 @@ The safety rules:
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
   folder (the folder itself may be one): such a file is a failure instead. Folders left empty are kept.
-- Symbolic links in a local source are neither uploaded nor followed (the walk takes regular files only), and what
-  they name is never deleted: a key at a link's path, and every key under it (a linked folder's), stays. Each such
-  key gets a `kept` record (`"reason":"link"`, counted as the summary's `linked`, and `N not deleted (a link in the
-  source)` in its line), and stderr a note per link. `compare` leaves them out of "only in the destination" too.
+- Symbolic links (and Windows directory junctions) in a local source are neither uploaded nor followed (the walk
+  takes regular files only), and what they name is never deleted: a key at a link's path, and every key under it (a
+  linked folder's), stays, even where `--exclude` leaves the link out. Each such key gets a `kept` record
+  (`"reason":"link"`, counted as the summary's `linked`, and `N not deleted (a link in the source)` in its line),
+  and stderr a note per link. `compare` still reports such a key as only in the destination.
 - A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
   Windows by default) it is the file the download just wrote. So is a local file that is the same file as a source
   key's path under another name: names aren't Unicode-normalised, so a file whose file system stores its name in

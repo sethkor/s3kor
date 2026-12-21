@@ -40,8 +40,9 @@ func upLoadFile(sourceDir string, sel *selection, files chan<- fileJob, fileSize
 			zap.S().Debug(err)
 			return err // cwalk collects it and carries on; walkFiles reports it
 		}
-		// A symbolic link is neither uploaded nor followed (cwalk uses Lstat); onLink, where set, is told of it.
-		if onLink != nil && info.Mode()&os.ModeSymlink != 0 {
+		// A symbolic link is neither uploaded nor followed (cwalk uses Lstat); onLink, where set, is told of it, and of
+		// a Windows directory junction, which Go reports as ModeIrregular.
+		if onLink != nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			onLink(path)
 		}
 

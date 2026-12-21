@@ -203,7 +203,10 @@ func (sy *BucketSyncer) syncFileToS3() {
 	}
 
 	var onLink func(string)
-	if sy.seen != nil { // --delete
+	// sync --delete only: compare (seen without deleteExtra) still reports a key under a link as only in the
+	// destination, never as agreement. Recorded before the selection, so a link --exclude leaves out still keeps its
+	// keys: what --delete can't see, it doesn't delete.
+	if sy.deleteExtra {
 		sy.linked = make(map[string]string)
 		onLink = func(path string) {
 			local, key := sy.uploadPaths(fileJob{path: path})
