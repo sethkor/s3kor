@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -472,6 +473,71 @@ func TestCreateFileDanglingLink(t *testing.T) {
 	}
 	if f != nil {
 		_ = f.Close()
+	}
+}
+
+// A relative link that isn't the chain's last, through a linked folder: link -> s/../l2, where s -> other/deep, so
+// s/.. is other, and other/l2 -> target makes other/target, not target beside link
+// (https://github.com/sethkor/s3kor/issues/225).
+func TestCreateFileLinkChainThroughLinkedFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes .. off a path before it follows a link in it")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "other", "deep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	for name, dest := range map[string]string{
+		link:                              "s/../l2",
+		filepath.Join(dir, "s"):           "other/deep",
+		filepath.Join(dir, "other", "l2"): "target",
+	} {
+		if err := os.Symlink(dest, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, made, err := (&BucketCopier{}).createFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if _, err := os.Stat(filepath.Join(dir, "other", "target")); err != nil {
+		t.Errorf("made %q, want other/target: %v", made, err)
+	}
+	if _, err := os.Stat(link); err != nil {
+		t.Errorf("the link still dangles: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "target")); err == nil {
+		t.Error("made target beside the link, which the link doesn't name")
+	}
+}
+
+func TestLinkedPath(t *testing.T) {
+	tests := []struct{ path, dest, want string }{
+		{"link", "t", "t"},
+		{"d/link", "t", "d/t"},
+		{"d/s/../link", "../t", "d/s/../../t"},
+		{"/link", "t", "/t"},
+		{"d/link", "/t", "/t"},
+	}
+	if runtime.GOOS == "windows" {
+		tests = []struct{ path, dest, want string }{
+			{`link`, `t`, `t`},
+			{`C:\d\link`, `t`, `C:\d\t`},
+			{`C:\d/link`, `t`, `C:\d/t`},
+			{`C:link`, `t`, `C:t`},
+			{`C:\d\link`, `D:\t`, `D:\t`},
+			{`C:\d\link`, `\t`, `C:\t`},
+			{`d\link`, `\t`, `\t`},
+			{`C:\d\link`, `D:t`, `D:t`},
+			{`\\host\share\d\link`, `\t`, `\\host\share\t`},
+		}
+	}
+	for _, tt := range tests {
+		if got := linkedPath(tt.path, tt.dest); got != tt.want {
+			t.Errorf("linkedPath(%q, %q) = %q, want %q", tt.path, tt.dest, got, tt.want)
+		}
 	}
 }
 

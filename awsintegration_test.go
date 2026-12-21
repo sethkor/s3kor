@@ -11,7 +11,7 @@
 //     copying staging's golden/ there server-side (the reset). Each test works under <run>/<test name>/.
 //   - scratch: versioned, ap-southeast-2: TestAWSScratch's S3 to S3 copies, under <run>/TestAWSScratch/.
 //   - payer: Requester Pays. xregion: us-east-1.
-//   - restore: unversioned, ap-southeast-2, objects expire after about 7 days: awsrestore_test.go's real restores.
+//   - restore: unversioned, ap-southeast-2, objects expire after 14 days: awsrestore_test.go's real restores.
 //
 // and two buckets of each run's own, which the tests make and remove: sethkor-s3kor-mb-<run> (us-east-1, mb and rb)
 // and sethkor-s3kor-mb-<run>-all (ap-southeast-2, rm of a whole bucket).

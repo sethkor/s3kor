@@ -521,7 +521,7 @@ type fakeBucket struct {
 
 // page is the listing of prefix with delimiter ("" for none) of the keys after startAfter ("" for all), from token (""
 // for the first page).
-func (b *fakeBucket) page(prefix, delimiter, startAfter, token string) (*s3.ListObjectsV2Output, error) {
+func (b *fakeBucket) page(prefix, delimiter, startAfter, token string) *s3.ListObjectsV2Output {
 	l := prefix + "|" + delimiter + "|" + token
 	if startAfter != "" {
 		l += "|after=" + startAfter
@@ -571,7 +571,7 @@ func (b *fakeBucket) page(prefix, delimiter, startAfter, token string) (*s3.List
 			out.Contents = append(out.Contents, types.Object{Key: aws.String(e.key), Size: aws.Int64(1)})
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (b *fakeBucket) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
@@ -580,7 +580,7 @@ func (b *fakeBucket) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Inpu
 		return nil, err // as a cancelled request fails
 	}
 	return b.page(aws.ToString(in.Prefix), aws.ToString(in.Delimiter), aws.ToString(in.StartAfter),
-		aws.ToString(in.ContinuationToken))
+		aws.ToString(in.ContinuationToken)), nil
 }
 
 func (b *fakeBucket) answer(r *http.Request) (int, http.Header, string) {
@@ -588,10 +588,7 @@ func (b *fakeBucket) answer(r *http.Request) (int, http.Header, string) {
 	if q.Get("list-type") != "2" {
 		return 501, nil, s3Error("NotImplemented")
 	}
-	out, err := b.page(q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"))
-	if err != nil {
-		return 403, nil, s3Error("AccessDenied")
-	}
+	out := b.page(q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"))
 	var x strings.Builder
 	x.WriteString("<ListBucketResult><IsTruncated>" + strconv.FormatBool(aws.ToBool(out.IsTruncated)) + "</IsTruncated>")
 	if out.NextContinuationToken != nil {
