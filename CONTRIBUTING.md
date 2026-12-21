@@ -318,8 +318,8 @@ by name, as it does the role's ARN: a new CodeBuild setting kept as a secret nee
 
 | Name | What |
 |---|---|
-| `S3KOR_BENCH_WHERE` | `github` or `codebuild`: where nightly runs and releases benchmark (unset: `github`) |
-| `S3KOR_BENCH_CODEBUILD_PROJECT` | the project, `s3kor-bench-NAME`; a by-hand run's `bench_project` input replaces it, and the job refuses any other pattern |
+| `S3KOR_BENCH_WHERE` | `github` or `codebuild`: where nightly runs and releases benchmark, and where the listing benchmark runs (unset: `github`) |
+| `S3KOR_BENCH_CODEBUILD_PROJECT` | the project, `s3kor-bench-NAME`; a by-hand Integration (AWS) run's `bench_project` input replaces it (the listing benchmark has no such input), and both jobs refuse any other pattern |
 | `S3KOR_BENCH_RESULT_BUCKET` (environment secret) | the bucket builds write their results to: the test account's main test bucket, the only one the build may write results to |
 | `S3KOR_BENCH_RESULT_PREFIX` | `bench-results` (or a prefix under it; the build refuses any other). Each build writes under `PREFIX/RUN/run/` (or `/confirm/`, or `/listing/`); the job reads them back at once, and the bucket's 1-day expiry removes them |
 

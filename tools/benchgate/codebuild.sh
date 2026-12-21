@@ -28,6 +28,7 @@ label=$1 minutes=$2
 case $label in
 run | confirm) unset S3KOR_BENCH_MODE S3KOR_BENCH_REF ;;
 listing)
+	# shellcheck disable=SC2034 # passed to the build through ${!name} below
 	S3KOR_BENCH_MODE=listing
 	for name in S3KOR_BENCH_REF S3KOR_BENCH_BASE; do
 		if [[ ! ${!name:-} =~ ^[0-9a-f]{40}$ ]]; then

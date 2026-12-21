@@ -14,7 +14,8 @@
 # bench/listing.md, and exits with the script's status. Linux only, as the script is.
 # What it couldn't do goes to bench/gaps.txt, which the gate reports. It exits with TestAWSBench's status.
 #
-# Its own S3KOR_AWS_RUN (the workflow's is r<run>-<attempt>-b), so its cleanup touches only its own prefixes.
+# Its own S3KOR_AWS_RUN (integration-aws.yml's is r<run>-<attempt>-b, bench-listing.yml's -l), so its cleanup
+# touches only its own prefixes.
 set -uo pipefail
 
 mkdir -p bench

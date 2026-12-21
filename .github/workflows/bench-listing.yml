@@ -7,6 +7,7 @@
 # (the default) on this runner, or codebuild in the CodeBuild project S3KOR_BENCH_CODEBUILD_PROJECT in ap-southeast-2,
 # beside the buckets (CONTRIBUTING.md, "Benchmarks on CodeBuild"; tools/benchgate/codebuild.sh listing): the build runs
 # this run's commit's tools/benchgate/run-bench.sh in listing mode on the two commits, and the job reads its table back.
+# A push that changes run-bench.sh or codebuild.sh runs it too, since they now run the listing benchmark in CodeBuild.
 #
 # By hand (Actions → Benchmark listing → Run workflow) with a branch of this repo, never a fork's: the job runs that
 # branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push that changes the
@@ -158,7 +159,7 @@ jobs:
               jq -r '"Ran in CodeBuild: project \(.project // "unknown"), \(.location // "unknown"), " +
                 "compute \(.compute // "unknown"), build \(.build // "unknown")."' bench/context.json
             else
-              echo "Ran in CodeBuild (project $S3KOR_BENCH_PROJECT); the build wrote no context."
+              echo "CodeBuild (project $S3KOR_BENCH_PROJECT): no build, or the build wrote no context."
             fi
             echo
             if [ -s bench/gaps.txt ]; then
@@ -173,6 +174,10 @@ jobs:
               echo "No table: the build wrote none (its log has why)."
             fi
           } >>"$GITHUB_STEP_SUMMARY"
+          # The build's own ::error:: lines are in its log, not here: say why it failed.
+          if grep -q '\*\*slower\*\*' bench/listing.md 2>/dev/null; then
+            echo "::error::du on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the summary's table)"
+          fi
       # Again, in case the build outlasted the session.
       - name: Take the role again for the cleanup
         if: always() && steps.creds.outcome == 'success' && steps.plan.outputs.where == 'codebuild'
