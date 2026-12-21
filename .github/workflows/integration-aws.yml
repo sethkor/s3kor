@@ -48,11 +48,15 @@ jobs:
   integration-aws:
     runs-on: ubuntu-latest
     environment: aws-integration
-    # A cost limit only: one push, nightly or by-hand run at a time. GitHub keeps one run waiting per group and a newer
-    # one cancels it, so a release's run has a group of its own (release.yml lets one release run at a time), which
-    # no push can cancel. At job level, which a called workflow keeps reliably.
+    # A cost limit only: one run at a time per group. GitHub keeps one run waiting per group and a newer one cancels
+    # it, so a release's run has a group of its own (release.yml lets one release run at a time), and so do nightly
+    # and by-hand runs, the ones that benchmark: no push can cancel them (a branch push cancelled the first by-hand
+    # baseline on master, run 50697159879). Runs may overlap (awsintegration_test.go's header). At job level, which a
+    # called workflow keeps reliably; in a called workflow github.event_name is the caller's, so release comes first.
     concurrency:
-      group: integration-aws${{ inputs.release && '-release' || '' }}
+      group: >-
+        integration-aws${{ inputs.release && '-release'
+        || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '-bench' || '') }}
       cancel-in-progress: false
     permissions:
       actions: read # earlier runs' test-timings and benchmarks artifacts
