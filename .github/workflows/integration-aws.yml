@@ -50,13 +50,17 @@ jobs:
     environment: aws-integration
     # A cost limit only: one run at a time per group. GitHub keeps one run waiting per group and a newer one cancels
     # it, so a release's run has a group of its own (release.yml lets one release run at a time), and so do nightly
-    # and by-hand runs, the ones that benchmark: no push can cancel them (a branch push cancelled the first by-hand
-    # baseline on master, run 50697159879). Runs may overlap (awsintegration_test.go's header). At job level, which a
-    # called workflow keeps reliably; in a called workflow github.event_name is the caller's, so release comes first.
+    # and by-hand runs, the ones that benchmark, and pushes to master: no branch push can cancel them (one cancelled
+    # the first by-hand baseline on master, run 50697159879, and master's push run for PR 242's merge, run
+    # 50698433716). Pushes to other branches share integration-aws. Runs may overlap (awsintegration_test.go's
+    # header). At job level, which a called workflow keeps reliably; in a called workflow github.event_name and
+    # github.ref are the caller's, so release comes first.
     concurrency:
       group: >-
         integration-aws${{ inputs.release && '-release'
-        || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '-bench' || '') }}
+        || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '-bench')
+        || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && '-master')
+        || '' }}
       cancel-in-progress: false
     permissions:
       actions: read # earlier runs' test-timings and benchmarks artifacts
@@ -129,24 +133,15 @@ jobs:
           if ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow integration-aws.yml --branch master \
               --status success --limit 5 --json databaseId --jq '.[].databaseId'); then
             for id in $ids; do
-              if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name test-timings \
-                  --dir "bench/timings-base/$id" 2>/dev/null; then
+              if tools/benchgate/fetch-artifact.sh "$id" test-timings "bench/timings-base/$id" 2>/dev/null; then
                 args+=(-timings-base "bench/timings-base/$id/timings.json")
               fi
             done
           fi
           go run ./tools/benchgate "${args[@]}" || echo "::warning::the tests' timings weren't compared"
           [ ! -f bench/timings.md ] || cat bench/timings.md >>"$GITHUB_STEP_SUMMARY"
-      - name: Keep the test timings
-        if: ${{ !cancelled() && hashFiles('bench/timings.json') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-timings
-          path: bench/timings.json
-          retention-days: 90
-          overwrite: true
       # The benchmarks run nightly and by hand (on any branch), never on a push (the maintainer, 2026-12-21): they take about
-      # 15 minutes, and the one queue would hold every push's tests behind them. A release runs them only when it is
+      # 15 minutes and cost about US$0.13 a run, too much for every push. A release runs them only when it is
       # asked to (release.yml's benchmark input). A called run (release.yml) has its caller's event, workflow_dispatch.
       - name: Benchmark this run?
         id: when
@@ -176,6 +171,7 @@ jobs:
       # The benchmarks (awsbench_test.go; CONTRIBUTING.md, "Benchmarks"): alone, after the tests, so nothing else
       # shares the runner's network while they're timed. Each one's median, as JSON lines.
       - name: Benchmarks
+        id: bench
         if: steps.when.outputs.bench == 'true'
         # About 12 minutes normally: room for every benchmark to take twice as long, so a slowdown reaches the gate
         # (which may only warn) rather than failing the run on a timeout. Never fatal here: a benchmark that failed
@@ -231,8 +227,8 @@ jobs:
                 true
             done | sort -r >"$RUNNER_TEMP/runs"
             while read -r _ id; do
-              if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name benchmarks --dir "bench/base/run-$id" \
-                  2>/dev/null && [ -s "bench/base/run-$id/benchmarks.json" ]; then
+              if tools/benchgate/fetch-artifact.sh "$id" benchmarks "bench/base/run-$id" 2>/dev/null &&
+                  [ -s "bench/base/run-$id/benchmarks.json" ]; then
                 echo "bench/base/run-$id/benchmarks.json" >>bench/bases.txt
                 echo "::notice::no release has benchmarks.json: comparing with run $id's"
                 break
@@ -288,17 +284,6 @@ jobs:
           go run ./tools/benchgate "${args[@]}" || code=$?
           [ ! -f bench/benchmarks.md ] || cat bench/benchmarks.md >>"$GITHUB_STEP_SUMMARY"
           exit "$code"
-      - name: Keep the benchmarks
-        if: ${{ !cancelled() && hashFiles('bench/benchmarks.json', 'bench/benchmarks.md') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: benchmarks
-          path: |
-            bench/*.jsonl
-            bench/benchmarks.json
-            bench/benchmarks.md
-          retention-days: 90
-          overwrite: true # a re-run's attempt replaces the last attempt's
       # Again, in case the steps above outlasted the first session.
       - name: Take the role again for the cleanup
         if: always() && steps.creds.outcome == 'success'
@@ -317,3 +302,28 @@ jobs:
         env:
           S3KOR_AWS_CLEANUP_ONLY: "1"
         run: go test -tags awsintegration -count=1 -run '^$' .
+      # Only a run that succeeded is recorded (https://github.com/sethkor/s3kor/issues/243): the uploads come last, so
+      # a failure anywhere before them (the tests, the gate blocking a release, the cleanup) records nothing, and the
+      # benchmarks only if every one of them was timed. A failed run's numbers are in its job summary only. A re-run's
+      # attempt replaces the last attempt's (overwrite: an artifact's name is unique in its run, attempts included);
+      # tools/benchgate/fetch-artifact.sh reads only the latest attempt's. release.yml attaches benchmarks.json only
+      # after this job passed, and the gate passes a release only if nothing is slower or accept-slower gives a reason.
+      - name: Keep the test timings
+        if: ${{ success() && hashFiles('bench/timings.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-timings
+          path: bench/timings.json
+          retention-days: 90
+          overwrite: true
+      - name: Keep the benchmarks
+        if: ${{ success() && steps.bench.outcome == 'success' && hashFiles('bench/benchmarks.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmarks
+          path: |
+            bench/*.jsonl
+            bench/benchmarks.json
+            bench/benchmarks.md
+          retention-days: 90
+          overwrite: true
