@@ -84,6 +84,19 @@ https://github.com/sethkor/s3kor/pull/194):
 | 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.31 s | 0.37 s |
 | 5,000 folders of 2 | 10,000 | 0.62 s | 0.53 s |
 
+`compare` lists both sides as `sync` does, so its times are those of a `sync` with nothing to copy. Each layout compared
+with itself, in the same place, before (v0.18.0) and after the change that lists each folder by its own prefix, median of
+4 runs' medians of 3 (2026-12-21, https://github.com/sethkor/s3kor/pull/263):
+
+| Layout | Keys | Before | After |
+|---|---:|---:|---:|
+| 1 folder of 2,000, 12 of 1, then 24 of 1,000 | 26,012 | 1.44 s | **0.49 s** |
+| 1 folder of 2,000, then 200 of 150 | 32,000 | 2.30 s | **0.65 s** |
+| 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.64 s | 0.44 s |
+| 16 folders of 6,250 | 100,000 | 1.46 s | 1.34 s |
+
+The other two layouts above take as long as before.
+
 1,973 small objects, 37 MB:
 
 | Tool | Setting | Time | vs aws CLI |
