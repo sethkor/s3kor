@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -409,5 +410,37 @@ func TestSyncJoinTail(t *testing.T) {
 	// about 10 folders' runs, a few pages of the level and 13 pages a side of the tail.
 	if join.lists >= 2*61 {
 		t.Errorf("the join made %d listing requests, want fewer than %d: the tail wasn't listed serially", join.lists, 2*61)
+	}
+}
+
+// A folder that can't be read isn't an empty one: the walk reports it, so the run fails and deletes nothing for the
+// folders below it, rather than finding them empty.
+func TestLocalSideUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder its owner can't read: not on Windows, nor as root")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "d", "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o300); err != nil { // can go in, can't list
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10)}}
+	side := localSide{sy: sy, root: dir, names: &folderNames{byDir: map[string]map[string]bool{}}}
+	if err := side.span([]string{"d/"})(context.Background(), func([]joinEntry) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-sy.errors:
+		if !errors.Is(e.error, os.ErrPermission) {
+			t.Errorf("walk error %v, want permission denied", e.error)
+		}
+	default:
+		t.Error("an unreadable folder was walked as an empty one, with no error")
 	}
 }

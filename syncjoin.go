@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -734,6 +735,9 @@ func (s s3Side) list(folders []string, from string) joinProducer {
 			kept, s.first.page = s.first.page, nil
 		}
 		if kept != nil && aws.ToBool(kept.IsTruncated) {
+			if aws.ToString(kept.NextContinuationToken) == "" {
+				return fmt.Errorf("%w (prefix %q)", errNoContinuation, aws.ToString(in.Prefix))
+			}
 			pages.input.ContinuationToken = kept.NextContinuationToken
 		} else if kept != nil {
 			pages.done = true
@@ -880,6 +884,9 @@ func (l localSide) read(rel string) []localEntry {
 	}
 	dir := filepath.Join(l.root, filepath.FromSlash(rel))
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		if err != nil && !os.IsNotExist(err) {
+			l.sy.errors <- copyError{error: err} // not an empty folder: the run fails, and deletes nothing
+		}
 		return nil
 	}
 	dirEntries, err := os.ReadDir(dir)
@@ -964,7 +971,12 @@ func (l localSide) reached(rel string) bool {
 	}
 	dir := l.root
 	for _, part := range strings.Split(strings.TrimSuffix(rel, "/"), "/") {
-		if !l.names.has(dir, part) {
+		has, err := l.names.has(dir, part)
+		if err != nil && l.sy != nil {
+			// A folder that can't be read isn't an empty one: the run fails, so nothing is deleted for it.
+			l.sy.errors <- copyError{error: err}
+		}
+		if !has {
 			return false
 		}
 		dir = filepath.Join(dir, part)
@@ -980,28 +992,34 @@ type folderNames struct {
 }
 
 // has reports whether folder dir holds an entry spelled name, byte for byte.
-func (n *folderNames) has(dir, name string) bool {
+// The error, if dir can't be read for another reason than not being there, is given once, when it is read.
+func (n *folderNames) has(dir, name string) (bool, error) {
 	if n == nil {
-		return readNames(dir)[name]
+		names, err := readNames(dir)
+		return names[name], err
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	names, ok := n.byDir[dir]
+	var err error
 	if !ok {
-		names = readNames(dir)
+		names, err = readNames(dir)
 		n.byDir[dir] = names
 	}
-	return names[name]
+	return names[name], err
 }
 
-// readNames reads the names folder dir holds; none if it can't be read.
-func readNames(dir string) map[string]bool {
-	entries, _ := os.ReadDir(dir)
+// readNames reads the names folder dir holds: none if it isn't there, or can't be read (the error).
+func readNames(dir string) (map[string]bool, error) {
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		err = nil // nothing there: an empty side
+	}
 	names := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		names[e.Name()] = true
 	}
-	return names
+	return names, err
 }
 
 // cleanFolder reports whether rel (ending in "/") names a folder below the root by the same path: no part of it is
