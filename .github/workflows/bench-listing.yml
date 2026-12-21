@@ -1,6 +1,8 @@
 # The listing benchmark (CONTRIBUTING.md, "Listing benchmark"; issue 199): times s3kor listing the staging bucket's
 # listing set on real S3, a branch's build against master's, and fails if du or compare on the branch is more than 10%
-# (and half a second) slower on any layout (tools/benchlisting.sh). The role is integration-aws.yml's, through the same
+# (and half a second) slower on any layout, or takes more than its Faster bound of ls's time on a layout that has one
+# (internal/stagingset/listing.go). It then lists each layout once more, untimed, with --debug, for a table of where
+# the time goes (tools/benchlisting.sh). The role is integration-aws.yml's, through the same
 # aws-integration environment (in CodeBuild, the project's role runs the benchmark, and this job's only starts and
 # reads the build); the benchmark only reads the staging bucket.
 #
@@ -50,8 +52,9 @@ jobs:
     permissions:
       contents: read
       id-token: write # the OIDC token the role trusts
-    # On GitHub's runner about 20 minutes; in CodeBuild, codebuild.sh waits at most 52, then the cleanup.
-    timeout-minutes: ${{ vars.S3KOR_BENCH_WHERE == 'codebuild' && 70 || 30 }}
+    # On GitHub's runner perhaps 30 minutes (six layouts, 193,012 keys, over the WAN); in CodeBuild, codebuild.sh
+    # waits at most 52, then the cleanup.
+    timeout-minutes: ${{ vars.S3KOR_BENCH_WHERE == 'codebuild' && 70 || 60 }}
     env:
       WHERE: ${{ vars.S3KOR_BENCH_WHERE || 'github' }}
       # CodeBuild's settings, the benchmarks job's (integration-aws.yml): the project and the results' prefix are
@@ -178,6 +181,9 @@ jobs:
           # The build's own ::error:: lines are in its log, not here: say why it failed.
           if grep -q '\*\*slower\*\*' bench/listing.md 2>/dev/null; then
             echo "::error::du or compare on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the summary's table)"
+          fi
+          if grep -qE '\*\*(not faster|no trace)\*\*' bench/listing.md 2>/dev/null; then
+            echo "::error::du or compare on the ref is over its Faster bound of ls's time on a layout, or its listing wasn't traced (the summary's table)"
           fi
       # Again, in case the build outlasted the session.
       - name: Take the role again for the cleanup
