@@ -602,7 +602,7 @@ func (s s3Side) level(sub string) joinProducer {
 			prefix = s.root + sub
 		}
 		in := s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(prefix), Delimiter: aws.String("/")}
-		if a := s.ranged.startAfter(); strings.HasPrefix(a, prefix) {
+		if a := s.ranged.startAfter(); a != "" && strings.HasPrefix(a, prefix) {
 			// --start-after: from it, or from just before its folder at this level, which still has keys after it.
 			if i := strings.IndexByte(a[len(prefix):], '/'); i >= 0 {
 				a = a[:len(prefix)+i] + ".\U0010FFFF"

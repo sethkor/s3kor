@@ -1572,7 +1572,8 @@ Some syncs hold the destination's whole listing in memory and look each source u
 - to or from a directory bucket, which lists its keys in no particular order;
 - S3 to S3, when the source has a key just below its folder that starts with `/` (copied without it, so out of order);
 - S3 to a local folder, when the destination folder is a symbolic link, or the source's folder isn't a path as it
-  stands (`a//b/`);
+  stands (`a//b/`), or is there under another spelling (`P/` for the source's `p/`, on a file system that ignores
+  case);
 - from a local source that isn't a folder.
 
 `--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order: without it, such
