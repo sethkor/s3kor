@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run-bench.sh: one benchmark run (CONTRIBUTING.md, "Benchmarks"), the same on a GitHub runner (integration-aws.yml's
-# benchmarks job) and in a CodeBuild build (buildspec-bench.yml). From the repo's root, with the test account's
+# benchmarks job) and in a CodeBuild build (codebuild.sh). From the repo's root, with the test account's
 # credentials and the aws CLI:
 #   - builds the base binary, S3KOR_BENCH_BASE (a commit, or a tag; empty: no base, and nothing to compare with; named
 #     S3KOR_BENCH_BASE_NAME in the context), in a worktree, as the tests build this commit's (go build, no -race);

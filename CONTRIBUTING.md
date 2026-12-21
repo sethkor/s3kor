@@ -296,30 +296,35 @@ history again.
 The benchmarks can run in an AWS CodeBuild build in ap-southeast-2, beside the buckets, instead of on GitHub's
 runner: set `bench_where` to `codebuild` (a by-hand run's input, or the repository variable `S3KOR_BENCH_WHERE` for
 every run; `github` is the default). The job then starts a build of the same commit
-([tools/benchgate/codebuild.sh](tools/benchgate/codebuild.sh); [buildspec-bench.yml](buildspec-bench.yml)), passing
-the run ID, the base commit, the version and, for a second look, the operations; waits for it, polling every 30
-seconds for at most 56 minutes (then stops it); reads back what it wrote to S3; and goes on to the trend and the gate
-as on GitHub. Both run the same script, [tools/benchgate/run-bench.sh](tools/benchgate/run-bench.sh), which builds
-the base binary, runs `TestAWSBench` with it, and writes `bench/run.jsonl`, `context.json`, `benchmarks.json` and
-`benchmarks.md`.
+([tools/benchgate/codebuild.sh](tools/benchgate/codebuild.sh)), passing the commit, the run ID, the base commit, the
+version and, for a second look, the operations; waits for it, polling every 30 seconds for at most 52 minutes (then
+stops it); reads back what it wrote to S3; and goes on to the trend and the gate as on GitHub. Both run the same
+script, [tools/benchgate/run-bench.sh](tools/benchgate/run-bench.sh), which builds the base binary, runs
+`TestAWSBench` with it, and writes `bench/run.jsonl`, `context.json`, `benchmarks.json` and `benchmarks.md`.
 
-The project and its role are set up outside this repository. Repository variables (Settings → Secrets and
-variables → Actions → Variables; not secrets, since none holds the account ID):
+The projects (`s3kor-bench-small` and `s3kor-bench-medium`), their role and their buildspec are set up outside this
+repository. The job overrides environment variables only (the role is denied the compute type, image, source and the
+rest), and the build fetches the commit named in `S3KOR_SHA`, a full 40-hex commit. Its build timeout is 45 minutes
+and its queued timeout 5, so the job waits at most 52 and sends `TestAWSBench` a Go timeout of at most 35m, leaving
+the build time for its cleanup and its upload; a cancelled job's cleanup stops its build. Known limits: a full run
+takes about 35 minutes, so on a small project the slowest benchmarks may be cut short (the gate reports them as
+holes; the first builds' phase times tell); and with no base (no release tag in the commit's history, or a base
+input that isn't a tag or commit here) the build compares against the newest `vX.Y.Z` tag, where GitHub's runner
+compares against nothing. Repository variables (Settings → Secrets and variables → Actions → Variables;
+not secrets, since none holds the account ID):
 
 | Variable | What |
 |---|---|
 | `S3KOR_BENCH_WHERE` | `github` or `codebuild`: where nightly runs and releases benchmark (unset: `github`) |
 | `S3KOR_BENCH_CODEBUILD_PROJECT` | the project, `s3kor-bench-NAME`; a by-hand run's `bench_project` input replaces it, and the job refuses any other pattern |
-| `S3KOR_BENCH_RESULT_BUCKET` | the bucket builds write their results to |
-| `S3KOR_BENCH_RESULT_PREFIX` | the prefix in it; each build writes under `PREFIX/RUN/run/` (or `/confirm/`). The job reads them back at once, so a lifecycle rule can expire them after a few days |
+| `S3KOR_BENCH_RESULT_BUCKET` | the bucket builds write their results to: the test account's main test bucket, the only one the build may write results to |
+| `S3KOR_BENCH_RESULT_PREFIX` | `bench-results` (or a prefix under it; the build refuses any other). Each build writes under `PREFIX/RUN/run/` (or `/confirm/`); the job reads them back at once, and the bucket's 1-day expiry removes them |
 
-The project fixes its compute type and image; the job never overrides either (the role may not), and records the
-project and the build's compute type with each run. Its build timeout should be over the job's 56-minute wait
-(`TestAWSBench` stops at 45), so a slow build is stopped by the job, after its results are in. The integration role needs `codebuild:StartBuild`,
-`codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects and `s3:GetObject` and
-`s3:ListBucket` on the results prefix; the project's own role, what the tests' role has on the test buckets and
-`s3:PutObject` on the results prefix. The build removes what it made under its run's prefix when it ends, and the
-job's cleanup does it again.
+The job records the project and the build's compute type with each run. The integration role needs
+`codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects and
+`s3:GetObject` and `s3:ListBucket` on the results prefix; the project's own role, what the tests' role has on the test
+buckets and `s3:PutObject` on the results prefix. The build removes what it made under its run's prefix when it ends,
+and the job's cleanup does it again.
 
 #### Cost
 
