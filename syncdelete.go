@@ -406,9 +406,9 @@ func (sy *BucketSyncer) syncFailed(err error) {
 }
 
 // deleteObjects deletes keys from the destination bucket in batches of up to deleteBatchSize, as rm does, through its
-// BucketDeleter.
+// BucketDeleter, at most -c at once.
 func (sy *BucketSyncer) deleteObjects(keys []string) {
-	threads := cap(sy.threads)
+	threads := sy.concurrent()
 	bd := &BucketDeleter{
 		source:  url.URL{Scheme: "s3", Host: sy.dest.Host},
 		rep:     sy.rep,

@@ -101,7 +101,7 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		(sy.dest.Scheme == "s3" && isDirectoryBucket(sy.dest.Host)) {
 		return nil
 	}
-	j := &syncJoin{sy: sy, workers: sy.joinWorkers(), scope: sy.deleteScope()}
+	j := &syncJoin{sy: sy, workers: max(1, min(listWorkers, sy.concurrent())), scope: sy.deleteScope()}
 	switch {
 	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
 		src, ok := sy.s3SourceSide()
@@ -175,15 +175,13 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 	return j
 }
 
-// joinWorkers is how many folders the join joins at once: listWorkers, or -c if that is lower. A server-side sync's own
-// semaphore holds many times -c (serverSideCopies), so the S3 source's lister says what -c is, as for the parallel
-// listing.
-func (sy *BucketSyncer) joinWorkers() int {
-	threads := cap(sy.threads)
+// concurrent is the sync's -c, which caps its listings and deletes. A server-side sync's own semaphore holds many times
+// that (serverSideCopies), for its copies alone, so the S3 source's lister says what -c is.
+func (sy *BucketSyncer) concurrent() int {
 	if sy.srcLister != nil {
-		threads = sy.srcLister.threads
+		return sy.srcLister.threads
 	}
-	return max(1, min(listWorkers, threads))
+	return cap(sy.threads)
 }
 
 // mappedRoot is the destination's root for a source root: rename maps root+name to it plus name for any name, a
