@@ -526,7 +526,9 @@ func (p *prettyReporter) finish() {
 // reading the old output could now get a wrong answer: a field or op removed, a field's meaning or a count's scope
 // changed, a case moved to another reason, or a kind of record no longer written. New fields, ops and reasons for
 // cases not reported before keep it (README "JSON output").
-const jsonSchema = 1
+// 2: restore's records (v0.15.0 and PR 247, https://github.com/sethkor/s3kor/pull/247); every other command's output
+// is unchanged from 1 (README "Upgrading: schema 2").
+const jsonSchema = 2
 
 // jsonRecord is one line of --output=json: an object done (op is the objectEvent's), an object listed (op list), an
 // error (op error) or the summary (op summary, with the summary's fields). Fields that don't apply are left out.

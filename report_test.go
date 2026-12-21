@@ -266,9 +266,9 @@ func TestJSONDryRunAndDeletes(t *testing.T) {
 	rep.failed(copyError{error: errors.New("--delete: 9 to delete, more than --max-delete 1: nothing deleted")})
 	rep.finish()
 	want := []string{
-		`{"schema":1,"op":"delete","src":"s3://b/k","dry_run":true}`,
-		`{"schema":1,"op":"upload","src":"a","dst":"s3://b/a","size":1,"dry_run":true}`,
-		`{"schema":1,"op":"error","error":"--delete: 9 to delete, more than --max-delete 1: nothing deleted"}`,
+		`{"schema":2,"op":"delete","src":"s3://b/k","dry_run":true}`,
+		`{"schema":2,"op":"upload","src":"a","dst":"s3://b/a","size":1,"dry_run":true}`,
+		`{"schema":2,"op":"error","error":"--delete: 9 to delete, more than --max-delete 1: nothing deleted"}`,
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 	if len(lines) != len(want)+1 || !slices.Equal(lines[:len(want)], want) {
@@ -383,12 +383,12 @@ func TestJSONReporter(t *testing.T) {
 	fakeTransfer(newReporter(outputJSON, &out, &errOut, true))
 
 	want := []string{
-		`{"schema":1,"op":"upload","src":` + jsonString(filepath.Join("src", "a.txt")) + `,"dst":"s3://b/a.txt","size":10}`,
-		`{"schema":1,"op":"copy","src":"s3://b/c.bin","dst":"s3://d/c.bin","size":10}`,
-		`{"schema":1,"op":"download","src":"s3://b/d.txt","dst":` + jsonString(filepath.Join("dst", "d.txt")) + `,"size":10}`,
-		`{"schema":1,"op":"skip","src":"s3://b/e.txt","size":5}`,
-		`{"schema":1,"op":"delete","src":"s3://b/f.txt"}`,
-		`{"schema":1,"op":"error","error":"g.txt: AccessDenied"}`,
+		`{"schema":2,"op":"upload","src":` + jsonString(filepath.Join("src", "a.txt")) + `,"dst":"s3://b/a.txt","size":10}`,
+		`{"schema":2,"op":"copy","src":"s3://b/c.bin","dst":"s3://d/c.bin","size":10}`,
+		`{"schema":2,"op":"download","src":"s3://b/d.txt","dst":` + jsonString(filepath.Join("dst", "d.txt")) + `,"size":10}`,
+		`{"schema":2,"op":"skip","src":"s3://b/e.txt","size":5}`,
+		`{"schema":2,"op":"delete","src":"s3://b/f.txt"}`,
+		`{"schema":2,"op":"error","error":"g.txt: AccessDenied"}`,
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 	if len(lines) != len(want)+1 || !slices.Equal(lines[:len(want)], want) {
@@ -786,7 +786,7 @@ func TestDeletedVersion(t *testing.T) {
 	r.start(layoutCount)
 	r.done(ev)
 	r.finish()
-	if line, _, _ := strings.Cut(js.String(), "\n"); line != `{"schema":1,"op":"delete","src":"s3://b/k","version_id":"v1"}` {
+	if line, _, _ := strings.Cut(js.String(), "\n"); line != `{"schema":2,"op":"delete","src":"s3://b/k","version_id":"v1"}` {
 		t.Errorf("json line %q", line)
 	}
 }

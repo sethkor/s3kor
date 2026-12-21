@@ -499,19 +499,19 @@ stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exi
 
 ```
 $ s3kor --output=json cp -r s3://bucket/photos/ photos
-{"schema":1,"op":"download","src":"s3://bucket/photos/a.jpg","dst":"photos/a.jpg","size":52133}
-{"schema":1,"op":"error","src":"s3://bucket/photos/b.jpg","error":"photos/b.jpg operation error S3: GetObject, ... AccessDenied ..."}
-{"schema":1,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":1,"seconds":0.412}
+{"schema":2,"op":"download","src":"s3://bucket/photos/a.jpg","dst":"photos/a.jpg","size":52133}
+{"schema":2,"op":"error","src":"s3://bucket/photos/b.jpg","error":"photos/b.jpg operation error S3: GetObject, ... AccessDenied ..."}
+{"schema":2,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":1,"seconds":0.412}
 $ s3kor --output=json ls s3://bucket/photos/
-{"schema":1,"op":"list","src":"s3://bucket/photos/a.jpg","key":"photos/a.jpg","size":52133,"mtime":"2026-12-01T03:04:05Z","etag":"9b2cf535f27731c974343645a3985328","storage_class":"STANDARD"}
-{"schema":1,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":0,"seconds":0.087}
+{"schema":2,"op":"list","src":"s3://bucket/photos/a.jpg","key":"photos/a.jpg","size":52133,"mtime":"2026-12-01T03:04:05Z","etag":"9b2cf535f27731c974343645a3985328","storage_class":"STANDARD"}
+{"schema":2,"op":"summary","objects":1,"bytes":52133,"skipped":0,"kept":0,"deleted":0,"failed":0,"seconds":0.087}
 ```
 
 Every object has `schema` and `op`; a field that doesn't apply is left out.
 
 | Field | In | What |
 |---|---|---|
-| `schema` | every object | The schema's version, `1`. It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
+| `schema` | every object | The schema's version, `2` ([what changed from `1`](#upgrading-schema-2)). It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
 | `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
@@ -536,6 +536,24 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `linked` | `summary` | Keys `sync --delete` didn't delete because a symbolic link in the local source names them or a folder they're under; left out when there were none. Not in `kept` |
 | `requested`, `already_restored`, `expiry_extended`, `in_progress`, `not_archived`, `not_started`, `earliest_expiry` | `summary`, `plan` | `restore`'s summary: restores requested (to request, with `dry_run`; `bytes` is their size), then the objects that needed none: already restored, expiry extended (S3 answered the restore with a 200), a restore in progress, not archived; each left out when there were none. A `plan` has `already_restored`, `in_progress`, `not_archived` and `earliest_expiry`. `--status`'s summary has all but `requested` and `expiry_extended`, with `not_started` (archived, no restore asked for), even when `0`. `earliest_expiry` (RFC 3339, UTC) is when the first restored copy lapses, where there is one |
 | `seconds` | `summary` | Time taken |
+
+#### Upgrading: schema 2
+
+`schema` went from `1` to `2` for `restore`'s records alone; every other command's output
+(`cp`, `mv`, `sync`, `rm`, `ls`, `compare`) is as it was, so a script that checks `schema == 1` can accept `2` for
+them unchanged. For `restore`:
+
+- An object already restored is a `skip` (`already_restored`), not a `restore`, and restore no longer extends its
+  expiry. A `RestoreObject` that S3 answers `200 OK` is a `skip` with its own reason, `expiry_extended`, so the
+  summary's `already_restored` no longer counts those.
+- An object that isn't archived gets no `skip` record each, only its count in the `plan` and `summary`.
+- A `GLACIER` or `DEEP_ARCHIVE` object overwritten or moved to another class since the plan is a `skip`
+  (`not_archived`, with the class and size it has now), not an `error`, so `failed` no longer counts it.
+- An Intelligent-Tiering object with an archive status is archived even if its `Restore` header says a restore
+  finished (it was archived again since): it's restored, not skipped as `already_restored`, and `--status` reports it
+  `not_started`.
+
+The first two shipped in v0.15.0 with `schema` still `1`.
 
 An error found before anything starts (exit `2`: a missing local source, say) still gives its `error` and a summary
 on stdout. One found while reading the arguments (an unknown flag) or opening `--log-file` gives only its message on
@@ -1281,9 +1299,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
   since the plan: an Intelligent-Tiering one moved to an access tier, or a `GLACIER` or `DEEP_ARCHIVE` one overwritten
   or moved to another class, which a fresh HeadObject confirms); objects not archived get no record each, only their
   count in the `plan` and `summary` ([JSON output](#json-output)). Both changed after v0.14.1, which reported a `200 OK`
-  as `already_restored` and gave a `skip` record, `not_archived`, for every object not archived. v0.15.0 shipped this
-  with `schema` still `1`; under the rule in [JSON output](#json-output) as it now reads, a change like it raises
-  `schema`.
+  as `already_restored` and gave a `skip` record, `not_archived`, for every object not archived; `schema` is `2` for
+  these changes ([Upgrading: schema 2](#upgrading-schema-2)).
 
 ```
   -q, --[no-]quiet          Print nothing but errors and the question: --output=silent.
