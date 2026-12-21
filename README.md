@@ -1544,8 +1544,11 @@ The safety rules:
   linked folder's), stays, even where `--exclude` leaves the link out. Each such key gets a `kept` record
   (`"reason":"link"`, counted as the summary's `linked`, and `N not deleted (a link in the source)` in its line),
   and stderr a note per link. `compare` still reports such a key as only in the destination.
-- A local file whose name matches a source key but for case is kept: on a case-insensitive file system (macOS and
-  Windows by default) it is the file the download just wrote. So is a local file that is the same file as a source
+- A local file whose name matches, but for case, a source key that had no file of exactly its own name is kept: on a
+  case-insensitive file system (macOS and Windows by default) it is the file the download just wrote. A key that had
+  one keeps only that file: on a case-sensitive file system, a file `A` beside an `a` the source has is deleted, as it
+  would be in a bucket, with or without `--no-merge-join` (unless a filter leaves the source's `a` out: then both
+  may be kept). Also kept is a local file that is the same file as a source
   key's path under another name: names aren't Unicode-normalised, so a file whose file system stores its name in
   another form than its key (HFS+ decomposes `é` into `e` and an accent, and APFS finds a file by either form) doesn't
   match its key by name, and `--delete` asks the file system whether the two names reach one file before deleting it.
@@ -1577,9 +1580,8 @@ Some memory still grows:
 
 - With `--delete`, and in `compare`, what only the destination has: the keys or files to delete or report.
 - With `--delete` to a local folder, the paths of the source keys that had no file of their name yet (the new
-  downloads), whose case is folded to keep a file a case-insensitive file system holds under another case. A file
-  whose name a source key has exactly is never folded, so on a case-sensitive file system a file `A` beside an `a`
-  the source has is deleted, as it would be in a bucket.
+  downloads), whose case is folded to keep a file a case-insensitive file system holds under another case
+  ([Deleting with --delete](#deleting-with---delete)).
 - A local folder's own entries, sorted before it is walked: a single folder of a million files holds a million names.
 
 If the destination's listing fails part way, the copies already decided against what it listed so far have been made;

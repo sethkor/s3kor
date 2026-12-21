@@ -13,7 +13,7 @@ package main
 // What --delete and compare need of the destination is still held, but only what the source doesn't have:
 // destOnly puts those entries in destMap, and deleteCandidates reads them as it reads the whole map. Of the source,
 // a local destination's --delete holds only the paths of the keys it found no file for (seen), and folds their case:
-// a file whose name the source has exactly is never folded.
+// a source key that has a file of exactly its name is never folded, on the map path either (deleteCandidates).
 
 import (
 	"context"
