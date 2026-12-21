@@ -3,8 +3,8 @@
 # --source-ref refs/heads/master, which a tag-push release's provenance (refs/tags/…) wouldn't match.
 # The CI checks run again on that commit, then the real-S3 integration tests (integration-aws.yml), with the
 # benchmarks only when the benchmark input asks for them (releases are frequent: the maintainer, 2026-12-21). Only if both
-# pass, and, with benchmarks, (once tools/benchgate/gate.json enforces) no benchmark is slower than the last releases'
-# unless accept-slower gives a reason, does the workflow tag it, and GoReleaser build the binaries, archives and
+# pass, and, with benchmarks, (once tools/benchgate/gate.json enforces) no benchmark is slower than the last release's
+# binary, timed beside it, unless accept-slower gives a reason, does the workflow tag it, and GoReleaser build the binaries, archives and
 # checksums, and make a draft release with notes generated from the merged pull requests (.github/release.yml). A
 # signed build provenance attestation of every archive goes to GitHub's attestation store and is attached as
 # s3kor.sigstore.json (OpenSSF Scorecard's Signed-Releases looks for it), with the release run's benchmarks.json if it
@@ -29,7 +29,7 @@ on:
         required: true
         type: string
       benchmark:
-        description: "Run the real-S3 benchmarks and their gate too, and attach benchmarks.json (about 15 minutes more)"
+        description: "Run the real-S3 benchmarks and their gate too, and attach benchmarks.json (about 35 minutes more)"
         required: false
         type: boolean
         default: false
@@ -88,7 +88,7 @@ jobs:
   integration-aws:
     needs: [version, checks]
     permissions:
-      actions: read   # the called job reads earlier runs' test-timings and benchmarks artifacts
+      actions: read   # the called jobs read earlier runs' test-timings and benchmarks artifacts, and runs in progress
       contents: read
       id-token: write # the called job's OIDC token, which its role trusts
     uses: $/.github/workflows/integration-aws.yml
@@ -121,24 +121,24 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false     # a release is built from a clean module cache
-      # A release run with benchmarks: its benchmarks (integration-aws.yml), for the release, outside the checkout,
-      # which GoReleaser needs clean. Never fatal: releases are immutable, so a release without them (a warning) is
-      # better than none, and the next release with benchmarks compares with an older one's.
+      # A release run with benchmarks: its benchmarks, straight from integration-aws.yml's benchmarks job's outputs
+      # (this attempt's files, never an earlier attempt's artifact: https://github.com/sethkor/s3kor/issues/162), for
+      # the release, outside the checkout, which GoReleaser needs clean. Empty when a benchmark wasn't timed: never
+      # fatal, since releases are immutable, so a release without them (a warning) is better than none.
       - name: The benchmarks
-        if: inputs.benchmark
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: benchmarks
-          path: ${{ runner.temp }}/bench
-      - name: Check the benchmarks are there
         if: inputs.benchmark
         env:
           BENCH: ${{ runner.temp }}/bench
+          BENCH_JSON: ${{ needs.integration-aws.outputs.benchmarks-json }}
+          BENCH_MD: ${{ needs.integration-aws.outputs.benchmarks-md }}
         run: |
-          for f in benchmarks.json benchmarks.md; do
-            [ -s "$BENCH/$f" ] || echo "::warning::the benchmarks artifact has no $f: the release goes without it"
-          done
+          mkdir -p "$BENCH"
+          if [ -z "$BENCH_JSON" ] || ! base64 -d <<<"$BENCH_JSON" >"$BENCH/benchmarks.json" ||
+              ! base64 -d <<<"$BENCH_MD" >"$BENCH/benchmarks.md" ||
+              ! go run ./tools/benchgate -check "$BENCH/benchmarks.json"; then
+            echo "::warning::no benchmarks from the benchmarks job: the release goes without them"
+            rm -f "$BENCH/benchmarks.json" "$BENCH/benchmarks.md"
+          fi
       - name: Tag the commit the checks ran on
         # On GitHub too, before GoReleaser: its github-native notes need a tag GitHub knows. A run that fails after
         # this leaves the tag, so release again with the next version (the release tags ruleset keeps tags in place).
@@ -176,7 +176,7 @@ jobs:
         run: |
           cp "$BUNDLE" s3kor.sigstore.json
           assets=(s3kor.sigstore.json)
-          # A release run with benchmarks: benchmarks.json, kept with the release (the next ones compare with it).
+          # A release run with benchmarks: benchmarks.json, kept with the release as its record.
           [ ! -s "$BENCH/benchmarks.json" ] || assets+=("$BENCH/benchmarks.json")
           gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY"
           # The benchmarks' table after GoReleaser's notes, while the release is still a draft.

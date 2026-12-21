@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # nightly.sh [RUNS]: each benchmark's spread over the last RUNS (default 30) successful nightly runs of
-# integration-aws.yml on master, from their benchmarks artifacts (kept 90 days), for setting gate.json's floors
+# integration-aws.yml on master, from their benchmarks artifacts (kept 90 days), for deciding when the gate can enforce
 # (https://github.com/sethkor/s3kor/issues/204). Prints a Markdown table: each benchmark's nights, and the lowest,
-# median and highest of its medians, and their spread (highest minus lowest). A floor goes above the spread, so noise
+# median and highest of its medians, and their spread (highest minus lowest); and, for the A/B runs, the highest
+# ratio of its median to the base binary's. A gate.json ratio goes above the highest ratio of the clean runs, so noise
 # alone never crosses the line.
 #
 # Needs gh, logged in with read access to the repository, and jq. Reads only; writes only a temporary folder.
@@ -32,12 +33,13 @@ if [ ${#files[@]} -eq 0 ]; then
 fi
 echo "${#files[@]} nightly runs"
 echo
-echo "| Benchmark | Nights | Lowest (s) | Median (s) | Highest (s) | Spread (s) |"
-echo "|---|---:|---:|---:|---:|---:|"
+echo "| Benchmark | Nights | Lowest (s) | Median (s) | Highest (s) | Spread (s) | Highest ratio |"
+echo "|---|---:|---:|---:|---:|---:|---:|"
 cat "${files[@]}" | jq -rs '
 	def r: . * 100 | round / 100;
 	group_by(.op)[]
 	| (map(.median_seconds) | sort) as $m
 	| ($m | length) as $n
 	| (if $n % 2 == 1 then $m[($n - 1) / 2] else ($m[$n / 2 - 1] + $m[$n / 2]) / 2 end) as $med
-	| "| `\(.[0].op)` | \($n) | \($m[0] | r) | \($med | r) | \($m[-1] | r) | \(($m[-1] - $m[0]) | r) |"'
+	| (map(select((.base_median_seconds // 0) > 0) | .median_seconds / .base_median_seconds) | max) as $ratio
+	| "| `\(.[0].op)` | \($n) | \($m[0] | r) | \($med | r) | \($m[-1] | r) | \(($m[-1] - $m[0]) | r) | \(if $ratio then ($ratio | r) else "" end) |"'
