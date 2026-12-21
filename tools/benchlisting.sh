@@ -103,7 +103,7 @@ versus() {
 
 # beyond TIME LS BOUND REQUESTS: " **not faster**" if TIME is over BOUND of LS, " **no trace**" if REQUESTS is empty.
 beyond() {
-	if awk -v t="$1" -v s="$2" -v m="$3" 'BEGIN {exit !(t / s > m)}'; then
+	if awk -v t="$1" -v s="$2" -v m="$3" 'BEGIN {exit !(s > 0 && t / s > m)}'; then
 		echo " **not faster**"
 	elif [ ! -s "$4" ]; then
 		echo " **no trace**"
@@ -143,6 +143,8 @@ echo "once a side). Requests by kind, each count × median latency: the first pa
 echo "folders (with a level gone down into, its first page and serial pages); listings from start-after (the serial"
 echo "listing's jumps, a join's tail); serial pages after the first. New: the requests on a new connection, and their"
 echo "median TLS handshake. Start and end: the first request's start and the last one's end, since the process started."
+echo "compare's one-key probes (whether a side's keys sort as the destination's, and whether a folder may be listed) count"
+echo "as first pages and delimited listings."
 echo
 echo "| Layout | Command | Requests | New | First | Delimited | Folders | Start-after | Serial | Start | End |"
 echo "|---|---|---|---|---|---|---|---|---|---|---|"

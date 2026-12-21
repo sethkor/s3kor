@@ -88,6 +88,8 @@ if [ "$mode" = listing ]; then
 	*)
 		if grep -q '\*\*slower\*\*' bench/listing.md; then
 			gap "the listing: du or compare on the ref is slower than on the base on a layout (the table)"
+		elif grep -q '\*\*not faster\*\*\|\*\*no trace\*\*' bench/listing.md; then
+			gap "the listing: du or compare on the ref is over a layout's Faster bound of its ls, or left no trace (the table)"
 		else
 			gap "the listing failed (exit $code) before its table: a wrong key count, or see the build's log"
 		fi

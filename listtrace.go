@@ -47,6 +47,9 @@ func traceListRequest(ctx context.Context, in middleware.InitializeInput, next m
 		GotConn: func(c httptrace.GotConnInfo) {
 			mu.Lock()
 			reused = c.Reused
+			if reused {
+				handshake = 0 // an earlier attempt's, or a dial this request lost to a pooled connection
+			}
 			mu.Unlock()
 		},
 		TLSHandshakeStart: func() {
