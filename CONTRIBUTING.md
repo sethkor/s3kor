@@ -470,13 +470,26 @@ maintainer's machine account, which owns the fork (the maintainer's decision, 20
 and on other public repositories, so a leaked token, until someone revokes it, could:
 
 - push branches to any of them; one pushed here runs its code in `integration-aws.yml` with the AWS test role;
-- make a new tag and publish a release outside this workflow, with none of its checks. Such a release has no
+- tag any commit it pushed with a high version, such as v99.0.0 (the tags ruleset blocks moving and deleting tags, not
+  making them). `go install github.com/sethkor/s3kor@latest` then installs that code, with no release or attestation
+  involved, and the Go module proxy can keep the version for good, even once the tag is gone;
+- publish a release outside this workflow, with none of its checks. Such a release has no
   attestation from this workflow on `master`, so README.md's "Verifying a download" fails it.
 
 It couldn't merge to `master`, whose ruleset wants the maintainer's approval as code owner. The workflow gives the
 token to the winget step alone, which runs no third-party action, but a compromised earlier step of the same job
-(GoReleaser, the Go setup or attestation actions) could change what that step runs, and so read it. If it may have
-leaked, delete it in that account's settings first, then replace the secret.
+(GoReleaser, the Go setup or attestation actions) could change what that step runs, and so read it.
+
+If it may have leaked:
+
+1. Delete it in that account's settings.
+2. Look in every public repository where the account has Write for branches, tags and releases that nobody meant to
+   make, and remove them. Deleting a tag needs an administrator, whom the tags ruleset lets past.
+3. For a bad version tag here, release a higher version whose go.mod has a `retract` for it: deleting the tag doesn't
+   take it out of the Go module proxy.
+4. Check the runs of `integration-aws.yml` for branches nobody knows, which had the AWS test role.
+5. Then make a new token and replace the secret.
+
 It has to be classic: opening the pull request writes to
 microsoft/winget-pkgs, and GitHub's docs list contributing to public repositories the user isn't a member of as
 something a fine-grained token can't do.
