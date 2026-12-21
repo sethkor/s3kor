@@ -510,8 +510,10 @@ func (p *prettyReporter) finish() {
 	_, _ = fmt.Fprintln(p.out, p.t.summary(time.Since(p.t.started), p.color))
 }
 
-// jsonSchema is the version of --output=json's schema, in every line's "schema" field. It goes up only when a field
-// changes meaning or goes away; new fields and new op values keep it (README "JSON output").
+// jsonSchema is the version of --output=json's schema, in every line's "schema" field. It goes up whenever a script
+// reading the old output could now get a wrong answer: a field or op removed, a field's meaning or a count's scope
+// changed, a case moved to another reason, or a kind of record no longer written. New fields, ops and reasons for
+// cases not reported before keep it (README "JSON output").
 const jsonSchema = 1
 
 // jsonRecord is one line of --output=json: an object done (op is the objectEvent's), an object listed (op list), an
