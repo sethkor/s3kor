@@ -567,12 +567,12 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		// A file that exists is opened without truncating it (createFile), and emptied only at the download's first
 		// write (downloadFile): a download refused before anything is written (an archived object, one deleted
 		// since the listing, access denied) leaves the file it would have replaced as it was
-		// (https://github.com/sethkor/s3kor/issues/225), and one this download created (newFile) is removed again.
+		// (https://github.com/sethkor/s3kor/issues/225), and one this download created (made) is removed again.
 		var theFile *downloadFile
-		var newFile bool
+		var made string
 		if err == nil && !kept {
 			var f *os.File
-			if f, newFile, err = cp.createFile(theFilePath); err == nil {
+			if f, made, err = cp.createFile(theFilePath); err == nil {
 				theFile = newDownloadFile(f)
 			}
 			kept = errors.Is(err, os.ErrExist) // --no-clobber: one made since keepFile looked
@@ -601,16 +601,16 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			size, etag, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
 		if err != nil {
-			if !newFile && theFile.regular && theFile.changed.Load() {
+			if made == "" && theFile.regular && theFile.changed.Load() {
 				// The old file was emptied and part of the object written: empty it again, so a later sync or
 				// --if-size-differ doesn't take a part for the object.
 				_ = theFile.f.Truncate(0)
 			}
 			_ = theFile.f.Close() // or every failed download holds a file descriptor until s3kor exits
-			if newFile {
+			if made != "" {
 				// The file was made for this download (O_EXCL): none is left, as for an object never copied; left
 				// partial, a re-run with --no-clobber would keep it.
-				_ = os.Remove(theFilePath)
+				_ = os.Remove(made)
 			}
 			cp.errors <- copyError{
 				error:    err,

@@ -424,14 +424,62 @@ func TestCreateFileNoClobber(t *testing.T) {
 	if err != nil || !kept {
 		t.Errorf("keepFile: %v, %v; want kept", kept, err)
 	}
-	f, created, err := (&BucketCopier{}).createFile(path)
-	if err != nil || created {
-		t.Fatalf("created %v, %v; want the existing file opened", created, err)
+	f, made, err := (&BucketCopier{}).createFile(path)
+	if err != nil || made != "" {
+		t.Fatalf("made %q, %v; want the existing file opened", made, err)
 	}
 	_ = f.Close()
 	if b, _ := os.ReadFile(path); string(b) != "keep" {
 		t.Errorf("without --no-clobber the file is now %q, want it as it was until the download succeeds", b)
 	}
+}
+
+// A dangling link isn't an existing file: createFile makes its target, and says that is the file it made, so a failed
+// download removes the target it made and leaves the link (https://github.com/sethkor/s3kor/issues/225).
+func TestCreateFileDanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link, mid := filepath.Join(dir, "link"), filepath.Join(dir, "sub", "mid")
+	if err := os.Symlink(mid, link); err != nil {
+		t.Skip("can't make a symbolic link here:", err) // not every Windows account can
+	}
+	if err := os.Symlink(filepath.Join("..", "target"), mid); err != nil { // relative, through a second link
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "target")
+	f, made, err := (&BucketCopier{}).createFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if made != filepath.Join(dir, "sub", "..", "target") || filepath.Clean(made) != target {
+		t.Errorf("made %q, want the link's target %q", made, target)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("target not made: %v", err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("link now %v, %v; want it left a link", fi, err)
+	}
+	// With the target there, the link names an existing file: opened, not made.
+	f, made, err = (&BucketCopier{}).createFile(link)
+	if err != nil || made != "" {
+		t.Errorf("second open: made %q, %v; want the existing target opened", made, err)
+	}
+	if f != nil {
+		_ = f.Close()
+	}
+}
+
+func TestCreateFileNew(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	f, made, err := (&BucketCopier{}).createFile(path)
+	if err != nil || made != path {
+		t.Fatalf("made %q, %v; want %q", made, err, path)
+	}
+	_ = f.Close()
 }
 
 func TestKeptInSummary(t *testing.T) {
