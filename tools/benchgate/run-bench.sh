@@ -81,6 +81,7 @@ if [ "$mode" = listing ]; then
 	timeout "${S3KOR_BENCH_TIMEOUT:-35m}" tools/benchlisting.sh "sethkor-s3kor-test-staging-$account" \
 		"$work/s3kor-ref" "$work/s3kor-base" 3 >bench/listing.md
 	code=$?
+	cat bench/listing.md # the tables in the build's log too, for reading a run without its results bucket
 	# Its ::error:: lines reach only the build's log: say why in the gaps, which the job's summary shows.
 	case $code in
 	0) ;;
