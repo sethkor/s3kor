@@ -128,6 +128,44 @@ func TestSyncJoinDestListingFails(t *testing.T) {
 	}
 }
 
+// -c caps the folders a join lists at once, for a server-side sync too, whose copies run at many times -c; -c 1 lists
+// serially, with no folder listed by its own prefix (https://github.com/sethkor/s3kor/issues/146).
+func TestSyncJoinWorkersCappedByConcurrent(t *testing.T) {
+	var source []stubObject
+	for _, f := range []string{"a", "b", "c"} {
+		for i := range 8 {
+			source = append(source, stubObject{fmt.Sprintf("p/%s/%d", f, i), "2000-01-01T00:00:00.000Z"})
+		}
+	}
+	for _, tt := range []struct{ concurrent, want int }{{1, 1}, {4, 4}, {256, listWorkers}} {
+		stub := &bucketsStub{pageSize: 5, buckets: map[string][]stubObject{"src": source, "dst": {}}}
+		sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", tt.concurrent, &recordingReporter{},
+			offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sy.threads = make(semaphore, serverSideCopies(tt.concurrent)) // as syncS3ToS3 does before it makes its join
+		j := sy.newJoin(nil)
+		if j == nil {
+			t.Fatalf("-c %d: newJoin took the map path, want a join", tt.concurrent)
+		}
+		j.cancel()
+		if j.workers != tt.want {
+			t.Errorf("-c %d: %d workers, want %d", tt.concurrent, j.workers, tt.want)
+		}
+		waitOrFail(t, func() { err = sy.sync() })
+		if err != nil {
+			t.Fatalf("-c %d: %v", tt.concurrent, err)
+		}
+		if len(stub.copied) != len(source) {
+			t.Errorf("-c %d: copied %d objects, want %d", tt.concurrent, len(stub.copied), len(source))
+		}
+		if got := slices.Contains(stub.prefixes, "src/p/b/"); got != (tt.want > 1) {
+			t.Errorf("-c %d: folder b listed by its own prefix: %v; listed %q", tt.concurrent, got, stub.prefixes)
+		}
+	}
+}
+
 // A source key just below the source folder that starts with "/" is copied to a key without it (joinKey), out of
 // the order the destination lists in: that sync takes the map path.
 func TestSyncJoinLeadingSlashTakesMapPath(t *testing.T) {
