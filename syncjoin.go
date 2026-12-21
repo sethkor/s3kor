@@ -144,8 +144,15 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		if info, err := os.Lstat(sy.dest.Path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
+		root := filepath.Join(sy.dest.Path, filepath.FromSlash(src.root))
+		if _, err := os.Lstat(root); src.root != "" && err == nil && !linkedBelow(sy.dest.Path, src.root) &&
+			!(localSide{root: sy.dest.Path}).reached(src.root) {
+			// The folder is here spelled otherwise (P/ for the source's p/, on a file system that ignores case): the
+			// join would walk it under the source's spelling, as it won't a folder below (reached).
+			return nil
+		}
 		j.src = src.side(sy.srcLister)
-		j.dst = localSide{sy: sy, root: filepath.Join(sy.dest.Path, filepath.FromSlash(src.root)), q: src.q,
+		j.dst = localSide{sy: sy, root: root, q: src.q,
 			missing: linkedBelow(sy.dest.Path, src.root)}.side()
 		j.destKey = func(name string) string { return src.root + name }
 		j.srcKey = func(e *joinEntry) string { return aws.ToString(e.obj.Key) }
