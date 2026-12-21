@@ -128,6 +128,23 @@ func TestCompareUpload(t *testing.T) {
 		"only in destination: s3://bucket/remote-only")
 }
 
+// https://github.com/sethkor/s3kor/issues/146: what sync --delete keeps for a symbolic link in the local source,
+// compare still reports as only in the destination, never as the same.
+func TestCompareUploadLinkOnlyInDest(t *testing.T) {
+	src, outside := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "f"), filepath.Join(src, "l")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	out, _, err := runCompareTest(t, src, "s3://bucket/", sizedObjectsStub(map[string]int64{"l": 1}), false)
+	if exitCode(err) != exitFailed {
+		t.Fatalf("error %v, want exit 1", err)
+	}
+	wantLines(t, out, "only in destination: s3://bucket/l")
+}
+
 // A bucket against a local folder that isn't there: everything is only in the source, and the folder isn't made.
 func TestCompareDownloadNoFolder(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "missing")
@@ -340,9 +357,11 @@ func TestCompareDownloadRefusedKey(t *testing.T) {
 	}
 	out, _, err := runCompareTest(t, "s3://bucket/", dest,
 		sizedObjectsStub(map[string]int64{"a": 1, "../x": 2, "../": 0, "b/..": 3}), true)
-	if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "would put it outside") ||
-		!strings.Contains(err.Error(), "b/..: not copied, its key doesn't end in a file name") {
-		t.Fatalf("error %v, want exit 2: keys outside the folder, and b/.. not ending in a file name", err)
+	if exitCode(err) != exitUsage ||
+		!strings.Contains(err.Error(), "s3://bucket/../x: can't be compared, its key would put it outside") ||
+		!strings.Contains(err.Error(), "s3://bucket/b/..: can't be compared, its key doesn't end in a file name") {
+		t.Fatalf("error %v, want exit 2: keys outside the folder, and b/.. not ending in a file name, each by its URI",
+			err)
 	}
 	if strings.Contains(out, "only in source") {
 		t.Errorf("stdout %q, want the refused keys only as failures", out)

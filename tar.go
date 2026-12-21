@@ -838,6 +838,14 @@ func (a *tarArchive) add(hdr *tar.Header, body io.Reader, key string, m objectMe
 	return a.locked(func(a *tarArchive) error { return a.addLocked(hdr, body, key, m) })
 }
 
+// entryStartedError is a read that failed after its object's entry had started: the entry is in the archive, zeros
+// from there on, so the object is a failure even where the read's error is S3's InvalidObjectState. archivedClasses
+// stops at it, so --skip-archived never counts such an object as skipped
+// (https://github.com/sethkor/s3kor/issues/225); only an error before the entry starts (addLarge's prime) can be.
+type entryStartedError struct{ error }
+
+func (e entryStartedError) Unwrap() error { return e.error }
+
 // zeroFill reads as zeros: the rest of an entry whose object couldn't be read to the end.
 type zeroFill struct{}
 
@@ -877,7 +885,7 @@ func (a *tarArchive) addLocked(hdr *tar.Header, body io.Reader, key string, m ob
 			if readErr == nil {
 				readErr = fmt.Errorf("the object ended after %d of %d bytes", n, hdr.Size)
 			}
-			readErr = fmt.Errorf("archived as zeros after %d of %d bytes: %w", n, hdr.Size, readErr)
+			readErr = entryStartedError{fmt.Errorf("archived as zeros after %d of %d bytes: %w", n, hdr.Size, readErr)}
 			if _, err := io.CopyN(a.tw, zeroFill{}, hdr.Size-n); err != nil {
 				return a.fail(fmt.Errorf("writing the archive: %w", err))
 			}
