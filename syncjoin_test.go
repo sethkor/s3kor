@@ -157,10 +157,10 @@ func TestSyncJoinUnorderedFails(t *testing.T) {
 }
 
 // The local walk gives paths in S3's key order, byte by byte with / between folders: "-" (0x2d) and "." (0x2e) sort
-// below "/" (0x2f), so a-c/x and a.b come before a/b, and a/c.e before a/c/d; B before a!.
+// below "/" (0x2f), so a-c/x and a.b come before a/b, and a/c.e before a/c/d; C before a!. No two names differ only in case: macOS and Windows fold it.
 func TestLocalSideOrder(t *testing.T) {
 	dir := t.TempDir()
-	files := []string{"a!", "a-c/x", "a.b", "a/b", "a/c/d", "a/c.e", "b", "B", "z/y/x"}
+	files := []string{"a!", "a-c/x", "a.b", "a/b", "a/c/d", "a/c.e", "b", "C", "z/y/x"}
 	for _, f := range files {
 		p := filepath.Join(dir, filepath.FromSlash(f))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
