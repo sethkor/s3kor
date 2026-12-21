@@ -520,6 +520,35 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("a folder whose first page comes after the serial listing passed it gives nothing", func(t *testing.T) {
+		// Every folder's own listing answers, in full, only once the serial listing has had its last page, whatever
+		// its cancel: the folders were given back by then, so their pages are dropped, and each key comes once, from
+		// the serial listing.
+		fb := &fakeBucket{keys: folderKeys("", []string{"a", "b", "c", "d", "e", "f"}, 30), pageSize: 10}
+		b := &lateFolders{fakeBucket: fb, serialDone: make(chan struct{})}
+		var (
+			mu  sync.Mutex
+			got []string
+		)
+		err := listAllObjects(context.Background(), b, "bkt", "", 4, func(objects []types.Object) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, o := range objects {
+				got = append(got, aws.ToString(o.Key))
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if want := wantUnder(fb, ""); !slices.Equal(got, want) {
+			t.Errorf("got %d keys; want every key once: %d", len(got), len(want))
+		}
+		if b.late.Load() == 0 {
+			t.Error("no folder was listed on its own: the test proves nothing")
+		}
+	})
+
 	t.Run("delimited pages out of order, or read in part, never make a jump past a key", func(t *testing.T) {
 		// The delimited listing gives a/ b/ d/, then c/ e/: linked as it gave them, b/ and d/ (both taken) would have
 		// the serial listing jump from b/ past d/, and c/ would be missed. The second page is out of order, or never
@@ -852,6 +881,33 @@ func (b *hangingFolders) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2
 		return nil, ctx.Err()
 	}
 	return b.fakeBucket.ListObjectsV2(ctx, in, opts...)
+}
+
+// lateFolders is a bucket whose listings of a folder of its top (a prefix other than "") answer only once the serial
+// listing of its top has had its last page, cancelled or not.
+type lateFolders struct {
+	*fakeBucket
+	serialDone chan struct{}
+	once       sync.Once
+	late       atomic.Int32
+}
+
+func (b *lateFolders) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if aws.ToString(in.Prefix) != "" {
+		b.late.Add(1)
+		select {
+		case <-b.serialDone:
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("a folder's listing waited 5 s for the serial listing to end")
+		}
+		return b.fakeBucket.ListObjectsV2(context.Background(), in, opts...)
+	}
+	out, err := b.fakeBucket.ListObjectsV2(context.Background(), in, opts...)
+	if err == nil && in.Delimiter == nil && !aws.ToBool(out.IsTruncated) {
+		b.once.Do(func() { close(b.serialDone) })
+	}
+	return out, err
 }
 
 // refusing is a bucket that refuses with code (AccessDenied: an IAM policy that limits s3:ListBucket to exactly the

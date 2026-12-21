@@ -781,9 +781,9 @@ func TestSyncDestMapMemoryBounded(t *testing.T) {
 }
 
 // genBucket is a ListObjectsV2 client of n generated keys, perFolder to a first-level folder, in key order, each
-// listed object's fields allocated as the SDK allocates them (sdkPage). It takes a prefix of "" only: the join's
-// listings of a whole bucket. With a delimiter it gives the folders; without, a page of pageSize keys after its
-// StartAfter or from its continuation token (a key's index).
+// listed object's fields allocated as the SDK allocates them (sdkPage). It takes a prefix of "" (the join's listings of
+// a whole bucket) or of one folder (its folder listings). With a delimiter it gives the folders; without, a page of
+// pageSize keys after its StartAfter or from its continuation token (a key's index), up to the folder's end.
 type genBucket struct {
 	n, perFolder, pageSize int
 	modified               time.Time
@@ -797,8 +797,14 @@ func (g *genBucket) key(i int) string {
 func (g *genBucket) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
 	*s3.ListObjectsV2Output, error) {
 	g.requests.Add(1)
-	if aws.ToString(in.Prefix) != "" {
-		return nil, fmt.Errorf("genBucket lists the whole bucket only, not prefix %q", aws.ToString(in.Prefix))
+	lo, hi := 0, g.n // the keys of the prefix
+	if p := aws.ToString(in.Prefix); p != "" {
+		var f int
+		if _, err := fmt.Sscanf(p, "d%03d/", &f); err != nil || p != fmt.Sprintf("d%03d/", f) ||
+			aws.ToString(in.Delimiter) != "" {
+			return nil, fmt.Errorf("genBucket lists the whole bucket or one folder, not prefix %q", p)
+		}
+		lo, hi = min(f*g.perFolder, g.n), min((f+1)*g.perFolder, g.n)
 	}
 	if aws.ToString(in.Delimiter) != "" {
 		out := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}
@@ -807,11 +813,11 @@ func (g *genBucket) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, 
 		}
 		return out, nil
 	}
-	first := sort.Search(g.n, func(i int) bool { return g.key(i) > aws.ToString(in.StartAfter) })
+	first := max(lo, sort.Search(g.n, func(i int) bool { return g.key(i) > aws.ToString(in.StartAfter) }))
 	if t := aws.ToString(in.ContinuationToken); t != "" {
 		first, _ = strconv.Atoi(t)
 	}
-	end := min(first+g.pageSize, g.n)
+	end := max(first, min(first+g.pageSize, hi))
 	page := make([]types.Object, end-first)
 	for i := range page {
 		k := first + i
@@ -825,8 +831,8 @@ func (g *genBucket) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, 
 			ChecksumType:      types.ChecksumTypeFullObject,
 		}
 	}
-	out := &s3.ListObjectsV2Output{Contents: page, IsTruncated: aws.Bool(end < g.n)}
-	if end < g.n {
+	out := &s3.ListObjectsV2Output{Contents: page, IsTruncated: aws.Bool(end < hi)}
+	if end < hi {
 		out.NextContinuationToken = aws.String(strconv.Itoa(end))
 	}
 	return out, nil
@@ -875,8 +881,8 @@ func TestSyncJoinMemoryBounded(t *testing.T) {
 		t.Fatalf("%d pairs, %d without a destination; want %d, 0", pairs.Load(), missing.Load(), objects)
 	}
 	// Each side: its first page (which decides to join by folder) and its level listing, then a request per page of
-	// each folder (20 of 1,000) and per folder one more, which finds the folder's end on the next one's first page.
-	if want := int64(2 * (2 + (objects/perFolder)*(perFolder/pageSize+1))); requests > want {
+	// each folder (20 of 1,000), listed by its own prefix, so its last page ends it.
+	if want := int64(2 * (2 + (objects/perFolder)*(perFolder/pageSize))); requests > want {
 		t.Errorf("%d listing requests, want at most %d", requests, want)
 	}
 

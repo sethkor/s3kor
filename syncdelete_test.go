@@ -562,12 +562,13 @@ type bucketsStub struct {
 	pageSize int
 	// only, by bucket, is the one prefix its listings may use: any other is refused with 403 AccessDenied, as an IAM
 	// policy limiting s3:ListBucket to the prefix given (s3:prefix, StringEquals) refuses it.
-	only    map[string]string
-	refused int // listings refused by only
-	lists   int // listing requests answered
-	mu      sync.Mutex
-	copied  []string // bucket/key written
-	deleted []string // bucket/key deleted
+	only     map[string]string
+	refused  []string // bucket/prefix of each listing refused by only
+	lists    int      // listing requests answered
+	prefixes []string // bucket/prefix of each listing answered
+	mu       sync.Mutex
+	copied   []string // bucket/key written
+	deleted  []string // bucket/key deleted
 }
 
 func (s *bucketsStub) client() httpClientFunc {
@@ -577,7 +578,7 @@ func (s *bucketsStub) client() httpClientFunc {
 		switch {
 		case r.URL.Query().Get("list-type") == "2" && limited && r.URL.Query().Get("prefix") != prefix:
 			s.mu.Lock()
-			s.refused++
+			s.refused = append(s.refused, bucket+"/"+r.URL.Query().Get("prefix"))
 			s.mu.Unlock()
 			body := s3Error("AccessDenied")
 			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
@@ -593,6 +594,7 @@ func (s *bucketsStub) client() httpClientFunc {
 		case r.URL.Query().Get("list-type") == "2":
 			s.mu.Lock()
 			s.lists++
+			s.prefixes = append(s.prefixes, bucket+"/"+r.URL.Query().Get("prefix"))
 			s.mu.Unlock()
 			return okResponse(s.listing(bucket, r.URL.Query())), nil
 		case r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") != "":

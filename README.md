@@ -658,7 +658,8 @@ already finish in none. How s3kor decides:
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
   gone down into, up to 4 levels, to find folders to list alongside.
 - Once at least 32 of the folders listed alongside have been listed and 3 in 4 of them were small (one page of under
-  100 keys), no more are: a small folder listed on its own costs a request and saves nothing.
+  100 keys), no more are: a small folder listed on its own costs a request and saves nothing. A folder given back
+  counts as small too: it saved nothing either.
 - Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
   twice. The jumps past a run of folders trust the listing with `/` as the delimiter to have no key between them, so
   they are made only once that listing has read the whole level in order; until then, or if it reads only part of it,

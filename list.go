@@ -762,14 +762,12 @@ type race struct {
 	small  int // of those, the ones of one page of under smallFolderKeys keys
 }
 
-// taken is a folder listed on its own: done once listed, last its greatest key ("" if it had none). from is the
-// greatest key the serial listing had seen when the folder was taken: every key of the folder sorts after it. owned
-// once its listing has its first page, from when the serial listing drops its keys; revoked if the serial listing
+// taken is a folder listed on its own: done once listed, last its greatest key ("" if it had none). owned once its
+// listing has its first page, from when the serial listing drops its keys; revoked if the serial listing
 // reached one of its keys before that, and gives them instead (stop cancels its listing).
 type taken struct {
 	done    bool
 	last    string
-	from    string
 	owned   bool
 	revoked bool
 	stop    context.CancelFunc
@@ -795,7 +793,7 @@ func (r *race) take(folder string) (*taken, bool) {
 	if !r.chosen || r.over || r.refused || r.seen >= folder { // Go compares strings by bytes: S3's UTF-8 binary key order
 		return nil, false
 	}
-	t := &taken{from: r.seen}
+	t := &taken{}
 	r.taken[folder] = t
 	return t, true
 }

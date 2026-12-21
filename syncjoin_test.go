@@ -361,13 +361,13 @@ func TestSyncJoinTail(t *testing.T) {
 		source = append(source, stubObject{fmt.Sprintf("p/a/%d", i), old})
 		dest = append(dest, stubObject{fmt.Sprintf("mirror/a/%d", i), newer})
 	}
-	for i := range 60 {
-		source = append(source, stubObject{fmt.Sprintf("p/f%02d/k", i), old})
+	for i := range 150 {
+		source = append(source, stubObject{fmt.Sprintf("p/f%03d/k", i), old})
 		switch i % 3 {
 		case 0: // the same
-			dest = append(dest, stubObject{fmt.Sprintf("mirror/f%02d/k", i), newer})
+			dest = append(dest, stubObject{fmt.Sprintf("mirror/f%03d/k", i), newer})
 		case 1: // only the destination's: deleted
-			dest = append(dest, stubObject{fmt.Sprintf("mirror/f%02d/j", i), newer})
+			dest = append(dest, stubObject{fmt.Sprintf("mirror/f%03d/j", i), newer})
 		} // case 2: only the source's: copied
 		if i == 30 {
 			source = append(source, stubObject{"p/g", old}) // a loose key after the tail starts
@@ -408,13 +408,14 @@ func TestSyncJoinTail(t *testing.T) {
 		t.Errorf("join copied %q, deleted %q; map path copied %q, deleted %q",
 			join.copied, join.deleted, mapped.copied, mapped.deleted)
 	}
-	if len(mapped.copied) != 41 || len(mapped.deleted) != 21 {
-		t.Errorf("map path copied %d, deleted %d; want 41 and 21", len(mapped.copied), len(mapped.deleted))
+	if len(mapped.copied) != 101 || len(mapped.deleted) != 51 {
+		t.Errorf("map path copied %d, deleted %d; want 101 and 51", len(mapped.copied), len(mapped.deleted))
 	}
-	// Folder by folder all the way would take two listings of each of 61 folders, beside the level's; with the tail,
-	// about 32 folders' runs (minFoldersToJudge), a few pages of the level and 6 pages a side of the tail.
-	if join.lists >= 2*61 {
-		t.Errorf("the join made %d listing requests, want fewer than %d: the tail wasn't listed serially", join.lists, 2*61)
+	// Folder by folder all the way would take two listings of each of 151 folders, beside the level's; with the tail,
+	// about 36 folders' runs (minFoldersToJudge, and those in flight when it holds), a few pages of the level and
+	// about 25 pages a side of the tail: about 140.
+	if join.lists >= 2*151 {
+		t.Errorf("the join made %d listing requests, want fewer than %d: the tail wasn't listed serially", join.lists, 2*151)
 	}
 }
 
@@ -455,7 +456,7 @@ func TestSyncJoinFolderPrefixRefused(t *testing.T) {
 		sy.withDelete(-1)
 		waitOrFail(t, func() { err = sy.sync() })
 		if err != nil {
-			t.Fatalf("%s: %v", run, err)
+			t.Fatalf("%s: %v (refused: %q)", run, err, stub.refused)
 		}
 		rec.check(t)
 		slices.Sort(stub.copied)
@@ -463,8 +464,16 @@ func TestSyncJoinFolderPrefixRefused(t *testing.T) {
 		results[run] = result{stub.copied, stub.deleted}
 		// Each side's folders are tried by their own prefix until the first refusal; the four workers may each have
 		// one in flight then, so at most 4 a side, never one a folder for all of them.
-		if run == "join, refused" && (stub.refused == 0 || stub.refused > 8) {
-			t.Errorf("%s: %d listings refused, want 1 to 8 (at most 4 a side)", run, stub.refused)
+		if run == "join, refused" && (len(stub.refused) == 0 || len(stub.refused) > 8) {
+			t.Errorf("%s: %d listings refused (%q), want 1 to 8 (at most 4 a side)", run, len(stub.refused),
+				stub.refused)
+		}
+		if run == "join, own prefixes" {
+			for _, p := range []string{"src/p/b/", "dst/mirror/b/"} {
+				if !slices.Contains(stub.prefixes, p) {
+					t.Errorf("%s: no listing of %s; listed %q", run, p, stub.prefixes)
+				}
+			}
 		}
 	}
 	want := results["map path"]
