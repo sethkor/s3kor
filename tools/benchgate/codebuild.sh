@@ -3,8 +3,10 @@
 # integration-aws.yml's benchmarks job when bench_where is codebuild (CONTRIBUTING.md, "Benchmarks on CodeBuild").
 # Starts a build of GITHUB_SHA in the project S3KOR_BENCH_PROJECT, passing the run's settings, waits for it (polling
 # every 30 seconds, at most MINUTES and never past the project's own limits, then stops it), and copies what it wrote
-# to S3KOR_BENCH_RESULTS/S3KOR_AWS_RUN/LABEL/ into bench/. LABEL is run, or confirm for a second look. It adds the
-# project and the build's compute type to bench/context.json.
+# to S3KOR_BENCH_RESULTS/S3KOR_AWS_RUN/LABEL/ into bench/. LABEL is run, or confirm for a second look, or listing for
+# bench-listing.yml's listing benchmark: then the build runs run-bench.sh with S3KOR_BENCH_MODE=listing, timing
+# S3KOR_BENCH_REF's build against S3KOR_BENCH_BASE's (both full commits; GITHUB_SHA's scripts), into bench/listing.md.
+# A run or a listing adds the project and the build's compute type to bench/context.json.
 #
 # The projects and their buildspec are set up outside this repo. This overrides environment variables only (the role
 # is denied the compute type, image, source, buildspec and the rest; nothing here sends a timeout or source version),
@@ -23,6 +25,25 @@ if [ $# -ne 2 ]; then
 	exit 1
 fi
 label=$1 minutes=$2
+case $label in
+run | confirm) unset S3KOR_BENCH_MODE S3KOR_BENCH_REF ;;
+listing)
+	# shellcheck disable=SC2034 # passed to the build through ${!name} below
+	S3KOR_BENCH_MODE=listing
+	for name in S3KOR_BENCH_REF S3KOR_BENCH_BASE; do
+		if [[ ! ${!name:-} =~ ^[0-9a-f]{40}$ ]]; then
+			echo "codebuild: listing: $name '${!name:-}': want a full commit, 40 lowercase hex characters" >&2
+			exit 1
+		fi
+	done
+	# Only the listing's settings go to the build.
+	unset S3KOR_BENCH_BASE_NAME S3KOR_AWS_BENCH_VERSION S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N
+	;;
+*)
+	echo "codebuild: LABEL '$label': want run, confirm or listing" >&2
+	exit 1
+	;;
+esac
 : "${S3KOR_BENCH_PROJECT:?the CodeBuild project (the repository variable S3KOR_BENCH_CODEBUILD_PROJECT)}"
 : "${S3KOR_BENCH_RESULTS:?where builds put results, s3://BUCKET/PREFIX (S3KOR_BENCH_RESULT_BUCKET and _PREFIX)}"
 : "${S3KOR_AWS_RUN:?}" "${GITHUB_SHA:?}"
@@ -59,7 +80,7 @@ mkdir -p bench
 # Only the settings a run takes, as environment variables (the build's only override); an empty one is left out.
 env=()
 for name in S3KOR_AWS_RUN S3KOR_SHA GITHUB_SHA S3KOR_BENCH_BASE S3KOR_BENCH_BASE_NAME S3KOR_AWS_BENCH_VERSION \
-	S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N S3KOR_BENCH_TIMEOUT; do
+	S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N S3KOR_BENCH_TIMEOUT S3KOR_BENCH_MODE S3KOR_BENCH_REF; do
 	[ -z "${!name:-}" ] || env+=("$(jq -cn --arg n "$name" --arg v "${!name}" '{name: $n, value: $v, type: "PLAINTEXT"}')")
 done
 env+=("$(jq -cn --arg v "$uri" '{name: "S3KOR_BENCH_RESULT_URI", value: $v, type: "PLAINTEXT"}')")
@@ -86,13 +107,13 @@ echo "codebuild: build $id $status"
 # What the build wrote; its gaps add to this job's.
 got=$(mktemp -d)
 aws s3 cp --recursive --only-show-errors "$uri" "$got/" || echo "::warning::codebuild: no results at $uri"
-for f in run.jsonl confirm.jsonl context.json benchmarks.json benchmarks.md; do
+for f in run.jsonl confirm.jsonl context.json benchmarks.json benchmarks.md listing.md; do
 	[ ! -f "$got/$f" ] || cp "$got/$f" bench/
 done
 [ ! -f "$got/gaps.txt" ] || cat "$got/gaps.txt" >>bench/gaps.txt
 rm -rf "$got"
 # The project and its compute type go into the run's context (a second look has none of its own).
-if [ "$label" = run ]; then
+if [ "$label" != confirm ]; then
 	compute=$(aws codebuild batch-get-builds --ids "$id" --query 'builds[0].environment.computeType' --output text) ||
 		compute=unknown
 	[ -s bench/context.json ] || jq -n --arg b "$id" '{where: "codebuild", build: $b}' >bench/context.json
