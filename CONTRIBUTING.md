@@ -95,8 +95,9 @@ GitHub's OIDC token for the `aws-integration` environment, that may use only the
 `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which only secrets
 are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in buckets of
 its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group only limits
-cost, one push, nightly or by-hand run at a time, and a release's run has a group of its own, which no push can cancel. A run
-first checks that staging holds the golden set.
+cost, one run at a time per group: pushes share one, nightly and by-hand runs (the ones that benchmark) have their own,
+and so does a release's run, so no push can cancel a benchmark or a release. A run first checks that staging holds the
+golden set.
 
 Five buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
