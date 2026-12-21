@@ -310,14 +310,16 @@ the build time for its cleanup and its upload; a cancelled job's cleanup stops i
 takes about 35 minutes, so on a small project the slowest benchmarks may be cut short (the gate reports them as
 holes; the first builds' phase times tell); and with no base (no release tag in the commit's history, or a base
 input that isn't a tag or commit here) the build compares against the newest `vX.Y.Z` tag, where GitHub's runner
-compares against nothing. Repository variables (Settings → Secrets and variables → Actions → Variables;
-not secrets, since none holds the account ID):
+compares against nothing. Three repository variables (Settings → Secrets and variables → Actions → Variables) and
+one secret of the `aws-integration` environment, the results bucket, a secret because its name holds the account ID
+(as `S3KOR_INTEGRATION_ROLE_ARN` is). A release reaches it only because release.yml passes it to the called workflow
+by name, as it does the role's ARN: a new CodeBuild setting kept as a secret needs the same.
 
-| Variable | What |
+| Name | What |
 |---|---|
 | `S3KOR_BENCH_WHERE` | `github` or `codebuild`: where nightly runs and releases benchmark (unset: `github`) |
 | `S3KOR_BENCH_CODEBUILD_PROJECT` | the project, `s3kor-bench-NAME`; a by-hand run's `bench_project` input replaces it, and the job refuses any other pattern |
-| `S3KOR_BENCH_RESULT_BUCKET` | the bucket builds write their results to: the test account's main test bucket, the only one the build may write results to |
+| `S3KOR_BENCH_RESULT_BUCKET` (environment secret) | the bucket builds write their results to: the test account's main test bucket, the only one the build may write results to |
 | `S3KOR_BENCH_RESULT_PREFIX` | `bench-results` (or a prefix under it; the build refuses any other). Each build writes under `PREFIX/RUN/run/` (or `/confirm/`); the job reads them back at once, and the bucket's 1-day expiry removes them |
 
 The job records the project and the build's compute type with each run. The integration role needs

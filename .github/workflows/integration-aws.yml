@@ -60,6 +60,9 @@ on:
       S3KOR_INTEGRATION_ROLE_ARN:
         description: "The role the tests assume: release.yml passes it by name (GitHub doesn't give a called job its environment's secrets otherwise)"
         required: true
+      S3KOR_BENCH_RESULT_BUCKET:
+        description: "With bench_where codebuild: the results bucket, an environment secret release.yml passes by name too"
+        required: false
 
 permissions:
   contents: read
@@ -230,10 +233,12 @@ jobs:
       # Its own prefix, apart from the tests' (r<run>-<attempt>), so neither job's cleanup touches the other's.
       S3KOR_AWS_RUN: r${{ github.run_id }}-${{ github.run_attempt }}-b
       S3KOR_AWS_BENCH_VERSION: ${{ inputs.version }}
-      # CodeBuild's settings (CONTRIBUTING.md, "Benchmarks on CodeBuild"): repository variables, not secrets. The
-      # project: a by-hand run's bench_project, else the variable; checked against s3kor-bench-NAME below.
+      # CodeBuild's settings (CONTRIBUTING.md, "Benchmarks on CodeBuild"): repository variables, but the results
+      # bucket is the environment's secret S3KOR_BENCH_RESULT_BUCKET: its name holds the account ID, and only secrets are
+      # masked in the public logs. The project: a by-hand run's bench_project, else the variable; checked against
+      # s3kor-bench-NAME below.
       S3KOR_BENCH_PROJECT: ${{ inputs.bench_project || vars.S3KOR_BENCH_CODEBUILD_PROJECT }}
-      S3KOR_BENCH_RESULTS: s3://${{ vars.S3KOR_BENCH_RESULT_BUCKET }}/${{ vars.S3KOR_BENCH_RESULT_PREFIX }}
+      S3KOR_BENCH_RESULTS: s3://${{ secrets.S3KOR_BENCH_RESULT_BUCKET }}/${{ vars.S3KOR_BENCH_RESULT_PREFIX }}
     outputs:
       # For release.yml: this attempt's results, base64, only when every benchmark was timed and the gate passed.
       json: ${{ steps.results.outputs.json }}
