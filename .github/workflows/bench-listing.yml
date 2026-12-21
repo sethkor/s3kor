@@ -177,7 +177,7 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
           # The build's own ::error:: lines are in its log, not here: say why it failed.
           if grep -q '\*\*slower\*\*' bench/listing.md 2>/dev/null; then
-            echo "::error::du on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the summary's table)"
+            echo "::error::du or compare on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the summary's table)"
           fi
       # Again, in case the build outlasted the session.
       - name: Take the role again for the cleanup

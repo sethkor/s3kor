@@ -87,7 +87,7 @@ if [ "$mode" = listing ]; then
 	124) gap "the listing ran past its timeout, ${S3KOR_BENCH_TIMEOUT:-35m}" ;;
 	*)
 		if grep -q '\*\*slower\*\*' bench/listing.md; then
-			gap "the listing: du on the ref is slower than on the base on a layout (the table)"
+			gap "the listing: du or compare on the ref is slower than on the base on a layout (the table)"
 		else
 			gap "the listing failed (exit $code) before its table: a wrong key count, or see the build's log"
 		fi
