@@ -407,7 +407,7 @@ What `du` should do with each, in a build with the parallel listing
 
 `compare` should be about as fast as on `master` on big (folder by folder), flat and tiny (serially: their first pages
 say so). mixed goes folder by folder until 32 folders are joined and its one-key folders prove small, then serially:
-about as fast as `ls`. On smallfirst and medium, `compare` lists the big folders folder by folder, as `du` does,
+about 60 ms more than `ls`. On smallfirst and medium, `compare` lists the big folders folder by folder, as `du` does,
 within their `Faster` bounds; it judges on as many folders as `du` (`minFoldersToJudge`), since smallfirst's first 13
 folders are mixed's, and its one-key folders finish first.
 

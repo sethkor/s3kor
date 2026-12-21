@@ -741,9 +741,10 @@ const minFoldersToJudge = 32
 // listing on its own only while the serial listing has seen no key at or after it, so none of its keys. Once the
 // folder's listing has its first page (owned), the serial listing drops the folder's keys. If the serial listing
 // reaches one of its keys first, the folder is given back (revoked): the serial listing gives its keys, and its own
-// listing is cancelled and gives none, so the listing never waits for a folder it has already passed (on a level of
-// one-key folders, the requests still in flight once the serial listing is done). A folder the serial listing reaches
-// first is never taken. So each key is given once: by the serial listing, or by the listing of the folder taken.
+// listing is cancelled and gives none, so the listing never waits for the first page of a folder it has passed (on a
+// level of one-key folders, the requests still in flight once the serial listing is done). A folder the serial
+// listing reaches first is never taken. So each key is given once: by the serial listing, or by the listing of the
+// folder taken.
 type race struct {
 	mu     sync.Mutex
 	chosen bool   // a level is chosen: until then no folder may be taken
@@ -956,8 +957,8 @@ var errKeyOrder = errors.New("the listing's keys aren't in ascending order")
 
 // serial lists input's pages one at a time after first, whose keys listWithFolders has already given, giving the
 // keys in no folder taken to emit, and going on past a run of folders taken and listed with StartAfter instead of
-// the continuation token. It never waits for the folders: one that is taken but not yet listed is paged through, its
-// keys dropped.
+// the continuation token. It never waits for the folders: one taken but not yet listed is paged through, its keys
+// dropped once the folder's listing has its first page, and given if not (sift revokes the folder).
 func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, emit func([]types.Object)) error {
 	page := first
