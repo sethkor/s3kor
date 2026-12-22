@@ -503,6 +503,21 @@ type topLevel struct {
 	levels map[string][]localEntry // by folder: "" for the first level
 }
 
+// readKept is read, but of a level top has kept, that one, which is kept no longer: a folder that was considered for a
+// join by key range, then left to a worker.
+func (l localSide) readKept(rel string) []localEntry {
+	if l.first != nil {
+		l.first.mu.Lock()
+		entries, ok := l.first.levels[rel]
+		delete(l.first.levels, rel)
+		l.first.mu.Unlock()
+		if ok {
+			return entries
+		}
+	}
+	return l.read(rel)
+}
+
 // takeTop is top for the last time folder sub's level is wanted: it isn't kept for the rest of the join.
 func (l localSide) takeTop(sub string) []localEntry {
 	entries := l.top(sub)

@@ -575,15 +575,20 @@ func TestLocalSideUnreadableOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
 	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10)}}
-	side := localSide{sy: sy, root: dir}.side()
-	side.ranges("d/")
-	if err := side.level("d/")(context.Background(), func([]joinEntry) bool { return true }); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(sy.errors); n != 1 {
-		t.Fatalf("%d errors, want 1", n)
-	}
-	if e := <-sy.errors; !errors.Is(e.error, os.ErrPermission) {
-		t.Errorf("error %v, want permission denied", e.error)
+	for name, list := range map[string]func(side joinSide) joinProducer{
+		"its level":   func(side joinSide) joinProducer { return side.level("d/") },
+		"by a worker": func(side joinSide) joinProducer { return side.span([]string{"d/"}) },
+	} {
+		side := localSide{sy: sy, root: dir}.side()
+		side.ranges("d/")
+		if err := list(side)(context.Background(), func([]joinEntry) bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(sy.errors); n != 1 {
+			t.Fatalf("%s: %d errors, want 1", name, n)
+		}
+		if e := <-sy.errors; !errors.Is(e.error, os.ErrPermission) {
+			t.Errorf("%s: error %v, want permission denied", name, e.error)
+		}
 	}
 }

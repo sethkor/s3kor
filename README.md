@@ -1656,8 +1656,8 @@ workers. A worker with nothing to do takes the far part of a range being joined,
 another. It takes a few more listing requests on each side than one page at a time. A key range's listing that fails
 fails the command, and so does a store that turns out not to list in byte order where two ranges meet. If the store
 ignores `start-after`, no more ranges are begun, and those that have joined nothing yet go to the range before where they can. It isn't used
-with `--start-after` or `--stop-at`, or where a local side holds a folder beside those files: the keys of that level are
-then listed a page at a time.
+with `--start-after` or `--stop-at`, or where a local side holds a folder beside those files: both sides are then listed
+serially, or, inside the one folder, that level's keys a page at a time and its folders each on their own.
 
 Some memory still grows:
 

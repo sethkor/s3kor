@@ -1298,7 +1298,7 @@ func (l localSide) span(folders []string) joinProducer {
 			if !l.reached(f) {
 				continue
 			}
-			if !l.walk(ctx, f, &b, l.read) {
+			if !l.walk(ctx, f, &b, l.readKept) {
 				return ctx.Err()
 			}
 		}
