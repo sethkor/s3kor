@@ -421,7 +421,7 @@ What `du` should do with each, in a build with the parallel listing ([PR
 | Layout | Keys | What `du`'s parallel listing should do |
 |---|---|---|
 | `listing/big/` | 16 folders of 6,250 | list the folders at once: several times as fast as `ls` (`Faster`: 0.5 of `ls`) |
-| `listing/flat/` | 20,000, no folders | list several key ranges at once: faster |
+| `listing/flat/` | 20,000, no folders | list several key ranges at once: faster (`Faster`: 0.7, `du` only) |
 | `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | list serially, with folders alongside it until they turn out small: about the same |
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
 | `listing/smallfirst/` | 1 folder of 2,000, 12 folders of 1, then 24 of 1,000 | list the folders of 1,000 alongside: faster, though the first folders listed are small (`Faster`: 0.6) |

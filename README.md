@@ -85,6 +85,9 @@ https://github.com/sethkor/s3kor/pull/194):
 | 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.31 s | 0.37 s |
 | 5,000 folders of 2 | 10,000 | 0.62 s | 0.53 s |
 
+Since then a prefix with no folders is listed by several key ranges at once: `du` of the same 20,000 keys took 0.60 s
+rather than 1.46 s (same place, median of 3, 2026-12-22, https://github.com/sethkor/s3kor/pull/282).
+
 `compare` lists both sides as `sync` does, so its times are those of a `sync` with nothing to copy. Each layout compared
 with itself, in the same place, before (v0.18.0) and after the change that lists each folder by its own prefix, median of
 4 runs' medians of 3 (2026-12-21, https://github.com/sethkor/s3kor/pull/263):

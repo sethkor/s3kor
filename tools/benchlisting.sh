@@ -12,7 +12,8 @@
 # from their trace ("list request" lines, logged by a build with the trace: listtrace.go): requests by kind with
 # their median latency, new connections, and when the first started and the last ended. A layout with a Faster bound
 # (internal/stagingset/listing.go) also fails the run if REF_BIN traces its listing and its du or compare takes more
-# than that fraction of its own ls's time (ls lists serially in every build), or leaves no trace of that layout.
+# than that fraction of its own ls's time (ls lists serially in every build), or leaves no trace of that layout; a
+# DuOnly layout's bound is du's alone.
 #
 # With S3KOR_BENCH_BASELINE=1 the ref is the old code, timed against a base that has the change being measured: a ref
 # that is slower, or over a Faster bound, is still marked in the table but doesn't fail the run. A wrong key count and
@@ -125,7 +126,7 @@ failed=0 not_faster=0 no_trace=0
 
 echo "| Layout | Keys | ls, ref | du, ref | du, base | du ref / base | compare, ref | compare, base | compare ref / base | Expected |"
 echo "|---|---|---|---|---|---|---|---|---|---|"
-while IFS=$'\t' read -r layout keys faster expect; do
+while IFS=$'\t' read -r layout keys faster held expect; do
 	f=${layout//\//_}
 	lsr=$(median "$work/ls-ref.$f") dur=$(median "$work/du-ref.$f") dub=$(median "$work/du-base.$f")
 	cmr=$(median "$work/cmp-ref.$f") cmb=$(median "$work/cmp-base.$f")
@@ -135,10 +136,10 @@ while IFS=$'\t' read -r layout keys faster expect; do
 	# The Faster bound holds once REF_BIN traces its listing. It fails open only if no layout at all is traced (a
 	# build without the trace, or the log line renamed): the second table then says "no trace" on every row.
 	if [ "$faster" != 0 ]; then
-		expect="$expect (du and compare at most $faster of ls)"
+		expect="$expect ($held at most $faster of ls)"
 		if [ "$traced" -eq 1 ]; then
 			du+=$(beyond "$dur" "$lsr" "$faster" "$work/requests.du.$f")
-			cmp+=$(beyond "$cmr" "$lsr" "$faster" "$work/requests.compare.$f")
+			[ "$held" = du ] || cmp+=$(beyond "$cmr" "$lsr" "$faster" "$work/requests.compare.$f")
 			case "$du$cmp" in *"not faster"*) not_faster=1 ;; esac
 			case "$du$cmp" in *"no trace"*) no_trace=1 ;; esac
 		fi
