@@ -46,6 +46,7 @@ var iamActions = map[string][]string{
 	"ListMultipartUploads": {"s3:ListBucketMultipartUploads"},
 	"ListObjectVersions":   {"s3:ListBucketVersions"},
 	"ListObjectsV2":        {"s3:ListBucket"},
+	"ListParts":            {"s3:ListMultipartUploadParts"},
 	"PutObject":            {"s3:PutObject", "s3:PutObjectAcl", "s3:PutObjectTagging", "kms:GenerateDataKey"},
 	"RestoreObject":        {"s3:RestoreObject"},
 	"UploadPart":           {"s3:PutObject"},

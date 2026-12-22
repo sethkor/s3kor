@@ -176,30 +176,10 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 func (bd *BucketDeleter) abortMultiPartUploads() {
 	defer bd.wg.Done()
 	ctx := context.Background()
-	// Only the uploads of the keys rm selects: under its prefix, matching its wildcards and filters.
-	in := &s3.ListMultipartUploadsInput{Bucket: aws.String(bd.source.Host)}
-	if prefix := bd.sel.listPrefix(bd.source); prefix != "" {
-		in.Prefix = aws.String(prefix)
-	}
-	pages := s3.NewListMultipartUploadsPaginator(bd.svc, in)
-	for pages.HasMorePages() {
-		result, err := pages.NextPage(ctx)
-		if err != nil {
-			bd.errors <- deleteError{
-				error: err,
-			}
-			break
-		}
-
-		for _, upload := range result.Uploads {
-			if !bd.sel.matchKey(aws.ToString(upload.Key)) {
-				continue
-			}
-			// An upload has no size yet (NewBucketDeleter refuses the size filters with --multi-part); the date
-			// filters compare its start.
-			if bd.sel.hasAttrs() && !bd.sel.attrs.keep(0, aws.ToTime(upload.Initiated)) {
-				continue
-			}
+	// Only the uploads of the keys rm selects: under its prefix, matching its wildcards and filters. An upload has no
+	// size yet, so NewBucketDeleter refuses the size filters with --multi-part.
+	err := eachUploadPage(ctx, bd.svc, bd.source, bd.sel, func(uploads []types.MultipartUpload) error {
+		for _, upload := range uploads {
 			// Without -r or a pattern, rm names one key (--all-versions deletes that exact key's versions).
 			if !bd.recursive && !bd.sel.hasPattern() && aws.ToString(upload.Key) != strings.TrimPrefix(bd.source.Path, "/") {
 				continue
@@ -209,18 +189,18 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 					s3URI(bd.source.Host, aws.ToString(upload.Key)), aws.ToString(upload.UploadId)))
 				continue
 			}
-			_, err := bd.svc.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
-				Bucket:   result.Bucket,
+			if _, err := bd.svc.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+				Bucket:   aws.String(bd.source.Host),
 				Key:      upload.Key,
 				UploadId: upload.UploadId,
-			})
-
-			if err != nil {
-				bd.errors <- deleteError{
-					error: err,
-				}
+			}); err != nil {
+				bd.errors <- deleteError{error: err}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		bd.errors <- deleteError{error: err}
 	}
 }
 
