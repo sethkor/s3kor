@@ -67,17 +67,16 @@ func manifest() error {
 }
 
 // layouts prints the listing set's layouts for the listing benchmark (tools/benchlisting.sh), a line each: its
-// prefix, its key count, its Faster bound (0 for none), what the bound holds ("du", or "du and compare") and what the
-// parallel listing should do with it, separated by tabs. One with an Above has a second line, for its prefix without the
-// /, whose bound is du's.
+// prefix, its key count, its Faster bound (0 for none) and what the parallel listing should do with it, separated by
+// tabs. One with an Above has a second line, for its prefix without the /.
 func layouts() {
 	for _, l := range stagingset.Layouts() {
-		line := func(prefix, held, expect string) {
-			fmt.Printf("%s\t%d\t%g\t%s\t%s\n", prefix, len(l.Keys()), l.Faster, held, expect)
+		line := func(prefix, expect string) {
+			fmt.Printf("%s\t%d\t%g\t%s\n", prefix, len(l.Keys()), l.Faster, expect)
 		}
-		line(l.Prefix(), "du and compare", l.Expect)
+		line(l.Prefix(), l.Expect)
 		if l.Above != "" {
-			line(strings.TrimSuffix(l.Prefix(), "/"), "du", l.Above)
+			line(strings.TrimSuffix(l.Prefix(), "/"), l.Above)
 		}
 	}
 }
