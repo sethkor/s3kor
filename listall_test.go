@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -663,6 +664,21 @@ func TestListObjectsParallel(t *testing.T) {
 		}
 	})
 
+	t.Run("serial, for --no-parallel-listing, lists one page at a time", func(t *testing.T) {
+		for name, all := range map[string][]string{"folders": keys, "a flat key space": numbered("k", 100)} {
+			b := &fakeBucket{keys: all, pageSize: 10, serialDelay: -1}
+			bl := lister(t, b)
+			bl.serial = true
+			got, err := list(t, bl, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, all) || b.delimited() != 0 || b.resumed() || len(b.lists) != (len(all)+9)/10 {
+				t.Errorf("%s: listed %d keys in listings %v; want all %d, a page at a time", name, len(got), b.lists, len(all))
+			}
+		}
+	})
+
 	t.Run("mv of one key lists serially", func(t *testing.T) {
 		b := &fakeBucket{keys: keys, pageSize: 10}
 		bl := lister(t, b)
@@ -705,37 +721,41 @@ func TestListObjectsParallel(t *testing.T) {
 	})
 
 	t.Run("a flat listing's ranges hold a page each while the consumer waits", func(t *testing.T) {
-		b := &flatBucket{keys: numbered("k", 20000), pageSize: 100}
-		page, held := make(chan struct{}), make(chan struct{})
-		var once sync.Once
-		done := make(chan error, 1)
-		go func() {
-			n := 0
-			var mu sync.Mutex
-			done <- listAllObjects(context.Background(), b, "bkt", "", 4, func([]types.Object) {
-				mu.Lock()
-				n++
-				stuck := n > 10
-				mu.Unlock()
-				if stuck {
-					once.Do(func() { close(held) })
-					<-page
-				}
-			})
-		}()
-		<-held
-		time.Sleep(200 * time.Millisecond) // time enough to list every page, if nothing held the listings back
-		b.mu.Lock()
-		n := len(b.reqs)
-		b.mu.Unlock()
-		// The 10 pages taken, a page for each of the 5 listings, and the requests that gave nothing.
-		if most := 10 + 5 + spareRequests + (10+5)/4 + 5; n > most {
-			t.Errorf("%d requests with no page taken after the tenth; want at most %d", n, most)
-		}
-		close(page)
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			b := &flatBucket{keys: numbered("k", 20000), pageSize: 100, delay: time.Millisecond}
+			page, held := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			done := make(chan error, 1)
+			go func() {
+				n := 0
+				var mu sync.Mutex
+				done <- listAllObjects(t.Context(), b, "bkt", "", 4, func([]types.Object) {
+					mu.Lock()
+					n++
+					stuck := n > 10
+					mu.Unlock()
+					if stuck {
+						once.Do(func() { close(held) })
+						<-page
+					}
+				})
+			}()
+			<-held
+			// A minute on the bubble's clock, which moves only once every goroutine waits: time to list every page, if
+			// nothing held the listings back, however busy the machine.
+			time.Sleep(time.Minute)
+			b.mu.Lock()
+			n := len(b.reqs)
+			b.mu.Unlock()
+			// The 10 pages taken, a page for each of the 5 listings, and the requests that gave nothing.
+			if most := 10 + 5 + spareRequests + (10+5)/4 + 5; n > most {
+				t.Errorf("%d requests with no page taken after the tenth; want at most %d", n, most)
+			}
+			close(page)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
 	})
 
 	t.Run("cp, rm and sync list a flat key space by key range, and a stop is no error", func(t *testing.T) {
@@ -777,12 +797,73 @@ func TestListObjectsParallel(t *testing.T) {
 func TestCountObjectsParallel(t *testing.T) {
 	b := &fakeBucket{keys: folderKeys("dir/", []string{"a", "b", "c"}, 25), pageSize: 10}
 	tot, err := countObjects(context.Background(), offlineSessionWith(t, &fakeS3{answer: b.answer}).s3Client(), "bkt",
-		"dir/", nil, false)
+		"dir/", nil, false, listWorkers)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if tot.total != (duCount{75, 75}) || b.delimited() != 1 {
 		t.Errorf("got %+v in listings %v; want 75 objects of 1 byte, by folder", tot.total, b.lists)
+	}
+}
+
+// Every command that lists in parallel lists one page at a time with --no-parallel-listing, whatever its -c.
+func TestNoParallelListing(t *testing.T) {
+	defer func() { // the flags' defaults again, for the tests that read them
+		for _, args := range [][]string{{"du", "s3://b"}, {"cp", "a", "s3://b"}, {"mv", "a", "s3://b"}, {"rm", "s3://b/k"},
+			{"rb", "s3://b"}, {"restore", "s3://b/k"}, {"sync", "a", "s3://b"}, {"compare", "a", "s3://b"}} {
+			if _, err := app.Parse(args); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	for _, args := range [][]string{
+		{"du", "s3://bkt"},
+		{"cp", "-r", "s3://bkt/", "DIR"},
+		{"cp", "-r", "s3://bkt/", "--tar", "DIR/a.tar"},
+		{"mv", "-r", "s3://bkt/", "DIR"},
+		{"rm", "-r", "s3://bkt/"},
+		{"rb", "--force", "s3://bkt"},
+		{"restore", "-r", "--yes", "s3://bkt/"},
+		{"sync", "s3://bkt/", "DIR"},                          // joined
+		{"sync", "--no-merge-join", "s3://bkt/", "s3://dst/"}, // each side's whole listing
+		{"compare", "s3://bkt/", "s3://dst/"},
+		{"compare", "--no-merge-join", "s3://bkt/", "s3://dst/"},
+	} {
+		for _, parallel := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, parallel %v", strings.Join(args, " "), parallel), func(t *testing.T) {
+				line := slices.Clone(args)
+				dir := t.TempDir()
+				defer func() { *cpTar = "" }() // it has no default, so the next parse would keep it
+				for i := range line {
+					line[i] = strings.Replace(line[i], "DIR", dir, 1)
+				}
+				if !parallel {
+					line = append(line, "--no-parallel-listing")
+				}
+				name, err := app.Parse(line)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Only the listings are answered: every copy, delete and multipart listing fails, which doesn't matter here.
+				b := &fakeBucket{keys: folderKeys("", []string{"a", "b", "c"}, 25), pageSize: 10}
+				fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+					if r.URL.Query().Has("versioning") { // rb --force: never versioned, so it lists objects
+						return 200, nil, "<VersioningConfiguration/>"
+					}
+					return b.answer(r)
+				}}
+				waitOrFail(t, func() { _ = commands[name].run(offlineSessionWith(t, fake), silentReporter{}) })
+				b.mu.Lock()
+				lists := slices.Clone(b.lists)
+				b.mu.Unlock()
+				if len(lists) < 8 {
+					t.Fatalf("listings %v; want at least the 8 pages of one bucket", lists)
+				}
+				if got := b.delimited() > 0 || b.resumed(); got != parallel {
+					t.Errorf("listed in parallel: %v, want %v; listings %v", got, parallel, lists)
+				}
+			})
+		}
 	}
 }
 

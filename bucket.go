@@ -19,10 +19,11 @@ import (
 var (
 	mbPath *string
 
-	rbQuiet      *bool
-	rbForce      *bool
-	rbConcurrent *int
-	rbPath       *string
+	rbQuiet           *bool
+	rbForce           *bool
+	rbConcurrent      *int
+	rbParallelListing *bool
+	rbPath            *string
 )
 
 func init() {
@@ -35,10 +36,11 @@ func init() {
 	rbForce = rbCmd.Flag("force", "Empty the bucket first: delete every object, object version and delete marker, "+
 		"and abort its multipart uploads, as rm -r --all-versions --multi-part does").Default("false").Bool()
 	rbConcurrent = concurrentFlag(rbCmd, DefaultConcurrent, "With --force: maximum number of delete requests at once.")
+	rbParallelListing = parallelListingFlag(rbCmd)
 	rbPath = rbCmd.Arg("S3Uri", "s3://bucket").Required().String()
 	// rb --force reports its deletes through rep, as rm does.
 	addCommand(rbCmd, command{run: func(sess *awsSession, rep reporter) error {
-		return removeBucket(sess, *pDetectRegion, *rbPath, *rbForce, *rbConcurrent, rep, os.Stdout)
+		return removeBucket(sess, *pDetectRegion, *rbPath, *rbForce, *rbConcurrent, *rbParallelListing, rep, os.Stdout)
 	}, quiet: rbQuiet, noJSON: true})
 }
 
@@ -127,7 +129,8 @@ func makeBucket(sess *awsSession, uri string, out io.Writer) error {
 
 // removeBucket is rb: with force it first empties the bucket (emptyBucket), then deletes it and prints
 // "remove_bucket: <bucket>", as aws s3 rb does. If emptying it fails, the bucket is left, with what wasn't deleted.
-func removeBucket(sess *awsSession, detectRegion bool, uri string, force bool, threads int, rep reporter, out io.Writer) error {
+func removeBucket(sess *awsSession, detectRegion bool, uri string, force bool, threads int, parallel bool,
+	rep reporter, out io.Writer) error {
 	bucket, err := bucketOnly(uri)
 	if err != nil {
 		return asSetupError(err)
@@ -137,7 +140,7 @@ func removeBucket(sess *awsSession, detectRegion bool, uri string, force bool, t
 		return asSetupError(err)
 	}
 	if force {
-		if err = emptyBucket(svc, bucket, threads, rep); err != nil {
+		if err = emptyBucket(svc, bucket, threads, parallel, rep); err != nil {
 			return errors.Join(err, fmt.Errorf("remove_bucket failed: s3://%s: not removed, as it couldn't be emptied", bucket))
 		}
 	}
@@ -152,12 +155,14 @@ func removeBucket(sess *awsSession, detectRegion bool, uri string, force bool, t
 // versioning (GetBucketVersioning gives no status), where every object is its one current version. If the versioning
 // status can't be read, it deletes every version, which empties a bucket either way. svc is removeBucket's client,
 // already in the bucket's region, so --detect-region looks it up once.
-func emptyBucket(svc *s3.Client, bucket string, threads int, rep reporter) error {
+func emptyBucket(svc *s3.Client, bucket string, threads int, parallel bool, rep reporter) error {
 	allVersions := true
 	v, err := svc.GetBucketVersioning(context.Background(), &s3.GetBucketVersioningInput{Bucket: aws.String(bucket)})
 	if err == nil && v.Status == "" {
 		allVersions = false
 	}
 	source := url.URL{Scheme: "s3", Host: bucket, Path: "/"}
-	return newBucketDeleterWithSvc(source, nil, rep, threads, allVersions, true, true, svc).delete()
+	deleter := newBucketDeleterWithSvc(source, nil, rep, threads, allVersions, true, true, svc)
+	deleter.lister.serial = !parallel
+	return deleter.delete()
 }

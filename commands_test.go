@@ -21,7 +21,7 @@ import (
 )
 
 func init() {
-	wantFlags["rb"] = []string{"quiet q false", "force  false", "concurrent c 30"}
+	wantFlags["rb"] = []string{"quiet q false", "force  false", "concurrent c 30", "parallel-listing  true"}
 }
 
 // fakeS3 answers an S3 client's requests in a unit test: it is given each request and returns the status, headers
@@ -134,7 +134,7 @@ func TestRemoveBucket(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
 		fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 204, nil, "" }}
 		var out bytes.Buffer
-		if err := removeBucket(offlineSessionWith(t, fake), false, "s3://b/", false, 4, nil, &out); err != nil {
+		if err := removeBucket(offlineSessionWith(t, fake), false, "s3://b/", false, 4, true, nil, &out); err != nil {
 			t.Fatal(err)
 		}
 		if out.String() != "remove_bucket: b\n" || len(fake.calls) != 1 || !strings.HasPrefix(fake.calls[0], "DELETE /") {
@@ -145,7 +145,7 @@ func TestRemoveBucket(t *testing.T) {
 	t.Run("not empty, without --force", func(t *testing.T) {
 		fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 409, nil, s3Error("BucketNotEmpty") }}
 		var out bytes.Buffer
-		err := removeBucket(offlineSessionWith(t, fake), false, "s3://b", false, 4, nil, &out)
+		err := removeBucket(offlineSessionWith(t, fake), false, "s3://b", false, 4, true, nil, &out)
 		if err == nil || !strings.Contains(err.Error(), "BucketNotEmpty") || exitCode(err) != exitFailed {
 			t.Errorf("error %v, want BucketNotEmpty, exit 1", err)
 		}
@@ -157,7 +157,7 @@ func TestRemoveBucket(t *testing.T) {
 	t.Run("--force with a bucket name url.Parse would read as another: nothing sent", func(t *testing.T) {
 		for _, uri := range []string{"s3://prod?x", "s3://prod#x", "s3://user@prod"} {
 			fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 200, nil, "" }}
-			err := removeBucket(offlineSessionWith(t, fake), false, uri, true, 4, nil, io.Discard)
+			err := removeBucket(offlineSessionWith(t, fake), false, uri, true, 4, true, nil, io.Discard)
 			if exitCode(err) != exitUsage || len(fake.calls) != 0 {
 				t.Errorf("rb --force %s: %v, requests %q; want a usage error and none sent", uri, err, fake.calls)
 			}
@@ -177,7 +177,7 @@ func TestRemoveBucket(t *testing.T) {
 			return 204, nil, ""
 		}}
 		var out bytes.Buffer
-		err := removeBucket(offlineSessionWith(t, fake), false, "s3://b", true, 4, nil, &out)
+		err := removeBucket(offlineSessionWith(t, fake), false, "s3://b", true, 4, true, nil, &out)
 		if err == nil || !strings.Contains(err.Error(), "AccessDenied") || !strings.Contains(err.Error(), "not removed") {
 			t.Errorf("error %v, want AccessDenied and not removed", err)
 		}
@@ -208,7 +208,7 @@ func TestRemoveBucket(t *testing.T) {
 			return 204, nil, ""
 		}}
 		var out bytes.Buffer
-		if err := removeBucket(offlineSessionWith(t, fake), false, "s3://b", true, 4, nil, &out); err != nil {
+		if err := removeBucket(offlineSessionWith(t, fake), false, "s3://b", true, 4, true, nil, &out); err != nil {
 			t.Fatal(err)
 		}
 		var deletes, bucketDeletes int
@@ -244,7 +244,7 @@ func TestRemoveBucket(t *testing.T) {
 			}
 			return 204, nil, ""
 		}}
-		if err := removeBucket(offlineSessionWith(t, fake), true, "s3://b", true, 4, nil, io.Discard); err != nil {
+		if err := removeBucket(offlineSessionWith(t, fake), true, "s3://b", true, 4, true, nil, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		lookups := 0
@@ -413,7 +413,7 @@ func TestCountObjects(t *testing.T) {
 			return 200, nil, `<ListBucketResult><IsTruncated>false</IsTruncated>` +
 				`<Contents><Key>dir/b</Key><Size>5</Size><StorageClass>GLACIER</StorageClass></Contents></ListBucketResult>`
 		}}
-		tot, err := countObjects(context.Background(), offlineSessionWith(t, fake).s3Client(), "b", "dir/", nil, false)
+		tot, err := countObjects(context.Background(), offlineSessionWith(t, fake).s3Client(), "b", "dir/", nil, false, listWorkers)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -435,7 +435,7 @@ func TestCountObjects(t *testing.T) {
 				`<DeleteMarker><Key>b</Key><VersionId>3</VersionId></DeleteMarker>` +
 				`<Version><Key>b</Key><VersionId>4</VersionId><Size>5</Size></Version></ListVersionsResult>`
 		}}
-		tot, err := countObjects(context.Background(), offlineSessionWith(t, fake).s3Client(), "b", "", nil, true)
+		tot, err := countObjects(context.Background(), offlineSessionWith(t, fake).s3Client(), "b", "", nil, true, listWorkers)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -447,7 +447,7 @@ func TestCountObjects(t *testing.T) {
 	t.Run("a failed listing prints nothing", func(t *testing.T) {
 		fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 404, nil, s3Error("NoSuchBucket") }}
 		var out bytes.Buffer
-		err := diskUsage(offlineSessionWith(t, fake), false, "s3://b", false, false, false, &out, nil)
+		err := diskUsage(offlineSessionWith(t, fake), false, "s3://b", false, false, false, true, &out, nil)
 		if err == nil || exitCode(err) != exitFailed || out.Len() != 0 {
 			t.Errorf("error %v, printed %q; want exit 1 and nothing printed", err, out.String())
 		}

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -279,14 +278,6 @@ func TestCopyFileToS3LargeFilesMemoryBounded(t *testing.T) {
 		t.Errorf("live heap grew by %d MiB, want at most %d MiB: %d uploads' part buffers", growth>>20,
 			maxGrowth>>20, slots)
 	}
-}
-
-// liveHeap is the heap's live bytes: HeapAlloc after a GC.
-func liveHeap() uint64 {
-	runtime.GC()
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	return ms.HeapAlloc
 }
 
 // A large file waiting for one of cp.largeUploads holds no thread: small files after it in the walk upload
