@@ -717,7 +717,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   the command fails too: a join that couldn't be checked may be one where keys were missed.
 - It works the same through the one folder that holds every key (`s3://bucket`, or `s3://bucket/logs`, with everything
   right under `logs/`).
-- Only the first page of keys decides: flat keys that come after a folder, or beside many small ones, aren't split.
+- Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split, and
+  folders that come after a page of flat keys are listed by key range too, not each on its own.
 - `sync` and `compare` don't list by key range where they join the two sides as they list them, as most do
   ([Memory and key order](#memory-and-key-order---no-merge-join)): a flat side is listed one page at a time.
 

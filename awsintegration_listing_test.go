@@ -116,7 +116,8 @@ func TestAWSFlatListing(t *testing.T) {
 	if ranges == 0 {
 		t.Error("du listed nothing from a start-after; want key ranges listed at once")
 	}
-	// Without the prefix's /, the keys are all in the one folder found: the listing goes on by key range from there.
+	// Without the prefix's /, the keys are all in the one folder found: the listing may go on by key range from
+	// there (with 4 pages it may also end first), and must give every key once either way.
 	res = s3korAWS(t, "du", s3uri(awsMain, strings.TrimSuffix(p, "/")))
 	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
 		t.Errorf("du of the prefix without its /:\n%s\nwant\n%s", res.stdout, w)

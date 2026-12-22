@@ -144,6 +144,7 @@ func TestListAllObjects(t *testing.T) {
 		}{
 			{"a bucket", "", flat, 2},
 			{"a prefix without its /", "data", append([]string{"data.txt"}, flat...), 2},
+			{"a folder named in digits, as the keys are", "", numbered("20261222/", 2000), 2},
 			{"three levels down", "", numbered("a/b/data/k", 2000), 4},
 			{"keys beside it", "", append(append([]string{"a.txt"}, flat...), "readme.txt"), 2},
 			{"folders after its flat start", "", append(slices.Clone(flat), folderKeys("data/", []string{"x", "y"}, 300)...), 2},
@@ -162,8 +163,12 @@ func TestListAllObjects(t *testing.T) {
 						if b.delimited() != c.delimited || b.folderListed() {
 							t.Errorf("listings %v; want %d delimited, and no folder's own", b.lists, c.delimited)
 						}
+						folder := c.keys[1000][:strings.LastIndex(c.keys[1000], "/")+1]
 						serial := 0
 						for _, l := range b.lists {
+							if _, after, ok := strings.Cut(l, "|after="); ok && !strings.HasPrefix(after, folder) {
+								t.Errorf("a key range begun at %q, outside the folder %s", after, folder)
+							}
 							if !strings.Contains(l, "|after=") && strings.Split(l, "|")[1] == "" {
 								serial++
 							}

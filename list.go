@@ -771,10 +771,12 @@ type race struct {
 	// next is, after a folder of the level, the folder right after it with no key between, as the delimited listing
 	// gave them ("" if a key or the level's end comes next). It is set only once the whole level has been read, in
 	// order (feedLevel): until then the serial listing jumps past one folder at a time.
-	next   map[string]string
-	flat   bool // no level is, or will be, chosen: the one gone down into starts with a page of keys in no folder
-	listed int  // folders taken and listed
-	small  int  // of those, the ones of one page of under smallFolderKeys keys
+	next map[string]string
+	// flat is the prefix of the level gone down into, if it starts with a page of keys in no folder: no level is, or will
+	// be, chosen then. Otherwise "".
+	flat   string
+	listed int // folders taken and listed
+	small  int // of those, the ones of one page of under smallFolderKeys keys
 }
 
 // taken is a folder listed on its own: done once listed, last its greatest key ("" if it had none). owned once its
@@ -903,15 +905,15 @@ func (r *race) end() {
 	r.over = true
 }
 
-// flatten notes that the level gone down into starts with a page of keys in no folder: there are none to take.
-func (r *race) flatten() {
+// flatten notes that level, gone down into, starts with a page of keys in no folder: there are none to take.
+func (r *race) flatten(level string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.flat = true
+	r.flat = level
 }
 
-// isFlat says whether the level gone down into was flat (flatten). No folder was, or will be, taken then.
-func (r *race) isFlat() bool {
+// flatLevel is the level flatten noted, or "". No folder was, or will be, taken once there is one.
+func (r *race) flatLevel() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.flat
@@ -988,8 +990,8 @@ var errKeyOrder = errors.New("the listing's keys aren't in ascending order")
 // the continuation token. It never waits for the folders: one taken but not yet listed is paged through, its keys
 // dropped once the folder's listing has its first page, and given if not (sift revokes the folder).
 //
-// If there turn out to be no folders to take (isFlat), it stops at the page it has just listed, unless that is the last,
-// and returns it, its keys not given, with how many pages it has given before it: listWithSpans goes on from there.
+// If there turn out to be no folders to take (flatLevel), it stops at the page it has just listed, unless that is the
+// last, and returns it, its keys not given, with how many pages it has given before it: listWithSpans goes on from there.
 func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, emit func([]types.Object)) (rest *s3.ListObjectsV2Output, given int, err error) {
 	page := first
@@ -1001,7 +1003,7 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 			if err != nil {
 				return nil, given, err
 			}
-			if aws.ToBool(page.IsTruncated) && r.isFlat() {
+			if aws.ToBool(page.IsTruncated) && r.flatLevel() != "" {
 				return page, given, nil
 			}
 			if len(give) > 0 {
@@ -1166,7 +1168,13 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 	case firstErr != nil:
 		return firstErr
 	case rest != nil && ctx.Err() == nil:
-		return listWithSpans(ctx, api, input, rest, given, workers, splitGuesses, emit)
+		level := r.flatLevel()
+		return listWithSpans(ctx, api, input, rest, given, workers, func(prefix string, page []types.Object) []string {
+			if n := len(page); n > 0 && strings.HasPrefix(aws.ToString(page[n-1].Key), level) {
+				prefix = level // no split points past the folder: a change to its own name (a date, say) is past every key
+			}
+			return splitGuesses(prefix, page)
+		}, emit)
 	}
 	return ctx.Err() // the caller's cancel; nil when the listing finished
 }
@@ -1256,7 +1264,7 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 			return "", errFeedListing{err}
 		}
 		if below && latest == "" && len(page.Contents) > 0 && len(page.CommonPrefixes) == 0 && pages.more() {
-			r.flatten()
+			r.flatten(prefix)
 			return "", nil
 		}
 		entries := levelEntries(page)

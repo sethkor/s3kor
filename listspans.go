@@ -93,7 +93,7 @@ type spans struct {
 	wasted  int    // requests that gave less, and guesses given back
 }
 
-// listWithSpans lists input's prefix, whose keys are in no folder, serially from first, and alongside it lists with up
+// listWithSpans lists input's prefix, a flat key space (above), serially from first, and alongside it lists with up
 // to workers at once the rest of its key space, a range of keys each, split where guess says (splitGuesses; tests give
 // others). It returns the first failure, after cancelling the rest. emit is called from several goroutines at once.
 // before is how many full pages were listed, and given, before first, which then has only keys after theirs.
@@ -189,6 +189,7 @@ func (s *spans) pass(l *span, keys []types.Object, more bool, guesses []string) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.cond.Broadcast()
+	s.full = max(s.full, len(keys)) // the page the listing by spans began at may have been a short one
 	at := slices.Index(s.all, l)
 	give = keys
 	for i, o := range keys {
