@@ -115,7 +115,11 @@ func newWalkAhead(l localSide) *walkAhead {
 // begin queues the folders among entries, which the walk of folder rel has just read. It goes to the first one next,
 // itself: only those after it are worth a worker, so a chain of single folders never wakes one.
 func (a *walkAhead) begin(rel string, entries []localEntry) {
-	if f := (&aheadFrom{rel: rel, entries: entries}); f.advance() && f.advance() {
+	f := &aheadFrom{rel: rel, entries: entries}
+	if !f.advance() {
+		return
+	}
+	if f.advance() { // past the first
 		a.mu.Lock()
 		heap.Push(&a.open, f)
 		a.wake()
