@@ -1537,9 +1537,11 @@ The safety rules:
   their endpoints are clearly different: public host names under different domains (the last two parts of the name),
   with AWS's own endpoints counting as one domain. Otherwise they could be one bucket, and the check applies:
   endpoints under one domain (two regions of a provider), an IP address, a name of one or two parts (`localhost`,
-  `nas.lan`), or one under no public top-level domain (`.internal`, `.local`, `.svc`). It goes by the names alone: it
-  can't tell that two public domains lead to the same storage (a custom domain of your own, or a provider's second
-  domain), so never use `--delete` between two names for the same bucket.
+  `nas.lan`), or one under no public top-level domain (`.internal`, `.local`, `.svc`). As one bucket can also be
+  reached through two public domains (your own domain in front of a provider, say), s3kor then lists up to 1,000 keys
+  of the part that overlaps through both sides, and refuses if any has the same ETag, size and modified time on both,
+  or if either listing fails. Two real buckets are refused too if one program wrote the same file to both in the same
+  second.
 - Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
