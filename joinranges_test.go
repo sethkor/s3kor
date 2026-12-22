@@ -154,6 +154,13 @@ func TestJoinRanges(t *testing.T) {
 
 // Whatever the split points and the keys, each name is joined once. The joins run on the real clock, so -race sees them.
 func TestJoinRangesRandom(t *testing.T) {
+	t.Run("in key order", func(t *testing.T) { testJoinRangesRandom(t, 300, 50, false) })
+	t.Run("start-after ignored", func(t *testing.T) { testJoinRangesRandom(t, 150, 25, true) })
+}
+
+// testJoinRangesRandom joins runs pairs of buckets, of which at least splits must be split into ranges. With ignores, the
+// source, the destination or both ignore start-after.
+func testJoinRangesRandom(t *testing.T, runs, splits int, ignores bool) {
 	rng := rand.New(rand.NewPCG(188, 3))
 	chars := []string{"a", "b", "0", "9", "z", "-", " ", "é", "日", "😀", "\uffff"}
 	name := func() string {
@@ -164,7 +171,7 @@ func TestJoinRangesRandom(t *testing.T) {
 		return sb.String()
 	}
 	split := 0
-	for run := range 300 {
+	for run := range runs {
 		all := make([]string, 30+rng.IntN(600))
 		for i := range all {
 			all[i] = name()
@@ -176,6 +183,19 @@ func TestJoinRangesRandom(t *testing.T) {
 		size := 2 + rng.IntN(20)
 		src := &flatBucket{keys: pick(inSrc), pageSize: size, delay: time.Duration(rng.IntN(300)) * time.Microsecond}
 		dst := &flatBucket{keys: pick(inDst), pageSize: size, delay: time.Duration(rng.IntN(300)) * time.Microsecond}
+		if ignores {
+			ignore := func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+				in.StartAfter = nil
+				return nil, nil
+			}
+			which := rng.IntN(3)
+			if which != 0 {
+				src.before = ignore
+			}
+			if which != 1 {
+				dst.before = ignore
+			}
+		}
 		r := newRangeJoin(t.Context(), src, dst, 2+rng.IntN(15), nil, silentReporter{})
 		waitOrFail(t, r.run)
 		t.Logf("run %d: %d and %d keys in pages of %d", run, len(src.keys), len(dst.keys), size)
@@ -184,7 +204,7 @@ func TestJoinRangesRandom(t *testing.T) {
 			split++
 		}
 	}
-	if split < 50 {
+	if split < splits {
 		t.Errorf("%d joins split, want many more", split)
 	}
 }
@@ -233,6 +253,100 @@ func TestJoinRangesSplit(t *testing.T) {
 	}
 }
 
+// A range whose first name comes from before it is given back to the range before, which then ends where it did; not once
+// it has taken a name, or once a listing of the range before has stopped at its end.
+func TestJoinRangesGiveBack(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		taken         bool // the range has taken a name
+		passed, ended bool // the range before has listed a page past its end, or joined its last name
+		want          bool
+	}{
+		{name: "nothing taken", want: true},
+		{name: "a name taken", taken: true},
+		{name: "the range before has listed past its end", passed: true},
+		{name: "the range before is over, not yet marked done", ended: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rs := newJoinRanges(t.Context(), 1)
+			l := rs.claim()
+			for _, name := range []string{"a", "b", "c"} {
+				if _, ok := rs.take(l, [2]*string{&name, &name}); !ok {
+					t.Fatalf("%q not taken", name)
+				}
+			}
+			rs.listed(l, 0, "c", []string{"e"})
+			n := rs.claim()
+			if n == nil || n.after != "e" || l.end != "e" {
+				t.Fatalf("split %+v off %+v, want it at e", n, l)
+			}
+			if name := "f"; c.taken {
+				if _, ok := rs.take(n, [2]*string{&name, &name}); !ok {
+					t.Fatal("f not taken")
+				}
+			}
+			if stop := rs.listed(l, 1, map[bool]string{false: "d", true: "g"}[c.passed], nil); stop != c.passed {
+				t.Fatalf("the range before told to stop: %v, want %v", stop, c.passed)
+			}
+			if name := "g"; c.ended {
+				if _, ok := rs.take(l, [2]*string{&name, &name}); ok {
+					t.Fatal("g taken by the range before it")
+				}
+			}
+			if got := rs.misplaced(n, 0, "a"); got != c.want {
+				t.Fatalf("given back: %v, want %v", got, c.want)
+			}
+			if len(rs.all) == 1 != c.want || (l.end == "") != c.want {
+				t.Errorf("%d ranges, the first to %q; given back: %v", len(rs.all), l.end, c.want)
+			}
+			rs.finish(n)
+			rs.finish(l)
+			if rs.active != 0 || rs.limit != "" {
+				t.Errorf("%d ranges active and limit %q once done, want none", rs.active, rs.limit)
+			}
+		})
+	}
+}
+
+// Ranges given back one after another each move the end of the one before out to their own end, and no further.
+func TestJoinRangesGiveBackMiddle(t *testing.T) {
+	for _, lastTaken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the last range has taken a name: %v", lastTaken), func(t *testing.T) {
+			rs := newJoinRanges(t.Context(), 1)
+			take := func(l *joinRange, name string) bool {
+				_, ok := rs.take(l, [2]*string{&name, &name})
+				return ok
+			}
+			l := rs.claim()
+			for _, name := range []string{"a", "b", "c"} {
+				if !take(l, name) {
+					t.Fatalf("%q not taken", name)
+				}
+			}
+			rs.listed(l, 0, "c", []string{"e", "k", "p"})
+			last, middle := rs.claim(), rs.claim()
+			if last == nil || middle == nil || l.end != "e" || middle.after != "e" || middle.end != "k" || last.after != "k" {
+				t.Fatalf("split %+v, %+v, %+v; want them to meet at e and k", l, middle, last)
+			}
+			if lastTaken && !take(last, "m") {
+				t.Fatal("m not taken")
+			}
+			if !rs.misplaced(middle, 0, "a") || l.end != "k" {
+				t.Fatalf("the middle range given back, and the first to %q; want it given back, to k", l.end)
+			}
+			if got := rs.misplaced(last, 0, "a"); got == lastTaken {
+				t.Errorf("the last range given back: %v, having taken a name: %v", got, lastTaken)
+			}
+			if !take(l, "f") || !take(l, "k") {
+				t.Error("the first range didn't take f and k, of the range given back")
+			}
+			if take(l, "m") == lastTaken {
+				t.Errorf("m, of the last range, taken by the first: %v", !lastTaken)
+			}
+		})
+	}
+}
+
 // What a store may do to a range's listing: the join is right, or it fails and says why.
 func TestJoinRangesStores(t *testing.T) {
 	begins := func(in *s3.ListObjectsV2Input) bool { return in.StartAfter != nil && in.ContinuationToken == nil }
@@ -240,8 +354,10 @@ func TestJoinRangesStores(t *testing.T) {
 		name   string
 		before func(in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error)
 		want   string // in the error; "" for every name joined once
+		most   int    // requests of the store's, if set
 	}{
-		{name: "start-after ignored",
+		// Each range begun is given back at its first page, with at most one more page asked for by then.
+		{name: "start-after ignored", most: 20000/1000 + 1 + 2*spareRequests,
 			before: func(in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
 				in.StartAfter = nil
 				return nil, nil
@@ -270,10 +386,12 @@ func TestJoinRangesStores(t *testing.T) {
 				return nil, nil
 			}},
 		// The store lists a key after the split point that sorts before it, and the keys just past the split point before
-		// that: the range before stops at those, and the range after never sees them.
+		// that: the range before stops at those, and the range after never sees them. It answers late, once the range before
+		// is done and can't take the range back.
 		{name: "a key from before the split point after it", want: errKeyOrder.Error(),
 			before: func(in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
 				if a := aws.ToString(in.StartAfter); begins(in) && a != "" && len(a) < len("k00000") {
+					time.Sleep(time.Second)
 					return &s3.ListObjectsV2Output{Contents: []types.Object{{Key: aws.String("j"), Size: aws.Int64(1)}},
 						IsTruncated:           aws.Bool(true),
 						NextContinuationToken: aws.String(a + "4999"[:len("k00000")-len(a)])}, nil
@@ -291,15 +409,17 @@ func TestJoinRangesStores(t *testing.T) {
 						return c.before(in)
 					}
 					r := newRangeJoin(t.Context(), src, dst, 8, nil, silentReporter{})
-					lister := r.srcLister
-					if bad == "source" {
-						src.before = before
-					} else {
-						dst.before, lister = before, r.dstLister
+					lister, store := r.srcLister, src
+					if bad == "destination" {
+						lister, store = r.dstLister, dst
 					}
+					store.before = before
 					r.run()
 					if c.want == "" {
 						r.check(t, keys, keys)
+						if all, _, _ := store.counts(); c.most > 0 && all > c.most {
+							t.Errorf("%d requests, want at most %d", all, c.most)
+						}
 						return
 					}
 					if err := lister.listError(); err == nil || !strings.Contains(err.Error(), c.want) {
