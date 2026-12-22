@@ -424,7 +424,8 @@ Flags:
                                  e.g. 200GiB. Parts are sized to fit it in S3's
                                  10,000 parts (without it, a stream from stdin
                                  can be 10,000 parts of --part-size, 64MiB for
-                                 stdin by default: 625 GiB).
+                                 stdin by default: 625 GiB). The S3KOR_OPT_*
+                                 storage classes choose by this size.
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
