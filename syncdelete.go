@@ -188,7 +188,7 @@ func (sy *BucketSyncer) checkDelete() error {
 			from, to := sy.svc.Options().BaseEndpoint, sy.destSvc.Options().BaseEndpoint
 			switch {
 			case clearlyDifferentEndpoints(from, to):
-				return sy.checkNotOneBucket(max(src, scope)) // one is a prefix of the other, so max is the longer
+				return sy.checkNotOneBucket(src, scope)
 			case aws.ToString(from) != aws.ToString(to):
 				return fmt.Errorf("--delete: the source and destination are both s3://%s, and their endpoints (%s and %s) "+
 					"could be the same storage, so the deletes could include the source",
@@ -230,23 +230,32 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 // scope, through each side's client. In one bucket the two pages hold the same objects, so one that is the same on
 // both sides (sameListed) is enough to refuse; a copy in another bucket normally has a modified time of its own. Two
 // buckets are refused too, the safe way round, if they were written in the same second or by a replication that keeps
-// modified times, or if a listing fails. No source object under overlap means the deletes can't take one. It needs
-// s3:ListBucket on both sides, as the sync does, but on overlap itself, which a policy of exact prefixes must allow.
-func (sy *BucketSyncer) checkNotOneBucket(overlap string) error {
-	page := func(svc *s3.Client, side string) ([]types.Object, error) {
+// modified times, or if a listing fails. It needs s3:ListBucket on both sides, as the sync does, but on overlap itself,
+// which a policy of exact prefixes must allow. With no source object under overlap the deletes can't take one, but if
+// the source is a folder inside the deletes' scope they would still take all the rest of the bucket: the whole scope is
+// then compared instead.
+func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
+	page := func(svc *s3.Client, side, prefix string) ([]types.Object, error) {
 		out, err := svc.ListObjectsV2(context.Background(),
-			&s3.ListObjectsV2Input{Bucket: aws.String(sy.source.Host), Prefix: aws.String(overlap)})
+			&s3.ListObjectsV2Input{Bucket: aws.String(sy.source.Host), Prefix: aws.String(prefix)})
 		if err != nil {
 			return nil, fmt.Errorf("--delete: checking that the source and destination, both s3://%s, aren't one bucket: "+
 				"listing the %s: %w", sy.source.Host, side, err)
 		}
 		return out.Contents, nil
 	}
-	atSource, err := page(sy.svc, "source")
+	overlap := max(src, scope) // one is a prefix of the other, so max is the longer
+	atSource, err := page(sy.svc, "source", overlap)
+	if err == nil && len(atSource) == 0 && len(scope) < len(src) {
+		// An empty source folder says nothing, and the deletes would take everything around it: compare that instead.
+		// Only then, as a source key may be allowed to list no more than its own folder.
+		overlap = scope
+		atSource, err = page(sy.svc, "source", overlap)
+	}
 	if err != nil || len(atSource) == 0 {
 		return err
 	}
-	atDest, err := page(sy.destSvc, "destination")
+	atDest, err := page(sy.destSvc, "destination", overlap)
 	if err != nil {
 		return err
 	}
@@ -257,8 +266,8 @@ func (sy *BucketSyncer) checkNotOneBucket(overlap string) error {
 	for _, s := range atSource {
 		if d, ok := dest[aws.ToString(s.Key)]; ok && sameListed(s, d) {
 			return fmt.Errorf("--delete: the source and destination look like one bucket, s3://%s, reached through two "+
-				"endpoints (%s and %s): %q has the same ETag and modified time on both sides, so the deletes could "+
-				"include the source", sy.source.Host, endpointName(sy.svc.Options().BaseEndpoint),
+				"endpoints (%s and %s): %q has the same ETag, size and modified time on both sides, so the deletes "+
+				"could include the source", sy.source.Host, endpointName(sy.svc.Options().BaseEndpoint),
 				endpointName(sy.destSvc.Options().BaseEndpoint), aws.ToString(s.Key))
 		}
 	}

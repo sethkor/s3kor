@@ -1604,7 +1604,7 @@ func TestIntegrationSyncDeleteOneBucketTwoNames(t *testing.T) {
 	putObject(t, bucket, "old.txt", []byte("old"))
 	config := filepath.Join(t.TempDir(), "config")
 	var profiles strings.Builder
-	for name, host := range map[string]string{"one": "localhost.store.com", "two": "localhost.front.net"} {
+	for name, host := range map[string]string{"one": "localhost.example.com", "two": "localhost.example.net"} {
 		fmt.Fprintf(&profiles, "[profile %s]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\n"+
 			"endpoint_url = http://%s\n", name, os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, host)
 	}

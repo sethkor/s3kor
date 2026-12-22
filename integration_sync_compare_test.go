@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -227,4 +228,39 @@ func TestIntegrationSyncCompareS3ToS3(t *testing.T) {
 		checkNoTransfers(t, res)
 		checkSummary(t, res, 0, 3)
 	})
+}
+
+// https://github.com/sethkor/s3kor/issues/217: sync --delete with a key range lists and works on only that part of the
+// destination, whose keys are under another prefix, from a bucket and from a local folder.
+func TestIntegrationSyncKeyRange(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	src, local := newBucket(t, false), t.TempDir()
+	for _, k := range []string{"a/1", "b/1", "b/2", "c/1", "d/1"} {
+		putObject(t, src, "from/"+k, []byte("x"))
+		path := filepath.Join(local, filepath.FromSlash(k))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct{ name, source, bounds string }{
+		{"S3 to S3", "s3://" + src + "/from/", "from/"},
+		{"local to S3", local, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dest := newBucket(t, false)
+			for _, k := range []string{"a/gone", "b/gone", "c/gone", "d/gone"} {
+				putObject(t, dest, "to/"+k, []byte("x"))
+			}
+			s3kor(t, "sync", "--delete", "--start-after", tt.bounds+"b/1", "--stop-at", tt.bounds+"c/z", tt.source,
+				"s3://"+dest+"/to/")
+			want := []string{"to/a/gone", "to/b/2", "to/c/1", "to/d/gone"}
+			if got := keys(t, dest, "to/"); !slices.Equal(got, want) {
+				t.Errorf("the destination has %q, want %q", got, want)
+			}
+		})
+	}
 }
