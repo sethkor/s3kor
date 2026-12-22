@@ -720,8 +720,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
 - Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split, and
   folders that come after a page of flat keys are listed by key range too, not each on its own.
 - `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in
-  their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), but not through the one folder that
-  holds it: give them the folder itself, `s3://bucket/logs/`.
+  their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), through the one folder that holds it
+  too.
 
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
@@ -1640,7 +1640,8 @@ on each side, then each folder either side has is joined by one of up to 16 work
 listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
 prefix, from the side's own), until at least 32 folders have been joined and 3 in 4 of them prove small (under 100
 keys), when the rest of the level is listed serially. When the first page holds part of the keys and they fall in no
-folder, the two sides are joined by key range (below). Otherwise (small folders, few keys, `-c 1` or
+folder, the two sides are joined by key range (below), as they are when everything on both sides is in one folder and
+those keys fall in no folder inside it. Otherwise (small folders, few keys, `-c 1` or
 `--no-parallel-listing`) both sides are listed serially, a page at a time each. A local side walked serially has its
 next folders read ahead, up to 8 at once (fewer if `-c` is lower, none with `-c 1`).
 Memory is then a few pages per worker, whatever the size of the destination, and for a local side walked serially, the
@@ -1653,7 +1654,8 @@ workers. A worker with nothing to do takes the far part of a range being joined,
 ([Concurrency](#concurrency)), so every key is in exactly one range whatever the guesses, and no range waits for
 another. It takes a few more listing requests on each side than one page at a time. A key range's listing that fails
 fails the command, and so does a store that turns out not to list in byte order where two ranges meet. It isn't used
-with `--start-after` or `--stop-at`, or where a local side holds a folder: both sides are then listed serially.
+with `--start-after` or `--stop-at`, or where a local side holds a folder (inside the single folder, where there is
+one): both sides are then listed serially.
 
 Some memory still grows:
 

@@ -450,8 +450,153 @@ func TestJoinRangesLocal(t *testing.T) {
 	}
 }
 
-// sync --delete of a flat prefix copies and deletes the same keys by key range as through the map path.
+// withDelimiter has b answer a listing with a delimiter too, in one page, untimed by the pages it would take.
+func withDelimiter(b *flatBucket) *flatBucket {
+	b.before = func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+		if aws.ToString(in.Delimiter) == "" {
+			return nil, nil
+		}
+		out, prefix, last := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}, aws.ToString(in.Prefix), ""
+		for _, k := range b.keys {
+			rest, ok := strings.CutPrefix(k, prefix)
+			if !ok {
+				continue
+			}
+			i := strings.IndexByte(rest, '/')
+			if i < 0 {
+				out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(1)})
+			} else if f := prefix + rest[:i+1]; f != last {
+				out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String(f)})
+				last = f
+			}
+		}
+		return out, nil
+	}
+	return b
+}
+
+// Flat keys in the one folder that holds everything are joined by key range as well, from the prefix the sync was given;
+// not where there is another folder, or a side's keys are in folders inside it.
+func TestJoinRangesOneFolder(t *testing.T) {
+	const pageSize, delay = 100, 5 * time.Millisecond
+	keys, deep := numbered("logs/k", 3000), numbered("a/b/k", 3000)
+	for _, c := range []struct {
+		name     string
+		src, dst []string
+		ranges   bool
+	}{
+		{"the same keys", keys, keys, true},
+		{"half the keys gone from the source", some(keys, func(i int) bool { return i%2 == 0 }), keys, true},
+		{"an empty destination", keys, nil, true},
+		{"an empty source", nil, keys, true},
+		{"a folder marker", append([]string{"logs/"}, keys...), keys, true},
+		{"two levels down", deep, deep, true},
+		{"folders after a flat start", append(slices.Clone(keys), folderKeys("logs/", []string{"x", "y"}, 300)...), keys, true},
+		{"another folder", append(slices.Clone(keys), folderKeys("", []string{"z"}, 300)...), keys, false},
+		{"a key beside it", append(slices.Clone(keys), "z"), keys, false},
+		{"the destination's in folders inside it", keys, folderKeys("logs/", []string{"a", "b", "c"}, 300), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if !slices.IsSorted(c.src) || !slices.IsSorted(c.dst) {
+				t.Fatal("the test's keys aren't in key order")
+			}
+			synctest.Test(t, func(t *testing.T) {
+				src := withDelimiter(&flatBucket{keys: c.src, pageSize: pageSize, delay: delay})
+				dst := withDelimiter(&flatBucket{keys: c.dst, pageSize: pageSize, delay: delay})
+				rep := &recordingReporter{}
+				r := newRangeJoin(t.Context(), src, dst, 16, nil, rep)
+				start := time.Now()
+				r.run()
+				took := time.Since(start)
+				r.check(t, c.src, c.dst)
+				if rep.objects != int64(len(c.src)) {
+					t.Errorf("%d objects counted as found, want each of the %d once", rep.objects, len(c.src))
+				}
+				_, _, srcBegun := src.counts()
+				_, _, dstBegun := dst.counts()
+				if (srcBegun+dstBegun > 0) != c.ranges {
+					t.Errorf("%d and %d ranges begun, want some: %v", srcBegun, dstBegun, c.ranges)
+				}
+				if !c.ranges {
+					return
+				}
+				plain := time.Duration(max(len(c.src), len(c.dst))/pageSize+1) * delay
+				t.Logf("%s, against %s for its pages", took, plain)
+				if took > plain/2 {
+					t.Errorf("took %s, want at most half of its pages' %s", took, plain)
+				}
+				for _, b := range []*flatBucket{src, dst} {
+					for _, in := range b.reqs {
+						if aws.ToString(in.Delimiter) == "" && aws.ToString(in.Prefix) != "" {
+							t.Errorf("listed prefix %q, want only the one the sync was given", aws.ToString(in.Prefix))
+						}
+					}
+				}
+			})
+		})
+	}
+}
+
+// A local side whose files are all in one folder is joined with it by key range, unless that holds a folder.
+func TestJoinRangesLocalOneFolder(t *testing.T) {
+	const pageSize = 50
+	keys := numbered("logs/k", 1500)
+	local := some(keys, func(i int) bool { return i%3 > 0 })
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range local {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(k)), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, folder := range []bool{false, true} {
+		if folder {
+			if err := os.Mkdir(filepath.Join(dir, "logs", "sub"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, source := range []bool{true, false} {
+			t.Run(fmt.Sprintf("local source %v, with a folder inside %v", source, folder), func(t *testing.T) {
+				bucket := withDelimiter(&flatBucket{keys: keys, pageSize: pageSize, delay: time.Millisecond})
+				rep := &recordingReporter{}
+				r := newRangeJoin(t.Context(), bucket, bucket, 8, nil, rep)
+				r.j.sy.errors = make(chan copyError, 10)
+				r.j.sy.source = url.URL{Path: dir}
+				side := localSide{sy: r.j.sy, root: dir, source: source}.side()
+				src, dst := keys, local
+				if source {
+					src, dst = local, keys
+					r.j.src = side
+					r.j.srcKey = func(e *joinEntry) string { return e.name }
+				} else {
+					r.j.dst = side
+				}
+				waitOrFail(t, r.run)
+				r.check(t, src, dst)
+				if rep.objects != int64(len(src)) {
+					t.Errorf("%d found, want %d", rep.objects, len(src))
+				}
+				if _, _, begun := bucket.counts(); (begun > 0) == folder {
+					t.Errorf("%d ranges begun, with a folder inside the local side's: %v", begun, folder)
+				}
+				if len(r.j.sy.errors) > 0 {
+					t.Error(<-r.j.sy.errors)
+				}
+			})
+		}
+	}
+}
+
+// sync --delete of a flat prefix copies and deletes the same keys by key range as through the map path, given with its /
+// or, the prefix then holding the one folder, without.
 func TestSyncJoinRangesMatchesMapPath(t *testing.T) {
+	t.Run("the folder", func(t *testing.T) { testSyncRangesMatchMapPath(t, "s3://src/p/", "mirror/") })
+	t.Run("from above it", func(t *testing.T) { testSyncRangesMatchMapPath(t, "s3://src/p", "mirror/p/") })
+}
+
+func testSyncRangesMatchMapPath(t *testing.T, from, to string) {
 	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
 	var source, dest []stubObject
 	for i := range 600 {
@@ -459,7 +604,7 @@ func TestSyncJoinRangesMatchesMapPath(t *testing.T) {
 			source = append(source, stubObject{fmt.Sprintf("p/k%05d", i), old})
 		}
 		if i%4 != 2 {
-			dest = append(dest, stubObject{fmt.Sprintf("mirror/k%05d", i), newer})
+			dest = append(dest, stubObject{fmt.Sprintf("%sk%05d", to, i), newer})
 		}
 	}
 	type result struct{ copied, deleted []string }
@@ -467,7 +612,7 @@ func TestSyncJoinRangesMatchesMapPath(t *testing.T) {
 	for _, noJoin := range []bool{false, true} {
 		stub := &bucketsStub{pageSize: 10, buckets: map[string][]stubObject{"src": source, "dst": dest}}
 		rec := &recordingReporter{}
-		sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 8, rec, offlineSessionWith(t, stub.client()),
+		sy, err := NewSync(false, from, "s3://dst/mirror", 8, rec, offlineSessionWith(t, stub.client()),
 			uploadTemplate(), "", false, withParallelListing(!noJoin)) // the map path's listings go by key range too
 		if err != nil {
 			t.Fatal(err)

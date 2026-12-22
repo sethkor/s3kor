@@ -250,34 +250,45 @@ func (rs *joinRanges) finish(l *joinRange) {
 	rs.cond.Broadcast()
 }
 
-// flat reports whether the join, not worth going folder by folder (fanOut), is to go by key range: an S3 side has more
-// than a page of keys, the first page's in no folder, and both sides can be listed from any name (joinSide.ranges). A sync
-// bounded by --start-after or --stop-at isn't, as no such listing is (listRange).
-func (j *syncJoin) flat() bool {
+// flat reports whether the join is to go by key range, all that either side holds being in folder sub ("": the root, not
+// worth going folder by folder, as fanOut found): an S3 side has more than a page of keys, the first page's in no
+// folder below sub, neither side's first page is worth going by folder below it, and both sides can be listed from any
+// name (joinSide.ranges). A sync bounded by --start-after or --stop-at isn't, as no such listing is (listRange).
+func (j *syncJoin) flat(sub string) bool {
 	if j.workers == 1 || (j.sy.sel != nil && j.sy.sel.keys.set()) {
 		return false
 	}
 	worth := false
 	for _, side := range []joinSide{j.src, j.dst} {
-		worth = worth || (side.flatPage != nil && side.flatPage() > 0)
+		if side.flatPage == nil {
+			continue
+		}
+		keys, byFolder := side.flatPage(sub)
+		if byFolder {
+			return false
+		}
+		worth = worth || keys > 0
 	}
 	if !worth {
 		return false
 	}
 	for _, side := range []joinSide{j.src, j.dst} {
-		if side.within == nil || (side.ranges != nil && !side.ranges()) {
+		if side.within == nil || (side.ranges != nil && !side.ranges(sub)) {
 			return false
 		}
 	}
 	return true
 }
 
-// joinByRange joins everything by key range, up to workers of them at once.
-func (j *syncJoin) joinByRange(pair func(src, dst *joinEntry)) {
+// joinByRange joins everything, all of it in folder sub, by key range, up to workers of them at once. The S3 listings keep
+// the prefix the sync was given: it holds nothing else, they go on from the first page already listed, and a role may
+// allow no other.
+func (j *syncJoin) joinByRange(sub string, pair func(src, dst *joinEntry)) {
 	full := 0
 	for _, side := range []joinSide{j.src, j.dst} {
 		if side.flatPage != nil {
-			full = max(full, side.flatPage())
+			keys, _ := side.flatPage(sub)
+			full = max(full, keys)
 		}
 	}
 	rs := newJoinRanges(j.ctx, full)
@@ -290,7 +301,7 @@ func (j *syncJoin) joinByRange(pair func(src, dst *joinEntry)) {
 	for range j.workers {
 		wg.Go(func() {
 			for l := rs.claim(); l != nil; l = rs.claim() {
-				j.joinRange(rs, l, pair)
+				j.joinRange(rs, sub, l, pair)
 				rs.finish(l)
 			}
 		})
@@ -299,12 +310,12 @@ func (j *syncJoin) joinByRange(pair func(src, dst *joinEntry)) {
 	j.checkMeets(rs)
 }
 
-// joinRange joins range l on both sides.
-func (j *syncJoin) joinRange(rs *joinRanges, l *joinRange, pair func(src, dst *joinEntry)) {
+// joinRange joins range l on both sides, all they hold being in folder sub.
+func (j *syncJoin) joinRange(rs *joinRanges, sub string, l *joinRange, pair func(src, dst *joinEntry)) {
 	ctx, cancel := context.WithCancel(j.ctx)
 	defer cancel() // a side's listing may be a page past the range's end
 	open := func(side int, of joinSide) *joinStream {
-		return j.openIn(ctx, of.within(l.after, func(last string, guesses []string) bool {
+		return j.openIn(ctx, of.within(sub, l.after, func(last string, guesses []string) bool {
 			return rs.listed(l, side, last, guesses)
 		}))
 	}
@@ -340,17 +351,23 @@ func (j *syncJoin) checkMeets(rs *joinRanges) {
 type pageHook func(last string, guesses []string) bool
 
 // flatPage is how many keys the first page of the side's listing holds, if it isn't the whole listing and they are in
-// no folder; otherwise 0.
-func (s s3Side) flatPage() int {
-	if s.first == nil {
-		return 0
+// no folder below folder sub ("": the root); otherwise 0. byFolder reports whether they are in few enough folders below
+// sub to join by folder (fewBigFolders).
+func (s s3Side) flatPage(sub string) (keys int, byFolder bool) {
+	if s.first == nil || s.first.page == nil || !aws.ToBool(s.first.page.IsTruncated) {
+		return 0, false
 	}
-	return s.first.flat
+	page, below := s.first.page, s.root+sub
+	if firstLevelFolders(page.Contents, below, 1) == 0 {
+		return len(page.Contents), false
+	}
+	return 0, fewBigFolders(page, below)
 }
 
 // within lists the side's keys after name after ("" for all) in pages as they come, telling page of each, until it says
-// to stop. The entries are every key's, the source's not yet selected or counted (pick).
-func (s s3Side) within(after string, page pageHook) joinProducer {
+// to stop. The entries are every key's, the source's not yet selected or counted (pick). The points to split at are
+// inside folder sub.
+func (s s3Side) within(sub, after string, page pageHook) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
 		pages := newPager(s.api, s.listing(after))
 		out, err := s.resume(pages, after == "")
@@ -366,7 +383,11 @@ func (s s3Side) within(after string, page pageHook) joinProducer {
 			}
 			var guesses []string
 			if !pages.done {
-				guesses = splitGuesses(s.root+s.q, out.Contents)
+				prefix := s.root + s.q
+				if sub != "" {
+					prefix = s.root + sub
+				}
+				guesses = splitGuesses(prefix, out.Contents)
 				for i := range guesses {
 					guesses[i] = guesses[i][len(s.root):]
 				}
@@ -415,24 +436,26 @@ func (s s3Side) meets(ctx context.Context, after, first, last, end string) error
 	return rangesMeet(ctx, s.api, s.listing(""), s.root+after, key(first), s.root+last, key(end))
 }
 
-// ranges reports whether the side can be walked from any name: it holds no folder, so its first level, read once and
-// shared by the ranges, is all of it. A folder would have to be walked, and its errors reported, once for each range that
-// runs into it.
-func (l localSide) ranges() bool { return !slices.ContainsFunc(l.top(), localEntry.isFolder) }
+// ranges reports whether the side can be walked from any name: folder sub ("": the root), where all of it is, holds no
+// folder, so that level, read once and shared by the ranges, is all of it. A folder would have to be walked, and its
+// errors reported, once for each range that runs into it.
+func (l localSide) ranges(sub string) bool {
+	return !slices.ContainsFunc(l.top(sub), localEntry.isFolder)
+}
 
 // within gives the files after name after ("" for all), as s3Side.within does its keys: symbolic links and files not
 // selected too, which pick leaves out.
-func (l localSide) within(after string, page pageHook) joinProducer {
+func (l localSide) within(sub, after string, page pageHook) joinProducer {
 	return func(_ context.Context, emit func([]joinEntry) bool) error {
-		entries := l.top()
+		entries := l.top(sub)
 		if after != "" {
-			entries = entries[sort.Search(len(entries), func(i int) bool { return entries[i].name > after }):]
+			entries = entries[sort.Search(len(entries), func(i int) bool { return sub+entries[i].name > after }):]
 		}
 		for len(entries) > 0 {
 			n := min(joinPage, len(entries))
 			batch := make([]joinEntry, n)
 			for i, e := range entries[:n] {
-				batch[i] = joinEntry{name: e.name, file: fileJob{info: e.info}}
+				batch[i] = joinEntry{name: sub + e.name, file: fileJob{info: e.info}}
 			}
 			entries = entries[n:]
 			stop := page(batch[n-1].name, nil)
@@ -453,20 +476,33 @@ func (l localSide) pick(e *joinEntry) bool {
 	return ok
 }
 
-// topLevel is a local side's first level, read once.
+// topLevel is a local side's first level, and the levels of the folders gone down into from it, each read once.
 type topLevel struct {
-	once    sync.Once
-	entries []localEntry
+	mu     sync.Mutex
+	levels map[string][]localEntry // by folder: "" for the first level
 }
 
-// top is the side's first level, those of its entries whose names start with q. It is shared: not to be changed.
-func (l localSide) top() []localEntry {
+// top is the side's first level (sub ""), those of its entries whose names start with q, or folder sub's: none if it isn't
+// a folder here by that name (reached). It is shared: not to be changed.
+func (l localSide) top(sub string) []localEntry {
 	read := func() []localEntry {
+		if sub != "" {
+			if !l.reached(sub) {
+				return nil
+			}
+			return l.read(sub)
+		}
 		return slices.DeleteFunc(l.read(""), func(e localEntry) bool { return !strings.HasPrefix(e.name, l.q) })
 	}
 	if l.first == nil {
 		return read()
 	}
-	l.first.once.Do(func() { l.first.entries = read() })
-	return l.first.entries
+	l.first.mu.Lock()
+	defer l.first.mu.Unlock()
+	entries, ok := l.first.levels[sub]
+	if !ok {
+		entries = read()
+		l.first.levels[sub] = entries
+	}
+	return entries
 }
