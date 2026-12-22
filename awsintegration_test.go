@@ -16,11 +16,12 @@
 // and two buckets of each run's own, which the tests make and remove: sethkor-s3kor-mb-<run> (us-east-1, mb and rb)
 // and sethkor-s3kor-mb-<run>-all (ap-southeast-2, rm of a whole bucket).
 //
-// and one that stays, shared by runs, each under its own prefix: awsTwoName (awsproviders_test.go).
+// One more, awsTwoName (awsproviders_test.go), is made by the first run that needs it and stays: runs share it, each
+// under its own prefix.
 //
 // Each run removes what it made, every version, in TestMain once the tests end; integration-aws.yml's cleanup step
 // does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
-// may overlap: only sethkor-s3kor-mb-* buckets over a day old, which no live run can own, are removed as leftovers,
+// may overlap: only sethkor-s3kor-mb-* buckets over a day old, awsTwoName apart, which no live run can own, are removed as leftovers,
 // and only by a run in GitHub Actions whose staging check passed.
 // The tests check results with the aws CLI, not s3kor.
 package main
