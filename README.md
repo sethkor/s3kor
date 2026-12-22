@@ -1770,13 +1770,14 @@ Before you start:
   again ([Supports different AWS account
   credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so run it close to
   the data.
-- Check the source provider's egress pricing, and any free allowance or cap, first. Backblaze B2 refuses every
-  download and HeadObject (403) once an account's daily request limit is reached, which can stop a move part way. On
-  2026-12-22, an account with no payment card was limited to 2,500 Class B requests (and 1 GB of downloads) a day. An
-  object up to 5 MiB takes one to copy, a larger one takes one per 5 MiB plus one, and each `--checksum` pass (step 4
-  has two) takes at least one per object compared. Adding a card removed the request limit within minutes, but also
-  the account's spending caps: set your own on B2's Caps & Alerts page, and raise them if a move reaches them. Then,
-  or after the daily reset (midnight GMT), run the same `sync` again, which copies what is left.
+- Check the source provider's egress pricing, and any free allowance or cap, first. Backblaze B2 refuses every download
+  and HeadObject (403) once an account's daily request limit is reached, which can stop a move part way. On 2026-12-22,
+  an account with no payment card was limited to 2,500 Class B requests (and 1 GB of downloads) a day. An object up to 5
+  MiB takes one to copy, a larger one takes one per 5 MiB (plus one when copying to another bucket), and each
+  `--checksum` pass (step 4 has two) takes at least one per object compared. Adding a card removed the request limit
+  within minutes, but also the account's spending caps: set your own on B2's Caps & Alerts page, and raise them if a
+  move reaches them. Then, or after the daily reset (midnight GMT), run the same `sync` again, which copies what is
+  left.
 - Objects are copied as they are: s3kor doesn't encrypt them itself before uploading. For that, use a tool such as
   restic or rclone's crypt.
 - `sync` compares the two sides as it lists them, so a destination of millions of objects needs no more memory than a

@@ -89,17 +89,21 @@ func runProviders(env []string, name string, args ...string) (awsResult, error) 
 }
 
 // providerCLI runs aws s3api on awsTwoName with a profile's credentials and endpoint, and reads its JSON into v (nil:
-// not read).
+// not read). On AWS's side the bucket has to be the test account's: bucket names are global, so another account could
+// have taken this one since it was last here.
 func providerCLI(env []string, profile string, v any, op string, args ...string) error {
 	args = append([]string{"--output", "json", "--profile", profile, "s3api", op, "--bucket", awsTwoName}, args...)
 	// Only the checksums S3 requires: which others B2 takes from the aws CLI isn't what's tested.
 	env = append(slices.Clone(env), "AWS_REQUEST_CHECKSUM_CALCULATION=when_required")
-	res, err := runProviders(env, "aws", args...)
-	if err != nil {
-		return err
+	if profile != profB2 {
+		args = append(args, "--expected-bucket-owner", awsAccount)
 	}
-	if res.code != 0 {
-		return fmt.Errorf("aws %s: exit %d: %s", strings.Join(args, " "), res.code, res.stderr)
+	res, err := runProviders(env, "aws", args...)
+	if err == nil && res.code != 0 {
+		err = fmt.Errorf("aws %s: exit %d: %s", strings.Join(args, " "), res.code, res.stderr)
+	}
+	if err != nil {
+		return errors.New(strings.ReplaceAll(err.Error(), awsAccount, "ACCOUNT_ID")) // CI's logs are public
 	}
 	if v == nil || strings.TrimSpace(res.stdout) == "" {
 		return nil

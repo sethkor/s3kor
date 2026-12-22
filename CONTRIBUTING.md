@@ -470,17 +470,17 @@ Contributor License Agreement in a comment, and the pull request waits until it 
 
 A run that fails after tagging leaves the tag. If it has no release yet, not even a draft, and no higher version has
 been tagged since, the owner's "Re-run failed jobs" goes on from there. Otherwise delete any draft and release again
-with the next version. If only the Homebrew step failed
-(the release is out), copy the cask from that step's log into `Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or
-formula delete that didn't happen is done by the next release. If the Scoop step failed, copy the manifest from its
-log into `bucket/s3kor.json` there; if it failed because the manifest lacks the amd64 or arm64 build, add that build
-to it first. Two failures leave no manifest in the log: GoReleaser wrote none (the step says so), or the Homebrew step
-failed, so the Scoop step didn't run. Then the tap keeps the previous version's manifest, and the next release
-replaces it (or write it by hand from the previous one, with this version, its URLs and the hashes from
-`checksums.txt`). The winget pull request is a job of its own, which runs only once the release job has succeeded. If
-it failed, re-run that job alone ("Re-run failed jobs", within GitHub's 30 days): it still has this release's
-manifests, and moves on from whatever it had done. If it can't be made to work, or the release job failed before it,
-leave it: the next release's pull request brings winget up to date.
+with the next version. If only the Homebrew step failed (the release is out), copy the cask from that step's log into
+`Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or formula delete that didn't happen is done by the next release.
+If the Scoop step failed, copy the manifest from its log into `bucket/s3kor.json` there; if it failed because the
+manifest lacks the amd64 or arm64 build, add that build to it first. Two failures leave no manifest in the log:
+GoReleaser wrote none (the step says so), or the Homebrew step failed, so the Scoop step didn't run. Then the tap keeps
+the previous version's manifest, and the next release replaces it (or write it by hand from the previous one, with this
+version, its URLs and the hashes from `checksums.txt`). The winget pull request is a job of its own, which runs only
+once the release job has succeeded. If it failed, the owner re-runs that job alone ("Re-run failed jobs", within
+GitHub's 30 days; it refuses anyone else): it still has this release's manifests, and moves on from whatever it had
+done. If it can't be made to work, or the release job failed before it, leave it: the next release's pull request brings
+winget up to date.
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
@@ -523,11 +523,11 @@ with write access to this repository alone. Two rulesets cover every tag: `relea
 or delete one, and `release tags: creation` lets only administrators and deploy keys make one. They're apart because a
 bypass covers its whole ruleset: in one, the key could move and delete tags too. It's a deploy key because GitHub
 Actions' own token can't be let past a ruleset in a personal account's repository. Only the `tag` job gets it. Someone
-who had it could make version tags here and push branches, including, unlike with the winget token, ones that add or
-change workflow files: such a branch runs a workflow of its own, which can ask for the AWS test role, the B2 key and
-any permission of its `GITHUB_TOKEN`, though not for the `release` environment's secrets. So if it may have leaked,
-delete the deploy key first, then do steps 2 to 4 above and make a new pair. Never add another deploy key with write
-access: the creation ruleset lets them all make tags.
+who had it could make tags here and push branches, including, unlike with the winget token, ones that add or change
+workflow files: such a branch runs a workflow of its own, which can ask for the AWS test role, the B2 key and any
+permission of its `GITHUB_TOKEN`, though not for the `release` environment's secrets. So if it may have leaked, delete
+the deploy key first, then do steps 2 to 4 above and make a new pair. Never add another deploy key with write access:
+the creation ruleset lets them all make tags.
 
 ## Licence of contributions
 
