@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,9 @@ type BucketDeleter struct {
 	source    url.URL
 	rep       reporter // what rm says it does (--output)
 	recursive bool
-	multiPart bool
+	multiPart bool   // also abort the multipart uploads in progress of the keys rm selects
+	abortOnly bool   // --multi-part-only: abort those, and delete nothing
+	uploadID  string // --upload-id: with abortOnly, only this upload
 	objects   chan []types.Object
 	versions  chan []types.ObjectIdentifier
 	wg        sync.WaitGroup
@@ -173,20 +176,38 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 
 }
 
+// abortMultiPartUploads aborts the uploads in progress of the keys rm selects, and reports each and each failure. A dry
+// run asks for their parts too, for the summary; a real one doesn't, as that needs a permission of its own.
 func (bd *BucketDeleter) abortMultiPartUploads() {
-	defer bd.wg.Done()
 	ctx := context.Background()
+	found := false
+	var uncounted int64
 	// Only the uploads of the keys rm selects: under its prefix, matching its wildcards and filters. An upload has no
 	// size yet, so NewBucketDeleter refuses the size filters with --multi-part.
 	err := eachUploadPage(ctx, bd.svc, bd.source, bd.sel, func(uploads []types.MultipartUpload) error {
-		for _, upload := range uploads {
+		uploads = slices.DeleteFunc(uploads, func(u types.MultipartUpload) bool {
 			// Without -r or a pattern, rm names one key (--all-versions deletes that exact key's versions).
-			if !bd.recursive && !bd.sel.hasPattern() && aws.ToString(upload.Key) != strings.TrimPrefix(bd.source.Path, "/") {
-				continue
-			}
+			return !bd.recursive && !bd.sel.hasPattern() && aws.ToString(u.Key) != strings.TrimPrefix(bd.source.Path, "/") ||
+				bd.uploadID != "" && aws.ToString(u.UploadId) != bd.uploadID
+		})
+		found = found || len(uploads) > 0
+		var counts []uploadParts
+		if bd.dryRun {
+			counts = countAllParts(ctx, bd.svc, bd.source.Host, uploads, cap(bd.threads))
+		}
+		bd.rep.found(int64(len(uploads)), 0)
+		for i, upload := range uploads {
+			ev := objectEvent{op: opAbort, src: s3URI(bd.source.Host, aws.ToString(upload.Key)),
+				uploadID: aws.ToString(upload.UploadId)}
 			if bd.dryRun {
-				bd.rep.note(fmt.Sprintf("--dry-run: would abort the multipart upload of %s (upload ID %s)",
-					s3URI(bd.source.Host, aws.ToString(upload.Key)), aws.ToString(upload.UploadId)))
+				if counts[i].gone {
+					continue // it ended since it was listed
+				}
+				if counts[i].err != nil {
+					uncounted++
+				}
+				ev.dryRun, ev.counted, ev.parts, ev.bytes = true, counts[i].err == nil, counts[i].parts, counts[i].bytes
+				bd.rep.done(ev)
 				continue
 			}
 			if _, err := bd.svc.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
@@ -194,14 +215,48 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 				Key:      upload.Key,
 				UploadId: upload.UploadId,
 			}); err != nil {
-				bd.errors <- deleteError{error: err}
+				uri := s3URI(bd.source.Host, aws.ToString(upload.Key))
+				bd.errors <- deleteError{error: objectError{src: uri, err: fmt.Errorf(
+					"abort the multipart upload of %s (upload ID %s): %w", uri, aws.ToString(upload.UploadId), err)}}
+				continue
 			}
+			bd.rep.done(ev)
 		}
 		return nil
 	})
 	if err != nil {
 		bd.errors <- deleteError{error: err}
+		return
 	}
+	if uncounted > 0 {
+		bd.rep.note(fmt.Sprintf("the parts of %s couldn't be listed (s3:ListMultipartUploadParts), so they aren't in the count",
+			plural(uncounted, "upload")))
+	}
+	if !found && bd.uploadID != "" {
+		bd.rep.note("none of the uploads in progress that rm selects has the ID " + bd.uploadID + ", so nothing is aborted")
+	}
+}
+
+// abortUploadsAlone runs abortMultiPartUploads with no deletes beside it, and gives its failures.
+func (bd *BucketDeleter) abortUploadsAlone() error {
+	bd.ewg.Add(1)
+	go bd.collectErrors()
+	bd.abortMultiPartUploads()
+	close(bd.errors)
+	bd.ewg.Wait()
+	if len(bd.errorList.errorList) > 0 {
+		return bd.errorList
+	}
+	return nil
+}
+
+// objectGone reports whether key has no object (or its current version is a delete marker): deleting it would only add
+// a delete marker, in a versioned bucket. False where that can't be told.
+func (bd *BucketDeleter) objectGone(key string) bool {
+	_, err := bd.svc.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bd.source.Host),
+		Key: aws.String(key)})
+	var nf *types.NotFound
+	return errors.As(err, &nf)
 }
 
 // oneKeyAttrsKept reports whether the size and date filters keep the one object rm names (at bd.versionID, if given),
@@ -241,6 +296,13 @@ func (bd *BucketDeleter) delete() error {
 func (bd *BucketDeleter) deleteAll() error {
 	versions := bd.versions != nil
 
+	if bd.abortOnly {
+		if key := strings.TrimPrefix(bd.source.Path, "/"); !bd.recursive && !bd.sel.hasPattern() && !bd.sel.matchKey(key) {
+			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by " + bd.sel.keyFilterNames() + ", so nothing is aborted")
+			return nil
+		}
+		return bd.abortUploadsAlone()
+	}
 	if versions && !bd.recursive && !bd.sel.hasPattern() {
 		if key := bd.source.Path[1:]; !bd.sel.matchKey(key) {
 			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by " + bd.sel.keyFilterNames() + ", so nothing is deleted")
@@ -252,6 +314,11 @@ func (bd *BucketDeleter) deleteAll() error {
 		if !bd.sel.matchKey(key) {
 			bd.rep.note(s3URI(bd.source.Host, key) + ": left out by " + bd.sel.keyFilterNames() + ", so nothing is deleted")
 			return nil
+		}
+		if bd.multiPart {
+			if err := bd.abortUploadsAlone(); err != nil {
+				return err // and the object stays
+			}
 		}
 		if bd.sel.hasAttrs() {
 			keep, found, err := bd.oneKeyAttrsKept(key)
@@ -268,6 +335,11 @@ func (bd *BucketDeleter) deleteAll() error {
 				bd.rep.note(attrOutNote(s3URI(bd.source.Host, key), "deleted"))
 				return nil
 			}
+		}
+		// An upload that never finished usually has no object at its key.
+		if bd.multiPart && !bd.sel.hasAttrs() && bd.objectGone(key) {
+			bd.rep.note(s3URI(bd.source.Host, key) + ": no object there, so none is deleted")
+			return nil
 		}
 		bd.rep.found(1, 0)
 		if bd.dryRun {
@@ -294,7 +366,10 @@ func (bd *BucketDeleter) deleteAll() error {
 
 	if bd.multiPart {
 		bd.wg.Add(1)
-		go bd.abortMultiPartUploads()
+		go func() {
+			defer bd.wg.Done()
+			bd.abortMultiPartUploads()
+		}()
 	}
 
 	// ewg is for the error collector, added before it starts so ewg.Wait can't return first. It returns once

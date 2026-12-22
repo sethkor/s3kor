@@ -1,11 +1,19 @@
 package main
 
+import (
+	"errors"
+
+	"github.com/alecthomas/kingpin/v2"
+)
+
 // rm's flags and arguments; rm itself is made in the command table (commands.go).
 var (
 	rmQuiet           = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	rmRecursive       = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
 	rmAllVersions     = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
 	rmMultiParts      = rm.Flag("multi-part", "Also abort the in-progress multipart uploads of the keys rm selects").Default("false").Bool()
+	rmMultiPartOnly   = rm.Flag("multi-part-only", "Only abort the multipart uploads in progress that rm selects, and delete no object").Default("false").Bool()
+	rmUploadID        = uploadIDFlag(rm.Flag("upload-id", "With --multi-part-only, abort the upload with this ID alone (ls --multi-part gives them)").PlaceHolder("ID"))
 	rmConcurrent      = concurrentFlag(rm, DefaultConcurrent, "Maximum number of objects to work on at once.")
 	rmParallelListing = parallelListingFlag(rm)
 	rmPath            = rm.Arg("S3Uri", "S3 URL").Required().String()
@@ -19,20 +27,57 @@ func init() {
 	addCommand(rm, command{run: runRm, quiet: rmQuiet})
 }
 
+// uploadIDValue is --upload-id's value: refused empty, as --version-id is (versionIDValue), since --upload-id "" (an
+// unset variable, say) taken as no flag would abort every upload rm selects.
+type uploadIDValue struct{ s *string }
+
+func (v uploadIDValue) Set(s string) error {
+	if s == "" {
+		return errors.New("--upload-id needs an upload ID: it was given empty (or -)")
+	}
+	*v.s = s
+	return nil
+}
+
+func (v uploadIDValue) String() string { return *v.s }
+
+func uploadIDFlag(f *kingpin.FlagClause) *string {
+	s := new(string)
+	f.SetValue(uploadIDValue{s})
+	return s
+}
+
+// checkRmUploads refuses the flags that rm --multi-part (also) and --multi-part-only (only) have no use for, and
+// --upload-id without the latter.
+func checkRmUploads(also, only, allVersions bool, versionID, uploadID string) error {
+	switch {
+	case only && (allVersions || versionID != ""):
+		return errors.New("--multi-part-only deletes no object, so it can't take --all-versions or --version-id")
+	case also && versionID != "":
+		return errors.New("--version-id deletes one version of an object, so it can't take --multi-part: abort the " +
+			"key's uploads with --multi-part-only")
+	case !only && uploadID != "":
+		return errors.New("--upload-id needs --multi-part-only")
+	}
+	return nil
+}
+
 // runRm deletes the objects (delete.go).
 func runRm(sess *awsSession, rep reporter) error {
 	var err error
 	var deleter *BucketDeleter
-	if *rmVersionID != "" {
+	if err = checkRmUploads(*rmMultiParts, *rmMultiPartOnly, *rmAllVersions, *rmVersionID, *rmUploadID); err == nil && *rmVersionID != "" {
 		_, _, err = versionedObject(*rmPath, *rmRecursive || *rmAllVersions, rmSelect)
 	}
 	if err == nil {
-		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts, sess, rmSelect)
+		deleter, err = NewBucketDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, *rmAllVersions, *rmRecursive, *rmMultiParts || *rmMultiPartOnly, sess, rmSelect)
 	}
 	err = asSetupError(err)
 	if err == nil {
 		deleter.dryRun = *pDryRun
 		deleter.versionID = *rmVersionID
+		deleter.abortOnly = *rmMultiPartOnly
+		deleter.uploadID = *rmUploadID
 		deleter.lister.serial = !*rmParallelListing
 		err = deleter.delete()
 	}

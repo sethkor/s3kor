@@ -1713,11 +1713,10 @@ func TestIntegrationDryRun(t *testing.T) {
 	if w, d := writes(res.reqs), deleteCalls(res.reqs); len(w) != 0 || len(d) != 0 {
 		t.Errorf("rm --multi-part --dry-run sent %v and %v", w, d)
 	}
-	// The upload it would abort is a note, on stderr.
-	would := "would abort the multipart upload of s3://" + bucket + "/pending.bin"
-	if strings.Count(res.stderr, would) != 1 {
-		t.Errorf("rm --multi-part --dry-run stderr has %q %d times, want once:\n%s", would,
-			strings.Count(res.stderr, would), res.stderr)
+	would := "(dryrun) abort: s3://" + bucket + "/pending.bin (upload ID "
+	if strings.Count(res.stdout, would) != 1 || !strings.Contains(res.stdout, "1 multipart upload to abort") {
+		t.Errorf("rm --multi-part --dry-run stdout has %q %d times, want once, and in the summary:\n%s", would,
+			strings.Count(res.stdout, would), res.stdout)
 	}
 	var uploads struct{ Uploads []struct{ Key string } }
 	awsJSON(t, &uploads, "s3api", "list-multipart-uploads", "--bucket", bucket)
@@ -1768,6 +1767,18 @@ func TestIntegrationRm(t *testing.T) {
 		if f := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\t"); len(f) != 6 || f[2] != "0 parts" || f[5] != "pending.bin" {
 			t.Errorf("ls --multi-part printed %q, want pending.bin's upload, with 0 parts", res.stdout)
 		}
+		s3kor(t, "rm", "-r", "--multi-part-only", "s3://"+bucket+"/")
+		if got := keys(t, bucket, ""); len(got) == 0 {
+			t.Error("rm --multi-part-only deleted the objects too")
+		}
+		if res := s3kor(t, "ls", "--multi-part", "s3://"+bucket+"/"); res.stdout != "" {
+			t.Errorf("ls --multi-part after rm --multi-part-only printed %q, want nothing", res.stdout)
+		}
+		awsCLI(t, "s3api", "create-multipart-upload", "--bucket", bucket, "--key", "pending.bin")
+		if res := s3kor(t, "rm", "--multi-part", "s3://"+bucket+"/pending.bin"); !strings.Contains(res.stdout, "1 multipart upload aborted") {
+			t.Errorf("rm --multi-part of a key with no object printed %q, want its upload aborted", res.stdout)
+		}
+		awsCLI(t, "s3api", "create-multipart-upload", "--bucket", bucket, "--key", "pending.bin")
 		s3kor(t, "rm", "-r", "--multi-part", "s3://"+bucket+"/")
 		if res := s3kor(t, "ls", "--multi-part", "s3://"+bucket+"/"); res.stdout != "" {
 			t.Errorf("ls --multi-part after rm printed %q, want nothing", res.stdout)

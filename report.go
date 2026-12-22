@@ -33,10 +33,11 @@ const (
 	opDownload op = "download"
 	opCopy     op = "copy"
 	opDelete   op = "delete"
-	opMove     op = "move" // mv: copied, checked and the source deleted
-	opSkip     op = "skip" // sync: the destination is already up to date; with reason, why else it was skipped
-	opKept     op = "kept" // cp: the destination exists, and --no-clobber or --if-* kept it
-	opList     op = "list" // ls, in the json output only
+	opAbort    op = "abort" // rm --multi-part: a multipart upload in progress
+	opMove     op = "move"  // mv: copied, checked and the source deleted
+	opSkip     op = "skip"  // sync: the destination is already up to date; with reason, why else it was skipped
+	opKept     op = "kept"  // cp: the destination exists, and --no-clobber or --if-* kept it
+	opList     op = "list"  // ls, in the json output only
 	// opRestore is restore's: a restore requested (restore.go). What needed none is an opSkip with a reason.
 	opRestore op = "restore"
 
@@ -78,6 +79,10 @@ type objectEvent struct {
 	// storageClass is an archived skip's storage class (archivedTier's, without the access tier), where S3's error
 	// gave it, or the object's storage class in restore's events; empty otherwise.
 	storageClass string
+	// uploadID is the upload an opAbort aborted. parts is how many parts it had, in bytes, which only a dry run asks for.
+	uploadID string
+	parts    int64
+	counted  bool // parts and bytes are known, even if 0
 }
 
 // reasonArchived is a skip's reason under --skip-archived: S3 refused to read the source because it's archived
@@ -177,14 +182,16 @@ func (silentReporter) finish()            {}
 
 // tally counts what the summary reports. Its counters are atomic: events come from many goroutines.
 type tally struct {
-	started  time.Time
-	objects  atomic.Int64
-	bytes    atomic.Int64
-	skipped  atomic.Int64
-	deleted  atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
-	kept     atomic.Int64
-	archived atomic.Int64 // skipped by --skip-archived; not in skipped, which counts objects up to date
-	linked   atomic.Int64 // kept by sync --delete for a symbolic link in the source; not in kept (--no-clobber, --if-*)
+	started                    time.Time
+	objects                    atomic.Int64
+	bytes                      atomic.Int64
+	skipped                    atomic.Int64
+	deleted                    atomic.Int64 // counted apart from objects: sync --delete's summary gives copies and deletes separately
+	aborted                    atomic.Int64 // multipart uploads (rm --multi-part), with their parts and bytes in a dry run
+	abortedParts, abortedBytes atomic.Int64
+	kept                       atomic.Int64
+	archived                   atomic.Int64 // skipped by --skip-archived; not in skipped, which counts objects up to date
+	linked                     atomic.Int64 // kept by sync --delete for a symbolic link in the source; not in kept (--no-clobber, --if-*)
 	// restore's (restore.go): restores requested, and the objects that needed none: already restored, a restore in
 	// progress, not archived; and the restores S3 answered by moving an existing copy's expiry. None of them is in
 	// objects.
@@ -223,6 +230,11 @@ func (t *tally) add(ev objectEvent) {
 		return
 	case opDelete:
 		t.deleted.Add(1)
+		return
+	case opAbort:
+		t.aborted.Add(1)
+		t.abortedParts.Add(ev.parts)
+		t.abortedBytes.Add(ev.bytes)
 		return
 	case opKept:
 		if ev.reason == reasonLink {
@@ -272,7 +284,7 @@ func (t *tally) restoreSummary(done string, elapsed time.Duration) string {
 
 // summary is the closing line: objects and bytes done, the time taken and the average speed, then what was deleted,
 // up to date, not overwritten, skipped as archived and failed, where there were any. Deletes alone (rm) are "N objects
-// deleted". A --dry-run says "Dry run" for "Done" and "to delete" for "deleted", and gives no speed: nothing moved.
+// deleted", and aborted uploads alone "N multipart uploads aborted". A --dry-run says "Dry run" for "Done" and "to delete" for "deleted", and gives no speed: nothing moved.
 // failed is coloured red and Done green when color is set.
 func (t *tally) summary(elapsed time.Duration, color bool) string {
 	done := "Done"
@@ -287,6 +299,7 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 		return t.withFailures(t.restoreSummary(done, elapsed), color)
 	}
 	onlyDeletes := objects == 0 && deleted > 0
+	onlyAborts := objects == 0 && deleted == 0 && t.aborted.Load() > 0
 	deletedWord := "deleted"
 	if t.dryRun.Load() {
 		deletedWord = "to delete" // nothing was
@@ -294,6 +307,8 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	var s string
 	if onlyDeletes {
 		s = done + ": " + plural(deleted, "object") + " " + deletedWord
+	} else if onlyAborts {
+		s = done + ": " + t.abortedText()
 	} else {
 		s = done + ": " + plural(objects, "object")
 	}
@@ -306,6 +321,9 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	}
 	if !onlyDeletes && deleted > 0 {
 		s += fmt.Sprintf(", %d %s", deleted, deletedWord)
+	}
+	if !onlyAborts && t.aborted.Load() > 0 {
+		s += ", " + t.abortedText()
 	}
 	if n := t.skipped.Load(); n > 0 {
 		s += fmt.Sprintf(", %d up to date", n)
@@ -320,6 +338,20 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 		s += fmt.Sprintf(", %d not deleted (a link in the source)", n)
 	}
 	return t.withFailures(s, color)
+}
+
+// abortedText is the summary's "2 multipart uploads aborted", or under --dry-run "2 multipart uploads to abort (240
+// parts, 1.2 GiB)".
+func (t *tally) abortedText() string {
+	s := plural(t.aborted.Load(), "multipart upload")
+	if !t.dryRun.Load() {
+		return s + " aborted"
+	}
+	s += " to abort"
+	if n := t.abortedParts.Load(); n > 0 {
+		s += fmt.Sprintf(" (%s, %s)", plural(n, "part"), humanBytes(t.abortedBytes.Load()))
+	}
+	return s
 }
 
 // withFailures ends a summary with the failures, if any, coloured red when color is set.
@@ -377,6 +409,9 @@ func (c *chattyReporter) done(ev objectEvent) {
 	line := string(ev.op) + ": " + ev.src
 	if ev.versionID != "" {
 		line += " (version " + ev.versionID + ")"
+	}
+	if ev.uploadID != "" {
+		line += " (upload ID " + ev.uploadID + ")"
 	}
 	if ev.dryRun {
 		line = "(dryrun) " + line // as the aws CLI marks it
@@ -549,7 +584,8 @@ type jsonRecord struct {
 	Bucket  string `json:"bucket,omitempty"`
 	Created string `json:"created,omitempty"`
 	Region  string `json:"region,omitempty"`
-	// UploadID, Started (RFC 3339, UTC) and Parts are a multipart_upload record's: ls --multi-part.
+	// UploadID, Started (RFC 3339, UTC) and Parts are a multipart_upload record's: ls --multi-part. An abort record
+	// (rm --multi-part) has UploadID, and in a dry run Parts.
 	UploadID string `json:"upload_id,omitempty"`
 	Started  string `json:"started,omitempty"`
 	Parts    *int64 `json:"parts,omitempty"`
@@ -578,6 +614,8 @@ type jsonRecord struct {
 	// Linked is the keys sync --delete kept for a symbolic link in the local source, given only where there were any.
 	Linked  *int64 `json:"linked,omitempty"`
 	Deleted *int64 `json:"deleted,omitempty"`
+	// Aborted is the multipart uploads rm --multi-part aborted, given only where there were any.
+	Aborted *int64 `json:"aborted,omitempty"`
 	// restore's: restores requested (to request, with dry_run), and the objects that needed none: already restored, a
 	// restore in progress, not archived; with --status, those archived and not started; and the restores whose 200
 	// moved an existing copy's expiry. Each is given only where there were any, but in --status's summary, which gives
@@ -640,10 +678,13 @@ func (j *jsonReporter) progress(int64)     {}
 func (j *jsonReporter) done(ev objectEvent) {
 	j.t.add(ev)
 	rec := jsonRecord{Op: string(ev.op), Src: ev.src, Dst: ev.dst, VersionID: ev.versionID, DryRun: ev.dryRun,
-		Reason: ev.reason, StorageClass: ev.storageClass}
+		Reason: ev.reason, StorageClass: ev.storageClass, UploadID: ev.uploadID}
+	if ev.counted {
+		rec.Parts = &ev.parts
+	}
 	// A delete doesn't know the size (a kept object's is the source's), nor does an archived skip: it comes from the
-	// error.
-	if ev.op != opDelete && ev.reason != reasonArchived {
+	// error. An abort knows it only with its parts.
+	if ev.op != opDelete && ev.reason != reasonArchived && (ev.op != opAbort || ev.counted) {
 		rec.Size = &ev.bytes
 	}
 	j.write(rec)
@@ -740,7 +781,7 @@ func (j *jsonReporter) finish() {
 		objects = j.t.restoreRequested.Load() // with bytes, their size
 	}
 	j.finishWith(jsonRecord{Objects: &objects, Bytes: &bytes, Skipped: &skipped, Kept: &kept, Deleted: &deleted,
-		Archived: nonZero(j.t.archived.Load()), Linked: nonZero(j.t.linked.Load()), Failed: &failed, DryRun: j.t.dryRun.Load(),
+		Archived: nonZero(j.t.archived.Load()), Linked: nonZero(j.t.linked.Load()), Aborted: nonZero(j.t.aborted.Load()), Failed: &failed, DryRun: j.t.dryRun.Load(),
 		Requested: nonZero(j.t.restoreRequested.Load()), AlreadyRestored: nonZero(j.t.alreadyRestored.Load()),
 		InProgress: nonZero(j.t.inProgress.Load()), NotArchived: nonZero(j.t.notArchived.Load()),
 		ExpiryExtended: nonZero(j.t.expiryExtended.Load())})

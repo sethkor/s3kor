@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,12 +12,11 @@ import (
 )
 
 func init() {
-	wantFlags["rm"] = append([]string{"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30", "version-id  ", "parallel-listing  true"}, selectFlagNames...)
+	wantFlags["rm"] = append([]string{"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "multi-part-only  false", "upload-id  ", "concurrent c 30", "version-id  ", "parallel-listing  true"}, selectFlagNames...)
 }
 
 // https://github.com/sethkor/s3kor/issues/159: rm --multi-part aborts only the uploads of the keys rm selects. A
-// pattern, a filter, or one key (with --all-versions, the only one-key rm that reaches the uploads) leaves the other
-// keys' uploads alone. The stub lists uploads under the request's prefix, as S3 does, and records each abort.
+// pattern, a filter, or one key (with --all-versions or not) leaves the other keys' uploads alone. The stub lists uploads under the request's prefix, as S3 does, and records each abort.
 func TestRmMultiPartScope(t *testing.T) {
 	uploads := []string{"logs/a.gz", "logs/b.txt", "logs/a.gz.bak", "logsx/d.gz"}
 	run := func(t *testing.T, uri string, recursive, versions bool, sf *selectFlags) []string {
@@ -71,6 +72,7 @@ func TestRmMultiPartScope(t *testing.T) {
 	}{
 		{"a pattern", "s3://b/logs/*.gz", false, false, &selectFlags{}, []string{"logs/a.gz"}},
 		{"a filter", "s3://b/logs/", true, false, exclude("*.txt"), []string{"logs/a.gz", "logs/a.gz.bak"}},
+		{"one key", "s3://b/logs/a.gz", false, false, &selectFlags{}, []string{"logs/a.gz"}},
 		{"one key, --all-versions", "s3://b/logs/a.gz", false, true, &selectFlags{}, []string{"logs/a.gz"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,5 +80,181 @@ func TestRmMultiPartScope(t *testing.T) {
 				t.Errorf("aborted %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/308: what rm --multi-part and --multi-part-only abort, delete and report. The
+// bucket has two uploads of k, of 2 parts each, and an object at k only with there.
+func TestRmUploads(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		recursive, only, dry bool
+		there                bool
+		uploadID             string
+		partsRefused         bool
+		abortRefused         bool
+		want                 []string // the aborts, by upload ID, and "DELETE" for the object
+		summary, note        string
+	}{
+		{name: "one key", there: true, want: []string{"DELETE", "u1", "u2"},
+			summary: "Done: 1 object deleted, 2 multipart uploads aborted"},
+		{name: "one key without an object", want: []string{"u1", "u2"},
+			summary: "Done: 2 multipart uploads aborted", note: "no object there, so none is deleted"},
+		{name: "one key, the abort refused", there: true, abortRefused: true, summary: "Done: 0 objects, 2 failed"},
+		{name: "only, one key", only: true, there: true, want: []string{"u1", "u2"}, summary: "Done: 2 multipart uploads aborted"},
+		{name: "only, -r", only: true, recursive: true, there: true, want: []string{"u1", "u2"},
+			summary: "Done: 2 multipart uploads aborted"},
+		{name: "only, one ID", only: true, there: true, uploadID: "u2", want: []string{"u2"},
+			summary: "Done: 1 multipart upload aborted"},
+		{name: "only, no such ID", only: true, there: true, uploadID: "u3", summary: "Done: 0 objects",
+			note: "has the ID u3"},
+		{name: "dry run", dry: true, there: true,
+			summary: "Dry run: 1 object to delete, 2 multipart uploads to abort (4 parts, 2.0 KiB)"},
+		{name: "dry run, only", dry: true, only: true, there: true,
+			summary: "Dry run: 2 multipart uploads to abort (4 parts, 2.0 KiB)"},
+		{name: "dry run, no object", dry: true, summary: "Dry run: 2 multipart uploads to abort (4 parts, 2.0 KiB)",
+			note: "no object there"},
+		{name: "dry run, parts refused", dry: true, only: true, partsRefused: true,
+			summary: "Dry run: 2 multipart uploads to abort", note: "the parts of 2 uploads couldn't be listed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var did []string
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				mu.Lock()
+				defer mu.Unlock()
+				q := r.URL.Query()
+				switch id := q.Get("uploadId"); {
+				case q.Has("uploads"):
+					return 200, nil, `<ListMultipartUploadsResult><IsTruncated>false</IsTruncated>` +
+						`<Upload><Key>k</Key><UploadId>u1</UploadId></Upload><Upload><Key>k</Key><UploadId>u2</UploadId></Upload>` +
+						`</ListMultipartUploadsResult>`
+				case r.Method == http.MethodGet && id != "":
+					if tc.partsRefused {
+						return 403, nil, s3Error("AccessDenied")
+					}
+					return 200, nil, `<ListPartsResult><IsTruncated>false</IsTruncated>` +
+						`<Part><PartNumber>1</PartNumber><Size>512</Size></Part><Part><PartNumber>2</PartNumber><Size>512</Size></Part>` +
+						`</ListPartsResult>`
+				case r.Method == http.MethodDelete && id != "":
+					if tc.abortRefused {
+						return 403, nil, s3Error("AccessDenied")
+					}
+					did = append(did, id)
+				case r.Method == http.MethodDelete:
+					did = append(did, "DELETE")
+				case r.Method == http.MethodHead:
+					if !tc.there {
+						return 404, nil, ""
+					}
+					return 200, nil, ""
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				return 204, nil, ""
+			}}
+			uri := "s3://bkt/k"
+			if tc.recursive {
+				uri = "s3://bkt/"
+			}
+			var out, errOut strings.Builder
+			rep := &chattyReporter{out: &out, errOut: &errOut, summaryOnly: true}
+			if tc.dry {
+				rep.markDryRun()
+			}
+			bd, err := NewBucketDeleter(false, uri, rep, 4, false, tc.recursive, true, offlineSessionWith(t, fake), &selectFlags{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bd.abortOnly, bd.uploadID, bd.dryRun = tc.only, tc.uploadID, tc.dry
+			err = bd.delete()
+			var failures deleteErrorList
+			if failed := errors.As(err, &failures); failed != tc.abortRefused || (err != nil) != tc.abortRefused {
+				t.Errorf("error %v, want one: %v", err, tc.abortRefused)
+			}
+			slices.Sort(did)
+			if !slices.Equal(did, tc.want) {
+				t.Errorf("did %q, want %q", did, tc.want)
+			}
+			// Part by part, as the time taken comes after the first.
+			for _, part := range strings.Split(tc.summary, ", ") {
+				if !strings.Contains(out.String(), part) {
+					t.Errorf("summary %q, want %q in it", out.String(), part)
+				}
+			}
+			if (tc.note == "") != (errOut.Len() == 0) || !strings.Contains(errOut.String(), tc.note) {
+				t.Errorf("notes %q, want %q", errOut.String(), tc.note)
+			}
+		})
+	}
+}
+
+func TestCheckRmUploads(t *testing.T) {
+	for _, tc := range []struct {
+		also, only, versions bool
+		version, id          string
+		ok                   bool
+	}{
+		{ok: true}, {only: true, ok: true}, {only: true, id: "u", ok: true}, {versions: true, ok: true},
+		{also: true, versions: true, ok: true}, {version: "v", ok: true}, {also: true, version: "v"}, {also: true, id: "u"},
+		{id: "u"}, {only: true, versions: true}, {only: true, version: "v"},
+	} {
+		if err := checkRmUploads(tc.also, tc.only, tc.versions, tc.version, tc.id); (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
+func TestUploadIDRefusedEmpty(t *testing.T) {
+	var s string
+	if err := (uploadIDValue{&s}).Set(""); err == nil {
+		t.Error(`--upload-id "": want an error, not every upload aborted`)
+	}
+	if err := (uploadIDValue{&s}).Set("u"); err != nil || s != "u" {
+		t.Errorf("--upload-id u: %q, %v", s, err)
+	}
+}
+
+// An excluded key's uploads are left alone, with a note; a failed abort names its key and upload; and an upload with no
+// parts yet has "parts":0 in a dry run's record.
+func TestRmUploadsReported(t *testing.T) {
+	run := func(t *testing.T, rep reporter, sf *selectFlags, dry bool) (error, int) {
+		t.Helper()
+		fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+			switch q := r.URL.Query(); {
+			case q.Has("uploads"):
+				return 200, nil, `<ListMultipartUploadsResult><IsTruncated>false</IsTruncated>` +
+					`<Upload><Key>k</Key><UploadId>u1</UploadId></Upload></ListMultipartUploadsResult>`
+			case r.Method == http.MethodGet:
+				return 200, nil, `<ListPartsResult><IsTruncated>false</IsTruncated></ListPartsResult>`
+			}
+			return 403, nil, s3Error("AccessDenied")
+		}}
+		bd, err := NewBucketDeleter(false, "s3://bkt/k", rep, 4, false, false, true, offlineSessionWith(t, fake), sf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bd.abortOnly, bd.dryRun = true, dry
+		err = bd.delete()
+		return err, len(fake.calls)
+	}
+	var out, errOut strings.Builder
+	chatty := &chattyReporter{out: &out, errOut: &errOut}
+	excluded := &selectFlags{rules: []filterRule{{pattern: "*", glob: mustGlob(t, "*", true)}}}
+	if err, calls := run(t, chatty, excluded, false); err != nil || calls != 0 ||
+		!strings.Contains(errOut.String(), "so nothing is aborted") {
+		t.Errorf("excluded: %v, %d requests, notes %q", err, calls, errOut.String())
+	}
+	err, _ := run(t, chatty, &selectFlags{}, false)
+	if err == nil || !strings.Contains(err.Error(), "s3://bkt/k (upload ID u1)") {
+		t.Errorf("a refused abort: %v, want its key and upload ID", err)
+	}
+	if src, _, _ := failedObject(err); src != "s3://bkt/k" {
+		t.Errorf("a refused abort's src %q, want its key", src)
+	}
+	var js strings.Builder
+	j := &jsonReporter{enc: json.NewEncoder(&js), errOut: &errOut}
+	if err, _ := run(t, j, &selectFlags{}, true); err != nil || !strings.Contains(js.String(), `"parts":0`) {
+		t.Errorf("dry run of an upload with no parts: %v, %s", err, js.String())
 	}
 }
