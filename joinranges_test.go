@@ -140,7 +140,7 @@ func TestJoinRanges(t *testing.T) {
 						t.Errorf("%d and %d ranges begun by one worker, want none", srcBegun, dstBegun)
 					}
 					// A range costs each side up to two pages past its end, and one that gives little is one of spareRequests.
-					if most := 2 * (spanRequests(max(len(c.src), len(c.dst)), pageSize, workers)); max(srcAll, dstAll) > most {
+					if most := 2 * spanRequests(max(len(c.src), len(c.dst)), pageSize, workers, 0); max(srcAll, dstAll) > most {
 						t.Errorf("%d and %d requests, want at most %d a side", srcAll, dstAll, most)
 					}
 					if workers == 16 && c.faster && took > time.Duration(plain)*delay/2 {
@@ -172,9 +172,13 @@ func testJoinRangesRandom(t *testing.T, runs, splits int, ignores bool) {
 	}
 	split := 0
 	for run := range runs {
+		folders := !ignores && run%2 == 0 // some names in folders, after a page and more in none: split at folders too
 		all := make([]string, 30+rng.IntN(600))
 		for i := range all {
 			all[i] = name()
+			if folders && rng.IntN(4) > 0 {
+				all[i] = chars[rng.IntN(len(chars))] + "/" + all[i]
+			}
 		}
 		slices.Sort(all)
 		all = slices.Compact(all)
@@ -183,6 +187,14 @@ func testJoinRangesRandom(t *testing.T, runs, splits int, ignores bool) {
 		size := 2 + rng.IntN(20)
 		src := &flatBucket{keys: pick(inSrc), pageSize: size, delay: time.Duration(rng.IntN(300)) * time.Microsecond}
 		dst := &flatBucket{keys: pick(inDst), pageSize: size, delay: time.Duration(rng.IntN(300)) * time.Microsecond}
+		if folders {
+			loose := numbered("      ", 2*size) // before the others
+			for _, b := range []*flatBucket{src, dst} {
+				b.keys = append(slices.Clone(loose), b.keys...)
+				slices.Sort(b.keys)
+				withDelimiter(b)
+			}
+		}
 		if ignores {
 			ignore := func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
 				in.StartAfter = nil
@@ -577,6 +589,7 @@ func withDelimiter(b *flatBucket) *flatBucket {
 			return nil, nil
 		}
 		out, prefix, last := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}, aws.ToString(in.Prefix), ""
+		left := 0 // entries after the start-after
 		for _, k := range b.keys {
 			rest, ok := strings.CutPrefix(k, prefix)
 			if !ok {
@@ -585,10 +598,19 @@ func withDelimiter(b *flatBucket) *flatBucket {
 			i := strings.IndexByte(rest, '/')
 			if i < 0 {
 				out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(1)})
+				if k > aws.ToString(in.StartAfter) {
+					left++
+				}
 			} else if f := prefix + rest[:i+1]; f != last {
 				out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String(f)})
 				last = f
+				if f > aws.ToString(in.StartAfter) {
+					left++
+				}
 			}
+		}
+		if b.truncate && in.StartAfter != nil {
+			out.IsTruncated = aws.Bool(left > b.pageSize)
 		}
 		return out, nil
 	}

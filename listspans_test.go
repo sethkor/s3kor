@@ -28,6 +28,7 @@ type flatBucket struct {
 	keys     []string
 	pageSize int
 	delay    time.Duration
+	truncate bool // a lookup of folders is truncated where more than a page of entries is left (withDelimiter)
 	reqs     []*s3.ListObjectsV2Input
 	now, top int // requests in flight, and the most at once
 	// before, when set, may answer a request itself (an output or an error), after its delay, or change it.
@@ -100,7 +101,8 @@ func (b *flatBucket) remove(objects []types.Object) {
 	b.keys = slices.DeleteFunc(slices.Clone(b.keys), func(k string) bool { return gone[k] })
 }
 
-// counts is the requests made: all of them, the serial listing's (never from a start-after), and the ranges begun.
+// counts is the requests made: all of them, the serial listing's (never from a start-after), and the ranges begun (not
+// the lookups of folders, with a delimiter from a start-after).
 func (b *flatBucket) counts() (all, serial, begun int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -108,7 +110,7 @@ func (b *flatBucket) counts() (all, serial, begun int) {
 		switch {
 		case r.StartAfter == nil:
 			serial++
-		case r.ContinuationToken == nil:
+		case r.ContinuationToken == nil && aws.ToString(r.Delimiter) == "":
 			begun++
 		}
 	}
@@ -117,10 +119,28 @@ func (b *flatBucket) counts() (all, serial, begun int) {
 
 // spanRequests is the most requests listing n keys by key range may make: each that gives less than half a page is
 // one of spareRequests, or of one more for every 4 that gave a page, or a range's last (a range for each worker and the
-// serial listing); each other gives at least half a page.
-func spanRequests(n, pageSize, workers int) int {
+// serial listing); each other gives at least half a page. Only a listing that made lookups of the level's folders may
+// make those as well, and provenSpare more.
+func spanRequests(n, pageSize, workers, lookups int) int {
 	pages := 2 * n / pageSize
-	return pages + pages/4 + spareRequests + workers + 1
+	most := pages + pages/4 + spareRequests + workers + 1
+	if lookups > 0 {
+		most += lookups + provenSpare
+	}
+	return most
+}
+
+// lookups is the listings asked for with a delimiter.
+func (b *flatBucket) lookups() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, r := range b.reqs {
+		if aws.ToString(r.Delimiter) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // listed lists api under prefix through listAllObjects, and returns the keys given, sorted.
@@ -231,11 +251,11 @@ func TestListSpans(t *testing.T) {
 					plain := (len(c.keys) + b.pageSize - 1) / b.pageSize
 					all, serial, begun := b.counts()
 					t.Logf("%d requests (%d the serial listing's, %d ranges begun) for %d pages", all, serial, begun, plain)
-					if most := spanRequests(len(c.keys), b.pageSize, workers); all > most || serial > plain {
+					if most := spanRequests(len(c.keys), b.pageSize, workers, b.lookups()); all > most || serial > plain {
 						t.Errorf("%d requests, %d of them the serial listing's; want at most %d, and %d", all, serial, most, plain)
 					}
-					if b.top > workers+1 {
-						t.Errorf("%d requests at once, want at most %d", b.top, workers+1)
+					if b.top > workers+2 { // the serial listing's, and a lookup of folders
+						t.Errorf("%d requests at once, want at most %d", b.top, workers+2)
 					}
 					if c.split && serial*3 > plain*2 {
 						t.Errorf("the serial listing made %d requests of a plain one's %d; want it spared a third", serial, plain)
@@ -273,6 +293,9 @@ func TestListSpansAnySplit(t *testing.T) {
 		slices.Sort(starts)
 		starts = slices.Compact(starts)
 		b := &flatBucket{keys: keys, pageSize: 2 + rng.IntN(20), delay: time.Duration(50+rng.IntN(300)) * time.Microsecond}
+		if run%2 == 0 {
+			b = withDelimiter(b) // split at folders too
+		}
 		guess := func(_ string, page []types.Object) []string {
 			last := aws.ToString(page[len(page)-1].Key)
 			at, found := slices.BinarySearch(starts, last)
@@ -294,7 +317,7 @@ func TestListSpansAnySplit(t *testing.T) {
 			continue
 		}
 		workers := 1 + rng.IntN(16)
-		err = listWithSpans(t.Context(), b, input, first, 0, workers, guess, func(objects []types.Object) {
+		err = listWithSpans(t.Context(), b, input, first, 0, workers, "", guess, func(objects []types.Object) {
 			mu.Lock()
 			defer mu.Unlock()
 			for _, o := range objects {
@@ -310,7 +333,7 @@ func TestListSpansAnySplit(t *testing.T) {
 			t.Fatalf("run %d, %d workers, pages of %d: listed %d keys, want %d, each once\nkeys %q\nstarts %q", run, workers,
 				b.pageSize, len(got), len(keys), keys, starts)
 		}
-		if most := spanRequests(len(keys), b.pageSize, workers); all > most {
+		if most := spanRequests(len(keys), b.pageSize, workers, b.lookups()); all > most {
 			t.Errorf("run %d: %d requests, want at most %d", run, all, most)
 		}
 		if begun > 0 {

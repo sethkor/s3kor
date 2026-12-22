@@ -450,8 +450,8 @@ What `du` should do with each, in a build with the parallel listing ([PR
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
 | `listing/smallfirst/` | 1 folder of 2,000, 12 folders of 1, then 24 of 1,000 | list the folders of 1,000 alongside: faster, though the first folders listed are small (`Faster`: 0.6) |
 | `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
-| `listing/loosefirst/` | 1,500 in no folder, then 16 folders of 2,500 | list several key ranges at once, since the first page is in no folder: faster (no `Faster` yet) |
-| `listing/loosefirst` | the same objects, its prefix given without the `/` | find the one folder, then list several key ranges at once: faster (no `Faster` yet) |
+| `listing/loosefirst/` | 1,500 in no folder, then 16 folders of 2,500 | list several key ranges at once, since the first page is in no folder, split where its folders begin: faster (`Faster`: 0.6) |
+| `listing/loosefirst` | the same objects, its prefix given without the `/` | find the one folder, then the same: faster (`Faster`: 0.6) |
 
 `compare` should be about as fast as on `master` on big (folder by folder) and tiny (serially: its first page
 says so), and within flat's `Faster` bound, as it joins that by key range (joinranges.go). It does the same from above
