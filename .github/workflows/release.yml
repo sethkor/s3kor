@@ -112,7 +112,7 @@ jobs:
       accept-slower: ${{ inputs.accept-slower }}
 
   # The tag, made with a deploy key: the "release tags: creation" ruleset lets only administrators and deploy keys
-  # make v* tags, so a token with Write here can't tag code of its own for `go install …@latest` (CONTRIBUTING.md,
+  # make tags, so a token with Write here can't tag code of its own for `go install …@latest` (CONTRIBUTING.md,
   # Releases). GitHub Actions' own token can't be let past it in a personal account's repository. A job of its own,
   # with no action and no checkout, so nothing else is on the machine that holds the key.
   tag:
@@ -123,20 +123,27 @@ jobs:
     permissions: {}
     steps:
       - name: Tag the commit the checks ran on
+        # "Re-run failed jobs" skips the version job, so its owner and highest version checks are made again here,
+        # before there's a tag. This commit's own tag passes: a re-run after tagging pushes nothing new.
         env:
           GH_TOKEN: ${{ github.token }}   # only to read GitHub's host keys
           KEY: ${{ secrets.RELEASE_TAG_KEY }}
           TAG: ${{ needs.version.outputs.tag }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
         run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::the release environment has no RELEASE_TAG_KEY (CONTRIBUTING.md, Releases)"
-            exit 1
-          fi
+          fail() { echo "::error::$*"; exit 1; }
+          [ "$ACTOR" = "$OWNER" ] || fail "only $OWNER releases (this run is $ACTOR's)"
+          [ -n "$KEY" ] || fail "the release environment has no RELEASE_TAG_KEY (CONTRIBUTING.md, Releases)"
           umask 077
           printf '%s\n' "$KEY" >"$RUNNER_TEMP/key"
           # GitHub's own host keys, over HTTPS, so ssh can't be sent to another host.
           gh api meta --jq '.ssh_keys[] | "github.com " + .' >"$RUNNER_TEMP/hosts"
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/hosts"
+          tags=$(git ls-remote --refs "git@github.com:$GITHUB_REPOSITORY.git" 'refs/tags/v*') || fail "couldn't list the tags"
+          last=$(printf '%s\n' "$tags" | sed 's|.*refs/tags/||' | sort -V | tail -1)
+          [ "$(printf '%s\n%s\n' "$last" "$TAG" | sort -V | tail -1)" = "$TAG" ] ||
+            fail "$TAG isn't above the last tag, $last: release again with the next version"
           git init -q "$RUNNER_TEMP/repo"
           cd "$RUNNER_TEMP/repo"
           git fetch -q --depth=1 "git@github.com:$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
@@ -180,13 +187,20 @@ jobs:
             echo "::warning::no benchmarks from the benchmarks job: the release goes without them"
             rm -f "$BENCH/benchmarks.json" "$BENCH/benchmarks.md"
           fi
-      - name: The tag is this commit's, and has no release yet
+      - name: The tag is this commit's, the highest, and has no release yet
         # A re-run after GoReleaser made a release, even a draft, stops here: release again with the next version.
+        # The owner and version checks are made here too: an older version's re-run would replace the newer one as
+        # latest, and in the cask and the Scoop manifest.
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           fail() { echo "::error::$*"; exit 1; }
+          [ "$ACTOR" = "$OWNER" ] || fail "only $OWNER releases (this run is $ACTOR's)"
+          last=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          [ "$last" = "$TAG" ] || fail "$TAG isn't the highest version tag ($last is): release again with the next version"
           [ "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA" ] || fail "$TAG isn't on $GITHUB_SHA"
           # The list has drafts too, which reading one release by its tag leaves out.
           ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id") ||
