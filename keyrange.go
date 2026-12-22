@@ -35,6 +35,11 @@ func (r keyRange) past(key string) bool {
 	return r.stopAt != "" && key > r.stopAt
 }
 
+// misses reports whether no key starting with prefix is in the range.
+func (r keyRange) misses(prefix string) bool {
+	return r.past(prefix) || (r.startAfter > prefix && !strings.HasPrefix(r.startAfter, prefix))
+}
+
 // rebase is the range of the keys to+name whose from+name is in r: a sync's range is of the source's keys, and its
 // destination has the same names below another root. A bound outside from's keys leaves out all of them or none.
 func (r keyRange) rebase(from, to string) keyRange {

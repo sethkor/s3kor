@@ -488,7 +488,7 @@ func TestSyncKeyRangeBoundsDestination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, pageSize := range []int{0, 7, 25} { // in one page, by folder (a page is in one folder), and serially
+	for _, pageSize := range []int{0, 7, 25, 50} { // in one page, by folder (a page is in 1 to 4 folders), and serially (in 6)
 		for _, keys := range []keyRange{
 			{startAfter: "f03/k4"}, {stopAt: "f03/k4"}, {startAfter: "f08/k2", stopAt: "f10/k6"},
 			{startAfter: "f08", stopAt: "f08/k5"}, {startAfter: "f08/", stopAt: "f09"}, {startAfter: "g"}, {stopAt: "a"},
@@ -537,7 +537,7 @@ func TestSyncKeyRangeBoundsDestination(t *testing.T) {
 						return copied, deleted, lists
 					}
 					copied, deleted, lists := run(false)
-					allCopied, allDeleted, allLists := run(true)
+					allCopied, allDeleted, _ := run(true)
 					if !slices.Equal(copied, allCopied) || !slices.Equal(deleted, allDeleted) {
 						t.Errorf("from %s: copied %q, deleted %q; the map path copied %q, deleted %q", src, copied, deleted,
 							allCopied, allDeleted)
@@ -552,12 +552,51 @@ func TestSyncKeyRangeBoundsDestination(t *testing.T) {
 						if len(copied) == 0 || len(deleted) == 0 {
 							t.Errorf("from %s: copied %q, deleted %q, want some of each", src, copied, deleted)
 						}
-						if lists >= allLists {
-							t.Errorf("from %s: %d listings of the destination, want fewer than the whole's %d", src, lists, allLists)
+						if whole := (len(dest) + pageSize - 1) / pageSize; lists >= whole {
+							t.Errorf("from %s: %d listings of the destination, want fewer than its %d pages", src, lists, whole)
 						}
 					}
 				}
 			})
+		}
+	}
+}
+
+// A local source's folders outside the key range cost no request at the destination, and don't count as small ones,
+// which would leave the rest of a resumed sync to one serial listing (mostlySmall).
+func TestSyncKeyRangeFoldersOutside(t *testing.T) {
+	local := t.TempDir()
+	var dest []stubObject
+	for f := range minFoldersToJudge + 10 {
+		folder := fmt.Sprintf("f%03d", f)
+		if err := os.Mkdir(filepath.Join(local, folder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(local, folder, "k0"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for k := range 10 {
+			dest = append(dest, stubObject{fmt.Sprintf("m/%s/k%d", folder, k), "2099-01-01T00:00:00.000Z"})
+		}
+	}
+	first := fmt.Sprintf("f%03d/", minFoldersToJudge+8) // the last two folders
+	stub := &bucketsStub{pageSize: 7, buckets: map[string][]stubObject{"dst": dest}}
+	sy, err := NewSync(false, local, "s3://dst/m", 4, &recordingReporter{}, offlineSessionWith(t, stub.client()),
+		uploadTemplate(), "", false, withSelection(&selectFlags{keys: keyRange{startAfter: first}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := sy.newJoin(nil)
+	if j == nil {
+		t.Fatal("newJoin took the map path, want a join")
+	}
+	waitOrFail(t, func() { j.run(func(_, _ *joinEntry) {}) })
+	if got := j.listed.Load(); got != 2 {
+		t.Errorf("%d folders judged, want the 2 in the range", got)
+	}
+	for _, p := range stub.prefixes {
+		if name, ok := strings.CutPrefix(p, "dst/m/"); ok && name != "" && name < first {
+			t.Errorf("listed %q, a folder outside the range", p)
 		}
 	}
 }
