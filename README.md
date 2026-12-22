@@ -960,8 +960,9 @@ s3kor cp -r s3://src-bucket/ --profile src --dest-profile dest --storage-class S
 
 **The archive can be at most 5 TiB.** S3 takes objects up to 48.8 TiB, but in at most 10,000 parts, which s3kor holds in
 memory, so larger archives would need several times the memory ([issue 304](https://github.com/sethkor/s3kor/issues/304)). A source that
-could make a bigger one is refused before anything is uploaded (exit `2`): archive it in pieces, by prefix or with
-`--start-after` and `--stop-at`.
+could make a bigger one, by its size when the run starts, is refused before anything is uploaded (exit `2`): archive it
+in pieces, by prefix or with `--start-after` and `--stop-at`. One that grows during the run can take the archive to
+about 5.5 TiB (**Size**, below).
 
 The archive is the same as one written to a file, but for failures:
 
@@ -989,7 +990,7 @@ The archive is the same as one written to a file, but for failures:
   size suggests; if so many are restored that the archive outgrows the parts, it is aborted and the error says so. An
   object replaced after it was listed fails, as with a file.
 - **Memory:** the archive's own, above, plus the upload's: about 110 MiB, or about four parts where that is more, for an
-  archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.0 GiB).
+  archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.3 GiB).
 - **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run
   would archive this one's archive: write it outside the source's prefix, or `--exclude` it. Buckets are compared by
   name, so an access point's alias isn't recognised.
