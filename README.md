@@ -978,9 +978,12 @@ The archive is the same as one written to a file, but for failures:
 - **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run
   would archive this one's archive: write it outside the source's prefix, or `--exclude` it. Buckets are compared by
   name, so an access point's alias isn't recognised.
-- **Flags:** `--sse`, `--sse-kms-key-id`, `--acl`, `--storage-class`, `--metadata`, `--tags` and `--accelerate` apply to
-  the archive and to a manifest in S3. An `S3KOR_OPT_*` class goes by each one's own size, the archive's as the listing
-  gives it. `--content-type` (`application/x-tar` without it), `--content-encoding`, `--content-disposition`,
+- **Nothing to archive** is an error, so a mistyped prefix never replaces an archive with an empty one: exit `2` where
+  the source's listing gives no object, `1` where `--skip-archived` skips them all.
+- **Flags:** `--sse`, `--sse-kms-key-id`, `--acl`, `--metadata`, `--tags` and `--accelerate` apply to the archive and to
+  a manifest in S3. `--storage-class` is the archive's alone, an `S3KOR_OPT_*` class going by its size as the listing
+  gives it: the manifest is always in `STANDARD`, so that what is in the archive can be read without a restore.
+  `--content-type` (`application/x-tar` without it), `--content-encoding`, `--content-disposition`,
   `--cache-control` and `--expires` are the archive's alone.
 - **Overwriting:** as `cp` does, by default. With `--no-clobber`, an archive that exists is kept (exit `0`) without
   listing the source, and one created during the run is kept by the conditional write; neither writes a manifest (its

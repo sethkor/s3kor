@@ -69,8 +69,8 @@ func noClobberOption() copierOption {
 		ifSourceNewer: aws.Bool(false)})
 }
 
-// --tar s3://... uploads the archive in parts, whole and readable, and then the manifest: to S3, with a Content-Type
-// and an S3KOR_OPT_ class of its own, or to a file. The size worked out from the listing is right.
+// --tar s3://... uploads the archive in parts, whole and readable, and then the manifest: to S3, with its own Content-Type and
+// in STANDARD, or to a file. The size worked out from the listing is right.
 func TestTarToS3(t *testing.T) {
 	big := pattern(3*transferPartSize + 1000)
 	objects := map[string]tarObject{
@@ -110,7 +110,7 @@ func TestTarToS3(t *testing.T) {
 		if isS3URI(manifest) {
 			h := dest.headers["arc.jsonl"]
 			if h.Get("Content-Type") != tarManifestContentType || h.Get("X-Amz-Storage-Class") != "STANDARD" {
-				t.Errorf("the manifest's headers %v, want %s in STANDARD, by its own size", h, tarManifestContentType)
+				t.Errorf("the manifest's headers %v, want %s in STANDARD", h, tarManifestContentType)
 			}
 		} else if b, err := os.ReadFile(manifest); err != nil {
 			t.Error(err)
@@ -418,6 +418,40 @@ func TestTarToS3SkipArchived(t *testing.T) {
 	}
 }
 
+// A source with nothing to archive, a mistyped prefix say, never replaces an archive with an empty one: neither where
+// the listing is empty, nor where --skip-archived skips all there is.
+func TestTarToS3Nothing(t *testing.T) {
+	cold := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/cold" {
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
+				"<Error><Code>InvalidObjectState</Code><StorageClass>GLACIER</StorageClass></Error>"))}, nil
+		}
+		return tarStub(map[string]tarObject{"cold": {body: []byte("c")}}, 0)(r)
+	})
+	for _, tt := range []struct {
+		name   string
+		source httpClientFunc
+		exit   int
+		want   string
+	}{
+		{"an empty listing", tarStub(nil, 0), exitUsage, "no object to archive"},
+		{"all skipped", cold, exitFailed, "no object was left to archive"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dest := newStreamStub()
+			dest.objects["arc.tar"], dest.objects["m.jsonl"] = []byte("old"), []byte("old")
+			err := tarToS3{source: tt.source, dest: dest, manifest: "s3://dest/m.jsonl",
+				opts: []copierOption{withSkipArchived(true)}}.run(t)
+			if err == nil || exitCode(err) != tt.exit || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error %v, exit %d; want %q, exit %d", err, exitCode(err), tt.want, tt.exit)
+			}
+			if string(dest.objects["arc.tar"]) != "old" || string(dest.objects["m.jsonl"]) != "old" {
+				t.Errorf("objects %q, want the old archive and manifest untouched", dest.objects)
+			}
+		})
+	}
+}
+
 // An archive over 5 TiB is refused before anything is uploaded; one whose source outgrows the parts its listing allowed
 // for is aborted, with an error that says so.
 func TestTarToS3Size(t *testing.T) {
@@ -601,18 +635,25 @@ func TestCheckWritable(t *testing.T) {
 }
 
 // The headers that describe the archive aren't the manifest's, and --content-type needs no --metadata-directive.
+// The archive gets its flags' properties. The manifest gets them too, but for the archive's own headers and its storage
+// class: it is always in STANDARD, to be read without a restore.
 func TestTarToS3Properties(t *testing.T) {
 	dest := newStreamStub()
+	template := uploadTemplate()
+	template.StorageClass = tmtypes.StorageClassDeepArchive
 	if err := (tarToS3{source: tarStub(map[string]tarObject{"a": {body: []byte("a")}}, 0), dest: dest,
-		manifest: "s3://dest/m.jsonl", opts: []copierOption{withObjectProps(testProps("application/x-custom",
+		template: template, manifest: "s3://dest/m.jsonl", opts: []copierOption{withObjectProps(testProps("application/x-custom",
 			map[string]string{"owner": "me"}, nil))}}).run(t); err != nil {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]string{"arc.tar": "application/x-custom", "m.jsonl": tarManifestContentType} {
-		h := dest.headers[key]
+		h, class := dest.headers[key], tmtypes.StorageClassStandard
+		if key == "arc.tar" {
+			class = tmtypes.StorageClassDeepArchive
+		}
 		if h.Get("Content-Type") != want || h.Get("X-Amz-Meta-Owner") != "me" ||
-			h.Get("X-Amz-Storage-Class") != string(tmtypes.StorageClassStandard) {
-			t.Errorf("%s: headers %v, want Content-Type %s, the metadata and STANDARD", key, h, want)
+			h.Get("X-Amz-Storage-Class") != string(class) {
+			t.Errorf("%s: headers %v, want Content-Type %s, the metadata and %s", key, h, want, class)
 		}
 	}
 }

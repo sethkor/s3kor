@@ -144,8 +144,8 @@ func NewTarUploader(detectRegion bool, source, tarPath, manifestPath string, thr
 	return cp, nil
 }
 
-// newManifestCopier makes the copier that uploads the manifest to uri, with the archive's credentials, flags and
-// storage class (an S3KOR_OPT_ class goes by the manifest's own size). The headers that describe the archive itself
+// newManifestCopier makes the copier that uploads the manifest to uri, with the archive's credentials and flags, but
+// always in STANDARD: it says what is in the archive, so reading it mustn't take a restore. The headers that describe the archive itself
 // (--content-type, --content-encoding and the like) aren't the manifest's.
 func (cp *BucketCopier) newManifestCopier(detectRegion bool, uri string, sess *awsSession, destProfile string,
 	accelerate bool) (*BucketCopier, error) {
@@ -170,11 +170,11 @@ func (cp *BucketCopier) newManifestCopier(detectRegion bool, uri string, sess *a
 			return nil, err
 		}
 	}
-	m := &BucketCopier{dest: *dest, destSvc: svc, template: cp.template, optimize: cp.optimize,
+	m := &BucketCopier{dest: *dest, destSvc: svc, template: cp.template,
 		overwrite: cp.overwrite, noGuessMimeType: cp.noGuessMimeType, threads: cp.threads, rep: silentReporter{}}
 	m.dest.Path = "/" + key
 	t := &m.template
-	t.Bucket = aws.String(dest.Host)
+	t.Bucket, t.StorageClass = aws.String(dest.Host), tmtypes.StorageClassStandard
 	t.ContentType, t.ContentEncoding, t.ContentDisposition, t.CacheControl, t.Expires = nil, nil, nil, nil, nil
 	m.uploadManager = newTransferManager(svc, m.sizes, m.putOptions)
 	return m, cp.outsideSource("tar-manifest", key, m)
@@ -400,7 +400,12 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	var archiveErr error
 	// ctx.Err() first: once it is set, reportObject drops the failures the stop itself caused.
 	if ctx.Err() == nil && len(cp.errorList.errorList) == 0 && cp.srcLister.listError() == nil {
-		if archiveErr = t.archive.end(); archiveErr == nil {
+		if t.archive.entries == 0 { // --skip-archived skipped them all, or they went since they were counted
+			archiveErr = errors.New("no object was left to archive")
+		} else {
+			archiveErr = t.archive.end()
+		}
+		if archiveErr == nil {
 			_ = pw.Close() // the archive is whole: the upload may complete
 		} else {
 			cancel(archiveErr)
@@ -535,6 +540,10 @@ func (cp *BucketCopier) prepareTarUpload(ctx context.Context) (sizes transferSiz
 		return fail(fmt.Errorf("not written: %d of the source's keys can't be archived, so leave them out with --exclude "+
 			"(up to %d are named): %s", est.refused, tarRefusalsShown, strings.Join(est.refusals, "; ")))
 	}
+	if est.objects == 0 && est.archived == 0 {
+		return fail(asSetupError(errors.New("not written: the source has no object to archive, so check its bucket, prefix " +
+			"and filters")))
+	}
 	if est.most() > maxObjectSize {
 		return fail(asSetupError(fmt.Errorf("not written: the archive of %d objects would be up to %s, over the 5 TiB "+
 			"that s3kor uploads as one object: archive the source in parts, by prefix or with --start-after and --stop-at",
@@ -596,9 +605,6 @@ func (cp *BucketCopier) writeTarManifest(ctx context.Context, dst string) {
 	case up.manifest != nil:
 		m := up.manifest
 		bucket, key = m.dest.Host, strings.TrimPrefix(m.dest.Path, "/")
-		if m.optimize != nil {
-			m.template.StorageClass = tmtypes.StorageClass(m.optimizeStorageClass(size))
-		}
 		err = m.uploadStream(ctx, key, spool, tarManifestContentType, transferSizes{part: stdinPartSize(0, max(size, 1))})
 	default:
 		err = writeManifestFile(up.manifestFile, spool, cp.overwrite.noClobber)

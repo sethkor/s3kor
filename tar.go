@@ -792,6 +792,7 @@ type tarArchive struct {
 	sidecar  *os.File    // --tar-manifest, or nil
 	err      error       // the first failure to write the archive or the manifest: nothing more is written
 	failed   atomic.Bool // err is set, or an upload's run was stopped; read without mu by broken
+	entries  int64       // objects archived whole, as the manifest lists them
 	whole    bool        // --tar to S3: an object that fails part way fails the archive, rather than ending in zeros
 }
 
@@ -938,6 +939,7 @@ func (a *tarArchive) addLocked(hdr *tar.Header, body io.Reader, key string, m ob
 	if _, err := a.manifest.Write(append(line, '\n')); err != nil {
 		return a.fail(fmt.Errorf("writing the manifest: %w", err))
 	}
+	a.entries++
 	return readErr
 }
 
