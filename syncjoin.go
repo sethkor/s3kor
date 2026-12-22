@@ -65,7 +65,9 @@ type joinSide struct {
 	// (fewBigFolders).
 	bigFolders func(ctx context.Context) (bool, error)
 	span       func(folders []string) joinProducer // the entries of the given folders, in the union's order
-	fail       func(err error)                     // records the side's failure
+	// misses, where set, reports whether folder is wholly outside the side's key range, so that span has nothing of it.
+	misses func(folder string) bool
+	fail   func(err error) // records the side's failure
 }
 
 // syncJoin joins a sync's source and destination.
@@ -113,7 +115,8 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 			return nil
 		}
 		j.src = src.side(sy.srcLister)
-		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot, q: src.q}.side(sy.destLister)
+		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot, q: src.q,
+			ranged: sy.destRange(src.root, destRoot)}.side(sy.destLister)
 		j.destKey = func(name string) string { return destRoot + name }
 		j.srcKey = func(e *joinEntry) string { return sy.s3DestKey(aws.ToString(e.obj.Key)) }
 	case sy.dest.Scheme == "s3": // from a local folder
@@ -128,7 +131,8 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 			return nil
 		}
 		j.src = localSide{sy: sy, root: sy.source.Path, source: true, onLink: onLink}.side()
-		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot}.side(sy.destLister)
+		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot,
+			ranged: sy.destRange("", destRoot)}.side(sy.destLister)
 		j.destKey = func(name string) string { return destRoot + name }
 		j.srcKey = func(e *joinEntry) string {
 			_, key := sy.uploadPaths(e.file)
@@ -182,6 +186,16 @@ func (sy *BucketSyncer) concurrent() int {
 		return sy.srcLister.threads
 	}
 	return cap(sy.threads)
+}
+
+// destRange is the source's key range as the S3 destination's keys, to bound its listings by: the destination's keys
+// outside it are never compared, nor deleted (selectedAtDest). srcRoot and destRoot are the two sides' roots; a local
+// source's is "", as its range is of paths below its folder. nil: no range.
+func (sy *BucketSyncer) destRange(srcRoot, destRoot string) *selection {
+	if sy.sel == nil || !sy.sel.keys.set() {
+		return nil
+	}
+	return &selection{keys: sy.sel.keys.rebase(srcRoot, destRoot)}
 }
 
 // mappedRoot is the destination's root for a source root: rename maps root+name to it plus name for any name, a
@@ -462,9 +476,17 @@ func (j *syncJoin) joinRun(folders []string, pair func(src, dst *joinEntry)) {
 	}
 	var entries int64
 	j.merge(j.open(j.src.span(folders)), j.open(j.dst.span(folders)), nil, pair, &entries, nil)
-	j.listed.Add(int64(len(folders)))
-	if entries < smallFolderKeys*int64(len(folders)) {
-		j.small.Add(int64(len(folders)))
+	// A local source's level gives the folders outside the key range too. They join as empty, which says nothing of the
+	// size of those in it, so they aren't judged.
+	judged := int64(len(folders))
+	for _, f := range folders {
+		if j.dst.misses != nil && j.dst.misses(f) {
+			judged--
+		}
+	}
+	j.listed.Add(judged)
+	if entries < smallFolderKeys*judged {
+		j.small.Add(judged)
 	}
 }
 
@@ -599,7 +621,7 @@ type s3Side struct {
 	bucket     string
 	root, q    string
 	source     *BucketLister // the source's lister, whose selection picks its keys; nil: the destination, all of them
-	ranged     *selection    // the source's key range, where it bounds the listings
+	ranged     *selection    // the key range that bounds the listings, in this side's keys (destRange); nil: none
 	found      func(objects, bytes int64)
 	countBytes bool // found counts the bytes too (S3 to S3)
 	// first holds the first page bigFolders listed, for a serial join's listing to start from rather than list again.
@@ -622,10 +644,16 @@ func (s s3Side) side(lister *BucketLister) joinSide {
 		count:      s.count,
 		bigFolders: s.bigFolders,
 		listable:   s.listable,
+		misses:     s.misses,
 		fail: func(err error) {
 			lister.setListError(fmt.Errorf("listing s3://%s: %w", s.bucket, err))
 		},
 	}
+}
+
+// misses reports whether folder (below root) is wholly outside the side's key range.
+func (s s3Side) misses(folder string) bool {
+	return s.ranged != nil && s.ranged.keys.misses(s.root+folder)
 }
 
 // listable asks for one key of folder sub's own prefix: false if it is refused (AccessDenied). Any other failure is
@@ -638,7 +666,7 @@ func (s s3Side) listable(ctx context.Context, sub string) bool {
 
 // bigFolders lists the first page of the side's keys, from its key range's start, and reports whether it is worth
 // joining by folder as PR 194's listing judges it (fewBigFolders): truncated, its keys in 1 to maxFanOutFolders
-// first-level folders below root.
+// first-level folders below root. A page that reaches the end of the key range is all there is to list.
 func (s s3Side) bigFolders(ctx context.Context) (bool, error) {
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(s.root + s.q)}
 	if a := s.ranged.startAfter(); a != "" {
@@ -650,6 +678,9 @@ func (s s3Side) bigFolders(ctx context.Context) (bool, error) {
 	}
 	if s.first != nil {
 		s.first.page = page
+	}
+	if n := len(page.Contents); n > 0 && s.ranged.pastRange(aws.ToString(page.Contents[n-1].Key)) {
+		return false, nil
 	}
 	return fewBigFolders(page, s.root), nil
 }
@@ -708,8 +739,12 @@ func (s s3Side) level(sub string) joinProducer {
 				folders = append(folders, aws.ToString(p.Prefix))
 			}
 			for _, f := range folders {
+				if s.ranged.pastRange(f) {
+					past = true // and so is every key and folder after it
+					continue
+				}
 				name, ok := strings.CutPrefix(f, s.root)
-				if ok && strings.HasPrefix(f, prefix) && f != lastFolder && !s.ranged.pastRange(f) {
+				if ok && strings.HasPrefix(f, prefix) && f != lastFolder {
 					batch = append(batch, joinEntry{name: name, folder: true})
 					lastFolder = f
 				}
@@ -731,8 +766,11 @@ func (s s3Side) level(sub string) joinProducer {
 // that runs on into the folders after it, and a folder of 1,000 keys one request, not two. Several folders, or one
 // once a folder's own prefix has been refused (AccessDenied: an IAM policy that limits s3:ListBucket to the prefix
 // given), are listed with the listing's own prefix from the first, up to the end of the last. The keys between them
-// (loose keys, which level joins) are left out.
+// (loose keys, which level joins) are left out. Folders all outside the key range cost no request.
 func (s s3Side) span(folders []string) joinProducer {
+	if len(folders) > 0 && !slices.ContainsFunc(folders, func(f string) bool { return !s.misses(f) }) {
+		return func(context.Context, func([]joinEntry) bool) error { return nil }
+	}
 	whole := s.list(folders, "")
 	if len(folders) != 1 || s.ownRefused == nil {
 		return whole
