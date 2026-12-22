@@ -252,8 +252,8 @@ func linkTarget(path string) string {
 // everything up to path's last separator, with nothing cleaned: except on Windows, a ".." in either is then resolved as
 // the system does, through a linked folder, where filepath.Dir and Join would drop it with the name before it
 // (https://github.com/sethkor/s3kor/issues/225). Windows drops it that way itself when it opens the path, so there a
-// ".." after a linked folder may still end somewhere other than where the link points. On Windows, one rooted without a drive (\foo) is on the link's own
-// drive, and one relative to a drive's current folder (C:foo) is left to the system.
+// ".." after a linked folder may still end somewhere other than where the link points. On Windows, one rooted without a
+// drive (\foo) is on the link's own drive, and one relative to a drive's current folder (C:foo) is left to the system.
 func linkedPath(path, dest string) string {
 	volume := filepath.VolumeName(path)
 	switch {

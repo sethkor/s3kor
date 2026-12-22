@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"slices"
 	"sort"
 	"strconv"
@@ -55,15 +56,12 @@ func listingStub(n int) httpClientFunc {
 	}
 }
 
-// peakHeap runs f and returns the most live heap it added, sampled while it ran: HeapAlloc after a GC, every 50 ms,
-// less HeapAlloc after a GC before it started, so what other tests in the package left behind doesn't count.
+// peakHeap runs f and returns the most live heap it added, sampled while it ran: what a GC every 50 ms found live, less
+// what one before it started did, so what other tests in the package left behind doesn't count.
 func peakHeap(f func() error) (uint64, error) {
-	var before runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
+	before := liveHeap()
 	stop, peak := make(chan struct{}), make(chan uint64)
 	go func() {
-		var ms runtime.MemStats
 		var top uint64
 		tick := time.NewTicker(50 * time.Millisecond)
 		defer tick.Stop()
@@ -73,19 +71,26 @@ func peakHeap(f func() error) (uint64, error) {
 				peak <- top
 				return
 			case <-tick.C:
-				runtime.GC()
-				runtime.ReadMemStats(&ms)
-				top = max(top, ms.HeapAlloc)
+				top = max(top, liveHeap())
 			}
 		}
 	}()
 	err := f()
 	close(stop)
 	top := <-peak
-	if top < before.HeapAlloc {
+	if top < before {
 		return 0, err
 	}
-	return top - before.HeapAlloc, err
+	return top - before, err
+}
+
+// liveHeap runs a GC and returns the bytes it found live. Not MemStats.HeapAlloc read after it: that also counts what
+// other goroutines allocate, garbage included, between the GC and the read, which a loaded machine can make long.
+func liveHeap() uint64 {
+	runtime.GC()
+	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(live)
+	return live[0].Value.Uint64()
 }
 
 // https://github.com/sethkor/s3kor/issues/85: cp -r of many small objects held a 5 MiB transfer manager buffer per download in flight (about

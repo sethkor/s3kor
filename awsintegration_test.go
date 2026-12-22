@@ -63,6 +63,7 @@ const (
 var (
 	awsRun     string // this run's prefix in main, payer and xregion, and part of its mb buckets' names
 	awsBinary  string // the s3kor binary under test
+	awsAccount string // the test account's ID
 	awsStaging string
 	awsMain    string
 	awsScratch string
@@ -121,8 +122,9 @@ func runAWS(m *testing.M) (code int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	awsAccount = strings.TrimSpace(string(account))
 	bucket := func(name string) string {
-		return "sethkor-s3kor-test-" + name + "-" + strings.TrimSpace(string(account))
+		return "sethkor-s3kor-test-" + name + "-" + awsAccount
 	}
 	awsStaging, awsMain, awsScratch = bucket("staging"), bucket("main"), bucket("scratch")
 	awsPayer, awsXReg = bucket("payer"), bucket("xregion")
