@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/sethkor/s3kor/internal/checksum"
 )
 
 // BucketSyncer stores everything we need to sync srcObjects to or from a bucket
@@ -136,8 +137,8 @@ func (sy *BucketSyncer) syncS3ToS3() {
 		src := s3URI(sy.source.Host, key)
 		sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
 			func() string { return s3URI(sy.dest.Host, destKey) },
-			func() (sameContent, string) {
-				return compareObjects(sy.svc, sy.source.Host, key, sy.destSvc, sy.dest.Host, destKey)
+			func() (checksum.Result, string) {
+				return checksum.Objects(sy.svc, sy.source.Host, key, sy.destSvc, sy.dest.Host, destKey)
 			},
 			func() {
 				sy.threads.acquire(1)
@@ -237,8 +238,8 @@ func (sy *BucketSyncer) syncFileToS3() {
 	pair := func(file fileJob, local, key string, details objDateSize, ok bool) {
 		sy.decide(ok, details, file.info.ModTime(), file.info.Size(), local,
 			func() string { return s3URI(sy.dest.Host, key) },
-			func() (sameContent, string) {
-				return compareFileAndObject(sy.destSvc, local, file.info.Size(), sy.dest.Host, key)
+			func() (checksum.Result, string) {
+				return checksum.FileAndObject(sy.destSvc, local, file.info.Size(), sy.dest.Host, key)
 			},
 			func() { u.start(file) },
 			func() { sy.rep.done(objectEvent{op: opSkip, src: local, bytes: file.info.Size()}) })
@@ -335,12 +336,12 @@ func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details
 	}
 	sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
 		func() string { return sy.downloadPath(key) },
-		func() (sameContent, string) {
+		func() (checksum.Result, string) {
 			path, err := localPath(sy.dest.Path, key)
 			if err != nil {
-				return contentDiffers, "" // downloadObjects refuses it and reports it (sethkor/s3kor#77)
+				return checksum.Differs, "" // downloadObjects refuses it and reports it (sethkor/s3kor#77)
 			}
-			return compareFileAndObject(sy.svc, path, details.size, sy.source.Host, key)
+			return checksum.FileAndObject(sy.svc, path, details.size, sy.source.Host, key)
 		},
 		func() { d.start(object) }, skip)
 }
