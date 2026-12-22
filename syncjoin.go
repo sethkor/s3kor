@@ -67,6 +67,7 @@ type joinSide struct {
 	span       func(folders []string) joinProducer // the entries of the given folders, in the union's order
 	// misses, where set, reports whether folder is wholly outside the side's key range, so that span has nothing of it.
 	misses func(folder string) bool
+	ahead  int             // how many folders a serial walk of a local side reads ahead at once (localSide.ahead)
 	fail   func(err error) // records the side's failure
 }
 
@@ -133,7 +134,8 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		if !ok {
 			return nil
 		}
-		j.src = localSide{sy: sy, root: sy.source.Path, source: true, onLink: onLink}.side()
+		j.src = localSide{sy: sy, root: sy.source.Path, source: true, onLink: onLink,
+			ahead: min(aheadWorkers, j.workers)}.side()
 		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot,
 			ranged: sy.destRange("", destRoot)}.side(sy.destLister)
 		j.destKey = func(name string) string { return destRoot + name }
@@ -161,7 +163,7 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		}
 		j.src = src.side(sy.srcLister)
 		j.dst = localSide{sy: sy, root: root, q: src.q,
-			missing: linkedBelow(sy.dest.Path, src.root)}.side()
+			missing: linkedBelow(sy.dest.Path, src.root), ahead: min(aheadWorkers, j.workers)}.side()
 		j.destKey = func(name string) string { return src.root + name }
 		j.srcKey = func(e *joinEntry) string { return aws.ToString(e.obj.Key) }
 		if sy.seen != nil {
@@ -995,6 +997,7 @@ type localSide struct {
 	onLink  func(rel string) // the source's: told of each symbolic link, by its path below root
 	missing bool             // the side is empty: root is below a symbolic link, which the walk doesn't go into
 	names   *folderNames     // the names each folder reached holds, as reached (nil: read them each time)
+	ahead   int              // how many folders a serial walk reads ahead at once (walkAhead); under 2: none
 }
 
 func (l localSide) side() joinSide {
@@ -1004,6 +1007,7 @@ func (l localSide) side() joinSide {
 		span:  l.span,
 		tail:  l.tail,
 		count: l.count,
+		ahead: l.ahead,
 		fail:  func(err error) { l.sy.errors <- copyError{error: err} },
 	}
 }
@@ -1050,7 +1054,7 @@ func (l localSide) read(rel string) []localEntry {
 		}
 		out = append(out, localEntry{name: d.Name(), info: info})
 	}
-	slices.SortFunc(out, func(a, b localEntry) int { return strings.Compare(a.sortKey(), b.sortKey()) })
+	sortEntries(out)
 	return out
 }
 
@@ -1194,12 +1198,12 @@ func (l localSide) span(folders []string) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
 		b := batcher{emit: emit}
 		if len(folders) == 0 { // everything: the first level's files and folders whose names start with q
-			for _, e := range l.read("") {
-				if !strings.HasPrefix(e.name, l.q) {
-					continue
-				}
+			entries := slices.DeleteFunc(l.read(""), func(e localEntry) bool { return !strings.HasPrefix(e.name, l.q) })
+			read, stop := l.reader("", entries)
+			defer stop()
+			for _, e := range entries {
 				if e.isFolder() {
-					if !l.walk(ctx, e.name+"/", &b) {
+					if !l.walk(ctx, e.name+"/", &b, read) {
 						return ctx.Err()
 					}
 				} else if x, ok := l.entry("", e); ok && !b.add(x) {
@@ -1213,7 +1217,7 @@ func (l localSide) span(folders []string) joinProducer {
 			if !l.reached(f) {
 				continue
 			}
-			if !l.walk(ctx, f, &b) {
+			if !l.walk(ctx, f, &b, l.read) {
 				return ctx.Err()
 			}
 		}
@@ -1232,12 +1236,14 @@ func (l localSide) tail(from string) joinProducer {
 		if rel != "" && !l.reached(rel) {
 			return nil
 		}
-		for _, e := range l.read(rel) {
-			if rel+e.sortKey() < from || (rel == "" && !strings.HasPrefix(e.name, l.q)) {
-				continue
-			}
+		entries := slices.DeleteFunc(l.read(rel), func(e localEntry) bool {
+			return rel+e.sortKey() < from || (rel == "" && !strings.HasPrefix(e.name, l.q))
+		})
+		read, stop := l.reader(rel, entries)
+		defer stop()
+		for _, e := range entries {
 			if e.isFolder() {
-				if !l.walk(ctx, rel+e.name+"/", &b) {
+				if !l.walk(ctx, rel+e.name+"/", &b, read) {
 					return ctx.Err()
 				}
 			} else if x, ok := l.entry(rel, e); ok && !b.add(x) {
@@ -1249,14 +1255,14 @@ func (l localSide) tail(from string) joinProducer {
 	}
 }
 
-// walk walks the folder rel (ending in "/") and the folders below it, in S3's order.
-func (l localSide) walk(ctx context.Context, rel string, b *batcher) bool {
+// walk walks the folder rel (ending in "/") and the folders below it, in S3's order, their entries as read gives them.
+func (l localSide) walk(ctx context.Context, rel string, b *batcher, read func(rel string) []localEntry) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	for _, e := range l.read(rel) {
+	for _, e := range read(rel) {
 		if e.isFolder() {
-			if !l.walk(ctx, rel+e.name+"/", b) {
+			if !l.walk(ctx, rel+e.name+"/", b, read) {
 				return false
 			}
 		} else if x, ok := l.entry(rel, e); ok && !b.add(x) {

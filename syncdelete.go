@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -540,14 +543,15 @@ func (sy *BucketSyncer) syncFailed(err error) {
 }
 
 // deleteObjects deletes keys from the destination bucket in batches of up to deleteBatchSize, as rm does, through its
-// BucketDeleter, at most -c at once.
+// BucketDeleter, at most -c at once. From a local source, each batch's files are looked for again first
+// (stillGone).
 func (sy *BucketSyncer) deleteObjects(keys []string) {
 	threads := sy.concurrent()
 	bd := &BucketDeleter{
 		source:  url.URL{Scheme: "s3", Host: sy.dest.Host},
 		rep:     sy.rep,
 		svc:     sy.destSvc,
-		objects: make(chan []types.Object, threads),
+		objects: make(chan []types.Object), // unbuffered: a batch looked up by stillGone isn't left waiting behind others
 		errors:  make(chan deleteError, threads),
 		threads: make(semaphore, threads),
 		dryRun:  sy.dryRun,
@@ -555,19 +559,129 @@ func (sy *BucketSyncer) deleteObjects(keys []string) {
 	bd.ewg.Add(1)
 	go bd.collectErrors() // reports each failure
 	go bd.deleteAllObjects(false)
+	back := 0 // keys whose file is there after all
 	for start := 0; start < len(keys); start += deleteBatchSize {
-		end := min(start+deleteBatchSize, len(keys))
-		batch := make([]types.Object, 0, end-start)
-		for _, k := range keys[start:end] {
+		chunk := keys[start:min(start+deleteBatchSize, len(keys))]
+		if sy.source.Scheme != "s3" {
+			chunk = sy.stillGone(chunk, &back)
+		}
+		if len(chunk) == 0 {
+			continue
+		}
+		batch := make([]types.Object, 0, len(chunk))
+		for _, k := range chunk {
 			batch = append(batch, types.Object{Key: aws.String(k)})
 		}
 		bd.objects <- batch
 	}
 	close(bd.objects)
 	bd.ewg.Wait()
+	if back > 0 {
+		sy.rep.note(fmt.Sprintf("--delete: %s not deleted: the source has a file or link of that name now, which "+
+			"came while the sync ran", plural(int64(back), "key")))
+	}
 	for _, e := range bd.errorList.errorList {
 		sy.errorList.errorList = append(sy.errorList.errorList, copyError{error: e})
 	}
+}
+
+// stillGone is those of keys, about to be deleted, whose file the local source still doesn't have. The walk may have
+// read a file's folder long before the deletes, so a file moved into it since is in no listing, though its key is one
+// the source has. Such keys are counted in back; one whose file can't be looked for is a failure, and isn't deleted.
+// So are all of them if the source folder itself has gone (a share no longer mounted, say).
+func (sy *BucketSyncer) stillGone(keys []string, back *int) []string {
+	rels := make([]string, len(keys))
+	for i, k := range keys {
+		rels[i] = strings.TrimPrefix(k, joinKey(sy.dest.Path, ""))
+	}
+	there, errs := sourceHas(sy.source.Path, rels, os.Lstat)
+	if info, err := os.Stat(sy.source.Path); err != nil || !info.IsDir() { // after the lookups: it was there for them all
+		if err == nil {
+			err = errors.New("not a folder")
+		}
+		sy.syncFailed(fmt.Errorf("--delete: %s not deleted, the source folder %s has gone: %w",
+			plural(int64(len(keys)), "key"), sy.source.Path, err))
+		return nil
+	}
+	gone := make([]string, 0, len(keys))
+	for i, k := range keys {
+		switch {
+		case errs[i] != nil:
+			sy.syncFailed(fmt.Errorf("%s: not deleted, can't tell whether the source has its file: %w",
+				s3URI(sy.dest.Host, k), errs[i]))
+		case there[i]:
+			*back++
+		default:
+			gone = append(gone, k)
+		}
+	}
+	return gone
+}
+
+// sourceHas reports, for each of rels (/ between folders), whether the folder root has it under exactly that name: a
+// regular file, or a link, which --delete keeps too (linkedKey); or the error that leaves it unknown. lstat is os.Lstat.
+//
+// A file system that ignores case, or a name's Unicode form, finds a file by a name that isn't its own, and a renamed
+// file's old key must still go: so each part of a path that is found is looked for in its folder's own list of names.
+// Those lists are read only after every lookup, once each: one read before a file came would make it look renamed.
+func sourceHas(root string, rels []string, lstat func(string) (os.FileInfo, error)) (there []bool, errs []error) {
+	there, errs = make([]bool, len(rels)), make([]error, len(rels))
+	for i, rel := range rels {
+		if !fs.ValidPath(rel) {
+			continue // a//b, ../b: the walk gives no such name
+		}
+		info, err := lstat(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			if !noSuchFile(err) {
+				errs[i] = err
+			}
+			continue
+		}
+		// Anything else, a folder say, has taken the file's name.
+		there[i] = info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0
+	}
+	names := make(map[string]map[string]struct{}) // by folder
+	for i, rel := range rels {
+		if there[i] {
+			there[i], errs[i] = exactName(filepath.Clean(root), rel, names)
+		}
+	}
+	return there, errs
+}
+
+// exactName reports whether each part of rel is in its folder's list of names, from root down, keeping the lists in names.
+func exactName(root, rel string, names map[string]map[string]struct{}) (bool, error) {
+	dir := root
+	for part := range strings.SplitSeq(rel, "/") {
+		in, ok := names[dir]
+		if !ok {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				if noSuchFile(err) {
+					err = nil
+				}
+				return false, err
+			}
+			in = make(map[string]struct{}, len(entries))
+			for _, e := range entries {
+				in[e.Name()] = struct{}{}
+			}
+			names[dir] = in
+		}
+		if _, ok := in[part]; !ok {
+			return false, nil
+		}
+		dir = filepath.Join(dir, part)
+	}
+	return true, nil
+}
+
+// noSuchFile reports whether err, from looking a path up, says that there is no such file, or that there can't be one:
+// a key may be a name the file system doesn't allow. Any other error (no permission, a disk's) doesn't say.
+func noSuchFile(err error) bool {
+	const errorInvalidName = syscall.Errno(123) // Windows' ERROR_INVALID_NAME: a:b, a?b
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) ||
+		errors.Is(err, syscall.EINVAL) || runtime.GOOS == "windows" && errors.Is(err, errorInvalidName)
 }
 
 // deleteFiles deletes rels, paths below the local destination folder, one by one.

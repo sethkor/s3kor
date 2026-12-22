@@ -1577,6 +1577,12 @@ The safety rules:
 
 - Deletes start only after every copy has ended, and only if nothing failed: a failed copy, a failed or partial
   listing, or an error walking a local folder means nothing is deleted (a note on stderr says so) and exit `1`.
+- From a local folder, each key's file is looked for again shortly before its delete (a batch at a time), as the walk
+  may have read its folder some time before: a file moved or written there while the sync ran keeps its key (a note on
+  stderr says how many), and one that can't be checked (a folder that can no longer be read, or a source folder that
+  has gone) keeps its key too, as a failure. The name has to match exactly, so a file renamed only in case still has
+  its old key deleted. `--max-delete` counts such keys, and `--dry-run` leaves them out of its list. The next `sync`
+  uploads the file if its key needs it.
 - `--max-delete N` counts the deletes first and, if there are more than `N`, deletes none of them, reports one failure
   and exits `1` (the copies have still run). `--max-delete 0` only ever copies. It needs `--delete`.
 - Refused before anything is copied (exit `2`): an S3 to S3 sync within one bucket whose source and destination
@@ -1631,8 +1637,10 @@ on each side, then each folder either side has is joined by one of up to 16 work
 listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
 prefix, from the side's own), until at least 32 folders have been joined and 3 in 4 of them prove small (under 100
 keys), when the rest of the level is listed serially; otherwise (small folders, few keys, `-c 1` or
-`--no-parallel-listing`) both sides are listed serially, a page at a time each.
-Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
+`--no-parallel-listing`) both sides are listed serially, a page at a time each. A local side walked serially has its
+next folders read ahead, up to 8 at once (fewer if `-c` is lower, none with `-c 1`).
+Memory is then a few pages per worker, whatever the size of the destination, and for a local side walked serially, the
+names and sizes of at most about 50,000 files and folders read ahead: at a million destination objects, S3 to S3, about
 12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
 holds a few more pages.
 
