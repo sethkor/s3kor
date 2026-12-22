@@ -1610,8 +1610,10 @@ on each side, then each folder either side has is joined by one of up to 16 work
 listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
 prefix, from the side's own), until at least 32 folders have been joined and 3 in 4 of them prove small (under 100
 keys), when the rest of the level is listed serially; otherwise (small folders, few keys, or `-c 1`) both sides are
-listed serially, a page at a time each.
-Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
+listed serially, a page at a time each. A local side walked serially has its next folders read ahead, up to 8 at once
+(fewer if `-c` is lower, none with `-c 1`).
+Memory is then a few pages per worker, whatever the size of the destination, and for a local side walked serially, the
+names and sizes of at most about 50,000 files and folders read ahead: at a million destination objects, S3 to S3, about
 12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
 holds a few more pages.
 

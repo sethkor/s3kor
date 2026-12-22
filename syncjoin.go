@@ -67,6 +67,7 @@ type joinSide struct {
 	span       func(folders []string) joinProducer // the entries of the given folders, in the union's order
 	// misses, where set, reports whether folder is wholly outside the side's key range, so that span has nothing of it.
 	misses func(folder string) bool
+	ahead  int             // how many folders a serial walk of a local side reads ahead at once (localSide.ahead)
 	fail   func(err error) // records the side's failure
 }
 
@@ -1002,6 +1003,7 @@ func (l localSide) side() joinSide {
 		span:  l.span,
 		tail:  l.tail,
 		count: l.count,
+		ahead: l.ahead,
 		fail:  func(err error) { l.sy.errors <- copyError{error: err} },
 	}
 }
@@ -1192,12 +1194,10 @@ func (l localSide) span(folders []string) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
 		b := batcher{emit: emit}
 		if len(folders) == 0 { // everything: the first level's files and folders whose names start with q
-			read, stop := l.reader()
+			entries := slices.DeleteFunc(l.read(""), func(e localEntry) bool { return !strings.HasPrefix(e.name, l.q) })
+			read, stop := l.reader("", entries)
 			defer stop()
-			for _, e := range read("") {
-				if !strings.HasPrefix(e.name, l.q) {
-					continue
-				}
+			for _, e := range entries {
 				if e.isFolder() {
 					if !l.walk(ctx, e.name+"/", &b, read) {
 						return ctx.Err()
@@ -1232,12 +1232,12 @@ func (l localSide) tail(from string) joinProducer {
 		if rel != "" && !l.reached(rel) {
 			return nil
 		}
-		read, stop := l.reader()
+		entries := slices.DeleteFunc(l.read(rel), func(e localEntry) bool {
+			return rel+e.sortKey() < from || (rel == "" && !strings.HasPrefix(e.name, l.q))
+		})
+		read, stop := l.reader(rel, entries)
 		defer stop()
-		for _, e := range read(rel) {
-			if rel+e.sortKey() < from || (rel == "" && !strings.HasPrefix(e.name, l.q)) {
-				continue
-			}
+		for _, e := range entries {
 			if e.isFolder() {
 				if !l.walk(ctx, rel+e.name+"/", &b, read) {
 					return ctx.Err()

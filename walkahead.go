@@ -21,10 +21,15 @@ import (
 //     as if there were no read-ahead.
 //   - What is read and not yet walked is bounded (aheadEntries, aheadFolder), so a walk that waits, for a slow upload
 //     or the other side's listing, stops the read-ahead.
-//   - The walk never waits for more than a read already begun: a folder not begun it reads itself.
+//   - The walk never waits for more than a read already begun: a folder not begun, or one the read-ahead left to it,
+//     it reads itself.
+//
+// A folder is so read some time before it is compared, up to the bound's worth of entries: a file that comes into it
+// after that is missed, as one that comes into the folder being walked always was.
 
 const (
-	// aheadWorkers is how many folders are read ahead at once, at most: the command's -c caps it.
+	// aheadWorkers is how many folders are read ahead at once, at most, beside the one the walk reads itself: the
+	// command's -c caps it.
 	aheadWorkers = 8
 	// aheadEntries is how many entries read ahead of the walk stop more folders being read. Those being read then
 	// still finish, so at most aheadEntries + aheadWorkers*aheadFolder are held, some 20 MiB.
@@ -88,13 +93,15 @@ func (q *aheadQueue) Pop() any {
 	return f
 }
 
-// reader is how a serial walk reads its folders, ahead when the side has more than one worker for it, and what ends
-// the read-ahead, which the walk must call before it returns.
-func (l localSide) reader() (read func(rel string) []localEntry, stop func()) {
+// reader is how a serial walk of entries, those of folder rel it walks, reads the folders below: ahead when the side
+// has more than one worker for it. stop ends the read-ahead, and the walk must call it before it returns. entries
+// leaves out what the walk skips: a folder read ahead and never taken would hold its room to the end.
+func (l localSide) reader(rel string, entries []localEntry) (read func(rel string) []localEntry, stop func()) {
 	if l.ahead < 2 {
 		return l.read, func() {}
 	}
 	a := newWalkAhead(l)
+	a.begin(rel, entries)
 	return a.take, a.stop
 }
 
@@ -105,8 +112,19 @@ func newWalkAhead(l localSide) *walkAhead {
 	return a
 }
 
-// take is the entries of folder rel, as localSide.read gives them: read ahead, or read now. The walk takes its folders
-// in its order.
+// begin queues the folders among entries, which the walk of folder rel has just read. It goes to the first one next,
+// itself: only those after it are worth a worker, so a chain of single folders never wakes one.
+func (a *walkAhead) begin(rel string, entries []localEntry) {
+	if f := (&aheadFrom{rel: rel, entries: entries}); f.advance() && f.advance() {
+		a.mu.Lock()
+		heap.Push(&a.open, f)
+		a.wake()
+		a.mu.Unlock()
+	}
+}
+
+// take is the entries of folder rel, as localSide.read gives them: read ahead, or read now. The walk takes every folder
+// begin was given and every folder below those, in its order.
 func (a *walkAhead) take(rel string) []localEntry {
 	a.mu.Lock()
 	a.at = rel
@@ -125,14 +143,7 @@ func (a *walkAhead) take(rel string) []localEntry {
 		return r.entries
 	}
 	entries := a.side.read(rel)
-	// The walk goes to the first folder next, itself: only those after it are worth a worker, so a chain of single
-	// folders never wakes one.
-	if f := (&aheadFrom{rel: rel, entries: entries}); f.advance() && f.advance() {
-		a.mu.Lock()
-		heap.Push(&a.open, f)
-		a.wake()
-		a.mu.Unlock()
-	}
+	a.begin(rel, entries)
 	return entries
 }
 
@@ -214,7 +225,7 @@ func (a *walkAhead) readAhead(rel string) ([]localEntry, bool) {
 	if err != nil {
 		return nil, false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var found []os.DirEntry
 	for {
 		some, err := f.ReadDir(a.maxEntries + 1 - len(found))

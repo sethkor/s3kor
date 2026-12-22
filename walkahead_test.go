@@ -143,31 +143,115 @@ func TestWalkAheadBounded(t *testing.T) {
 	}
 }
 
-// A walk stopped part way, by its consumer or its context, ends its workers before it returns, those waiting for room
-// too.
-func TestWalkAheadStops(t *testing.T) {
-	dir := t.TempDir()
-	writeTree(t, dir, aheadTree())
-	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10)}}
-	a := newWalkAhead(localSide{sy: sy, root: dir, ahead: 4})
-	a.maxHeld = 3
-	a.take("")
-	waitOrFail(t, a.stop)
-	a.mu.Lock()
-	if a.started == 0 {
-		t.Error("no worker started")
-	}
-	a.mu.Unlock()
+// workersLeft reports whether a read-ahead's worker is still running, in any walk.
+func workersLeft() bool {
+	buf := make([]byte, 1<<20)
+	return strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*walkAhead).run")
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
+// A walk's workers have ended when it returns: walked to its end, or stopped part way by its consumer or its context.
+func TestWalkAheadStops(t *testing.T) {
+	dir, files := t.TempDir(), aheadTree()
+	for i := range joinPage + 100 { // over one batch, so that the consumer is handed one with folders left to walk
+		files = append(files, fmt.Sprintf("a/0/more%04d", i))
+	}
+	writeTree(t, dir, files)
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10)}}
 	side := localSide{sy: sy, root: dir, ahead: 4}
-	waitOrFail(t, func() {
-		cancel()
-		err := side.span(nil)(ctx, func([]joinEntry) bool { return false })
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("a cancelled walk ended with %v, want %v", err, context.Canceled)
+	for _, tc := range []struct {
+		name string
+		emit func(cancel context.CancelFunc) bool
+		want error
+	}{
+		{"walked to the end", func(context.CancelFunc) bool { return true }, nil},
+		{"the consumer stops", func(context.CancelFunc) bool { return false }, nil},
+		{"cancelled", func(cancel context.CancelFunc) bool { cancel(); return true }, context.Canceled},
+	} {
+		for name, produce := range map[string]joinProducer{"span": side.span(nil), "tail": side.tail("a/")} {
+			ctx, cancel := context.WithCancel(context.Background())
+			emitted := false
+			waitOrFail(t, func() {
+				err := produce(ctx, func([]joinEntry) bool {
+					// Workers wait for the walk with folders left to it: one is running, once it has been scheduled.
+					for !emitted && !workersLeft() {
+						time.Sleep(time.Millisecond)
+					}
+					emitted = true
+					return tc.emit(cancel)
+				})
+				if !errors.Is(err, tc.want) {
+					t.Errorf("%s, %s: ended with %v, want %v", name, tc.name, err, tc.want)
+				}
+			})
+			cancel()
+			if !emitted {
+				t.Errorf("%s, %s: nothing emitted", name, tc.name)
+			}
+			if workersLeft() {
+				t.Errorf("%s, %s: a worker outlived the walk", name, tc.name)
+			}
 		}
-	})
+	}
+}
+
+// Folders the walk skips, outside a source wildcard's prefix or before a tail's folder, aren't read ahead: never
+// taken, they would hold their room to the end, and stop the read-ahead.
+func TestWalkAheadSkipped(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, []string{"a/f", "b/f", "m1/f", "m2/f", "m3/f", "z/f", "z1/f", "p/a/f", "p/b/f", "p/m/f", "p/n/f"})
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10)}}
+	if got := names(t, localSide{sy: sy, root: dir, q: "m", ahead: 4}.span(nil)); !slices.Equal(got,
+		[]string{"m1/f", "m2/f", "m3/f"}) {
+		t.Errorf("walked %q, want the folders starting with m", got)
+	}
+	if got := names(t, localSide{sy: sy, root: dir, ahead: 4}.tail("p/m/")); !slices.Equal(got,
+		[]string{"p/m/f", "p/n/f"}) {
+		t.Errorf("tail walked %q, want p/m/ on", got)
+	}
+	// What the walk is given is all the queue has: its first folder is the walk's own, the next the workers'.
+	entries := slices.DeleteFunc(localSide{sy: sy, root: dir}.read(""),
+		func(e localEntry) bool { return !strings.HasPrefix(e.name, "m") })
+	a := newWalkAhead(localSide{sy: sy, root: dir, ahead: 4})
+	defer a.stop()
+	a.begin("", entries)
+	for _, f := range []string{"m1/", "m2/", "m3/"} {
+		if got := a.take(f); len(got) != 1 {
+			t.Errorf("%s: %d entries, want 1", f, len(got))
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.held != 0 || len(a.reads) != 0 || len(a.open) != 0 {
+		t.Errorf("after the walk: %d held, %d folders, %d queued; want none", a.held, len(a.reads), len(a.open))
+	}
+}
+
+// A sync's local side reads ahead as many folders as -c lets it, up to aheadWorkers; with -c 1 its walk starts no
+// worker.
+func TestWalkAheadFollowsConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct{ concurrent, want int }{{1, 1}, {4, 4}, {100, aheadWorkers}} {
+		stub := &bucketsStub{buckets: map[string][]stubObject{}}
+		for _, up := range []bool{true, false} {
+			from, to := dir, "s3://dst/mirror"
+			if !up {
+				from, to = "s3://src/p/", dir
+			}
+			sy, err := NewSync(false, from, to, tc.concurrent, &recordingReporter{}, offlineSessionWith(t, stub.client()),
+				uploadTemplate(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := sy.newJoin(nil)
+			if j == nil {
+				t.Fatal("no join")
+			}
+			j.cancel()
+			if got := max(j.src.ahead, j.dst.ahead); got != tc.want {
+				t.Errorf("-c %d, up %v: %d folders read ahead, want %d", tc.concurrent, up, got, tc.want)
+			}
+		}
+	}
 }
 
 // Symbolic links are neither walked nor given by a walk that reads ahead, and onLink hears of each once, in order.
