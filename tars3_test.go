@@ -484,6 +484,32 @@ func TestTarPartSize(t *testing.T) {
 	}
 }
 
+// An archive that can't be ended (a full TMPDIR, say) is reported by that cause, not only as a cancelled upload.
+func TestTarToS3ArchiveFails(t *testing.T) {
+	dest := newStreamStub()
+	source := tarStub(map[string]tarObject{"a": {body: pattern(2*transferPartSize + 1)}}, 0)
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Host, "bucket.") {
+			return source(r)
+		}
+		return dest.Do(r)
+	})
+	cp, err := NewTarUploader(false, "s3://bucket/", "s3://dest/arc.tar", "", 4, nil, offlineSessionWith(t, client),
+		uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.tar.archive.spool.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitOrFail(t, func() { err = cp.copy() })
+	if err == nil || exitCode(err) != exitFailed ||
+		!strings.Contains(err.Error(), "the archive couldn't be made (writing the manifest") {
+		t.Errorf("error %v, want the manifest's temporary file named as the cause", err)
+	}
+	checkNothing(t, dest)
+}
+
 // The archive or its manifest inside the source being archived is refused, unless a filter leaves it out.
 func TestTarToS3InsideSource(t *testing.T) {
 	exclude := func(pattern string) *selectFlags {

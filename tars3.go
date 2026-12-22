@@ -226,7 +226,7 @@ type tarEstimate struct {
 	archived     int64
 	// refused is how many keys no archive can hold, and refusals why, for the first few.
 	refused  int64
-	refusals []error
+	refusals []string
 }
 
 // tarRefusalsShown is how many of the keys that can't be archived the error names.
@@ -241,7 +241,7 @@ func (e *tarEstimate) add(object types.Object) {
 	name, err := tarName(key, marker)
 	if err != nil {
 		if e.refused++; e.refused <= tarRefusalsShown {
-			e.refusals = append(e.refusals, fmt.Errorf("%s: %w", key, err))
+			e.refusals = append(e.refusals, fmt.Sprintf("%s: %v", key, err))
 		}
 		return
 	}
@@ -420,7 +420,8 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	case errors.Is(context.Cause(ctx), errTarStopped):
 		cp.addFailure(cp.dest.Host, up.key, notUploaded("the archive would be incomplete (see the other errors)", err))
 	case archiveErr != nil && errors.Is(context.Cause(ctx), archiveErr):
-		cp.addFailure(cp.dest.Host, up.key, notUploaded("the archive couldn't be made", err))
+		// The upload's own error can be only that it was cancelled, so give the cause, a full TMPDIR say.
+		cp.addFailure(cp.dest.Host, up.key, notUploaded(fmt.Sprintf("the archive couldn't be made (%v)", archiveErr), err))
 	case cp.overwrite.noClobber && isPreconditionFailed(err):
 		// Created since keepObject looked: the condition kept it. It can be this run's own, if S3's answer to a first try
 		// was lost, so say that a manifest asked for isn't there.
@@ -532,7 +533,7 @@ func (cp *BucketCopier) prepareTarUpload(ctx context.Context) (sizes transferSiz
 	}
 	if est.refused > 0 {
 		return fail(fmt.Errorf("not written: %d of the source's keys can't be archived, so leave them out with --exclude "+
-			"(the first %d are given): %w", est.refused, len(est.refusals), errors.Join(est.refusals...)))
+			"(up to %d are named): %s", est.refused, tarRefusalsShown, strings.Join(est.refusals, "; ")))
 	}
 	if est.most() > maxObjectSize {
 		return fail(asSetupError(fmt.Errorf("not written: the archive of %d objects would be up to %s, over the 5 TiB "+

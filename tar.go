@@ -97,7 +97,7 @@ func validateCpArgs(source, dest, tarPath, manifest string, recursive bool, dest
 	case destProfile != "" && !upload:
 		return errors.New("--tar to a file uploads nothing, so --dest-profile has no use with it")
 	case manifest == "-":
-		return errors.New("--tar-manifest needs a file: stdout is for the archive")
+		return errors.New("--tar-manifest needs a file, or an s3:// object with an S3 --tar, not stdout")
 	case manifest != "" && manifest == tarPath:
 		return errors.New("--tar-manifest must be a different file from --tar")
 	case upload:
