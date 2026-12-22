@@ -148,13 +148,18 @@ func numbered(prefix string, n int) []string {
 	return keys
 }
 
-// oddKeys is n keys in one level, in key order, in names of several shapes with characters that sort and encode
-// awkwardly: the integration tests list them on real servers.
+// oddKeys is n keys in one level, in key order: IMG_00000.JPG and so on for the first 8 in 11, then names of several
+// shapes with characters that sort and encode awkwardly. The integration tests list 3,300 on real servers: the second
+// page of 1,000, all of one shape, has split points, and the ranges from them run through the other shapes.
 func oddKeys(n int) []string {
-	shapes := []string{"IMG_%05d.JPG", "k%05d", "a b+%05d&=", "é%05d", "日本%05d", "z~%05d", "😀%05d"}
+	shapes := []string{"k%05d", "a b+%05d&=", "é%05d", "日本%05d", "z~%05d", "😀%05d"}
 	var keys []string
 	for i := range n {
-		keys = append(keys, fmt.Sprintf(shapes[i%len(shapes)], i))
+		shape := "IMG_%05d.JPG"
+		if i >= n*8/11 {
+			shape = shapes[i%len(shapes)]
+		}
+		keys = append(keys, fmt.Sprintf(shape, i))
 	}
 	slices.Sort(keys)
 	return keys
@@ -206,6 +211,12 @@ func TestListSpans(t *testing.T) {
 					t.Fatal("the test's keys aren't in key order")
 				}
 				b := &flatBucket{keys: c.keys, pageSize: 100, delay: 5 * time.Millisecond}
+				b.before = func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+					if in.StartAfter == nil { // slower than the ranges, so a stall of theirs doesn't decide the test
+						time.Sleep(3 * b.delay)
+					}
+					return nil, nil
+				}
 				got, err := listed(t.Context(), b, c.prefix, workers)
 				if err != nil {
 					t.Fatal(err)

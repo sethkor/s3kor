@@ -703,13 +703,16 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   exactly one range: none is missed or listed twice.
 - It costs more requests than one page at a time: guesses that find little, and the last page of each range. At most 8
   such requests, plus one for every 4 pages of keys, are made before it stops guessing; each range still being listed
-  then may make one more.
+  then may make one more. Where keys are written or deleted as they are listed (`rm`, `mv`), checking where two ranges
+  meet can take one or two small requests more.
 - If a range's first request fails (refused, throttled, any other error), or the store ignores `start-after`, no more
   ranges are begun and the listing goes on (`--debug` says so). A range that fails later fails the command.
 - A store that lists keys out of byte order is listed one page at a time if its first pages show it. If it shows only
   once ranges are in use, on a page or where one range meets the next, the command fails rather than miss a key: give
   `-c 1` for such a store, which lists one page at a time.
-- Only the first page decides: flat keys that come after a folder, or beside many small ones, aren't split.
+- Only the first page decides: flat keys that come after a folder, or beside many small ones, aren't split. Nor are
+  those seen through the one folder that holds them (`s3://bucket`, or `s3://bucket/logs`, with every key right under
+  `logs/`): give the folder itself, `s3://bucket/logs/`.
 - `sync` and `compare` don't list by key range where they join the two sides as they list them, as most do
   ([Memory and key order](#memory-and-key-order---no-merge-join)): a flat side is listed one page at a time.
 

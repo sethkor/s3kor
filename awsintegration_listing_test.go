@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,9 +95,26 @@ func TestAWSFlatListing(t *testing.T) {
 		t.Fatalf("uploaded %d keys, want %d", len(got), len(want))
 	}
 
-	res := s3korAWS(t, "du", s3uri(awsMain, p))
+	res := s3korAWS(t, "--debug", "du", s3uri(awsMain, p))
 	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
 		t.Errorf("du:\n%s\nwant\n%s", res.stdout, w)
+	}
+	ranges := 0 // the listings from a start-after, as the trace gives them (listtrace.go)
+	for line := range strings.Lines(res.stderr) {
+		if _, fields, ok := strings.Cut(line, "\tlist request\t"); ok {
+			var req struct {
+				StartAfter string `json:"start_after"`
+			}
+			if err := json.Unmarshal([]byte(fields), &req); err != nil {
+				t.Fatalf("trace line %q: %v", line, err)
+			}
+			if req.StartAfter != "" {
+				ranges++
+			}
+		}
+	}
+	if ranges == 0 {
+		t.Error("du listed nothing from a start-after; want key ranges listed at once")
 	}
 	var listed []string
 	for line := range strings.Lines(s3korAWS(t, "ls", s3uri(awsMain, p)).stdout) {

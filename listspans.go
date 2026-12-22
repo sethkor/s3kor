@@ -45,7 +45,8 @@ const (
 	// a span costs one request more than its keys need, the one that shows it has reached the next span.
 	spanPages = 2
 	// spareRequests is how many requests that gave little (a guess past the last key, one given back, a span's last
-	// page) a listing may make, with one more for every 4 that gave a page, before it makes no more guesses.
+	// page) a listing may make, with one more for every 4 that gave a page, before it makes no more guesses. The one or
+	// two of a join that differs (joined) aren't counted.
 	spareRequests = 8
 	// guessPositions and guessChars bound the split points of one page: the characters of its last key to change, from
 	// the first that changed within the page towards the key's start, and the characters to change each to.
