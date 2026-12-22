@@ -74,10 +74,9 @@ func Layouts() []Layout {
 			Folders: append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 200, 150)...)},
 		// Over a page of keys in no folder, then 16 folders of 2,500 (named to sort after the keys). The first page has no
 		// folder, so du and compare go by key range, from above too, where the one folder is gone down into first (list.go,
-		// feedLevel): the folders after the loose keys are never listed each on its own. No Faster yet: this layout is to
-		// show whether that is slower than listing them at once (https://github.com/sethkor/s3kor/issues/188).
-		{Name: "loosefirst", Expect: "faster: key ranges at once",
-			Above: "faster: key ranges at once, once the one folder is found", Loose: 1500, Folders: folders("m", 16, 2500)},
+		// feedLevel), and split the ranges where the folders begin once they run into one (folderpoints.go).
+		{Name: "loosefirst", Expect: "faster: key ranges at once, split at the folders",
+			Above: "faster: key ranges at once, split at the folders, once the one folder is found", Loose: 1500, Folders: folders("m", 16, 2500)},
 	}
 }
 

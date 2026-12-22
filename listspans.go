@@ -82,7 +82,11 @@ type spans struct {
 	cond  *sync.Cond // signalled when a page or an answer may let an idle worker split a span, or end
 	ctx   context.Context
 	guess guesser
-	all   []*span // the spans owned and the guesses in flight, by start
+	// folders is where the level's folders begin, split points used before the guesses; look starts a lookup for those
+	// after a key.
+	folders folderPoints
+	look    func(after string)
+	all     []*span // the spans owned and the guesses in flight, by start
 
 	limit   string // the least start with no key after it ("" for none known): no use guessing from there on
 	off     bool   // no more guesses: one failed, or the store doesn't list as S3 does
@@ -97,9 +101,11 @@ type spans struct {
 // listWithSpans lists input's prefix, a flat key space (above), serially from first, and alongside it lists with up
 // to workers at once the rest of its key space, a range of keys each, split where guess says (splitGuesses; tests give
 // others). It returns the first failure, after cancelling the rest. emit is called from several goroutines at once.
-// before is how many full pages were listed, and given, before first, which then has only keys after theirs.
+// before is how many full pages were listed, and given, before first, which then has only keys after theirs. level is
+// the level the keys are in, the prefix's own or a folder's: once they run into folders of it, the ranges are split at
+// those (folderpoints.go).
 func listWithSpans(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
-	first *s3.ListObjectsV2Output, before, workers int, guess guesser, emit func([]types.Object)) error {
+	first *s3.ListObjectsV2Output, before, workers int, level string, guess guesser, emit func([]types.Object)) error {
 	if aws.ToString(first.NextContinuationToken) == "" {
 		return listSerially(ctx, api, input, first, emit) // its first page, and the failure
 	}
@@ -121,6 +127,21 @@ func listWithSpans(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.
 	s := &spans{ctx: ctx, guess: guess, all: []*span{serial}, full: len(first.Contents), owned: 1, active: 1,
 		useful: before}
 	s.cond = sync.NewCond(&s.mu)
+	var lookups sync.WaitGroup
+	lookCtx, stopLooking := context.WithCancel(ctx) // no lookup outlives the listing
+	defer stopLooking()
+	s.look = func(after string) {
+		lookups.Go(func() {
+			names, err := foldersAfter(lookCtx, side, input, level, after)
+			if err != nil && lookCtx.Err() == nil {
+				zap.S().Debugf("listing: no key ranges split at folders: %v", err)
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.folders.add(names)
+			s.cond.Broadcast()
+		})
+	}
 	defer context.AfterFunc(ctx, func() { // idle workers wait on cond, not on ctx
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -130,20 +151,22 @@ func listWithSpans(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.
 	wg.Go(func() {
 		in := input
 		in.ContinuationToken = first.NextContinuationToken
-		if err := s.list(ctx, api, input, serial, first, newPager(api, in), emit); err != nil {
+		if err := s.list(ctx, api, input, level, serial, first, newPager(api, in), emit); err != nil {
 			fail(err)
 		}
 	})
 	for range workers {
 		wg.Go(func() {
 			for g := s.next(); g != nil; g = s.next() {
-				if err := s.probe(ctx, side, input, g, emit); err != nil {
+				if err := s.probe(ctx, side, input, level, g, emit); err != nil {
 					fail(err)
 				}
 			}
 		})
 	}
 	wg.Wait()
+	stopLooking()
+	lookups.Wait()
 
 	if firstErr == nil {
 		return ctx.Err() // the caller's cancel; nil when the listing finished
@@ -152,8 +175,8 @@ func listWithSpans(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.
 }
 
 // list lists span l to its end, from page, which pages gave (or whose next page it gives), giving its keys to emit.
-func (s *spans) list(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, l *span,
-	page *s3.ListObjectsV2Output, pages *pager, emit func([]types.Object)) error {
+func (s *spans) list(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, level string,
+	l *span, page *s3.ListObjectsV2Output, pages *pager, emit func([]types.Object)) error {
 	for {
 		more := aws.ToBool(page.IsTruncated)
 		var guesses []string
@@ -173,9 +196,22 @@ func (s *spans) list(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 		if !more {
 			return nil
 		}
+		if intoFolder(page.Contents, level) {
+			s.lookAfter(aws.ToString(page.Contents[len(page.Contents)-1].Key))
+		}
 		if page, err = pages.next(ctx); err != nil {
 			return err
 		}
+	}
+}
+
+// lookAfter looks for the folders after key, unless that has been done or the splitting is over.
+func (s *spans) lookAfter(key string) {
+	s.mu.Lock()
+	ask := !s.off && s.folders.ask(key)
+	s.mu.Unlock()
+	if ask {
+		s.look(key)
 	}
 }
 
@@ -356,7 +392,8 @@ func (s *spans) next() *span {
 }
 
 // split is the best start for a new span, or "": the middle of the longest run of split points that no guess in flight
-// divides, in what is left of any span. s.mu is held.
+// divides, in what is left of any span. A span's split points are the folders left in it (folderpoints.go), and its
+// guesses where there are none. s.mu is held.
 func (s *spans) split() string {
 	if s.off || s.useful < spanAfterPages || s.probing+s.wasted >= spareRequests+s.useful/4 {
 		return ""
@@ -374,37 +411,50 @@ func (s *spans) split() string {
 			}
 			rest = rest[:n]
 		}
-		from := 0 // the run is l.guesses[from:j]
-		run := func(j int) {
-			if j-from > most {
-				best, most = l.guesses[from+(j-from)/2], j-from
-			}
+		at, n := longestRun(s.folders.after(l.pos), upper, rest)
+		if n == 0 {
+			at, n = longestRun(l.guesses, upper, rest)
 		}
-		j := 0
-		for ; j < len(l.guesses); j++ {
-			g := l.guesses[j]
-			if upper != "" && g >= upper {
-				break
-			}
-			for len(rest) > 0 && rest[0].start <= g {
-				run(j)
-				from = j
-				if rest[0].start == g {
-					from = j + 1
-				}
-				rest = rest[1:]
-			}
+		if n > most {
+			best, most = at, n
 		}
-		run(j)
 	}
 	return best
+}
+
+// longestRun is the middle of the longest run of points before upper ("" for no bound) that none of the guesses
+// divides, and how long that run is: 0 if there is none.
+func longestRun(points []string, upper string, guesses []*span) (middle string, most int) {
+	from := 0 // the run is points[from:j]
+	run := func(j int) {
+		if j-from > most {
+			middle, most = points[from+(j-from)/2], j-from
+		}
+	}
+	j := 0
+	for ; j < len(points); j++ {
+		g := points[j]
+		if upper != "" && g >= upper {
+			break
+		}
+		for len(guesses) > 0 && guesses[0].start <= g {
+			run(j)
+			from = j
+			if guesses[0].start == g {
+				from = j + 1
+			}
+			guesses = guesses[1:]
+		}
+	}
+	run(j)
+	return middle, most
 }
 
 // probe lists guess g, and the rest of its span if it comes to own it. Until its first page is owned it has given
 // nothing, so any failure of it, a store that ignores start-after included, only ends the guessing: the span before
 // it gives its keys. After that a failure fails the listing.
-func (s *spans) probe(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, g *span,
-	emit func([]types.Object)) error {
+func (s *spans) probe(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, level string,
+	g *span, emit func([]types.Object)) error {
 	defer g.stop()
 	in := input
 	in.StartAfter = aws.String(g.start)
@@ -413,7 +463,7 @@ func (s *spans) probe(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 	if !s.own(g, page, err) {
 		return nil
 	}
-	return s.list(ctx, api, input, g, page, pages, emit)
+	return s.list(ctx, api, input, level, g, page, pages, emit)
 }
 
 // own takes g's first page, or its failure, and says whether g is owned: its keys, from now on, are its listing's.

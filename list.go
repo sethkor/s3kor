@@ -592,7 +592,7 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 	case fewBigFolders(first, prefix):
 		return listWithFolders(ctx, api, input, first, workers, emit)
 	case firstLevelFolders(first.Contents, prefix, 1) == 0:
-		return listWithSpans(ctx, api, input, first, 0, workers, splitGuesses, emit)
+		return listWithSpans(ctx, api, input, first, 0, workers, prefix, splitGuesses, emit)
 	}
 	return listSerially(ctx, api, input, first, emit)
 }
@@ -1169,7 +1169,7 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 		return firstErr
 	case rest != nil && ctx.Err() == nil:
 		level := r.flatLevel()
-		return listWithSpans(ctx, api, input, rest, given, workers, func(prefix string, page []types.Object) []string {
+		return listWithSpans(ctx, api, input, rest, given, workers, level, func(prefix string, page []types.Object) []string {
 			if n := len(page); n > 0 && strings.HasPrefix(aws.ToString(page[n-1].Key), level) {
 				prefix = level // no split points past the folder: a change to its own name (a date, say) is past every key
 			}

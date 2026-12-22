@@ -117,10 +117,10 @@ func (b *flatBucket) counts() (all, serial, begun int) {
 
 // spanRequests is the most requests listing n keys by key range may make: each that gives less than half a page is
 // one of spareRequests, or of one more for every 4 that gave a page, or a range's last (a range for each worker and the
-// serial listing); each other gives at least half a page.
+// serial listing), or a lookup of the level's folders; each other gives at least half a page.
 func spanRequests(n, pageSize, workers int) int {
 	pages := 2 * n / pageSize
-	return pages + pages/4 + spareRequests + workers + 1
+	return pages + pages/4 + spareRequests + workers + 1 + maxFolderLookups
 }
 
 // listed lists api under prefix through listAllObjects, and returns the keys given, sorted.
@@ -234,8 +234,8 @@ func TestListSpans(t *testing.T) {
 					if most := spanRequests(len(c.keys), b.pageSize, workers); all > most || serial > plain {
 						t.Errorf("%d requests, %d of them the serial listing's; want at most %d, and %d", all, serial, most, plain)
 					}
-					if b.top > workers+1 {
-						t.Errorf("%d requests at once, want at most %d", b.top, workers+1)
+					if b.top > workers+2 { // the serial listing's, and a lookup of folders
+						t.Errorf("%d requests at once, want at most %d", b.top, workers+2)
 					}
 					if c.split && serial*3 > plain*2 {
 						t.Errorf("the serial listing made %d requests of a plain one's %d; want it spared a third", serial, plain)
@@ -294,7 +294,7 @@ func TestListSpansAnySplit(t *testing.T) {
 			continue
 		}
 		workers := 1 + rng.IntN(16)
-		err = listWithSpans(t.Context(), b, input, first, 0, workers, guess, func(objects []types.Object) {
+		err = listWithSpans(t.Context(), b, input, first, 0, workers, "", guess, func(objects []types.Object) {
 			mu.Lock()
 			defer mu.Unlock()
 			for _, o := range objects {

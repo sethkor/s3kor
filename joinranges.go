@@ -10,6 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"go.uber.org/zap"
 )
 
 // Joining a flat key space by several key ranges at once (https://github.com/sethkor/s3kor/issues/188): thousands of
@@ -58,6 +59,8 @@ type joinRanges struct {
 	full   int          // the keys of a full page
 	limit  string       // the least after with no name past it on either side ("" for none known)
 	off    bool         // no more splitting: the store gave a range a name from before it (misplaced)
+	// folders is where each side's folders begin, split points used before the guesses (folderpoints.go).
+	folders [2]folderPoints
 }
 
 func newJoinRanges(ctx context.Context, full int) *joinRanges {
@@ -192,6 +195,21 @@ func (rs *joinRanges) listed(l *joinRange, side int, last string, guesses []stri
 	return past
 }
 
+// ask reports whether to look for the folders side has after name, the last of a page that ran into one.
+func (rs *joinRanges) ask(side int, name string) bool {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return !rs.off && rs.folders[side].ask(name)
+}
+
+// found takes the folders side has after a name asked about.
+func (rs *joinRanges) found(side int, names []string) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.folders[side].add(names)
+	rs.cond.Broadcast()
+}
+
 // claim waits for a range to join, the first or one split off another, and returns nil once every range is done or the
 // join has stopped.
 func (rs *joinRanges) claim() *joinRange {
@@ -211,6 +229,7 @@ func (rs *joinRanges) claim() *joinRange {
 }
 
 // split splits a new range off the one with the most split points left, at the middle of them; nil if none is worth it.
+// A range's split points are the folders left in it on either side, and its guesses where there are none.
 // As for a listing by key range (spans.split), it needs spanAfterPages pages first, and keeps the ranges that gave
 // little, with those that have given nothing much yet, to spareRequests and one more for every 4 pages. rs.mu is held.
 func (rs *joinRanges) split() *joinRange {
@@ -237,15 +256,12 @@ func (rs *joinRanges) split() *joinRange {
 		if rs.limit != "" && (upper == "" || rs.limit < upper) {
 			upper = rs.limit
 		}
-		for _, g := range l.guesses {
-			from := sort.Search(len(g), func(i int) bool { return g[i] > l.pos })
-			to := len(g)
-			if upper != "" {
-				to = sort.SearchStrings(g, upper)
-			}
-			if to-from > most {
-				best, at, most = g[from+(to-from)/2], i, to-from
-			}
+		middle, n := middleOf([2][]string{rs.folders[0].names, rs.folders[1].names}, l.pos, upper)
+		if n == 0 {
+			middle, n = middleOf(l.guesses, l.pos, upper)
+		}
+		if n > most {
+			best, at, most = middle, i, n
 		}
 	}
 	if most == 0 {
@@ -257,6 +273,22 @@ func (rs *joinRanges) split() *joinRange {
 	rs.all = slices.Insert(rs.all, at+1, n)
 	rs.active++
 	return n
+}
+
+// middleOf is the middle of the split points between pos and upper (both exclusive; "" for no upper bound), of the side
+// with the most of them, and how many it has there.
+func middleOf(points [2][]string, pos, upper string) (middle string, most int) {
+	for _, g := range points {
+		from := sort.Search(len(g), func(i int) bool { return g[i] > pos })
+		to := len(g)
+		if upper != "" {
+			to = sort.SearchStrings(g, upper)
+		}
+		if to-from > most {
+			middle, most = g[from+(to-from)/2], to-from
+		}
+	}
+	return middle, most
 }
 
 // finish marks l done.
@@ -318,26 +350,45 @@ func (j *syncJoin) joinByRange(sub string, pair func(src, dst *joinEntry)) {
 		defer rs.mu.Unlock()
 		rs.cond.Broadcast()
 	})()
-	var wg sync.WaitGroup
+	var wg, lookups sync.WaitGroup
+	lookCtx, stopLooking := context.WithCancel(j.ctx) // no lookup outlives the ranges
+	defer stopLooking()
+	look := func(side int, of joinSide, after string) {
+		lookups.Go(func() {
+			names, err := of.foldersAfter(lookCtx, sub, after)
+			if err != nil && lookCtx.Err() == nil {
+				zap.S().Debugf("joining: no key ranges split at folders: %v", err)
+			}
+			rs.found(side, names)
+		})
+	}
 	for range j.workers {
 		wg.Go(func() {
 			for l := rs.claim(); l != nil; l = rs.claim() {
-				j.joinRange(rs, sub, l, pair)
+				j.joinRange(rs, sub, l, look, pair)
 				rs.finish(l)
 			}
 		})
 	}
 	wg.Wait()
+	stopLooking()
+	lookups.Wait()
 	j.checkMeets(rs)
 }
 
-// joinRange joins range l on both sides, all they hold being in folder sub.
-func (j *syncJoin) joinRange(rs *joinRanges, sub string, l *joinRange, pair func(src, dst *joinEntry)) {
+// joinRange joins range l on both sides, all they hold being in folder sub. look looks for a side's folders after a
+// name.
+func (j *syncJoin) joinRange(rs *joinRanges, sub string, l *joinRange, look func(side int, of joinSide, after string),
+	pair func(src, dst *joinEntry)) {
 	ctx, cancel := context.WithCancel(j.ctx)
 	defer cancel() // a side's listing may be a page past the range's end, or the range given back
 	open := func(side int, of joinSide) *joinStream {
-		return j.openIn(ctx, of.within(sub, l.after, func(last string, guesses []string) bool {
-			return rs.listed(l, side, last, guesses)
+		return j.openIn(ctx, of.within(sub, l.after, func(last string, guesses []string, intoFolder bool) bool {
+			past := rs.listed(l, side, last, guesses)
+			if intoFolder && !past && rs.ask(side, last) {
+				look(side, of, last)
+			}
+			return past
 		}))
 	}
 	in := &rangeMerge{rs: rs, l: l, picks: [2]func(e *joinEntry) bool{j.src.pick, j.dst.pick}}
@@ -368,8 +419,9 @@ func (j *syncJoin) checkMeets(rs *joinRanges) {
 	}
 }
 
-// pageHook is told of each page a side lists of a range (joinRanges.listed); true: the listing can stop.
-type pageHook func(last string, guesses []string) bool
+// pageHook is told of each page a side lists of a range (joinRanges.listed), and whether its names run into a folder
+// with more to come (intoFolder); true: the listing can stop.
+type pageHook func(last string, guesses []string, intoFolder bool) bool
 
 // flatPage is how many keys the first page of the side's listing holds, if it isn't the whole listing and they are in
 // no folder below folder sub ("": the root); otherwise 0. byFolder reports whether they are in few enough folders below
@@ -403,11 +455,10 @@ func (s s3Side) within(sub, after string, page pageHook) joinProducer {
 				}
 			}
 			var guesses []string
+			into := false
 			if !pages.done {
-				prefix := s.root + s.q
-				if sub != "" {
-					prefix = s.root + sub
-				}
+				prefix := s.levelOf(sub)
+				into = intoFolder(out.Contents, prefix)
 				guesses = splitGuesses(prefix, out.Contents)
 				for i := range guesses {
 					guesses[i] = guesses[i][len(s.root):]
@@ -424,13 +475,30 @@ func (s s3Side) within(sub, after string, page pageHook) joinProducer {
 				continue
 			}
 			last := batch[len(batch)-1].name
-			stop := page(last, guesses)
+			stop := page(last, guesses, into)
 			if !emit(batch) || stop {
 				return nil
 			}
 		}
 		return err
 	}
+}
+
+// levelOf is the prefix of the level in folder sub ("": the root's, of the names the side was asked for).
+func (s s3Side) levelOf(sub string) string {
+	if sub != "" {
+		return s.root + sub
+	}
+	return s.root + s.q
+}
+
+// foldersAfter is the side's folders in the level in folder sub, after name after (the package's foldersAfter).
+func (s s3Side) foldersAfter(ctx context.Context, sub, after string) ([]string, error) {
+	names, err := foldersAfter(ctx, s.api, s.listing(""), s.levelOf(sub), s.root+after)
+	for i := range names {
+		names[i] = names[i][len(s.root):]
+	}
+	return names, err
 }
 
 // pick selects and counts an entry of within's: false for one the source's selection leaves out.
@@ -479,7 +547,7 @@ func (l localSide) within(sub, after string, page pageHook) joinProducer {
 				batch[i] = joinEntry{name: sub + e.name, file: fileJob{info: e.info}}
 			}
 			entries = entries[n:]
-			stop := page(batch[n-1].name, nil)
+			stop := page(batch[n-1].name, nil, false)
 			if !emit(batch) || stop {
 				return nil
 			}
