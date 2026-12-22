@@ -976,7 +976,10 @@ The archive is the same as one written to a file, but for failures:
   archived, so objects added or grown since the first are in it; if they outgrow the parts, the upload is aborted when
   it gets there and the error says so. A key that no archive can hold (one with a `..` segment, say) stops the run before
   the upload starts. With `--skip-archived`, objects in `GLACIER` and `DEEP_ARCHIVE` don't count towards the 5 TiB or an
-  `S3KOR_OPT_*` class, since a listing doesn't say which are restored. An object replaced after it was listed fails, as with a file.
+  `S3KOR_OPT_*` class, since a listing doesn't say which are restored. They do
+  count towards the size of the parts, in case they are, so the upload can take more memory (below) than the archive's
+  size suggests; if so many are restored that the archive outgrows the parts, it is aborted and the error says so. An
+  object replaced after it was listed fails, as with a file.
 - **Memory:** the archive's own, above, plus the upload's: about 110 MiB, or about four parts where that is more, for an
   archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.0 GiB).
 - **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run

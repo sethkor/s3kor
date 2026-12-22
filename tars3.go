@@ -579,9 +579,13 @@ func (cp *BucketCopier) manifestKept() (string, error) {
 func (cp *BucketCopier) uploadFailure(err error, sizes transferSizes, read int64) string {
 	switch {
 	case read > sizes.largestStream():
+		restored := ""
+		if cp.skipArchived { // left out of the 5 TiB check
+			restored = ", or many of its GLACIER and DEEP_ARCHIVE objects are restored, so archive it in parts"
+		}
 		return fmt.Sprintf("the archive outgrew the %s its listing allowed for (%d parts of %s): the source grew "+
-			"meanwhile, so run it again, or its objects have very many metadata entries, so archive it in parts",
-			humanBytes(sizes.largestStream()), uploadPartLimit, formatSize(sizes.partSize()))
+			"meanwhile, so run it again, or its objects have very many metadata entries, so archive it in parts%s",
+			humanBytes(sizes.largestStream()), uploadPartLimit, formatSize(sizes.partSize()), restored)
 	case cp.overwrite.noClobber && conditionalUnsupported(err):
 		return "the endpoint doesn't support the conditional write --no-clobber needs"
 	}

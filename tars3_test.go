@@ -474,13 +474,18 @@ func TestTarToS3Size(t *testing.T) {
 		}
 		return after(r)
 	})
-	err = tarToS3{source: growing, dest: dest}.run(t)
-	if err == nil || !strings.Contains(err.Error(), "the source grew") {
-		t.Errorf("error %v, want the source to have grown", err)
-	}
-	checkNothing(t, dest)
-	if len(dest.creating) != 1 {
-		t.Error("no multipart upload was begun, so its abort wasn't tested")
+	for _, skip := range []bool{false, true} { // with --skip-archived, restored objects may be why
+		lists.Store(0)
+		dest = newStreamStub()
+		err = tarToS3{source: growing, dest: dest, opts: []copierOption{withSkipArchived(skip)}}.run(t)
+		if err == nil || !strings.Contains(err.Error(), "the source grew") ||
+			strings.Contains(err.Error(), "are restored") != skip {
+			t.Errorf("skip archived %t: error %v, want the source to have grown, or objects restored if skipping", skip, err)
+		}
+		checkNothing(t, dest)
+		if len(dest.creating) != 1 {
+			t.Errorf("skip archived %t: no multipart upload was begun, so its abort wasn't tested", skip)
+		}
 	}
 }
 
