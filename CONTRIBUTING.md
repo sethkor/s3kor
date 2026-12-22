@@ -465,6 +465,11 @@ A run makes about 14,000 LIST requests, about US$0.08.
 
 ## Releases (maintainers)
 
+Versions follow [semver](https://semver.org/), where only a major version may break something from 1.0. For 0.x, where
+semver promises nothing, the rule here is that a minor version may and a patch version never does. The version number
+is the breaking-change signal, so there is no separate notice in the release notes. What a user has to do about a
+breaking change goes in the README.
+
 Releases come only from `master`, and only the repository owner makes one: **Actions → Release → Run workflow** on
 `master` with a version such as `v0.1.0`. A tag push on its own releases nothing, and the workflow refuses anyone
 else, any other branch, or a version that isn't above the last tag. It runs the CI checks again on that commit, then

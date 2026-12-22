@@ -353,7 +353,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `--dest-profile` | The source profile needs the reading actions above on the source, and the destination profile the writing ones on the destination, since s3kor downloads with one and uploads with the other (`compare` only reads, with both) |
 | Transfer Acceleration (`--accelerate`), `--request-payer` | None of their own |
 
-Two examples, for one bucket (replace `my-bucket`). Read only (`ls`, `du`, `cat`, `head`, `compare`, and `cp` or `sync`
+Two examples, for one bucket (replace `my-bucket`, and `arn:aws:` in [GovCloud or China](#tested-with)). Read only (`ls`, `du`, `cat`, `head`, `compare`, and `cp` or `sync`
 from it):
 
 ```json
@@ -621,7 +621,8 @@ All commands can take the `--detect-region` flag to automatically detect the rig
 An S3 to S3 `cp`, `mv` or `sync` between buckets in different regions needs it when a region is configured: each
 bucket is then reached in its own region, and the copy still runs inside S3 (CopyObject, or UploadPartCopy over
 5 GiB), sent to the destination bucket's region. Without it, both buckets are reached in `--region`, and any bucket
-elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway.
+elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway,
+by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China accounts: they need one of their own regions set.
 
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
@@ -935,9 +936,13 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   skipped instead (no failure).
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
-  itself can't be written (a full disk), s3kor stops downloading and listing, and reports that once. A pipe
-  closed by its reader ends s3kor at once, as it would any command. An interrupted run can't
-  resume: run it again.
+  itself can't be written (a full disk, or a pipe whose reader has gone), s3kor stops downloading and listing, and
+  reports once that the archive is incomplete, and how much went into it (exit 1). The `--tar-manifest` file then lists
+  the objects written until then and ends with a line that no complete one has: `{"incomplete":true,"error":"..."}`.
+  The last objects it lists may be missing from the archive: up to about 1 MiB of it was still in memory, and a pipe
+  holds some more. If the manifest's own disk is full, it may have that line alone, or be empty. A manifest without that line is
+  a whole archive's only if s3kor exited `0`: objects left out (above) are reported, not marked in it. An interrupted run (Ctrl-C) can't resume, and leaves the
+  `--tar-manifest` file empty: run it again.
 - **Size:** expect about 2 KB per object on top of the data: tar's 512-byte header and padding, a PAX header for the
   metadata, and the object's manifest line (2.1 KB measured on buckets of 2,000 and 264 objects).
 - **Compression** isn't built in: pipe it. It pays only for text (logs, CSV, JSON, templates, source code), which
@@ -964,8 +969,9 @@ s3kor cp -r s3://src-bucket/ --profile src --dest-profile dest --storage-class S
 
 **The archive can be at most 5 TiB.** S3 takes objects up to 48.8 TiB, but in at most 10,000 parts, which s3kor holds in
 memory, so larger archives would need several times the memory ([issue 304](https://github.com/sethkor/s3kor/issues/304)). A source that
-could make a bigger one is refused before anything is uploaded (exit `2`): archive it in pieces, by prefix or with
-`--start-after` and `--stop-at`.
+could make a bigger one, by its size when the run starts, is refused before anything is uploaded (exit `2`): archive it
+in pieces, by prefix or with `--start-after` and `--stop-at`. One that grows during the run can take the archive to
+about 5.5 TiB (**Size**, below).
 
 The archive is the same as one written to a file, but for failures:
 
@@ -993,7 +999,7 @@ The archive is the same as one written to a file, but for failures:
   size suggests; if so many are restored that the archive outgrows the parts, it is aborted and the error says so. An
   object replaced after it was listed fails, as with a file.
 - **Memory:** the archive's own, above, plus the upload's: about 110 MiB, or about four parts where that is more, for an
-  archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.0 GiB).
+  archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.3 GiB).
 - **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run
   would archive this one's archive: write it outside the source's prefix, or `--exclude` it. Buckets are compared by
   name, so an access point's alias isn't recognised.
@@ -1275,7 +1281,9 @@ my-photos
 
 `--output=json` adds each bucket's creation date and Region. The flags that select keys (`--all-versions`, `--include`,
 `--exclude`, `--raw`, the size and date filters, `--start-after`, `--stop-at`) are refused without a bucket, and so is
-`--no-sign-request`, except with a custom endpoint. `-c` and `--detect-region` have no effect there. Directory buckets (S3 Express One Zone) aren't in the list: S3
+`--no-sign-request`, except with a custom endpoint. `-c` and `--detect-region` have no effect there. Any Region gives
+the whole list, so with none set `ls` asks `us-east-1`; AWS GovCloud (US) and China credentials don't work there, so
+set one of their own Regions ([Tested with](#tested-with)). Directory buckets (S3 Express One Zone) aren't in the list: S3
 lists those with a separate API and permission.
 
 You can list all versions if you like, the version id is outputted first:
@@ -2288,6 +2296,17 @@ Please raise an issue for anything you'd like added.
 CI runs the tests on Linux, macOS and Windows. s3kor has been used against AWS S3, AWS Snowball, S3 through a VPC
 endpoint (see Custom Endpoints) and Backblaze B2 ([what was tested](#moving-between-providers)). If you run it against
 another S3-compatible store, an issue saying whether it worked helps others.
+
+s3kor is untested in AWS GovCloud (US) and the AWS China Regions: they need accounts of their own, which the maintainer
+doesn't have. It should work there, since the AWS SDK picks the endpoints from the Region, but:
+
+- Set the Region (`--region`, the profile or `AWS_REGION`), such as `us-gov-west-1` or `cn-north-1`. That goes
+  for every command, `ls` with no argument included.
+- In IAM policies, such as the examples in [IAM permissions](#iam-permissions), write `arn:aws-us-gov:s3:::` or
+  `arn:aws-cn:s3:::` in place of `arn:aws:s3:::`.
+- `restore --estimate` gives no estimate there.
+
+If you use it in either, an issue saying what worked and what didn't helps others.
 
 ## Contributing
 

@@ -310,9 +310,11 @@ func tarHeaderSize(hdr *tar.Header) (int64, error) {
 }
 
 // tarPartSize is the part size for an archive of up to most bytes: what fits it in S3's 10,000 parts with a tenth to
-// spare, for objects added or grown between the listing that sized it and the one that is archived.
+// spare, for objects added or grown between the listing that sized it and the one that is archived. The largest archive
+// taken, maxObjectSize, gets its tenth too, so the parts are of up to about 577 MiB; most can be more than that, by
+// archived objects that --skip-archived may skip, and the parts then grow no further.
 func tarPartSize(most int64) int64 {
-	return stdinPartSize(0, min(most+most/10, maxObjectSize))
+	return stdinPartSize(0, min(most+most/10, maxObjectSize+maxObjectSize/10))
 }
 
 // estimateTar lists the source once to size the archive. It keeps only the totals, so a listing of any length costs no
@@ -438,6 +440,22 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	default:
 		cp.addFailure(cp.dest.Host, up.key, notUploaded(cp.uploadFailure(err, sizes, body.n), err))
 	}
+	if where := up.manifestURI(); err != nil && where != "" && !cp.keptMeanwhile(err) {
+		cp.rep.note(fmt.Sprintf("no manifest was written: one already at %s is an older archive's", where))
+	}
+}
+
+// manifestURI is where --tar-manifest is to be written, or "" without one.
+func (u *tarUpload) manifestURI() string {
+	if u.manifest != nil {
+		return s3URI(u.manifest.dest.Host, strings.TrimPrefix(u.manifest.dest.Path, "/"))
+	}
+	return u.manifestFile
+}
+
+// keptMeanwhile reports whether err is --no-clobber's: an object made at the archive's key during the run was kept.
+func (cp *BucketCopier) keptMeanwhile(err error) bool {
+	return cp.overwrite.noClobber && isPreconditionFailed(err)
 }
 
 // notUploaded is the archive's failure: why it isn't at its key, and err, the upload's error. It says so if the archive
