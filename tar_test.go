@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
@@ -703,6 +705,123 @@ func TestBufferUnits(t *testing.T) {
 		if got := bufferUnits(size); got != want {
 			t.Errorf("bufferUnits(%d) = %d, want %d", size, got, want)
 		}
+	}
+}
+
+// checkCutOff checks the --tar-manifest of an archive cut off part way: lines for the objects archived, fewer than all,
+// then one that says it is incomplete and why.
+func checkCutOff(t *testing.T, manifest string, all int, why string) {
+	t.Helper()
+	b, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	var end manifestEnd
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &end); err != nil || !end.Incomplete || !strings.Contains(end.Error, why) {
+		t.Errorf("the manifest's last line is %q (%v), want one saying it is incomplete: %s", lines[len(lines)-1], err, why)
+	}
+	listed := lines[:len(lines)-1]
+	if len(listed) == 0 || len(listed) >= all {
+		t.Errorf("the manifest lists %d objects, want some of the %d", len(listed), all)
+	}
+	for _, rec := range readManifest(t, []byte(strings.Join(listed, "\n"))) {
+		if rec.Key == "" || rec.SHA256 == "" {
+			t.Errorf("manifest %+v, want a key and a sha256", rec)
+		}
+	}
+	if want := fmt.Sprintf("after %d objects", len(listed)); !strings.Contains(end.Error, want) {
+		t.Errorf("the reason %q, want %q, as listed", end.Error, want)
+	}
+}
+
+// An archive that can't be written to its end is reported as incomplete, and --tar-manifest's file lists what was in it
+// (https://github.com/sethkor/s3kor/issues/310).
+func TestCopyS3ToTarCutOffManifest(t *testing.T) {
+	const objects = 5000
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "m.jsonl")
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(dir, "out.tar"), manifest, 4, nil,
+		offlineSessionWith(t, listingStub(objects)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &failingWriter{}
+	w.n.Store(2 << 20)
+	cp.tar.archive.out.Reset(w)
+	var copyErr error
+	waitOrFail(t, func() { copyErr = cp.copy() })
+	if copyErr == nil || exitCode(copyErr) != exitFailed || !strings.Contains(copyErr.Error(), "the archive is incomplete") {
+		t.Errorf("error %v, want one saying the archive is incomplete", copyErr)
+	}
+	checkCutOff(t, manifest, objects, "no space left")
+}
+
+// Where the manifest so far can't be copied, --tar-manifest's file has only the line that says it is incomplete.
+func TestEndSidecarSpoolFails(t *testing.T) {
+	dir := t.TempDir()
+	sidecar, err := os.Create(filepath.Join(dir, "m.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sidecar.WriteString(`{"name":"part of a li`); err != nil { // as a copy cut short leaves it
+		t.Fatal(err)
+	}
+	a, err := newTarArchive(io.Discard, nil, sidecar, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.spool.Close()
+	if err := a.endSidecar(errors.New("disk full")); err != nil {
+		t.Fatal(err)
+	}
+	_ = sidecar.Close()
+	_ = os.Remove(a.spool.Name())
+	b, err := os.ReadFile(sidecar.Name())
+	if want := `{"incomplete":true,"error":"disk full"}` + "\n"; err != nil || string(b) != want {
+		t.Errorf("manifest %q (%v), want %q", b, err, want)
+	}
+}
+
+// tarPipeEnv names the manifest for the process that TestTarStdoutClosed starts.
+const tarPipeEnv = "S3KOR_TEST_TAR_PIPE"
+
+// With --tar -, a reader that closes the pipe doesn't end s3kor silently: it reports it, exits 1, and ends the
+// manifest. In a process of its own, since only a write to the process's own stdout raises SIGPIPE.
+func TestTarStdoutClosed(t *testing.T) {
+	const objects = 5000
+	if manifest := os.Getenv(tarPipeEnv); manifest != "" {
+		cp, err := NewTarCopier(false, "s3://bucket/", "-", manifest, 4, nil, offlineSessionWith(t, listingStub(objects)))
+		if err == nil {
+			err = cp.copy()
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(exitCode(err))
+	}
+	manifest := filepath.Join(t.TempDir(), "m.jsonl")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTarStdoutClosed$")
+	cmd.Env = append(os.Environ(), tarPipeEnv+"="+manifest)
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = w, &stderr
+	_ = r.Close()
+	err = cmd.Run()
+	_ = w.Close()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != exitFailed {
+		t.Errorf("ended with %v, want exit %d", err, exitFailed)
+	}
+	if !strings.Contains(stderr.String(), "the archive is incomplete") {
+		t.Errorf("stderr %q, want it to say the archive is incomplete", stderr.String())
+	}
+	b, err := os.ReadFile(manifest)
+	if err != nil || !strings.Contains(string(b), `{"incomplete":true,`) {
+		t.Errorf("manifest %q (%v), want a last line saying it is incomplete", b, err)
 	}
 }
 

@@ -440,6 +440,22 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	default:
 		cp.addFailure(cp.dest.Host, up.key, notUploaded(cp.uploadFailure(err, sizes, body.n), err))
 	}
+	if where := up.manifestURI(); err != nil && where != "" && !cp.keptMeanwhile(err) {
+		cp.rep.note(fmt.Sprintf("no manifest was written: one already at %s is an older archive's", where))
+	}
+}
+
+// manifestURI is where --tar-manifest is to be written, or "" without one.
+func (u *tarUpload) manifestURI() string {
+	if u.manifest != nil {
+		return s3URI(u.manifest.dest.Host, strings.TrimPrefix(u.manifest.dest.Path, "/"))
+	}
+	return u.manifestFile
+}
+
+// keptMeanwhile reports whether err is --no-clobber's: an object made at the archive's key during the run was kept.
+func (cp *BucketCopier) keptMeanwhile(err error) bool {
+	return cp.overwrite.noClobber && isPreconditionFailed(err)
 }
 
 // notUploaded is the archive's failure: why it isn't at its key, and err, the upload's error. It says so if the archive

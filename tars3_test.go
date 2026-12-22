@@ -303,7 +303,11 @@ func TestTarToS3UploadFails(t *testing.T) {
 		client := refuse(dest, func(r *http.Request) bool {
 			return r.URL.Query().Has("partNumber") || (abortFails && r.Method == http.MethodDelete)
 		})
-		err := tarToS3{source: source, dest: client, manifest: "s3://dest/m.jsonl"}.run(t)
+		rec := &recordingReporter{}
+		err := tarToS3{source: source, dest: client, manifest: "s3://dest/m.jsonl", rep: rec}.run(t)
+		if !strings.Contains(strings.Join(rec.notes, "\n"), "no manifest was written: one already at s3://dest/m.jsonl") {
+			t.Errorf("notes %q, want one that no manifest was written", rec.notes)
+		}
 		var list copyErrorList
 		if !errors.As(err, &list) || len(list.errorList) != 1 || !strings.Contains(err.Error(), "the upload failed") {
 			t.Errorf("error %v, want the upload's failure once", err)
