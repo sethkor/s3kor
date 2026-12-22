@@ -957,7 +957,9 @@ The archive is the same as one written to a file, but for failures:
   So it reports the first failure (and any in flight with it), not every one the source has. Objects `--skip-archived`
   skips aren't failures. The lines and counts of objects archived before the failure are of what was sent, not of
   anything kept. If the abort itself fails, or s3kor is killed (a second Ctrl-C), S3 keeps the parts, and bills for
-  them, until they're aborted: a lifecycle rule for incomplete multipart uploads does that.
+  them, until they're aborted: a lifecycle rule for incomplete multipart uploads does that. There is one moment when
+  s3kor can't tell: interrupted, or cut off, after the whole archive was sent and before S3 confirmed it. S3 may then
+  finish it, so the error says it may have been written (exit `1`, no manifest): check the key.
 - **The manifest comes last,** after the archive's upload has completed. If it can't be written, s3kor says so and
   exits `1`; the archive stays, and has the same manifest as its last entry.
 - **Size:** the source is listed twice: once to size the archive (headers, padding and manifest included, and 4 KiB an
@@ -966,7 +968,7 @@ The archive is the same as one written to a file, but for failures:
   `--part-size` and `--multipart-threshold` are refused. An archive that could be over 5 TiB is refused before anything
   is uploaded (exit `2`): split it by prefix, or with `--start-after` and `--stop-at`. The second listing is what is
   archived, so objects added or grown since the first are in it; if they outgrow the parts, the upload is aborted when
-  it gets there and the error says to run it again. An object replaced after it was listed fails, as with a file.
+  it gets there and the error says so. An object replaced after it was listed fails, as with a file.
 - **Memory:** the archive's own, above, plus the upload's: about 110 MiB, or about four parts where that is more, for an
   archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.0 GiB).
 - **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run
@@ -977,8 +979,8 @@ The archive is the same as one written to a file, but for failures:
   gives it. `--content-type` (`application/x-tar` without it), `--content-encoding`, `--content-disposition`,
   `--cache-control` and `--expires` are the archive's alone.
 - **Overwriting:** as `cp` does, by default. With `--no-clobber`, an archive that exists is kept (exit `0`) without
-  listing the source, and one created during the run is kept by the conditional write; neither writes a manifest. If
-  only the manifest exists, nothing is written (exit `1`), so an archive is never left beside another one's manifest.
+  listing the source, and one created during the run is kept by the conditional write; neither writes a manifest (its
+  own is its last entry). If only the manifest exists, nothing is written (exit `1`), so an archive is never left beside another one's manifest.
   An endpoint without conditional writes (501) fails the run at its end. `--if-size-differ` and `--if-source-newer` are
   refused.
 

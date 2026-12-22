@@ -233,6 +233,53 @@ func TestTarToS3Interrupted(t *testing.T) {
 	}
 }
 
+// The request that makes the object failing with no refusal from S3 leaves it unknown whether the archive is there, and
+// the error says so: S3 finishes it here, and its answer never arrives. Refused, it is a plain failure.
+func TestTarToS3Unconfirmed(t *testing.T) {
+	saved := streamContext
+	defer func() { streamContext = saved }()
+	for name, size := range map[string]int{"one PutObject": 1, "multipart": 4 * transferPartSize} {
+		for _, refused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, refused %v", name, refused), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				streamContext = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+				dest := newStreamStub()
+				last := func(r *http.Request) bool {
+					q := r.URL.Query()
+					return (r.Method == http.MethodPut && !q.Has("partNumber")) ||
+						(r.Method == http.MethodPost && q.Has("uploadId"))
+				}
+				client := refuse(dest, last)
+				if !refused {
+					client = func(r *http.Request) (*http.Response, error) {
+						resp, err := dest.Do(r)
+						if last(r) {
+							cancel()
+							return nil, context.Canceled
+						}
+						return resp, err
+					}
+				}
+				manifest := filepath.Join(t.TempDir(), "m.jsonl")
+				err := tarToS3{source: tarStub(map[string]tarObject{"a": {body: pattern(size)}}, 0), dest: client,
+					manifest: manifest}.run(t)
+				if err == nil || exitCode(err) != exitFailed ||
+					strings.Contains(err.Error(), "may have been written") == refused ||
+					strings.Contains(err.Error(), "not written: ") != refused {
+					t.Errorf("error %v, exit %d", err, exitCode(err))
+				}
+				if _, there := dest.objects["arc.tar"]; there == refused {
+					t.Errorf("the archive is there: %v", there)
+				}
+				if _, err := os.Stat(manifest); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the manifest file: %v, want none", err)
+				}
+			})
+		}
+	}
+}
+
 // refuse answers 403 to dest's requests that match, and passes on the rest.
 func refuse(dest *streamStub, match func(*http.Request) bool) httpClientFunc {
 	return func(r *http.Request) (*http.Response, error) {
@@ -338,6 +385,9 @@ func TestTarToS3NoClobber(t *testing.T) {
 		}
 		if n := len(rec.events); n == 0 || rec.events[n-1].op != opKept {
 			t.Errorf("events %+v, want the last to be kept", rec.events)
+		}
+		if !strings.Contains(strings.Join(rec.notes, "\n"), "no manifest was written") {
+			t.Errorf("notes %q, want one that no manifest was written", rec.notes)
 		}
 	})
 }

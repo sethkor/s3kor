@@ -321,11 +321,11 @@ func (cp *BucketCopier) archiveAllObjects() {
 }
 
 // archiveObjects writes every listed object to the archive, in the order the downloads finish, and returns once they
-// all have, holding every thread. Objects of up to one part each take a --concurrent thread and their size of the memory cap (tarBufferBytes), are
-// downloaded whole into memory, and are written as soon as the archive is free. Larger ones queue, as downloads' do
-// (largeQueueSize), and one goroutine streams them into the archive one at a time, which holds the archive meanwhile:
-// a tar entry's data can't be interleaved. Nothing holding the archive waits for a thread or for memory, so there is
-// no deadlock; a small object holding a thread waits for the archive.
+// all have, holding every thread. Objects of up to one part each take a --concurrent thread and their size of the
+// memory cap (tarBufferBytes), are downloaded whole into memory, and are written as soon as the archive is free. Larger
+// ones queue, as downloads' do (largeQueueSize), and one goroutine streams them into the archive one at a time, which
+// holds the archive meanwhile: a tar entry's data can't be interleaved. Nothing holding the archive waits for a thread
+// or for memory, so there is no deadlock; a small object holding a thread waits for the archive.
 func (cp *BucketCopier) archiveObjects() {
 	t := cp.tar
 	large := make(chan types.Object, largeQueueSize)

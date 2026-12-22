@@ -12,14 +12,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 const (
@@ -399,23 +402,81 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	case archiveErr != nil && errors.Is(context.Cause(ctx), archiveErr):
 		cp.addFailure(cp.dest.Host, up.key, notUploaded("the archive couldn't be made", err))
 	case cp.overwrite.noClobber && isPreconditionFailed(err):
-		// Created since keepObject looked: the condition kept it.
+		// Created since keepObject looked: the condition kept it. It can be this run's own, if S3's answer to a first try
+		// was lost, so say that a manifest asked for isn't there.
 		cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, strings.TrimPrefix(cp.source.Path, "/")), dst: dst})
+		if up.manifest != nil || up.manifestFile != "" {
+			cp.rep.note(fmt.Sprintf("no manifest was written: %s was created during the run (its own is its last entry, %s)",
+				dst, tarManifestName))
+		}
 	default:
 		cp.addFailure(cp.dest.Host, up.key, notUploaded(cp.uploadFailure(err, sizes, body.n), err))
 	}
 }
 
-// notUploaded is the archive's failure: why it isn't at its key, and err, the upload's error. It says so if the abort
-// failed too.
+// notUploaded is the archive's failure: why it isn't at its key, and err, the upload's error. It says so if the archive
+// may be there all the same, and if the abort failed too.
 func notUploaded(why string, err error) error {
-	aborted := "the upload was aborted"
-	var oe interface{ Operation() string }
-	if errors.As(err, &oe) && oe.Operation() == "AbortMultipartUpload" {
-		aborted = "the upload was given up, but aborting it failed, so S3 may still hold its parts, and bill for them, " +
-			"until it is aborted"
+	abortFailed := false
+	for _, oe := range operationErrors(err) {
+		abortFailed = abortFailed || oe.OperationName == "AbortMultipartUpload"
 	}
-	return fmt.Errorf("not written: %s, so %s: %w", why, aborted, err)
+	var multipart transfermanager.MultipartUploadError
+	switch {
+	case maybeWritten(err):
+		return fmt.Errorf("may have been written: %s after all of the archive was sent and before S3 confirmed it, so "+
+			"check whether it is there (if not, S3 may hold its parts until they are aborted); no manifest was written: %w",
+			why, err)
+	case abortFailed:
+		return fmt.Errorf("not written: %s, so the upload was given up, but aborting it failed, so S3 may still hold its "+
+			"parts, and bill for them, until it is aborted: %w", why, err)
+	case errors.As(err, &multipart):
+		return fmt.Errorf("not written: %s, so the upload was aborted: %w", why, err)
+	}
+	return fmt.Errorf("not written: %s, and nothing was uploaded: %w", why, err)
+}
+
+// maybeWritten reports whether the upload that failed with err may have made its object: the request that makes it
+// (PutObject or CompleteMultipartUpload) was the one that failed, and not by S3 refusing it. An interrupt, or a lost
+// answer, leaves S3 to finish it. Of S3's answers, 404 can follow a first try that succeeded (the upload is gone), and
+// so can 412 (its own object is there).
+func maybeWritten(err error) bool {
+	for _, oe := range operationErrors(err) {
+		if oe.OperationName != "PutObject" && oe.OperationName != "CompleteMultipartUpload" {
+			continue
+		}
+		var re *awshttp.ResponseError
+		if !errors.As(oe.Err, &re) {
+			return true
+		}
+		switch code := re.HTTPStatusCode(); code {
+		case http.StatusNotFound, http.StatusRequestTimeout, http.StatusPreconditionFailed:
+			return true
+		default:
+			return code != http.StatusNotImplemented && (code < 400 || code > 499)
+		}
+	}
+	return false
+}
+
+// operationErrors is every AWS request's error in err: a failed upload joins its abort's to its own, and errors.As
+// finds only the first.
+func operationErrors(err error) []*smithy.OperationError {
+	if oe, ok := err.(*smithy.OperationError); ok {
+		return []*smithy.OperationError{oe}
+	}
+	var found []*smithy.OperationError
+	switch e := err.(type) {
+	case interface{ Unwrap() error }:
+		if inner := e.Unwrap(); inner != nil {
+			found = operationErrors(inner)
+		}
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			found = append(found, operationErrors(inner)...)
+		}
+	}
+	return found
 }
 
 // prepareTarUpload does what comes before the upload: --no-clobber's check, and the archive's size, which gives the
@@ -480,8 +541,9 @@ func (cp *BucketCopier) manifestKept() (string, error) {
 func (cp *BucketCopier) uploadFailure(err error, sizes transferSizes, read int64) string {
 	switch {
 	case read > sizes.largestStream():
-		return fmt.Sprintf("the source grew while it was archived, past the %s its listing allowed for (%d parts of %s; "+
-			"run it again)", humanBytes(sizes.largestStream()), uploadPartLimit, formatSize(sizes.partSize()))
+		return fmt.Sprintf("the archive outgrew the %s its listing allowed for (%d parts of %s): the source grew "+
+			"meanwhile, so run it again, or its objects have very many metadata entries, so archive it in parts",
+			humanBytes(sizes.largestStream()), uploadPartLimit, formatSize(sizes.partSize()))
 	case cp.overwrite.noClobber && conditionalUnsupported(err):
 		return "the endpoint doesn't support the conditional write --no-clobber needs"
 	}
