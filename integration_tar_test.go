@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -136,4 +137,61 @@ func TestIntegrationCpTar(t *testing.T) {
 			}
 		}
 	})
+}
+
+// https://github.com/sethkor/s3kor/issues/297: --tar to S3 uploads the archive in parts through --dest-profile, then the
+// manifest; --no-clobber keeps it; and a run with an object it can't archive leaves no object, no manifest and no
+// unfinished upload.
+func TestIntegrationCpTarToS3(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	source, dest := newBucket(t, false), newBucket(t, false)
+	putFixture(t, source, "arc/files/")
+	big := bigBody()
+	putObject(t, source, "arc/big.bin", big)
+	env := itDestProfileEnv(t)
+	archive := "s3://" + dest + "/arc.tar"
+	args := []string{"cp", "-r", "s3://" + source + "/arc/", "--tar", archive, "--dest-profile", "dest"}
+
+	s3korEnv(t, env, append(args, "--tar-manifest", "s3://"+dest+"/arc.jsonl")...)
+	entries := readTar(t, bytes.NewReader(getObject(t, dest, "arc.tar")))
+	if len(entries) != 5 || entries[4].hdr.Name != tarManifestName { // 3 fixture files, big.bin and the manifest
+		t.Fatalf("%d entries, want 5 with the manifest last", len(entries))
+	}
+	for _, e := range entries {
+		if e.hdr.Name == "arc/big.bin" && !bytes.Equal(e.data, big) {
+			t.Errorf("arc/big.bin: sha256 %s, want %s", sum(e.data), sum(big))
+		}
+	}
+	if !bytes.Equal(getObject(t, dest, "arc.jsonl"), entries[4].data) {
+		t.Error("the manifest uploaded isn't the archive's")
+	}
+
+	// A second run would write other bytes: the archive's own manifest has the time it was made.
+	file := filepath.Join(t.TempDir(), "m.jsonl")
+	res := s3korEnv(t, env, append(args, "--no-clobber", "--tar-manifest", file)...)
+	if _, err := os.Stat(file); !os.IsNotExist(err) || !strings.Contains(res.stdout, "1 not overwritten") {
+		t.Errorf("--no-clobber over the archive: manifest file %v, stdout %q; want it kept, and no manifest", err, res.stdout)
+	}
+
+	// The manifest's own name at the top of the archive can't be archived.
+	putObject(t, source, tarManifestName, []byte("x"))
+	bad := runS3kor(t, env, "cp", "-r", "s3://"+source, "--tar", "s3://"+dest+"/bad.tar", "--dest-profile", "dest",
+		"--tar-manifest", "s3://"+dest+"/bad.jsonl")
+	if bad.code != exitFailed || !strings.Contains(bad.stderr, "bad.tar not written") {
+		t.Errorf("exit %d, stderr %q; want exit %d and the archive not written", bad.code, bad.stderr, exitFailed)
+	}
+	if got, want := keys(t, dest, ""), []string{"arc.jsonl", "arc.tar"}; !slices.Equal(got, want) {
+		t.Errorf("the destination holds %q, want %q", got, want)
+	}
+	var uploads struct{ Uploads []struct{ Key string } }
+	awsJSON(t, &uploads, "s3api", "list-multipart-uploads", "--bucket", dest)
+	if len(uploads.Uploads) != 0 {
+		t.Errorf("unfinished uploads %+v, want none", uploads.Uploads)
+	}
+
+	if res := runS3kor(t, nil, "cp", "-r", "s3://"+source, "--tar", "s3://"+source+"/in.tar"); res.code != exitUsage ||
+		!strings.Contains(res.stderr, "inside the source") {
+		t.Errorf("an archive inside its source: exit %d, stderr %q; want exit %d", res.code, res.stderr, exitUsage)
+	}
 }

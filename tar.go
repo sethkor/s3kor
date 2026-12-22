@@ -86,6 +86,7 @@ func validateCpArgs(source, dest, tarPath, manifest string, recursive bool, dest
 		}
 		return nil
 	}
+	upload := isS3URI(tarPath)
 	switch {
 	case dest != "":
 		return fmt.Errorf("--tar writes the archive itself: give no destination (got %s)", dest)
@@ -93,12 +94,16 @@ func validateCpArgs(source, dest, tarPath, manifest string, recursive bool, dest
 		return errors.New("--tar archives objects from S3: the source must be an s3:// URI")
 	case !recursive:
 		return errors.New("--tar needs -r (--recursive)")
-	case destProfile != "":
-		return errors.New("--tar uploads nothing, so --dest-profile has no use with it")
+	case destProfile != "" && !upload:
+		return errors.New("--tar to a file uploads nothing, so --dest-profile has no use with it")
 	case manifest == "-":
 		return errors.New("--tar-manifest needs a file: stdout is for the archive")
 	case manifest != "" && manifest == tarPath:
 		return errors.New("--tar-manifest must be a different file from --tar")
+	case upload:
+		return validateTarUpload(tarPath, manifest)
+	case isS3URI(manifest):
+		return errors.New("--tar-manifest goes to S3 only with an archive that does (--tar s3://bucket/key)")
 	}
 	return nil
 }
@@ -128,9 +133,11 @@ var errArchiveFailed = errors.New("the archive could not be written")
 
 // tarCopier is a BucketCopier's state for --tar.
 type tarCopier struct {
-	path    string // --tar's FILE, or - for stdout
+	path    string // --tar's FILE, - for stdout, or its s3:// URI
 	archive *tarArchive
-	buffer  *partSemaphore // tarBufferBytes in units of tarBufferUnit
+	buffer  *partSemaphore  // tarBufferBytes in units of tarBufferUnit
+	ctx     context.Context // the downloads': never cancelled but with upload
+	upload  *tarUpload      // --tar to S3 (tars3.go), or nil
 }
 
 // NewTarCopier makes the copier for cp -r s3://... --tar FILE: NewBucketCopier's download from S3, but into a tar
@@ -158,6 +165,7 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 		path:    tarPath,
 		archive: archive,
 		buffer:  newPartSemaphore(tarBufferBytes / tarBufferUnit),
+		ctx:     context.Background(),
 	}
 	return cp, nil
 }
@@ -292,20 +300,33 @@ func reportStdout(command string) *os.File {
 
 // copyS3ToTar is copyS3ToFile for --tar: it lists the source and archives each object as it is listed.
 func (cp *BucketCopier) copyS3ToTar() {
+	if cp.tar.upload != nil {
+		cp.copyS3ToS3Tar()
+		return
+	}
 	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
 	go listObjectsReported(cp.srcLister, true, "source")
 	cp.archiveAllObjects()
 	cp.ewg.Wait()
 }
 
-// archiveAllObjects writes every listed object to the archive, in the order the downloads finish, then the manifest.
-// Objects of up to one part each take a --concurrent thread and their size of the memory cap (tarBufferBytes), are
+// archiveAllObjects writes every listed object to the archive (archiveObjects), then the manifest.
+func (cp *BucketCopier) archiveAllObjects() {
+	defer cp.wg.Done()
+	cp.archiveObjects()
+	if err := cp.tar.archive.finish(); err != nil {
+		cp.errors <- copyError{error: err}
+	}
+	close(cp.errors)
+}
+
+// archiveObjects writes every listed object to the archive, in the order the downloads finish, and returns once they
+// all have, holding every thread. Objects of up to one part each take a --concurrent thread and their size of the memory cap (tarBufferBytes), are
 // downloaded whole into memory, and are written as soon as the archive is free. Larger ones queue, as downloads' do
 // (largeQueueSize), and one goroutine streams them into the archive one at a time, which holds the archive meanwhile:
 // a tar entry's data can't be interleaved. Nothing holding the archive waits for a thread or for memory, so there is
 // no deadlock; a small object holding a thread waits for the archive.
-func (cp *BucketCopier) archiveAllObjects() {
-	defer cp.wg.Done()
+func (cp *BucketCopier) archiveObjects() {
 	t := cp.tar
 	large := make(chan types.Object, largeQueueSize)
 	streamed := make(chan struct{})
@@ -332,15 +353,12 @@ func (cp *BucketCopier) archiveAllObjects() {
 	close(large)
 	<-streamed
 	cp.threads.acquire(cap(cp.threads))
-	if err := t.archive.finish(); err != nil {
-		cp.errors <- copyError{error: err}
-	}
-	close(cp.errors)
 }
 
-// reportObject sends a failure to archive key, unless it is errArchiveFailed, which finish reports once.
+// reportObject sends a failure to archive key, unless it is errArchiveFailed, which finish reports once, or the run has
+// been stopped (--tar to S3), which fails every download in flight and is reported itself.
 func (cp *BucketCopier) reportObject(key string, err error) {
-	if errors.Is(err, errArchiveFailed) {
+	if errors.Is(err, errArchiveFailed) || (cp.tar != nil && cp.tar.ctx.Err() != nil) {
 		return
 	}
 	cp.errors <- copyError{error: err, download: &transfermanager.DownloadObjectInput{
@@ -380,7 +398,7 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 	// MinRead more than the object, or ReadFrom grows the buffer to twice its size for its last read.
 	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
 	// Pinned to the listed version, so the object is the size the memory cap counted.
-	n, out, err := getWhole(context.Background(), cp.svc, cp.source.Host, key, object.ETag, buf, func() error {
+	n, out, err := getWhole(t.ctx, cp.svc, cp.source.Host, key, object.ETag, buf, func() error {
 		buf.Reset()
 		return nil
 	})
@@ -432,7 +450,7 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	if t.archive.broken() {
 		return
 	}
-	head, err := cp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{
+	head, err := cp.svc.HeadObject(t.ctx, &s3.HeadObjectInput{
 		Bucket:  aws.String(cp.source.Host),
 		Key:     object.Key,
 		IfMatch: object.ETag,
@@ -448,6 +466,7 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	}
 	body := newPartReader(cp.svc, cp.source.Host, key, etag, size, transferPartSize, tarStreamParts)
 	defer body.close()
+	defer context.AfterFunc(t.ctx, body.close)()
 	if err := body.prime(); err != nil {
 		cp.reportObject(key, err)
 		return
@@ -746,6 +765,21 @@ type manifestRecord struct {
 	Error        string `json:"error,omitempty"`
 }
 
+// newManifestRecord is the manifest's line for an entry, without its SHA-256.
+func newManifestRecord(hdr *tar.Header, key string, m objectMeta) manifestRecord {
+	rec := manifestRecord{Name: hdr.Name, Key: key, Size: hdr.Size, ETag: m.etag, StorageClass: m.storageClass}
+	if !m.lastModified.IsZero() {
+		rec.LastModified = m.lastModified.UTC().Format(time.RFC3339)
+	}
+	return rec
+}
+
+// manifestHeader is the archive's entry for a manifest of size bytes.
+func manifestHeader(size int64) *tar.Header {
+	return &tar.Header{Typeflag: tar.TypeReg, Name: tarManifestName, Size: size, Mode: 0o644,
+		ModTime: time.Now().Truncate(time.Second), Format: tar.FormatPAX}
+}
+
 // tarArchive is the archive being written: one writer, shared by the downloads under mu, and the manifest, spooled
 // to a temporary file so that it costs no memory however many objects there are, then appended as the last entry.
 type tarArchive struct {
@@ -757,7 +791,8 @@ type tarArchive struct {
 	manifest *bufio.Writer
 	sidecar  *os.File    // --tar-manifest, or nil
 	err      error       // the first failure to write the archive or the manifest: nothing more is written
-	failed   atomic.Bool // err is set; read without mu by broken
+	failed   atomic.Bool // err is set, or an upload's run was stopped; read without mu by broken
+	whole    bool        // --tar to S3: an object that fails part way fails the archive, rather than ending in zeros
 }
 
 // spoolDirs are where the manifest may be spooled while the archive is written, in the order tried: beside the
@@ -865,10 +900,7 @@ func (a *tarArchive) addLocked(hdr *tar.Header, body io.Reader, key string, m ob
 		}
 		return a.fail(fmt.Errorf("writing the archive: %w", err))
 	}
-	rec := manifestRecord{Name: hdr.Name, Key: key, Size: hdr.Size, ETag: m.etag, StorageClass: m.storageClass}
-	if !m.lastModified.IsZero() {
-		rec.LastModified = m.lastModified.UTC().Format(time.RFC3339)
-	}
+	rec := newManifestRecord(hdr, key, m)
 	var readErr error
 	if hdr.Typeflag == tar.TypeReg {
 		h := sha256.New()
@@ -884,6 +916,11 @@ func (a *tarArchive) addLocked(hdr *tar.Header, body io.Reader, key string, m ob
 			readErr = src.err
 			if readErr == nil {
 				readErr = fmt.Errorf("the object ended after %d of %d bytes", n, hdr.Size)
+			}
+			if a.whole {
+				// The archive won't be uploaded, so the rest of the entry, zeros, isn't worth sending.
+				_ = a.fail(fmt.Errorf("%s: %w", key, readErr))
+				return entryStartedError{fmt.Errorf("failed after %d of %d bytes: %w", n, hdr.Size, readErr)}
 			}
 			readErr = entryStartedError{fmt.Errorf("archived as zeros after %d of %d bytes: %w", n, hdr.Size, readErr)}
 			if _, err := io.CopyN(a.tw, zeroFill{}, hdr.Size-n); err != nil {
@@ -904,34 +941,55 @@ func (a *tarArchive) addLocked(hdr *tar.Header, body io.Reader, key string, m ob
 	return readErr
 }
 
+// endLocked appends the manifest as the archive's last entry and ends the archive, with the archive held.
+func (a *tarArchive) endLocked() error {
+	if err := a.manifest.Flush(); err != nil {
+		return a.fail(fmt.Errorf("writing the manifest: %w", err))
+	}
+	size, err := a.spool.Seek(0, io.SeekEnd)
+	if err != nil {
+		return a.fail(fmt.Errorf("reading the manifest: %w", err))
+	}
+	if _, err := a.spool.Seek(0, io.SeekStart); err != nil {
+		return a.fail(fmt.Errorf("reading the manifest: %w", err))
+	}
+	if err := a.tw.WriteHeader(manifestHeader(size)); err != nil {
+		return a.fail(fmt.Errorf("writing the archive: %w", err))
+	}
+	if _, err := io.Copy(a.tw, a.spool); err != nil {
+		return a.fail(fmt.Errorf("writing the archive's manifest: %w", err))
+	}
+	if err := a.tw.Close(); err != nil {
+		return a.fail(fmt.Errorf("writing the archive: %w", err))
+	}
+	if err := a.out.Flush(); err != nil {
+		return a.fail(fmt.Errorf("writing the archive: %w", err))
+	}
+	return nil
+}
+
+// end is finish without the sidecar and with the files left open: the spooled manifest is still to be read. It
+// returns the first failure to write the archive, an earlier one included.
+func (a *tarArchive) end() error {
+	if err := a.locked((*tarArchive).endLocked); err != nil {
+		return a.err
+	}
+	return nil
+}
+
+// discard closes the files of an archive that finish hasn't, and removes the spooled manifest.
+func (a *tarArchive) discard() {
+	_ = a.closeFiles()
+	_ = os.Remove(a.spool.Name())
+}
+
 // finish appends the manifest as the archive's last entry, ends the archive, copies the manifest to the sidecar, and
 // closes the files. It returns the first failure to write any of them.
 func (a *tarArchive) finish() error {
 	defer func() { _ = os.Remove(a.spool.Name()) }()
 	err := a.locked(func(a *tarArchive) error {
-		if err := a.manifest.Flush(); err != nil {
-			return a.fail(fmt.Errorf("writing the manifest: %w", err))
-		}
-		size, err := a.spool.Seek(0, io.SeekEnd)
-		if err != nil {
-			return a.fail(fmt.Errorf("reading the manifest: %w", err))
-		}
-		if _, err := a.spool.Seek(0, io.SeekStart); err != nil {
-			return a.fail(fmt.Errorf("reading the manifest: %w", err))
-		}
-		hdr := &tar.Header{Typeflag: tar.TypeReg, Name: tarManifestName, Size: size, Mode: 0o644,
-			ModTime: time.Now().Truncate(time.Second), Format: tar.FormatPAX}
-		if err := a.tw.WriteHeader(hdr); err != nil {
-			return a.fail(fmt.Errorf("writing the archive: %w", err))
-		}
-		if _, err := io.Copy(a.tw, a.spool); err != nil {
-			return a.fail(fmt.Errorf("writing the archive's manifest: %w", err))
-		}
-		if err := a.tw.Close(); err != nil {
-			return a.fail(fmt.Errorf("writing the archive: %w", err))
-		}
-		if err := a.out.Flush(); err != nil {
-			return a.fail(fmt.Errorf("writing the archive: %w", err))
+		if err := a.endLocked(); err != nil {
+			return err
 		}
 		if a.sidecar != nil {
 			if _, err := a.spool.Seek(0, io.SeekStart); err != nil {

@@ -412,11 +412,13 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
-      --tar=FILE                 With -r from S3: write the objects as one tar
-                                 archive to FILE (- for stdout) instead of a
+      --tar=FILE                 With -r from S3: write the objects as
+                                 one tar archive to FILE (- for stdout,
+                                 or s3://bucket/key to upload it) instead of a
                                  folder. No destination argument then.
       --tar-manifest=FILE        With --tar: also write the archive's manifest
-                                 to FILE.
+                                 to FILE (or s3://bucket/key with an S3 --tar,
+                                 once the archive is uploaded).
       --version-id=ID            Copy this version of the source object rather
                                  than its current one: an S3 source naming one
                                  object, without -r or --tar
