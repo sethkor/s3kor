@@ -13,7 +13,8 @@
 # their median latency, new connections, and when the first started and the last ended. A layout with a Faster bound
 # (internal/stagingset/listing.go) also fails the run if REF_BIN traces its listing and its du or compare takes more
 # than that fraction of its own ls's time (ls lists serially in every build), or leaves no trace of that layout.
-# A layout with an Above is timed a second time by its prefix without the /, where the bound is du's alone.
+# A layout with an Above is timed a second time by its prefix without the /, where the bound is du's alone; compare
+# maps such a source's keys, their whole path kept, under the destination, so there it compares with the bucket.
 #
 # With S3KOR_BENCH_BASELINE=1 the ref is the old code, timed against a base that has the change being measured: a ref
 # that is slower, or over a Faster bound, is still marked in the table but doesn't fail the run. A wrong key count and
@@ -45,6 +46,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 go run ./tools/stagingset layouts >"$work/layouts"
 
+# itself LAYOUT: the destination that compare maps the layout's keys onto themselves in.
+itself() {
+	case $1 in
+	*/) echo "s3://$bucket/$1" ;;
+	*) echo "s3://$bucket" ;;
+	esac
+}
+
 # timed NAME LAYOUT WANT CMD...: runs CMD, appends its seconds to $work/NAME.LAYOUT, and checks it listed WANT keys.
 timed() {
 	local name=$1 layout=$2 want=$3
@@ -68,12 +77,12 @@ timed() {
 for run in $(seq "$runs"); do
 	while IFS=$'\t' read -r layout keys _ _; do
 		echo "run $run of $runs: $layout" >&2
-		uri="s3://$bucket/$layout"
+		uri="s3://$bucket/$layout" same=$(itself "$layout")
 		timed ls-ref "$layout" "$keys" "$ref" ls "$uri"
 		timed du-ref "$layout" "$keys" "$ref" du "$uri"
 		timed du-base "$layout" "$keys" "$base" du "$uri"
-		timed cmp-ref "$layout" "$keys" "$ref" compare "$uri" "$uri"
-		timed cmp-base "$layout" "$keys" "$base" compare "$uri" "$uri"
+		timed cmp-ref "$layout" "$keys" "$ref" compare "$uri" "$same"
+		timed cmp-base "$layout" "$keys" "$base" compare "$uri" "$same"
 	done <"$work/layouts"
 done
 
@@ -87,7 +96,7 @@ while IFS=$'\t' read -r layout _ _ _; do
 	for cmd in du compare; do
 		echo "trace: $cmd $layout" >&2
 		args=("$uri")
-		[ "$cmd" = compare ] && args+=("$uri")
+		[ "$cmd" = compare ] && args+=("$(itself "$layout")")
 		if ! "$ref" --debug "$cmd" "${args[@]}" >/dev/null 2>"$work/trace.$cmd.$f" </dev/null; then
 			echo "::warning::$cmd --debug on $layout failed: no trace for it" >&2
 			trace_failed=1
