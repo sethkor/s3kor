@@ -225,6 +225,11 @@ func TestJoinRangesSplit(t *testing.T) {
 	if l.next != n.first || l.next != [2]string{past, "zzz"} {
 		t.Errorf("the ranges meet at %q and %q, want %q and zzz twice", l.next, n.first, past)
 	}
+	rs.listed(n, 0, past, []string{"f", "g", "h"})
+	rs.ignored()
+	if got := rs.split(); got != nil { // no other goroutine: rs.mu needn't be held
+		t.Errorf("split %+v for a store that ignores start-after, want no more ranges", got)
+	}
 }
 
 // What a store may do to a range's listing: the join is right, or it fails and says why.
@@ -451,11 +456,11 @@ func TestSyncJoinRangesMatchesMapPath(t *testing.T) {
 		stub := &bucketsStub{pageSize: 10, buckets: map[string][]stubObject{"src": source, "dst": dest}}
 		rec := &recordingReporter{}
 		sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", 8, rec, offlineSessionWith(t, stub.client()),
-			uploadTemplate(), "", false)
+			uploadTemplate(), "", false, withParallelListing(!noJoin)) // the map path's listings go by key range too
 		if err != nil {
 			t.Fatal(err)
 		}
-		sy.noJoin, sy.serialListing = noJoin, noJoin // the map path's own listings go by key range too
+		sy.noJoin = noJoin
 		sy.withDelete(-1)
 		waitOrFail(t, func() { err = sy.sync() })
 		if err != nil {
