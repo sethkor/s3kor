@@ -47,10 +47,11 @@ var (
 	cpProps                 = objectPropsFlagsFor(cp)
 	cpOverwrite             = overwriteFlagsFor(cp)
 	cpSkipArchived          = skipArchivedFlag(cp)
-	cpTar                   = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout) "+
-		"instead of a folder. No destination argument then.").PlaceHolder("FILE"))
-	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE.").
-			PlaceHolder("FILE"))
+	cpTar                   = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout, "+
+		"or s3://bucket/key to upload it) instead of a folder. No destination argument then.").PlaceHolder("FILE"))
+	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE "+
+		"(or s3://bucket/key with an S3 --tar, once the archive is uploaded).").
+		PlaceHolder("FILE"))
 	cpVersionID = versionIDFlag(cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
 		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID"))
 	cpExpectedSize = sizeFlag(cp, "expected-size", "With - as the source: stdin's size, or more, e.g. 200GiB. "+
@@ -77,8 +78,16 @@ func init() {
 				return fmt.Errorf("--%s needs a file name (- for stdout with --tar): it was given empty", flag)
 			}
 		}
-		if o := cpOverwrite; *cpTar != "" && (*o.noClobber || *o.ifSizeDiffer || *o.ifSourceNewer) {
+		tarUpload := isS3URI(*cpTar)
+		if o := cpOverwrite; tarUpload && (*o.ifSizeDiffer || *o.ifSourceNewer) {
+			return errors.New("--if-size-differ and --if-source-newer have no use with --tar, whose archive has no one " +
+				"source to compare: --no-clobber works")
+		} else if !tarUpload && *cpTar != "" && (*o.noClobber || *o.ifSizeDiffer || *o.ifSourceNewer) {
 			return errors.New("--tar writes one new archive, so --no-clobber, --if-size-differ and --if-source-newer have no use with it")
+		}
+		if tarUpload && (*cpPartSize != 0 || *cpThreshold != 0) {
+			return errors.New("--tar sizes its upload's parts from the listing: --part-size and --multipart-threshold " +
+				"don't apply to it")
 		}
 		if *cpTar != "" && (*cpPartSize != 0 || *cpThreshold != 0) {
 			return errors.New("--tar keeps its own 5 MiB parts: --part-size and --multipart-threshold don't apply to it")
@@ -104,7 +113,11 @@ func runCp(sess *awsSession, rep reporter) error {
 			return asSetupError(err) // before any request
 		}
 	}
-	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && *cpTar != "" {
+	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && isS3URI(*cpTar) {
+		copier, err = NewTarUploader(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess,
+			inputTemplate, *cpDestProfile, *cpAccelerate, withSelection(cpSelect), withObjectProps(cpProps),
+			withOverwrite(cpOverwrite), withSkipArchived(*cpSkipArchived), withParallelListing(*cpParallelListing))
+	} else if err == nil && *cpTar != "" {
 		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect),
 			withSkipArchived(*cpSkipArchived), withParallelListing(*cpParallelListing))
 	} else if err == nil {
