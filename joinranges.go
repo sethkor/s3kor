@@ -23,6 +23,10 @@ import (
 // only at or after the last name taken. So whatever the split points are, each name is in exactly one range,
 // on both sides, and a bad guess at one costs requests, never a key.
 //
+// On a store found to ignore start-after, a range that has taken no name is given back to the one before it, whose end
+// moves out to that range's (misplaced): under the same lock, and only while that one's join and both its listings go on
+// (stopped), so its listings still give every name up to the new end.
+//
 // That trusts the store to list in byte order, which each listing is checked for, key by key (open), and to have no key
 // between where one range stops and the next began, which is checked once all are joined (s3Side.meets).
 //
@@ -330,7 +334,7 @@ func (j *syncJoin) joinByRange(sub string, pair func(src, dst *joinEntry)) {
 // joinRange joins range l on both sides, all they hold being in folder sub.
 func (j *syncJoin) joinRange(rs *joinRanges, sub string, l *joinRange, pair func(src, dst *joinEntry)) {
 	ctx, cancel := context.WithCancel(j.ctx)
-	defer cancel() // a side's listing may be a page past the range's end
+	defer cancel() // a side's listing may be a page past the range's end, or the range given back
 	open := func(side int, of joinSide) *joinStream {
 		return j.openIn(ctx, of.within(sub, l.after, func(last string, guesses []string) bool {
 			return rs.listed(l, side, last, guesses)

@@ -1654,7 +1654,8 @@ holds a few more pages.
 workers. A worker with nothing to do takes the far part of a range being joined, at a guess made from its keys
 ([Concurrency](#concurrency)), so every key is in exactly one range whatever the guesses, and no range waits for
 another. It takes a few more listing requests on each side than one page at a time. A key range's listing that fails
-fails the command, and so does a store that turns out not to list in byte order where two ranges meet. It isn't used
+fails the command, and so does a store that turns out not to list in byte order where two ranges meet. If the store
+ignores `start-after`, no more ranges are begun, and those that have joined nothing yet go to the range before where they can. It isn't used
 with `--start-after` or `--stop-at`, or where a local side holds a folder beside those files: the keys of that level are
 then listed a page at a time.
 

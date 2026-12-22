@@ -154,6 +154,13 @@ func TestJoinRanges(t *testing.T) {
 
 // Whatever the split points and the keys, each name is joined once. The joins run on the real clock, so -race sees them.
 func TestJoinRangesRandom(t *testing.T) {
+	t.Run("in key order", func(t *testing.T) { testJoinRangesRandom(t, 300, 50, false) })
+	t.Run("start-after ignored", func(t *testing.T) { testJoinRangesRandom(t, 150, 25, true) })
+}
+
+// testJoinRangesRandom joins runs pairs of buckets, of which at least splits must be split into ranges. With ignores, the
+// source, the destination or both ignore start-after.
+func testJoinRangesRandom(t *testing.T, runs, splits int, ignores bool) {
 	rng := rand.New(rand.NewPCG(188, 3))
 	chars := []string{"a", "b", "0", "9", "z", "-", " ", "é", "日", "😀", "\uffff"}
 	name := func() string {
@@ -164,7 +171,7 @@ func TestJoinRangesRandom(t *testing.T) {
 		return sb.String()
 	}
 	split := 0
-	for run := range 300 {
+	for run := range runs {
 		all := make([]string, 30+rng.IntN(600))
 		for i := range all {
 			all[i] = name()
@@ -176,6 +183,19 @@ func TestJoinRangesRandom(t *testing.T) {
 		size := 2 + rng.IntN(20)
 		src := &flatBucket{keys: pick(inSrc), pageSize: size, delay: time.Duration(rng.IntN(300)) * time.Microsecond}
 		dst := &flatBucket{keys: pick(inDst), pageSize: size, delay: time.Duration(rng.IntN(300)) * time.Microsecond}
+		if ignores {
+			ignore := func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+				in.StartAfter = nil
+				return nil, nil
+			}
+			which := rng.IntN(3)
+			if which != 0 {
+				src.before = ignore
+			}
+			if which != 1 {
+				dst.before = ignore
+			}
+		}
 		r := newRangeJoin(t.Context(), src, dst, 2+rng.IntN(15), nil, silentReporter{})
 		waitOrFail(t, r.run)
 		t.Logf("run %d: %d and %d keys in pages of %d", run, len(src.keys), len(dst.keys), size)
@@ -184,7 +204,7 @@ func TestJoinRangesRandom(t *testing.T) {
 			split++
 		}
 	}
-	if split < 50 {
+	if split < splits {
 		t.Errorf("%d joins split, want many more", split)
 	}
 }
@@ -283,6 +303,45 @@ func TestJoinRangesGiveBack(t *testing.T) {
 			rs.finish(l)
 			if rs.active != 0 || rs.limit != "" {
 				t.Errorf("%d ranges active and limit %q once done, want none", rs.active, rs.limit)
+			}
+		})
+	}
+}
+
+// Ranges given back one after another each move the end of the one before out to their own end, and no further.
+func TestJoinRangesGiveBackMiddle(t *testing.T) {
+	for _, lastTaken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the last range has taken a name: %v", lastTaken), func(t *testing.T) {
+			rs := newJoinRanges(t.Context(), 1)
+			take := func(l *joinRange, name string) bool {
+				_, ok := rs.take(l, [2]*string{&name, &name})
+				return ok
+			}
+			l := rs.claim()
+			for _, name := range []string{"a", "b", "c"} {
+				if !take(l, name) {
+					t.Fatalf("%q not taken", name)
+				}
+			}
+			rs.listed(l, 0, "c", []string{"e", "k", "p"})
+			last, middle := rs.claim(), rs.claim()
+			if last == nil || middle == nil || l.end != "e" || middle.after != "e" || middle.end != "k" || last.after != "k" {
+				t.Fatalf("split %+v, %+v, %+v; want them to meet at e and k", l, middle, last)
+			}
+			if lastTaken && !take(last, "m") {
+				t.Fatal("m not taken")
+			}
+			if !rs.misplaced(middle, 0, "a") || l.end != "k" {
+				t.Fatalf("the middle range given back, and the first to %q; want it given back, to k", l.end)
+			}
+			if got := rs.misplaced(last, 0, "a"); got == lastTaken {
+				t.Errorf("the last range given back: %v, having taken a name: %v", got, lastTaken)
+			}
+			if !take(l, "f") || !take(l, "k") {
+				t.Error("the first range didn't take f and k, of the range given back")
+			}
+			if take(l, "m") == lastTaken {
+				t.Errorf("m, of the last range, taken by the first: %v", !lastTaken)
 			}
 		})
 	}
