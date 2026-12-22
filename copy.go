@@ -125,7 +125,8 @@ type BucketCopier struct {
 	streams bool
 	stdin   io.Reader
 	stdout  io.Writer
-	// expectedSize is --expected-size, stdin's size if given (0 otherwise), for its part size (stdinPartSize).
+	// expectedSize is --expected-size, stdin's size or more if given (0 otherwise), for its part size (stdinPartSize)
+	// and an s3kor optimisation class's choice.
 	expectedSize int64
 
 	// claim, when set (mv), is asked for each download's file and server-side copy's key before it is written, and
@@ -248,23 +249,24 @@ func (cp *BucketCopier) optimizeStorageClass(size int64) string {
 	return optimizedStorageClass(*cp.optimize, size)
 }
 
+// optimizedClass is what one of the s3kor optimisation classes picks: class for an object over size, else STANDARD.
+type optimizedClass struct {
+	class types.StorageClass
+	over  int64
+}
+
+// optimizedClasses are the s3kor optimisation classes (constants.go).
+var optimizedClasses = map[string]optimizedClass{
+	StorageClassOptimizeIA:          {types.StorageClassStandardIa, StorageClassOptimizeIASize},
+	StorageClassOptimizeGlacier:     {types.StorageClassGlacier, StorageClassOptimizeGlacierSize},
+	StorageClassOptimizeDeepArchive: {types.StorageClassDeepArchive, StorageClassOptimizeDeepArchiveSize},
+}
+
 // optimizedStorageClass maps one of the s3kor optimisation classes and an object size to a real S3 storage class.
 func optimizedStorageClass(class string, size int64) string {
-	switch class {
-	case StorageClassOptimizeIA:
-		if size > StorageClassOptimizeIASize {
-			return string(types.StorageClassStandardIa)
-		}
-	case StorageClassOptimizeGlacier:
-		if size > StorageClassOptimizeGlacierSize {
-			return string(types.StorageClassGlacier)
-		}
-	case StorageClassOptimizeDeepArchive:
-		if size > StorageClassOptimizeDeepArchiveSize {
-			return string(types.StorageClassDeepArchive)
-		}
+	if o, ok := optimizedClasses[class]; ok && size > o.over {
+		return string(o.class)
 	}
-
 	return string(types.StorageClassStandard)
 }
 

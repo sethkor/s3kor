@@ -56,7 +56,7 @@ var (
 		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID"))
 	cpExpectedSize = sizeFlag(cp, "expected-size", "With - as the source: stdin's size, or more, e.g. 200GiB. "+
 		"Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, "+
-		"64MiB for stdin by default: 625 GiB).")
+		"64MiB for stdin by default: 625 GiB). The S3KOR_OPT_* storage classes choose by this size.")
 	cpSelect = selectFlagsFor(cp)
 )
 
