@@ -791,12 +791,15 @@ func TestSyncDestMapMemoryBounded(t *testing.T) {
 // a whole bucket) or of one folder (its folder listings). With a delimiter it gives the folders; without, a page of
 // pageSize keys after its StartAfter or from its continuation token (a key's index), up to the folder's end.
 type genBucket struct {
-	n, perFolder, pageSize int
+	n, perFolder, pageSize int // perFolder 0: in no folder
 	modified               time.Time
 	requests               atomic.Int64
 }
 
 func (g *genBucket) key(i int) string {
+	if g.perFolder == 0 {
+		return fmt.Sprintf("obj-%07d", i)
+	}
 	return fmt.Sprintf("d%03d/obj-%07d", i/g.perFolder, i)
 }
 
@@ -842,6 +845,41 @@ func (g *genBucket) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, 
 		out.NextContinuationToken = aws.String(strconv.Itoa(end))
 	}
 	return out, nil
+}
+
+// A flat key space joined by key range (joinRanges) holds a few pages for each worker, as the join by folder does: no
+// range's entries wait for the ranges before it.
+func TestJoinRangesMemoryBounded(t *testing.T) {
+	const objects, pageSize, workers = 1_000_000, 1000, 4
+	const maxPeak = 32 << 20 // as TestSyncJoinMemoryBounded, for as many pages in flight
+	var pairs, missing atomic.Int64
+	var requests int64
+	got, err := peakHeap(func() error {
+		src := &genBucket{n: objects, pageSize: pageSize, modified: time.Now().Add(-time.Hour)}
+		dst := &genBucket{n: objects, pageSize: pageSize, modified: time.Now()}
+		r := newRangeJoin(context.Background(), src, dst, workers, nil, silentReporter{})
+		r.j.run(func(s, d *joinEntry) {
+			pairs.Add(1)
+			if d == nil {
+				missing.Add(1)
+			}
+		})
+		requests = src.requests.Load() + dst.requests.Load()
+		return errors.Join(r.srcLister.listError(), r.dstLister.listError())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pairs.Load() != objects || missing.Load() != 0 {
+		t.Fatalf("%d pairs, %d without a destination; want %d, 0", pairs.Load(), missing.Load(), objects)
+	}
+	t.Logf("peak heap %d MiB, %d requests for %d pages", got>>20, requests, 2*objects/pageSize)
+	if got > maxPeak {
+		t.Errorf("peak heap %d MiB, want at most %d MiB", got>>20, maxPeak>>20)
+	}
+	if most := int64(2 * 2 * spanRequests(objects, pageSize, workers)); requests > most {
+		t.Errorf("%d listing requests, want at most %d", requests, most)
+	}
 }
 
 // https://github.com/sethkor/s3kor/issues/211, step 2: sync joins the source and the destination as both are listed,
