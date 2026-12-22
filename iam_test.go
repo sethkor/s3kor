@@ -42,6 +42,7 @@ var iamActions = map[string][]string{
 	"HeadBucket":            {}, // unsigned, to find a bucket's Region (common.go): no permission
 	// s3:ListBucket too: without it S3 answers a missing key with 403, not 404 (README).
 	"HeadObject":           {"s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket"},
+	"ListBuckets":          {"s3:ListAllMyBuckets"},
 	"ListMultipartUploads": {"s3:ListBucketMultipartUploads"},
 	"ListObjectVersions":   {"s3:ListBucketVersions"},
 	"ListObjectsV2":        {"s3:ListBucket"},

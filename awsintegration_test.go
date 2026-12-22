@@ -2,7 +2,8 @@
 
 // End-to-end tests against real S3, for what the emulators (integration_test.go) can't show: composite checksums on
 // objects in parts, conditional writes, archived objects, a server-side copy over 5 GiB, Requester Pays, Regions.
-// CI runs them in integration-aws.yml, as a role that may use only the test buckets; CONTRIBUTING.md says how.
+// CI runs them in integration-aws.yml, as a role that may use only the test buckets, and list the account's
+// bucket names; CONTRIBUTING.md says how.
 //
 // They need the build tag awsintegration and S3KOR_AWS_TEST=1, with credentials for the test account in the
 // environment. Six buckets, named sethkor-s3kor-test-<name>-<account>:
@@ -1425,6 +1426,24 @@ func TestAWSRegions(t *testing.T) {
 		s3korAWS(t, "--detect-region", "cp", file, s3uri(awsXReg, p+"up/a.txt"))
 		if out := s3korAWS(t, "--detect-region", "ls", s3uri(awsXReg, p+"up/")).stdout; !strings.Contains(out, "a.txt") {
 			t.Errorf("ls --detect-region: no a.txt in\n%s", out)
+		}
+	})
+	// ls with no argument gives each bucket's Region, which S3 sends only when asked for pages.
+	t.Run("ls of the buckets", func(t *testing.T) {
+		records := map[string]jsonRecord{}
+		for line := range strings.Lines(s3korAWS(t, "--output", "json", "ls").stdout) {
+			var rec jsonRecord
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatalf("not JSON: %v", err) // not the line: the log is public, and it may name a bucket not the tests'
+			}
+			if rec.Op == "bucket" {
+				records[rec.Bucket] = rec
+			}
+		}
+		for bucket, region := range map[string]string{awsMain: awsRegion, awsXReg: awsXRegion} {
+			if rec := records[bucket]; rec.Region != region || rec.Created == "" {
+				t.Errorf("bucket %s: record %+v, want Region %s and a creation date", bucket, rec, region)
+			}
 		}
 	})
 	t.Run("copy across Regions", func(t *testing.T) {
