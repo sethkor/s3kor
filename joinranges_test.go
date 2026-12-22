@@ -537,6 +537,27 @@ func TestJoinRangesOneFolder(t *testing.T) {
 	}
 }
 
+// A key beside the one folder that the filters leave out doesn't stop the join by key range, whose listings give it again:
+// it is left out there too, neither paired nor counted.
+func TestJoinRangesOneFolderSelected(t *testing.T) {
+	keys := numbered("logs/k", 3000)
+	synctest.Test(t, func(t *testing.T) {
+		sel := &selection{rules: []filterRule{{pattern: "a.txt", glob: mustGlob(t, "a.txt", true)}}}
+		src := withDelimiter(&flatBucket{keys: append([]string{"a.txt"}, keys...), pageSize: 100, delay: 5 * time.Millisecond})
+		dst := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+		rep := &recordingReporter{}
+		r := newRangeJoin(t.Context(), src, dst, 8, sel, rep)
+		r.run()
+		r.check(t, keys, keys)
+		if rep.objects != int64(len(keys)) {
+			t.Errorf("%d found, want %d", rep.objects, len(keys))
+		}
+		if _, _, begun := src.counts(); begun == 0 {
+			t.Error("no ranges begun")
+		}
+	})
+}
+
 // A local side whose files are all in one folder is joined with it by key range, unless that holds a folder.
 func TestJoinRangesLocalOneFolder(t *testing.T) {
 	const pageSize = 50

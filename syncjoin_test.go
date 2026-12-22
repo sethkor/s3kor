@@ -561,3 +561,29 @@ func TestLocalSideUnreadable(t *testing.T) {
 		t.Error("an unreadable folder was walked as an empty one, with no error")
 	}
 }
+
+// A folder gone down into that can't be read is reported once, though a join by key range is considered for it (ranges)
+// before its level is listed.
+func TestLocalSideUnreadableOnce(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder its owner can't read: not on Windows, nor as root")
+	}
+	dir := t.TempDir()
+	d := filepath.Join(dir, "d")
+	if err := os.Mkdir(d, 0o300); err != nil { // can go in, can't list
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{errors: make(chan copyError, 10)}}
+	side := localSide{sy: sy, root: dir}.side()
+	side.ranges("d/")
+	if err := side.level("d/")(context.Background(), func([]joinEntry) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(sy.errors); n != 1 {
+		t.Fatalf("%d errors, want 1", n)
+	}
+	if e := <-sy.errors; !errors.Is(e.error, os.ErrPermission) {
+		t.Errorf("error %v, want permission denied", e.error)
+	}
+}

@@ -720,8 +720,9 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
 - Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split, and
   folders that come after a page of flat keys are listed by key range too, not each on its own.
 - `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in
-  their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), through the one folder that holds it
-  too.
+  their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), through the one folder that holds
+  everything too. A key beside that folder, such as a folder marker for the prefix itself, stops that: give them the
+  folder.
 
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
@@ -1654,8 +1655,8 @@ workers. A worker with nothing to do takes the far part of a range being joined,
 ([Concurrency](#concurrency)), so every key is in exactly one range whatever the guesses, and no range waits for
 another. It takes a few more listing requests on each side than one page at a time. A key range's listing that fails
 fails the command, and so does a store that turns out not to list in byte order where two ranges meet. It isn't used
-with `--start-after` or `--stop-at`, or where a local side holds a folder (inside the single folder, where there is
-one): both sides are then listed serially.
+with `--start-after` or `--stop-at`, or where a local side holds a folder beside those files: the keys of that level are
+then listed a page at a time.
 
 Some memory still grows:
 
