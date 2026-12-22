@@ -268,6 +268,10 @@ Flags:
                                  restore, print what would be done (chatty marks
                                  each line (dryrun)) and change nothing
       --[no-]all-versions        List all versions
+      --[no-]multi-part          List the multipart uploads in progress under
+                                 the key or prefix, not the objects: when each
+                                 started, its storage class, parts, size so far,
+                                 upload ID and key
   -c, --concurrent=30            Maximum number of objects to work on at once.
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left

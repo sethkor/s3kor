@@ -549,6 +549,10 @@ type jsonRecord struct {
 	Bucket  string `json:"bucket,omitempty"`
 	Created string `json:"created,omitempty"`
 	Region  string `json:"region,omitempty"`
+	// UploadID, Started (RFC 3339, UTC) and Parts are a multipart_upload record's: ls --multi-part.
+	UploadID string `json:"upload_id,omitempty"`
+	Started  string `json:"started,omitempty"`
+	Parts    *int64 `json:"parts,omitempty"`
 	// IsLatest and DeleteMarker are ls --all-versions': whether this is the key's current version, and a delete marker.
 	IsLatest     *bool  `json:"is_latest,omitempty"`
 	DeleteMarker bool   `json:"delete_marker,omitempty"`
@@ -565,6 +569,7 @@ type jsonRecord struct {
 	// The summary's.
 	Objects *int64 `json:"objects,omitempty"`
 	Buckets *int64 `json:"buckets,omitempty"` // ls with no argument: the buckets listed
+	Uploads *int64 `json:"uploads,omitempty"` // ls --multi-part: the uploads listed; bytes is their parts'
 	Bytes   *int64 `json:"bytes,omitempty"`
 	Skipped *int64 `json:"skipped,omitempty"`
 	Kept    *int64 `json:"kept,omitempty"`
