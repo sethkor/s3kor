@@ -46,7 +46,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   CI runs every command end to end against [SeaweedFS](https://github.com/seaweedfs/seaweedfs) and
   [moto](https://github.com/getmoto/moto) through a custom endpoint.
 - **`--detect-region`** finds each bucket's region for you.
-- **Archive a bucket to one tar stream** (`cp -r --tar FILE|-`), with a SHA-256 manifest of every object.
+- **Archive a bucket to one tar stream** (`cp -r --tar FILE|-|s3://bucket/key`), with a SHA-256 manifest of every object;
+  straight into S3, another account's too, without touching a disk.
 - **Pipelines:** `cp - s3://bucket/key` uploads stdin in parts as it arrives, and `cat` (or `cp s3://bucket/key -`)
   writes an object to stdout from parallel ranged GETs, in order, in bounded memory.
 - **Size-optimised storage classes** (`S3KOR_OPT_IA`, `S3KOR_OPT_GLACIER`, `S3KOR_OPT_DEEPARCHIVE`): small objects
@@ -334,7 +335,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
-| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
+| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
 | Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
 | S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
 | `mv` | Those of `cp`, plus `s3:DeleteObject` on the source and `s3:GetObject` on an S3 destination (each copy is checked before its source goes) |
@@ -549,7 +550,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `schema` | every object | The schema's version, `2` ([what changed from `1`](#upgrading-schema-2)). It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
 | `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
-| `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`). In an `error`, the S3 object an upload or copy was writing |
+| `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`, `s3://bucket/key:name` for one to S3). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's; with `reason` `link`, the destination's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
 | `key` | `list` | The key, without the bucket |
@@ -787,8 +788,8 @@ Please raise an issue if theres a specific feature you. would like considered or
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
-      --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
-      --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
+      --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout, or s3://bucket/key to upload it) instead of a folder. No destination argument then.
+      --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE (or s3://bucket/key with an S3 --tar, once the archive is uploaded).
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
       --expected-size=SIZE      With - as the source: stdin's size, or more, e.g. 200GiB. Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, 64MiB for stdin by default: 625 GiB). The S3KOR_OPT_* storage classes choose by this size.
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
@@ -935,8 +936,67 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   on a sample first.
 
 `--tar` needs `-r` and an `s3://` source, and takes no destination argument. An empty `--tar ""` (an unset variable,
-say) is refused: only `-` means stdout. `--dest-profile` is refused (nothing is uploaded), and the
+say) is refused: only `-` means stdout. To a file or stdout, `--dest-profile` is refused (nothing is uploaded), and the
 upload flags (`--sse`, `--acl`, `--storage-class`, `--accelerate`) are ignored, as for any download.
+
+#### Archiving to S3 (--tar s3://bucket/key)
+
+`--tar` can name an S3 object, and `--tar-manifest` another (or a file). The archive is uploaded as it is made, with no
+disk but the manifest's temporary file (about 250 bytes per object, in `--tar-manifest`'s folder if that is a file, else
+in `TMPDIR`), and across accounts with `--dest-profile`:
+
+```
+s3kor cp -r s3://src-bucket/ --profile src --dest-profile dest --storage-class S3KOR_OPT_IA \
+  --tar s3://dest-bucket/src-bucket.tar --tar-manifest s3://dest-bucket/src-bucket.tar.manifest
+```
+
+**The archive can be at most 5 TiB.** S3 takes objects up to 48.8 TiB, but in at most 10,000 parts, which s3kor holds in
+memory, so larger archives would need several times the memory ([issue 304](https://github.com/sethkor/s3kor/issues/304)). A source that
+could make a bigger one is refused before anything is uploaded (exit `2`): archive it in pieces, by prefix or with
+`--start-after` and `--stop-at`.
+
+The archive is the same as one written to a file, but for failures:
+
+- **Whole or not at all:** the object appears only once every object listed is in it. If one can't be archived, or fails
+  part way, or the listing fails, or the run is interrupted (Ctrl-C, SIGTERM, SIGHUP), s3kor stops there, aborts the
+  upload and exits `1`: there is no archive, an object already at that key stays as it was, and no manifest is written.
+  So it reports the first failure (and any in flight with it), not every one the source has. Objects `--skip-archived`
+  skips aren't failures. The lines and counts of objects archived before the failure are of what was sent, not of
+  anything kept. If the abort itself fails, or s3kor is killed (a second Ctrl-C), S3 keeps the parts, and bills for
+  them, until they're aborted: a lifecycle rule for incomplete multipart uploads does that. There is one moment when
+  s3kor can't tell: interrupted, or cut off, after the whole archive was read and before S3 confirmed it. S3 may then
+  finish it, so the error says it may have been written (exit `1`, no manifest): check the key.
+- **The manifest comes last,** after the archive's upload has completed. If it can't be written, s3kor says so and
+  exits `1`; the archive stays, and has the same manifest as its last entry. A manifest already there is then an older
+  archive's, or for a file may be cut short.
+- **Size:** the source is listed twice: once to size the archive (headers, padding and manifest included, and 4 KiB an
+  object for metadata that a listing doesn't give), then to archive it. The first costs a request per 1,000 objects and
+  keeps nothing in memory. It sets the size of the parts, with a tenth to spare, so there is no `--expected-size`, and
+  `--part-size` and `--multipart-threshold` are refused. The second listing is what is
+  archived, so objects added or grown since the first are in it; if they outgrow the parts, the upload is aborted when
+  it gets there and the error says so. A key that no archive can hold (one with a `..` segment, say) stops the run before
+  the upload starts. With `--skip-archived`, objects in `GLACIER` and `DEEP_ARCHIVE` don't count towards the 5 TiB or an
+  `S3KOR_OPT_*` class, since a listing doesn't say which are restored. They do
+  count towards the size of the parts, in case they are, so the upload can take more memory (below) than the archive's
+  size suggests; if so many are restored that the archive outgrows the parts, it is aborted and the error says so. An
+  object replaced after it was listed fails, as with a file.
+- **Memory:** the archive's own, above, plus the upload's: about 110 MiB, or about four parts where that is more, for an
+  archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.0 GiB).
+- **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run
+  would archive this one's archive: write it outside the source's prefix, or `--exclude` it. Buckets are compared by
+  name, so an access point's alias isn't recognised.
+- **Nothing to archive** is an error, so a mistyped prefix never replaces an archive with an empty one: exit `2` where
+  the source's listing gives no object, `1` where `--skip-archived` skips them all.
+- **Flags:** `--sse`, `--sse-kms-key-id`, `--acl`, `--metadata`, `--tags` and `--accelerate` apply to the archive and to
+  a manifest in S3. `--storage-class` is the archive's alone, an `S3KOR_OPT_*` class going by its size as the listing
+  gives it: the manifest is always in `STANDARD`, so that what is in the archive can be read without a restore.
+  `--content-type` (`application/x-tar` without it), `--content-encoding`, `--content-disposition`,
+  `--cache-control` and `--expires` are the archive's alone.
+- **Overwriting:** as `cp` does, by default. With `--no-clobber`, an archive that exists is kept (exit `0`) without
+  listing the source, and one created during the run is kept by the conditional write; neither writes a manifest (its
+  own is its last entry). If only the manifest exists, nothing is written (exit `1`), so an archive is never left beside another one's manifest.
+  An endpoint without conditional writes (501) fails the run at its end. `--if-size-differ` and `--if-source-newer` are
+  refused.
 
 ### Streaming stdin and stdout (-)
 
@@ -952,8 +1012,8 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
   a longer one goes as a multipart upload as it arrives. Its size isn't known up front, and S3 takes at most 10,000
   parts, so the parts are larger than a file's: **64 MiB by default, so a stream of up to 625 GiB fits**. If you know
   about how large it is, or an upper bound, give `--expected-size` (as with `aws s3 cp -`): the parts are then sized to
-  fit it before anything is uploaded, at least 5 MiB (or `--part-size`), up to 5 TiB, S3's largest object (a larger
-  `--expected-size` is refused). `--part-size` alone sets them yourself:
+  fit it before anything is uploaded, at least 5 MiB (or `--part-size`), up to 5 TiB, s3kor's limit for a stream (a
+  larger `--expected-size` is refused). `--part-size` alone sets them yourself:
 
   | Part size | Largest stream | Memory (about) |
   |---|---|---|
@@ -1998,7 +2058,8 @@ since the listing, access denied) leaves the old file as it was. One that fails 
 run doesn't take a part for the object, and neither leaves a file where there was none; a run killed part way (Ctrl-C)
 can still leave part of the object. These flags keep the destination instead, so a big copy can be run again safely
 without `sync`; the summary counts what they kept as "not overwritten". They work for uploads, downloads and S3 to S3
-copies, with or without `--dest-profile` (refused with `--tar`, which writes one new archive).
+copies, with or without `--dest-profile`. `--tar` to a file or stdout refuses them; to S3 it takes `--no-clobber` only
+([Archiving to S3](#archiving-to-s3---tar-s3bucketkey)).
 
 - `--no-clobber` never overwrites. s3kor heads the destination first (so an existing object costs no transfer), then
   writes with `If-None-Match: *` (on the PutObject, CopyObject or CompleteMultipartUpload): S3 refuses the write if
@@ -2170,6 +2231,8 @@ contain `*` or `?` needs `--raw`. A pattern that matches nothing is not an error
 - Character classes (`[0-9]`) in wildcards and filters: `[` is a plain character in a source key, and refused in
   `--include` and `--exclude` ([Wildcards and filters](#wildcards-and-filters)).
 - Wildcards in a local source (the shell expands those) or in a destination.
+- Archives to S3 (`--tar s3://bucket/key`) and streams from stdin with an `--expected-size` over 5 TiB
+  ([issue 304](https://github.com/sethkor/s3kor/issues/304)).
 - `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 
 Please raise an issue for anything you'd like added.

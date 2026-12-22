@@ -36,7 +36,8 @@ const (
 	// stdinDefaultPartSize is the part size of an upload from stdin without --part-size: 64 MiB, so a stream of
 	// up to 625 GiB fits in S3's 10,000 parts. A file's size is known, so its parts can be 5 MiB; a stream's isn't.
 	stdinDefaultPartSize = 64 << 20
-	// maxObjectSize is S3's largest object, 5 TiB: the most --expected-size takes.
+	// maxObjectSize is the most --expected-size and --tar to S3 take, 5 TiB: S3's largest object is now 48.8 TiB, but the
+	// parts for that are up to 5 GiB each, and about four are in memory at once.
 	maxObjectSize = 5 << 40
 	// stdinContentType is the Content-Type of an object uploaded from stdin without --content-type: there is no
 	// file name to guess one from. --no-guess-mime-type sends none instead, as a file's upload does (S3's default).
@@ -207,7 +208,7 @@ func validateStdio(source, dest string, f cpStreamFlags) error {
 			return errors.New("--if-size-differ and --if-source-newer compare the source's size or time, which stdin " +
 				"hasn't: --no-clobber works")
 		case f.expectedSize > maxObjectSize:
-			return fmt.Errorf("--expected-size %s is over S3's largest object, 5 TiB", formatSize(f.expectedSize))
+			return fmt.Errorf("--expected-size %s is over 5 TiB, the most s3kor takes for a stream", formatSize(f.expectedSize))
 		case f.versionID != "":
 			return errors.New("--version-id reads a version of the source object: stdin has none")
 		}
@@ -331,25 +332,12 @@ func (cp *BucketCopier) copyStdinToS3() {
 		stop() // a second interrupt ends s3kor
 	}()
 	body := newStreamReader(ctx, cp.stdin, cp.rep)
-	input := cp.template
-	input.Key = aws.String(key)
-	input.Body = body
 	if cp.optimize != nil {
-		input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(cp.expectedSize)) // validateStdinClass
+		cp.template.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(cp.expectedSize)) // validateStdinClass
 	}
-	input.ContentType = cp.template.ContentType
-	if input.ContentType == nil && !cp.noGuessMimeType {
-		input.ContentType = aws.String(stdinContentType)
-	}
-	input.IfNoneMatch = cp.ifNoneMatch() // on the PutObject, or the CompleteMultipartUpload
 	parts := &partProgress{rep: cp.rep}
 	sizes := transferSizes{part: stdinPartSize(cp.sizes.part, cp.expectedSize), threshold: cp.sizes.threshold}
-	_, err := cp.uploadManager.UploadObject(ctx, &input, parts.listen, func(o *transfermanager.Options) {
-		o.PartSizeBytes = sizes.partSize()
-		o.Concurrency = sizes.streamParts(cap(cp.threads))
-		o.FailTimeout = streamAbortTimeout
-		o.MaxUploadParts = uploadPartLimit
-	})
+	err := cp.uploadStream(ctx, key, body, stdinContentType, sizes, parts.listen)
 	switch {
 	case err == nil:
 		cp.rep.done(objectEvent{op: opUpload, src: stdio, dst: dst, bytes: body.n, reported: parts.reported.Load()})
@@ -359,6 +347,27 @@ func (cp *BucketCopier) copyStdinToS3() {
 	default:
 		cp.errors <- copyError{error: fmt.Errorf("%s: %w", dst, cp.streamError(ctx, err, sizes, body.n))}
 	}
+}
+
+// uploadStream uploads body, read once and in order, to the destination object key: stdin, or a tar archive and its
+// manifest (tars3.go). contentType is its Content-Type without --content-type or --no-guess-mime-type. An upload that
+// fails, or whose body does, or whose ctx is cancelled, is aborted.
+func (cp *BucketCopier) uploadStream(ctx context.Context, key string, body io.Reader, contentType string,
+	sizes transferSizes, optFns ...func(*transfermanager.Options)) error {
+	input := cp.template
+	input.Key = aws.String(key)
+	input.Body = body
+	if input.ContentType == nil && !cp.noGuessMimeType {
+		input.ContentType = aws.String(contentType)
+	}
+	input.IfNoneMatch = cp.ifNoneMatch() // on the PutObject, or the CompleteMultipartUpload
+	_, err := cp.uploadManager.UploadObject(ctx, &input, append(optFns, func(o *transfermanager.Options) {
+		o.PartSizeBytes = sizes.partSize()
+		o.Concurrency = sizes.streamParts(cap(cp.threads))
+		o.FailTimeout = streamAbortTimeout
+		o.MaxUploadParts = uploadPartLimit
+	})...)
+	return err
 }
 
 // streamError explains an upload from stdin's err, at sizes after read bytes of stdin: an interrupt, S3's 10,000

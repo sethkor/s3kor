@@ -214,7 +214,7 @@ func TestPartSize(t *testing.T) {
 		{transferPartSize + 1, transferPartSize},
 		{transferPartSize * maxParts, transferPartSize},
 		{transferPartSize*maxParts + 1, transferPartSize + 1},
-		{5 << 40, (5<<40 + maxParts - 1) / maxParts}, // 5 TiB, S3's largest object
+		{5 << 40, (5<<40 + maxParts - 1) / maxParts}, // 5 TiB
 	}
 	for _, tt := range tests {
 		got := (transferSizes{}).remotePartSize(tt.size)

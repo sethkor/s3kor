@@ -100,6 +100,8 @@ type BucketCopier struct {
 	errors        chan copyError
 	errorList     copyErrorList
 	tar           *tarCopier // --tar (tar.go), or nil
+	// tarUpload is set for --tar to S3 (withTarUpload, tars3.go): dest is the archive's, uploaded from here.
+	tarUpload bool
 	// dryRun (--dry-run) reports each object as it would be copied, and copies nothing (wouldDo).
 	dryRun bool
 	// skipArchived (--skip-archived) skips a source S3 won't read because it's archived, rather than failing it
@@ -167,6 +169,9 @@ func (cp *BucketCopier) collectErrors() {
 		}
 		cp.errorList.errorList = append(cp.errorList.errorList, err)
 		cp.rep.failed(err)
+		if cp.tar != nil && cp.tar.upload != nil {
+			cp.tar.upload.stop()
+		}
 	}
 }
 
@@ -1204,15 +1209,15 @@ func (cp *BucketCopier) copy() error {
 	} else if cp.stdout != nil {
 		// Download from S3 to stdout
 		cp.copyS3ToStdout()
+	} else if cp.tar != nil {
+		// Download from S3 into a tar archive, a file or an S3 object
+		cp.copyS3ToTar()
 	} else if cp.source.Scheme == "s3" && cp.dest.Scheme == "s3" {
 		// S3 to S3
 		cp.copyS3ToS3()
 	} else if cp.source.Scheme != "s3" {
 		// Upload to S3
 		cp.copyFileToS3()
-	} else if cp.tar != nil {
-		// Download from S3 into a tar archive
-		cp.copyS3ToTar()
 	} else {
 		// Download from S3
 		cp.copyS3ToFile()
@@ -1402,7 +1407,9 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		}()
 	}
 
-	if accelerate && accelerateIgnored(sourceURL.Scheme == "s3", destURL.Scheme == "s3", destProfile) {
+	// --tar to S3 uploads what it reads, as a local source's copy does.
+	fromS3 := sourceURL.Scheme == "s3" && !cp.tarUpload
+	if accelerate && accelerateIgnored(fromS3, destURL.Scheme == "s3", destProfile) {
 		why := "it speeds up uploads to the destination bucket only, not downloads"
 		if destURL.Scheme == "s3" {
 			why = "an S3 to S3 copy without --dest-profile runs inside AWS"
@@ -1411,7 +1418,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	}
 
 	if destURL.Scheme == "s3" {
-		destSess, err := destinationSession(sess, destProfile, accelerate, sourceURL.Scheme == "s3")
+		destSess, err := destinationSession(sess, destProfile, accelerate, fromS3)
 		if err != nil {
 			wg.Wait() // let the source bucket check finish before returning
 			return nil, fmt.Errorf("--dest-profile %s: %w", destProfile, err)
