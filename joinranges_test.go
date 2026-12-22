@@ -108,6 +108,7 @@ func TestJoinRanges(t *testing.T) {
 		{"an empty source", nil, keys, true},
 		{"a destination of one part", keys, keys[1000:1300], true},
 		{"other names altogether", keys, numbered("p", 3000), false},
+		{"one far-off key in the destination", keys, []string{"zzz"}, true},
 		{"several shapes", oddKeys(3000), some(oddKeys(3000), func(i int) bool { return i%3 > 0 }), false},
 		{"folders after a flat start", append(slices.Clone(keys), folderKeys("", []string{"x", "y"}, 300)...),
 			append(slices.Clone(keys[:500]), folderKeys("", []string{"x", "z"}, 200)...), false},
@@ -187,35 +188,42 @@ func TestJoinRangesRandom(t *testing.T) {
 	}
 }
 
-// A range is split only after what either side has had taken of it, and never gives a name to two ranges.
+// A range is split only after what has been taken of it, and never gives a name to two ranges. A later name one side is
+// waiting at doesn't count.
 func TestJoinRangesSplit(t *testing.T) {
 	rs := newJoinRanges(t.Context(), 1)
 	l := rs.claim()
+	next := func(src, dst string) [2]*string { // "": the side has ended
+		var out [2]*string
+		for i, n := range []string{src, dst} {
+			if n != "" {
+				out[i] = &n
+			}
+		}
+		return out
+	}
 	for _, name := range []string{"a", "b", "c"} {
-		if got := rs.admit(l, 0, name); got != admitted {
-			t.Fatalf("admit %q: %v, want it taken", name, got)
+		if got, ok := rs.take(l, next(name, "zzz")); got != name || !ok {
+			t.Fatalf("take %q: %q, %v; want it taken", name, got, ok)
 		}
 	}
-	rs.listed(l, 1, "c", []string{"b5", "c", "d", "e", "f"}) // c is taken: the split points left are d, e and f
-	n := rs.claim()
+	rs.listed(l, 0, "c", []string{"b5", "c", "d", "e", "f"})
+	n := rs.claim() // the split points past c, the last name taken, are d, e and f
 	if n == nil || n.after != "e" || n.end != "" || l.end != "e" {
 		t.Fatalf("split %+v off %+v, want it at e", n, l)
 	}
-	for _, c := range []struct {
-		l    *joinRange
-		side int
-		name string
-		want admission
-	}{{l, 1, "e", admitted}, {l, 0, "e1", tooLate}, {n, 0, "e", tooEarly}, {n, 0, "e1", admitted}} {
-		if got := rs.admit(c.l, c.side, c.name); got != c.want {
-			t.Errorf("admit %q to the names after %q up to %q: %v, want %v", c.name, c.l.after, c.l.end, got, c.want)
-		}
+	at, past := n.after, n.after+"1"
+	if got, ok := rs.take(l, next(at, past)); got != at || !ok {
+		t.Errorf("take %q, the range's end: %q, %v; want it taken", at, got, ok)
 	}
-	if l.next[0] != "e1" || n.first[0] != "e1" {
-		t.Errorf("the ranges meet at %q and %q, want e1 twice", l.next[0], n.first[0])
+	if got, ok := rs.take(l, next(past, "zzz")); ok {
+		t.Errorf("take %q, past the range's end %q: %q, want it refused", past, l.end, got)
 	}
-	if !rs.off {
-		t.Error("still splitting for a store that ignores start-after")
+	if got, ok := rs.take(n, next(past, "zzz")); got != past || !ok {
+		t.Errorf("take %q for the next range: %q, %v; want it taken", past, got, ok)
+	}
+	if l.next != n.first || l.next != [2]string{past, "zzz"} {
+		t.Errorf("the ranges meet at %q and %q, want %q and zzz twice", l.next, n.first, past)
 	}
 }
 
@@ -291,7 +299,8 @@ func TestJoinRangesStores(t *testing.T) {
 func TestJoinRangesWhileCopying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		keys := numbered("k", 5000)
-		have := some(keys, func(i int) bool { return i%5 == 0 })
+		// None is the first key after a split point (k03, k012), which each range so sees absent and then written.
+		have := some(keys, func(i int) bool { return i%5 == 1 })
 		src := &flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond}
 		dst := &flatBucket{keys: slices.Clone(have), pageSize: 100, delay: 5 * time.Millisecond}
 		r := newRangeJoin(t.Context(), src, dst, 8, nil, silentReporter{})
@@ -312,7 +321,36 @@ func TestJoinRangesWhileCopying(t *testing.T) {
 		if paired.Load() != int64(len(keys)) || len(r.j.sy.destMap) != 0 {
 			t.Errorf("%d names paired and %d held, want %d and none", paired.Load(), len(r.j.sy.destMap), len(keys))
 		}
+		if !slices.ContainsFunc(dst.reqs, func(in *s3.ListObjectsV2Input) bool { return aws.ToInt32(in.MaxKeys) == 1 }) {
+			t.Error("where the destination's ranges meet was never looked at again: the test's keys didn't change it")
+		}
 	})
+}
+
+// Filters pick each range's keys, and don't stop the join going by range; a key range (--start-after) does.
+func TestJoinRangesSelected(t *testing.T) {
+	keys := numbered("k", 3000)
+	want := some(keys, func(i int) bool { return i%10 != 7 })
+	for _, bounded := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			sel := &selection{rules: []filterRule{{pattern: "*7", glob: mustGlob(t, "*7", true)}}}
+			src := &flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond}
+			dst := &flatBucket{keys: want, pageSize: 100, delay: 5 * time.Millisecond}
+			rep := &recordingReporter{}
+			r := newRangeJoin(t.Context(), src, dst, 8, sel, rep)
+			if bounded {
+				r.j.sy.sel = &selection{keys: keyRange{startAfter: "k"}}
+			}
+			r.run()
+			r.check(t, want, want)
+			if rep.objects != int64(len(want)) {
+				t.Errorf("bounded %v: %d found, want %d", bounded, rep.objects, len(want))
+			}
+			if _, _, begun := src.counts(); (begun > 0) == bounded {
+				t.Errorf("%d ranges begun, bounded by a key range: %v", begun, bounded)
+			}
+		})
+	}
 }
 
 // stop() ends a join by key range, whose workers may all be waiting.
@@ -417,7 +455,7 @@ func TestSyncJoinRangesMatchesMapPath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sy.noJoin = noJoin
+		sy.noJoin, sy.serialListing = noJoin, noJoin // the map path's own listings go by key range too
 		sy.withDelete(-1)
 		waitOrFail(t, func() { err = sy.sync() })
 		if err != nil {
@@ -426,6 +464,9 @@ func TestSyncJoinRangesMatchesMapPath(t *testing.T) {
 		rec.check(t)
 		if want := int64(len(source) + len(stub.deleted)); rec.objects != want {
 			t.Errorf("noJoin %v: found %d objects, want %d", noJoin, rec.objects, want)
+		}
+		if ranged := stub.ranged > 0; ranged == noJoin {
+			t.Errorf("noJoin %v: %d listings from a start-after", noJoin, stub.ranged)
 		}
 		slices.Sort(stub.copied)
 		slices.Sort(stub.deleted)

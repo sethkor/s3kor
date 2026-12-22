@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -259,7 +260,11 @@ func (s *spans) joined(ctx context.Context, api s3.ListObjectsV2APIClient, input
 	s.mu.Lock()
 	first, start, pos := next.first, next.start, l.pos
 	s.mu.Unlock()
-	return rangesMeet(ctx, api, input, start, first, pos, end)
+	err := rangesMeet(ctx, api, input, start, first, pos, end)
+	if errors.Is(err, errKeyOrder) {
+		err = fmt.Errorf("%w%s", err, serialHint)
+	}
+	return err
 }
 
 // rangesMeet checks where two ranges of input's keys, listed at once, meet: the key the one before stopped at (end, or
@@ -306,7 +311,7 @@ func rangesMeet(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Lis
 			return nil // deleted since
 		}
 	}
-	return fmt.Errorf("%w: after %q comes %q, but after %q comes %q%s", errKeyOrder, pos, end, start, first, serialHint)
+	return fmt.Errorf("%w: after %q comes %q, but after %q comes %q", errKeyOrder, pos, end, start, first)
 }
 
 // uncheckedMeet is the failure of a request that checks where two ranges meet, after key after.

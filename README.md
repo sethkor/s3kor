@@ -16,7 +16,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 
 - **Many small objects, fast:** each object is mostly a round trip, and s3kor runs 256 at once by default (`-c`).
 - **Large prefixes listed in parallel:** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder
-  (all but most `sync`s list one without folders by key range),
+  (or, without folders, by key range),
   up to 16 at once: `du` of 100,000 keys in 16 folders takes under 1 s rather than about 7 s
   ([Performance](#performance)).
 - **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -18,8 +19,8 @@ import (
 // The ranges cut the names into half-open pieces: a range is the names after its after (exclusive) up to and including
 // its end, which is the next range's after ("" for the last range: to both listings' ends). A worker with nothing to do
 // takes the far part of a range being joined: that range's end comes down to the split point, and a new range is what
-// was after it. Each side's entry is taken (admit) under the same lock as a range is split, and a range is split only at
-// or after the last name either side has had taken. So whatever the split points are, each name is in exactly one range,
+// was after it. A name is taken, on both sides at once (take), under the same lock as a range is split, and a range is split
+// only at or after the last name taken. So whatever the split points are, each name is in exactly one range,
 // on both sides, and a bad guess at one costs requests, never a key.
 //
 // That trusts the store to list in byte order, which each listing is checked for, key by key (open), and to have no key
@@ -31,12 +32,12 @@ import (
 // joinRange is one range of names, and what its join has seen of each side (0 the source, 1 the destination).
 type joinRange struct {
 	after, end string // exclusive ("" for the first range), and inclusive ("" for the last)
-	pos        string // the greatest name taken on either side: after, before any is
+	pos        string // the last name taken: after, before any is
 	started    bool
 	done       bool
 	taken      [2]int
 	first      [2]string // the first name after after that the side listed, in the range or not; "" for none
-	last       [2]string // the last name taken
+	last       [2]string // the last name of the side's taken
 	next       [2]string // the first name past the end, where the side's join stopped; "" if its listing ended first
 	guesses    [2][]string
 }
@@ -60,36 +61,97 @@ func newJoinRanges(ctx context.Context, full int) *joinRanges {
 	return rs
 }
 
-// admission is what admit says of a side's next entry.
-type admission int
+// rangeStep is what a range's merge does with the two sides' next entries.
+type rangeStep int
 
 const (
-	admitted admission = iota // in the range, and now taken
-	tooEarly                  // before the range: the store ignores start-after
-	tooLate                   // past the range's end: another range's
+	joinable  rangeStep = iota // the lesser name is the range's, and its entries are selected: join it
+	dropped                    // an entry was left out: look at the next
+	rangeDone                  // neither side has another entry in the range
 )
 
-// admit takes the side's next entry, name, for range l if it is in it. Once taken, no split can put it in another.
-func (rs *joinRanges) admit(l *joinRange, side int, name string) admission {
+// rangeMerge is the merge of one range, l.
+type rangeMerge struct {
+	rs    *joinRanges
+	l     *joinRange
+	picks [2]func(e *joinEntry) bool // each side's joinSide.pick
+}
+
+// step takes the lesser of the two sides' next names for the range, and picks its entries, each once. The other side's
+// next entry, a later name, isn't taken: a range can still be split before it, so one far-off key doesn't stop splitting.
+func (m *rangeMerge) step(src, dst *joinStream) rangeStep {
+	streams := [2]*joinStream{src, dst}
+	var names [2]*string
+	for i, s := range streams {
+		if e := s.peek(); e != nil {
+			if m.l.after != "" && e.name <= m.l.after {
+				m.rs.ignored()
+				s.pop()
+				return dropped
+			}
+			names[i] = &e.name
+		}
+	}
+	name, ok := m.rs.take(m.l, names)
+	if !ok {
+		return rangeDone
+	}
+	for i, s := range streams {
+		if names[i] == nil || *names[i] != name || s.picked {
+			continue
+		}
+		if !m.picks[i](s.peek()) {
+			s.pop()
+			return dropped
+		}
+		s.picked = true
+	}
+	return joinable
+}
+
+// ignored ends the splitting: the store gave a range a name from before it, so it ignores start-after.
+func (rs *joinRanges) ignored() {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	if l.after != "" && name <= l.after {
-		rs.off = true
-		return tooEarly
+	rs.off = true
+}
+
+// take takes the lesser of the two sides' next names (nil: the side's listing has ended) for range l, if it is in it:
+// once taken, no split can put it in another. false: l is done, both sides being past its end.
+func (rs *joinRanges) take(l *joinRange, names [2]*string) (string, bool) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	var least *string
+	for i, n := range names {
+		if n == nil {
+			continue
+		}
+		if l.first[i] == "" {
+			l.first[i] = *n
+		}
+		if least == nil || *n < *least { // Go compares strings by bytes: S3's UTF-8 binary key order
+			least = n
+		}
 	}
-	if l.first[side] == "" {
-		l.first[side] = name
+	if least == nil || (l.end != "" && *least > l.end) {
+		for i, n := range names {
+			if n != nil {
+				l.next[i] = *n
+			}
+		}
+		return "", false
 	}
-	if l.end != "" && name > l.end {
-		l.next[side] = name
-		return tooLate
+	name := *least
+	l.pos = name
+	for i, n := range names {
+		if n != nil && *n == name && l.last[i] != name {
+			l.last[i] = name
+			if l.taken[i]++; l.taken[i]%rs.full == 0 {
+				rs.cond.Broadcast() // a page more may be what a split waits for
+			}
+		}
 	}
-	l.pos = max(l.pos, name) // Go compares strings by bytes: S3's UTF-8 binary key order
-	l.last[side] = name
-	if l.taken[side]++; l.taken[side]%rs.full == 0 {
-		rs.cond.Broadcast() // a page more may be what a split waits for
-	}
-	return admitted
+	return name, true
 }
 
 // listed is told of each page side lists of l: its last name, and where the names after it might be split (none for the
@@ -184,9 +246,10 @@ func (rs *joinRanges) finish(l *joinRange) {
 }
 
 // flat reports whether the join, not worth going folder by folder (fanOut), is to go by key range: an S3 side has more
-// than a page of keys, the first page's in no folder, and both sides can be listed from any name (joinSide.ranges).
+// than a page of keys, the first page's in no folder, and both sides can be listed from any name (joinSide.ranges). A sync
+// bounded by --start-after or --stop-at isn't, as no such listing is (listRange).
 func (j *syncJoin) flat() bool {
-	if j.workers == 1 {
+	if j.workers == 1 || (j.sy.sel != nil && j.sy.sel.keys.set()) {
 		return false
 	}
 	worth := false
@@ -236,14 +299,12 @@ func (j *syncJoin) joinRange(rs *joinRanges, l *joinRange, pair func(src, dst *j
 	ctx, cancel := context.WithCancel(j.ctx)
 	defer cancel() // a side's listing may be a page past the range's end
 	open := func(side int, of joinSide) *joinStream {
-		s := j.openIn(ctx, of.within(l.after, func(last string, guesses []string) bool {
+		return j.openIn(ctx, of.within(l.after, func(last string, guesses []string) bool {
 			return rs.listed(l, side, last, guesses)
 		}))
-		s.admit = func(name string) admission { return rs.admit(l, side, name) }
-		s.pick = of.pick
-		return s
 	}
-	j.merge(open(0, j.src), open(1, j.dst), nil, pair, nil, nil)
+	in := &rangeMerge{rs: rs, l: l, picks: [2]func(e *joinEntry) bool{j.src.pick, j.dst.pick}}
+	j.merge(open(0, j.src), open(1, j.dst), nil, pair, nil, nil, in)
 }
 
 // checkMeets checks, once every range is joined, that on each S3 side each range stopped at the key the next one began
@@ -274,9 +335,9 @@ func (j *syncJoin) checkMeets(rs *joinRanges) {
 type pageHook func(last string, guesses []string) bool
 
 // flatPage is how many keys the first page of the side's listing holds, if it isn't the whole listing and they are in
-// no folder; otherwise 0, as for a side bounded by a key range, which is listed one page at a time.
+// no folder; otherwise 0.
 func (s s3Side) flatPage() int {
-	if s.ranged != nil || s.first == nil {
+	if s.first == nil {
 		return 0
 	}
 	return s.first.flat
@@ -288,9 +349,13 @@ func (s s3Side) within(after string, page pageHook) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
 		pages := newPager(s.api, s.listing(after))
 		out, err := s.resume(pages, after == "")
-		for out != nil || (err == nil && pages.more()) {
+		for begun := false; out != nil || (err == nil && pages.more()); begun = true {
 			if out == nil {
 				if out, err = pages.next(ctx); err != nil {
+					if after != "" && !begun {
+						err = fmt.Errorf("listing a key range from a start-after: %w; --no-parallel-listing lists one page at a "+
+							"time, with none", err)
+					}
 					break
 				}
 			}
