@@ -697,7 +697,7 @@ already finish in none. How s3kor decides:
   unless it was given back first.
 
 **A flat key space,** thousands of keys in one level with no folders to share out, is listed by several key ranges at
-once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
+once, up to 16 beside the listing one page at a time (fewer if `-c` is lower), and one request for where folders begin:
 
 - It starts once two pages of 1,000 keys have been listed and more follow, so a smaller listing makes no extra request.
 - The ranges start at guesses made from the keys of the last page: its last key with one character changed for a later
@@ -707,8 +707,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   far. That listing goes on until it reaches the range, never waiting for it. So whatever the guesses, every key is in
   exactly one range: none is missed or listed twice.
 - It costs more requests than one page at a time: guesses that find little, and the last page of each range. At most 8
-  such requests, plus one for every 4 pages of keys, are made before it stops guessing; each range still being listed
-  then may make one more. Where keys are written or deleted as they are listed (`rm`, `mv`), checking where two ranges
+  such requests, plus one for every 4 pages of keys (and, but for `sync` and `compare`, 8 more once it has split at a
+  folder that proved big), are made before it stops guessing; each range still being listed then may make one more. Where keys are written or deleted as they are listed (`rm`, `mv`), checking where two ranges
   meet can take one or two small requests more.
 - If a range's first request fails (refused, throttled, any other error), or the store ignores `start-after`, no more
   ranges are begun and the listing goes on (`--debug` says so). A range that fails later fails the command.
@@ -718,8 +718,12 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   the command fails too: a join that couldn't be checked may be one where keys were missed.
 - It works the same through the one folder that holds every key (`s3://bucket`, or `s3://bucket/logs`, with everything
   right under `logs/`), if that folder starts with a full page of keys in no folder of its own, and more follow.
-- Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split, and
-  folders that come after a page of flat keys are listed by key range too, not each on its own.
+- Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split.
+  Folders that come after a page of flat keys are listed by key range too: once a page runs into one, the ranges are
+  split where the folders after it begin. That takes one more request, with `/` as the delimiter (up to 3, if a later
+  folder is reached first; `sync` and `compare` make them on each side). The ranges are split at guesses instead if
+  that request fails, if more than a page of keys and folders is left in the level, or once one of the folders turns
+  out small.
 - `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in
   their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), through the one folder that holds
   everything too. A key beside that folder stops that, such as a folder marker `a/` where everything else is in
@@ -1717,13 +1721,13 @@ holds a few more pages.
 
 **By key range:** thousands of keys in one level are cut into ranges, each joined on both sides by one of the same
 workers. A worker with nothing to do takes the far part of a range being joined, at a guess made from its keys
-([Concurrency](#concurrency)), so every key is in exactly one range whatever the guesses, and no range waits for
-another. It takes a few more listing requests on each side than one page at a time. A key range's listing that fails
-fails the command, and so does a store that turns out not to list in byte order where two ranges meet. If the store
-ignores `start-after`, no more ranges are begun, and those that have joined nothing yet go to the range before where
-they can. It isn't used with `--start-after` or `--stop-at`, or where a local side holds a folder beside those files:
-both sides are then listed serially, or, inside the one folder, that level's keys a page at a time and its folders each
-on their own.
+([Concurrency](#concurrency)), or where a folder begins if folders follow the keys, so every key is in exactly one
+range whatever the guesses, and no range waits for another. It takes a few more listing requests on each side than one
+page at a time. A key range's listing that fails fails the command, and so does a store that turns out not to list in
+byte order where two ranges meet. If the store ignores `start-after`, no more ranges are begun, and those that have
+joined nothing yet go to the range before where they can. It isn't used with `--start-after` or `--stop-at`, or where a
+local side holds a folder beside those files: both sides are then listed serially, or, inside the one folder, that
+level's keys a page at a time and its folders each on their own.
 
 Some memory still grows:
 

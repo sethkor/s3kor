@@ -79,6 +79,9 @@ type joinSide struct {
 	ranges func(sub string) bool
 	// within is the entries after a name, for pick to select, where all the side holds is in folder sub.
 	within func(sub, after string, page pageHook) joinProducer
+	// foldersAfter, set for an S3 side, is its folders in the level in folder sub after a name, to split ranges at. Only
+	// such a side tells its pageHook that a page ran into a folder.
+	foldersAfter func(ctx context.Context, sub, after string) ([]string, error)
 	// pick selects and counts an entry within gave, once it is known to be the range's; false: it is left out.
 	pick func(e *joinEntry) bool
 	// meets, set for an S3 side, checks where two ranges meet.
@@ -104,7 +107,7 @@ type syncJoin struct {
 	scope     string
 
 	mu      sync.Mutex     // destMap and seen
-	streams sync.WaitGroup // every producer: run returns once they have ended
+	streams sync.WaitGroup // every producer, and lookup of folders to split ranges at: run returns once they have ended
 	failed  atomic.Bool
 	listed  atomic.Int64 // folders joined
 	small   atomic.Int64 // of those, the ones with under smallFolderKeys entries
@@ -686,17 +689,18 @@ func (s s3Side) side(lister *BucketLister) joinSide {
 	s.first = &firstPage{}
 	s.ownRefused = &atomic.Bool{}
 	return joinSide{
-		level:      s.level,
-		span:       s.span,
-		tail:       s.tail,
-		count:      s.count,
-		bigFolders: s.bigFolders,
-		listable:   s.listable,
-		misses:     s.misses,
-		flatPage:   s.flatPage,
-		within:     s.within,
-		pick:       s.pick,
-		meets:      s.meets,
+		level:        s.level,
+		span:         s.span,
+		tail:         s.tail,
+		count:        s.count,
+		bigFolders:   s.bigFolders,
+		listable:     s.listable,
+		misses:       s.misses,
+		flatPage:     s.flatPage,
+		within:       s.within,
+		foldersAfter: s.foldersAfter,
+		pick:         s.pick,
+		meets:        s.meets,
 		fail: func(err error) {
 			lister.setListError(fmt.Errorf("listing s3://%s: %w", s.bucket, err))
 		},

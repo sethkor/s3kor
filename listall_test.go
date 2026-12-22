@@ -141,13 +141,15 @@ func TestListAllObjects(t *testing.T) {
 			name, prefix string
 			keys         []string
 			delimited    int // the delimited listings: one a level, and no more of the flat one than its first page
+			lookups      int // the most of them made for the folders after its flat start, and at least one if any
 		}{
-			{"a bucket", "", flat, 2},
-			{"a prefix without its /", "data", append([]string{"data.txt"}, flat...), 2},
-			{"a folder named in digits, as the keys are", "", numbered("20261222/", 2000), 2},
-			{"three levels down", "", numbered("a/b/data/k", 2000), 4},
-			{"keys beside it", "", append(append([]string{"a.txt"}, flat...), "readme.txt"), 2},
-			{"folders after its flat start", "", append(slices.Clone(flat), folderKeys("data/", []string{"x", "y"}, 300)...), 2},
+			{"a bucket", "", flat, 2, 0},
+			{"a prefix without its /", "data", append([]string{"data.txt"}, flat...), 2, 0},
+			{"a folder named in digits, as the keys are", "", numbered("20261222/", 2000), 2, 0},
+			{"three levels down", "", numbered("a/b/data/k", 2000), 4, 0},
+			{"keys beside it", "", append(append([]string{"a.txt"}, flat...), "readme.txt"), 2, 0},
+			{"folders after its flat start", "", append(slices.Clone(flat), folderKeys("data/", []string{"x", "y"}, 300)...),
+				2, maxFolderLookups},
 		} {
 			for _, workers := range []int{2, 16} {
 				t.Run(fmt.Sprintf("%s, %d workers", c.name, workers), func(t *testing.T) {
@@ -160,8 +162,9 @@ func TestListAllObjects(t *testing.T) {
 						if !slices.Equal(got, c.keys) {
 							t.Fatalf("listed %d keys, want %d, each once", len(got), len(c.keys))
 						}
-						if b.delimited() != c.delimited || b.folderListed() {
-							t.Errorf("listings %v; want %d delimited, and no folder's own", b.lists, c.delimited)
+						if n := b.delimited() - c.delimited; n < min(c.lookups, 1) || n > c.lookups || b.folderListed() {
+							t.Errorf("listings %v; want %d delimited and up to %d lookups, and no folder's own", b.lists, c.delimited,
+								c.lookups)
 						}
 						folder := c.keys[1000][:strings.LastIndex(c.keys[1000], "/")+1]
 						serial := 0
@@ -178,7 +181,7 @@ func TestListAllObjects(t *testing.T) {
 							t.Errorf("the serial listing made %d requests of a plain one's %d; want it spared pages, a third of "+
 								"them with 16 workers", serial, plain)
 						}
-						if most := spanRequests(len(got), b.pageSize, workers); len(b.lists)-b.delimited() > most {
+						if most := spanRequests(len(got), b.pageSize, workers, b.delimited()); len(b.lists)-b.delimited() > most {
 							t.Errorf("%d requests, want at most %d", len(b.lists)-b.delimited(), most)
 						}
 					})
@@ -1006,7 +1009,7 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 			if b.delimited() > 0 {
 				handed++
 			}
-			if made, most := len(b.lists)-b.delimited(), spanRequests(len(got), b.pageSize, workers); made > most {
+			if made, most := len(b.lists)-b.delimited(), spanRequests(len(got), b.pageSize, workers, b.delimited()); made > most {
 				t.Fatalf("run %d, prefix %q: %d requests by key range, want at most %d", run, prefix, made, most)
 			}
 			continue
