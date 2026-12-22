@@ -9,6 +9,14 @@
       "parts": 0
     },
     {
+      "key": "bench/5.5GiB.bin",
+      "size": 5905580032,
+      "sha256": "9219287ad4f3998c74d563b23b2624182c28ccf9a7e8e367f208961aac678c1a",
+      "content_type": "application/octet-stream",
+      "storage_class": "STANDARD",
+      "parts": 88
+    },
+    {
       "key": "big/5.5GiB.bin",
       "size": 5905580032,
       "sha256": "9219287ad4f3998c74d563b23b2624182c28ccf9a7e8e367f208961aac678c1a",
@@ -141,7 +149,7 @@
     }
   ],
   "listing": {
-    "keys": 193012,
-    "sha256": "d57e0a2f48bcbe3509d3a40eea2a5daab44890c00e0198fc15e5a7b828bda4af"
+    "keys": 234512,
+    "sha256": "a3f85e56ccf346bc865c50ebadd095a08aca852c08074ef3e9d5e96a4ea96a4e"
   }
 }

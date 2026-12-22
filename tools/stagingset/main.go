@@ -123,7 +123,7 @@ func escapeKey(key string) string {
 }
 
 // seed uploads every object of the golden set (or only the one named), over any object of that key, then the listing
-// set (seedListing) unless one was named. The big object is composed in the bucket from the 64 MiB block (put).
+// set (seedListing) unless one was named. The big objects are composed in the bucket from the 64 MiB block (put).
 func seed(bucket, only string) error {
 	done := false
 	for _, o := range stagingset.Objects() {
@@ -133,7 +133,7 @@ func seed(bucket, only string) error {
 		done = true
 		fmt.Fprintln(os.Stderr, "seeding", uri(bucket, o.Key))
 		var err error
-		if o.Key == stagingset.BigKey {
+		if stagingset.Composed(o) {
 			err = seedBig(bucket, o)
 		} else {
 			err = put(bucket, o)
