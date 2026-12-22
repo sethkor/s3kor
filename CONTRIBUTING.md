@@ -466,8 +466,9 @@ winget up to date. Until the variable and the secret `WINGET_GITHUB_TOKEN` are b
 so in a notice. Once only, on that account's first pull request: Microsoft's CLA bot asks it to agree to Microsoft's
 Contributor License Agreement in a comment, and the pull request waits until it has.
 
-A run that fails after tagging leaves the tag. If it has no release yet, not even a draft, "Re-run failed jobs" goes
-on from there. Otherwise delete the draft and release again with the next version. If only the Homebrew step failed
+A run that fails after tagging leaves the tag. If it has no release yet, not even a draft, and no higher version has
+been tagged since, the owner's "Re-run failed jobs" goes on from there. Otherwise delete any draft and release again
+with the next version. If only the Homebrew step failed
 (the release is out), copy the cask from that step's log into `Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or
 formula delete that didn't happen is done by the next release. If the Scoop step failed, copy the manifest from its
 log into `bucket/s3kor.json` there; if it failed because the manifest lacks the amd64 or arm64 build, add that build
@@ -489,11 +490,11 @@ and on other public repositories, so a leaked token, until someone revokes it, c
 - push branches to any of them; one pushed here runs its code in `integration-aws.yml` (and in `bench-listing.yml`, if
   it changes the listing benchmark) with the AWS test role and the B2 key ("A second provider" above). It has no
   `workflow` scope, so GitHub refuses it a push that adds or changes a workflow file;
-- publish a release outside this workflow, on a tag that already exists or isn't a `v*` one. Such a release has no
-  attestation from this workflow on `master`, so README.md's "Verifying a download" fails it.
+- publish a release outside this workflow, here only on a tag that already exists. Such a release has no attestation
+  from this workflow on `master`, so README.md's "Verifying a download" fails it.
 
-It couldn't make a `v*` tag, which `go install github.com/sethkor/s3kor@latest` would install: the
-`release tags: creation` ruleset lets only administrators and deploy keys make one. It couldn't merge to `master`,
+It couldn't make a tag here, such as a high `v*` one, which `go install github.com/sethkor/s3kor@latest` would install:
+the `release tags: creation` ruleset lets only administrators and deploy keys make one. It couldn't merge to `master`,
 whose ruleset wants the maintainer's approval as code owner. The workflow gives the token to the winget job alone,
 which runs on its own machine, uses no action and checks nothing out, so nothing the release job ran (GoReleaser, the
 Go setup or attestation actions) can reach it.
@@ -516,7 +517,7 @@ The winget token has to be classic: opening the pull request writes to microsoft
 contributing to public repositories the user isn't a member of as something a fine-grained token can't do.
 
 The version tag is pushed with `RELEASE_TAG_KEY`, a secret of the same environment: the private half of a deploy key
-with write access to this repository alone. Two rulesets cover `v*` tags: `release tags` lets only administrators move
+with write access to this repository alone. Two rulesets cover every tag: `release tags` lets only administrators move
 or delete one, and `release tags: creation` lets only administrators and deploy keys make one. They're apart because a
 bypass covers its whole ruleset: in one, the key could move and delete tags too. It's a deploy key because GitHub
 Actions' own token can't be let past a ruleset in a personal account's repository. Only the `tag` job gets it. Someone
