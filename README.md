@@ -1747,7 +1747,8 @@ Moves tested (https://github.com/sethkor/s3kor/issues/214):
 
 On B2 itself, `cp` and `sync` uploads, `sync --delete`, `mv` and `rm -r --all-versions` of a prefix worked too, and
 `compare --checksum --strict` between two folders named the object uploaded in other part sizes (exit `2`). CI runs
-against AWS S3, SeaweedFS and moto. Any other provider is untested: an issue saying what worked helps others.
+against AWS S3, SeaweedFS and moto, and has a small test of `sync --delete` and `compare` both ways between AWS S3 and
+B2. Any other provider is untested: an issue saying what worked helps others.
 
 ## Compare - compare
 

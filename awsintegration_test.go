@@ -16,9 +16,12 @@
 // and two buckets of each run's own, which the tests make and remove: sethkor-s3kor-mb-<run> (us-east-1, mb and rb)
 // and sethkor-s3kor-mb-<run>-all (ap-southeast-2, rm of a whole bucket).
 //
+// One more, awsTwoName (awsproviders_test.go), is made by the first run that needs it and stays: runs share it, each
+// under its own prefix.
+//
 // Each run removes what it made, every version, in TestMain once the tests end; integration-aws.yml's cleanup step
 // does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
-// may overlap: only sethkor-s3kor-mb-* buckets over a day old, which no live run can own, are removed as leftovers,
+// may overlap: only sethkor-s3kor-mb-* buckets over a day old, awsTwoName apart, which no live run can own, are removed as leftovers,
 // and only by a run in GitHub Actions whose staging check passed.
 // The tests check results with the aws CLI, not s3kor.
 package main
@@ -107,9 +110,11 @@ func runAWS(m *testing.M) (code int, err error) {
 		_, _ = rand.Read(suffix)
 		awsRun = "local-" + hex.EncodeToString(suffix)
 	}
-	if !awsRunPattern.MatchString(awsRun) || strings.HasSuffix(awsRun, "-all") {
-		// Not ending in -all: run X's whole-bucket bucket, mb-X-all, would be run X-all's mb bucket.
-		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens, not ending in -all",
+	if !awsRunPattern.MatchString(awsRun) || strings.HasSuffix(awsRun, "-all") ||
+		awsMbPrefix+awsRun == awsTwoName {
+		// Not ending in -all: run X's whole-bucket bucket, mb-X-all, would be run X-all's mb bucket. Nor two-providers:
+		// its mb bucket would be awsTwoName, which every run shares.
+		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens, not ending in -all, nor two-providers",
 			awsRun)
 	}
 	account, err := awsOut(nil, "sts", "get-caller-identity", "--query", "Account", "--output", "text")
@@ -186,14 +191,20 @@ func runAWS(m *testing.M) (code int, err error) {
 // awsInCI reports whether the tests run in GitHub Actions.
 func awsInCI() bool { return os.Getenv("GITHUB_ACTIONS") == "true" }
 
-// awsCleanup removes everything this run made: its prefix in main, scratch, payer and xregion, every version and
-// multipart upload, and its mb buckets; and, with sweep, any mb bucket over awsMbMaxAge old, left by a run that died.
+// awsCleanup removes everything this run made: its prefix in main, scratch, payer, xregion and awsTwoName, every version
+// and multipart upload, and its mb buckets; and, with sweep, any mb bucket but awsTwoName over awsMbMaxAge old, left by
+// a run that died.
 func awsCleanup(sweep bool) error {
 	errs := []error{
 		awsEmpty(awsMain, awsRun+"/", awsRegion),
 		awsEmpty(awsScratch, awsRun+"/", awsRegion),
 		awsEmpty(awsPayer, awsRun+"/", awsRegion),
 		awsEmpty(awsXReg, awsRun+"/", awsXRegion),
+	}
+	// Shared, and there only once a run with a B2 key has made it. A warning only: a run without the key, such as a
+	// release's, mustn't go red over it.
+	if err := awsGone(awsEmpty(awsTwoName, awsRun+"/", awsRegion)); err != nil {
+		fmt.Fprintf(os.Stderr, "aws integration: warning: emptying %s/%s: %v\n", awsTwoName, awsRun, err)
 	}
 	// This run's own buckets whether or not they're listed yet (bucket listing is eventually consistent): gone is no
 	// error, so a run that never made them, or removed them itself, finds nothing to do.
@@ -221,6 +232,9 @@ func awsCleanup(sweep bool) error {
 	for _, b := range list.Buckets {
 		if b.Name == awsMbName || b.Name == awsMbAll {
 			continue // removed above
+		}
+		if b.Name == awsTwoName {
+			continue // kept
 		}
 		if b.CreationDate.IsZero() || time.Since(b.CreationDate) < awsMbMaxAge {
 			continue // another run's, which may still be going, or no age to go by

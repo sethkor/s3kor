@@ -1,6 +1,7 @@
 # Real-S3 integration tests (awsintegration_test.go; CONTRIBUTING.md, "Real-S3 integration tests"): every command
 # against S3 buckets in a test account, as a role that may use only those buckets. Its credentials come from GitHub's
-# OIDC token for the aws-integration environment; there are no stored keys.
+# OIDC token for the aws-integration environment. The one stored key is Backblaze B2's, for one test bucket there (the
+# Tests step).
 #
 # On a push to any branch (not Dependabot's, which gets no token), nightly on master, by hand, and called by
 # release.yml before it tags anything. Never on pull_request or pull_request_target: the role trusts any job that
@@ -143,9 +144,20 @@ jobs:
         # output is kept for the timings below, and pipefail keeps the tests' exit status through the tee (a run step's
         # default bash has no pipefail).
         timeout-minutes: 25
+        env:
+          # A key for the one B2 test bucket (CONTRIBUTING.md, "A second provider"). Empty when not set, and in a
+          # release (B2 being down mustn't stop one): TestAWSTwoProviders then skips itself.
+          S3KOR_B2_KEY_ID: ${{ !inputs.release && secrets.S3KOR_B2_KEY_ID || '' }}
+          S3KOR_B2_KEY: ${{ !inputs.release && secrets.S3KOR_B2_KEY || '' }}
+          # 1 once the key is set: its absence then fails the test, except in a release. An environment variable of
+          # aws-integration, so it's set without a PR.
+          S3KOR_B2_READY: ${{ !inputs.release && vars.S3KOR_B2_READY || '' }}
         run: |
           set -o pipefail
           mkdir -p bench
+          if [ -z "$S3KOR_B2_KEY_ID" ] || [ -z "$S3KOR_B2_KEY" ]; then
+            echo "::notice::no B2 key, so TestAWSTwoProviders is skipped"
+          fi
           go test -tags awsintegration -count=1 -parallel 8 -timeout 23m -v -run '^TestAWS' -skip '^TestAWSBench$' . 2>&1 |
             tee bench/tests.txt
       # An early, approximate sign that a change made something slower, on every run (pushes to any branch too): each
