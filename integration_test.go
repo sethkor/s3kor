@@ -1764,7 +1764,14 @@ func TestIntegrationRm(t *testing.T) {
 
 	t.Run("multipart uploads aborted", func(t *testing.T) {
 		awsCLI(t, "s3api", "create-multipart-upload", "--bucket", bucket, "--key", "pending.bin")
+		res := s3kor(t, "ls", "--multi-part", "s3://"+bucket+"/")
+		if f := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\t"); len(f) != 6 || f[2] != "0 parts" || f[5] != "pending.bin" {
+			t.Errorf("ls --multi-part printed %q, want pending.bin's upload, with 0 parts", res.stdout)
+		}
 		s3kor(t, "rm", "-r", "--multi-part", "s3://"+bucket+"/")
+		if res := s3kor(t, "ls", "--multi-part", "s3://"+bucket+"/"); res.stdout != "" {
+			t.Errorf("ls --multi-part after rm printed %q, want nothing", res.stdout)
+		}
 		var out struct{ Uploads []struct{ Key string } }
 		awsJSON(t, &out, "s3api", "list-multipart-uploads", "--bucket", bucket)
 		if len(out.Uploads) != 0 {
