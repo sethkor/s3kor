@@ -14,17 +14,27 @@
 # (internal/stagingset/listing.go) also fails the run if REF_BIN traces its listing and its du or compare takes more
 # than that fraction of its own ls's time (ls lists serially in every build), or leaves no trace of that layout.
 #
-#   tools/benchlisting.sh BUCKET REF_BIN BASE_BIN [RUNS]
+# With S3KOR_BENCH_BASELINE=1 the ref is the old code, timed against a base that has the change being measured: a ref
+# that is slower, or over a Faster bound, is still marked in the table but doesn't fail the run. A wrong key count and
+# a missing trace still do.
+#
+#   tools/benchlisting.sh BUCKET REF_BIN BASE_BIN [RUNS [JSON]]
+#
+# JSON, a file to write, gets the first table's medians: {schema, runs, baseline, layouts: [{layout, keys, faster (0:
+# no bound), ls_ref, du_ref, du_base, du_marks, compare_ref, compare_base, compare_marks}]}, times in seconds, marks
+# the table's ("slower", "not faster", "no trace").
 #
 # Needs credentials that may read BUCKET, go (for the layouts: go run ./tools/stagingset layouts) and jq, from the
 # repo's root. Linux only (GNU date's %N), as on GitHub's runners.
 set -euo pipefail
 
-if [ $# -lt 3 ] || [ $# -gt 4 ]; then
-	echo "usage: $0 BUCKET REF_BIN BASE_BIN [RUNS]" >&2
+if [ $# -lt 3 ] || [ $# -gt 5 ]; then
+	echo "usage: $0 BUCKET REF_BIN BASE_BIN [RUNS [JSON]]" >&2
 	exit 2
 fi
-bucket=$1 ref=$2 base=$3 runs=${4:-3}
+bucket=$1 ref=$2 base=$3 runs=${4:-3} json=${5:-}
+baseline=false
+[ "${S3KOR_BENCH_BASELINE:-}" != 1 ] || baseline=true
 # Over both, du on REF_BIN counts as slower than on BASE_BIN: 10%, as a ratio of the medians, and half a second, so
 # runner and network jitter on the short layouts (a few seconds, the same serial listing on both) doesn't fail a run.
 # On a layout listed in a few seconds, the floor lets through more than 10%; the table shows the ratio either way.
@@ -110,7 +120,7 @@ beyond() {
 	fi
 }
 
-failed=0 not_faster=0
+failed=0 not_faster=0 no_trace=0
 
 echo "| Layout | Keys | ls, ref | du, ref | du, base | du ref / base | compare, ref | compare, base | compare ref / base | Expected |"
 echo "|---|---|---|---|---|---|---|---|---|---|"
@@ -128,15 +138,31 @@ while IFS=$'\t' read -r layout keys faster expect; do
 		if [ "$traced" -eq 1 ]; then
 			du+=$(beyond "$dur" "$lsr" "$faster" "$work/requests.du.$f")
 			cmp+=$(beyond "$cmr" "$lsr" "$faster" "$work/requests.compare.$f")
-			case "$du$cmp" in *"not faster"* | *"no trace"*) not_faster=1 ;; esac
+			case "$du$cmp" in *"not faster"*) not_faster=1 ;; esac
+			case "$du$cmp" in *"no trace"*) no_trace=1 ;; esac
 		fi
 	fi
 	# shellcheck disable=SC2016 # the backticks are Markdown
 	printf '| `%s` | %d | %s s | %s s | %s s | %s | %s s | %s s | %s | %s |\n' "$layout" "$keys" "$lsr" "$dur" "$dub" \
 		"$du" "$cmr" "$cmb" "$cmp" "$expect"
+	jq -cn --arg layout "$layout" --argjson keys "$keys" --argjson faster "$faster" --argjson lsr "$lsr" \
+		--argjson dur "$dur" --argjson dub "$dub" --arg du "$du" --argjson cmr "$cmr" --argjson cmb "$cmb" \
+		--arg cmp "$cmp" 'def marks: [scan("\\*\\*([^*]+)\\*\\*") | .[0]];
+			{layout: $layout, keys: $keys, faster: $faster, ls_ref: $lsr, du_ref: $dur, du_base: $dub,
+			du_marks: ($du | marks), compare_ref: $cmr, compare_base: $cmb, compare_marks: ($cmp | marks)}' \
+		>>"$work/medians"
 done <"$work/layouts"
+if [ -n "$json" ]; then
+	jq -s --argjson runs "$runs" --argjson baseline "$baseline" \
+		'{schema: 1, runs: $runs, baseline: $baseline, layouts: .}' "$work/medians" >"$json"
+fi
 echo
 echo "Medians of $runs runs each, the five taking turns run by run. compare compares each layout with itself."
+if [ "$baseline" = true ]; then
+	echo
+	echo "A baseline run: the ref is the old code, the base has the change being measured. A ref marked slower or not"
+	echo "faster doesn't fail it."
+fi
 echo
 echo "Where the ref's time goes: one more du --debug and compare --debug on it, untimed (compare lists the layout twice,"
 echo "once a side). Requests by kind, each count × median latency: the first page; the delimited listings of a level;"
@@ -176,12 +202,19 @@ if [ "$trace_failed" -ne 0 ]; then
 	echo
 	echo "A --debug trace run failed (the job's warnings): its row shows what it logged before failing, if anything."
 fi
+# In a baseline run the ref's speed is only noted; anything else still fails it.
+level=error
+[ "$baseline" = false ] || level=notice
 if [ "$failed" -ne 0 ]; then
-	echo "::error::du or compare on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the table)" >&2
+	echo "::$level::du or compare on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the table)" >&2
 fi
 if [ "$not_faster" -ne 0 ]; then
-	echo "::error::du or compare on the ref takes more than a layout's Faster bound of its ls's time, or left no trace (the table)" >&2
+	echo "::$level::du or compare on the ref takes more than a layout's Faster bound of its ls's time (the table)" >&2
 fi
-if [ "$failed" -ne 0 ] || [ "$not_faster" -ne 0 ]; then
+if [ "$no_trace" -ne 0 ]; then
+	echo "::error::du or compare on the ref left no trace of a layout with a Faster bound (the table)" >&2
+	exit 1
+fi
+if [ "$baseline" = false ] && { [ "$failed" -ne 0 ] || [ "$not_faster" -ne 0 ]; }; then
 	exit 1
 fi

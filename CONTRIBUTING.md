@@ -87,19 +87,17 @@ removes the skip.
 
 The emulators above can't show some of what real S3 does (composite checksums on multipart objects, a conditional
 CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions, the key order a parallel listing relies on),
-so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command
-against real S3 buckets in a test account. CI runs it in
-[integration-aws.yml](.github/workflows/integration-aws.yml) on every push to a branch (Markdown-only pushes and
-Dependabot's excepted), nightly on `master`, by hand, and in every release (below), never on a pull request: it
-assumes a role, through
-GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets. The environment's
-`S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which only secrets
-are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in buckets of
-its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group only limits
-cost, one run at a time per group: pushes to branches other than `master` share one; pushes to `master`, nightly and
-by-hand runs, and a release's run each have their own, so no branch push can cancel `master`'s runs or a release.
-The benchmarks are a job of their own with one group for every workflow (below). A run first checks that staging
-holds the golden set.
+so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command against real S3 buckets in a test
+account. CI runs it in [integration-aws.yml](.github/workflows/integration-aws.yml) on every push to a branch
+(Markdown-only pushes and Dependabot's excepted), nightly on `master`, by hand, and in every release (below), never on
+a pull request: it assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use
+only the test buckets. The environment's `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds
+the account ID, which only secrets are masked for in the public logs). Each run works only in its own prefix of each
+shared bucket and in buckets of its own, so runs, a laptop's included, never get in each other's way; the workflow's
+`concurrency` group only limits cost, one run at a time per group: pushes to branches other than `master` share one;
+pushes to `master`, nightly and by-hand runs, and a release's run each have their own, so no branch push can cancel
+`master`'s runs or a release. The benchmarks are a job of their own with one group for every workflow (below). A run
+first checks that staging holds the golden set.
 
 Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
@@ -117,13 +115,13 @@ Each run also makes, and removes, two buckets of its own: `sethkor-s3kor-mb-RUN`
 whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
-(`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes
-any `sethkor-s3kor-mb-*` bucket more than a day old but the second provider's (below), which only a run that died can have left (no run's job lasts more than 100 minutes),
-and only once the staging check has passed, so only in the test account; a run on your own machine never does.
-Failing to remove one is only a warning in the log, so a stuck leftover never turns a run, or a release, red.
-`S3KOR_AWS_RUN`, when set, mustn't end in `-all` or be `two-providers`. The build tag `awsintegration` keeps the tests out of
-`go test ./...`; CI's test job only compiles them (`go vet -tags awsintegration`). To run them yourself, with
-credentials for the test account in the environment and the aws CLI:
+(`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes any
+`sethkor-s3kor-mb-*` bucket more than a day old but the second provider's (below), which only a run that died can have
+left (no run's job lasts more than 100 minutes), and only once the staging check has passed, so only in the test
+account; a run on your own machine never does. Failing to remove one is only a warning in the log, so a stuck leftover
+never turns a run, or a release, red. `S3KOR_AWS_RUN`, when set, mustn't end in `-all` or be `two-providers`. The
+build tag `awsintegration` keeps the tests out of `go test ./...`; CI's test job only compiles them (`go vet -tags
+awsintegration`). To run them yourself, with credentials for the test account in the environment and the aws CLI:
 
 ```
 S3KOR_AWS_TEST=1 go test -tags awsintegration -count=1 -parallel 8 -timeout 40m -v -run '^TestAWS' .
@@ -137,8 +135,8 @@ environment. Any branch's run gets them, so they must be a B2 application key li
 write, with "allow list all bucket names"), in an account with a spending cap. The B2 bucket is made by hand: private,
 in `us-west-004`, with a lifecycle rule that deletes files after a day or so, for a run that dies before it cleans up.
 The AWS one is made by the first run and stays, holding nothing between runs. Once the secrets are set, set the
-environment's variable `S3KOR_B2_READY` to `1`: a missing key then fails the test rather than skipping it. B2 being down,
-or refusing requests past a daily cap, fails the run too, and a nightly run then skips its benchmarks.
+environment's variable `S3KOR_B2_READY` to `1`: a missing key then fails the test rather than skipping it. B2 being
+down, or refusing requests past a daily cap, fails the run too, and a nightly run then skips its benchmarks.
 
 **Real restores** (`awsrestore_test.go`) cost money, so they run only where the workflow asks for them. Each run
 uploads its own objects of a few bytes straight into an archive class (a PutObject with the storage class archives at
@@ -148,8 +146,8 @@ once), so nothing shared is restored and a run can be repeated at once, with no 
   `restore/RUN/glacier.txt` as `GLACIER`, checks that `cp` fails it as archived and `cp -r --skip-archived` on the
   run's prefix skips it, restores it at tier `Expedited` for 1 day, checks that a second `restore` finds it in
   progress, waits for it (1 to 5 minutes; 10 at most, ending a minute before the test binary's `-timeout`), reads it
-  back with `cp`, checks that `restore` then finds it already restored, and deletes it.
-  S3 may refuse Expedited when it has no capacity (`GlacierExpeditedRetrievalNotAvailable`): the test then skips.
+  back with `cp`, checks that `restore` then finds it already restored, and deletes it. S3 may refuse Expedited when
+  it has no capacity (`GlacierExpeditedRetrievalNotAvailable`): the test then skips.
 - `TestAWSRestorePending` (`S3KOR_AWS_RESTORE_PENDING=1`: the nightly and by-hand runs, one at a time) keeps its state
   in the bucket, so never set it on your own machine, where it would race CI's runs over that state. Each run checks
   every object under `restore/pending/` not yet tagged `s3kor-checked`: once restored, it's read back and `restore`
@@ -207,26 +205,29 @@ go run ./tools/stagingset verify -bucket sethkor-s3kor-test-staging-$ACCOUNT_ID
 from the repo's root, with `ADMIN_PROFILE` replaced by your profile's name.
 
 `seed` uploads every object with `aws s3api`, over any object already there: about 81 MiB in all, since the 5.5 GiB
-object is joined in the bucket from 88 copies of a 64 MiB block, which it then deletes, even if that fails. `seed -key KEY` does one
-object, and `seed -listing` only the listing set. After the golden set, `seed` syncs the listing set with
-`aws s3 sync --size-only --delete` from a local folder of the 193,012 1-byte files: the first time that's 193,012 PUTs
-(at US$0.0055 per 1,000 PUT or LIST requests in ap-southeast-2, AWS's price list of 2026-12-14, checked 2026-12-19:
-about US$1.06, A$1.78 incl. GST, and 15 to 30 minutes), and after that only
-the keys missing or no longer in the set (`smallfirst` and `medium`, added later, were 58,012 PUTs: about US$0.32). `verify` checks that the bucket holds the set and nothing else, each object's size, headers, metadata, tags,
-storage class, part count and whether it has a CRC32 checksum, and downloads every object up to 64 MiB to check its SHA-256; it says which key is
-wrong. Under `listing/` it checks the key count and checksum against the manifest, and that each object is 1 byte. A key dropped from the golden set has to be deleted by hand (`verify` lists it); under `listing/`, `seed` deletes it. `DEEP_ARCHIVE` is billed for at
-least 180 days, so overwriting the archived object early bills the rest of them: a fraction of a cent.
+object is joined in the bucket from 88 copies of a 64 MiB block, which it then deletes, even if that fails. `seed -key
+KEY` does one object, and `seed -listing` only the listing set. After the golden set, `seed` syncs the listing set
+with `aws s3 sync --size-only --delete` from a local folder of the 193,012 1-byte files: the first time that's 193,012
+PUTs (at US$0.0055 per 1,000 PUT or LIST requests in ap-southeast-2, AWS's price list of 2026-12-14, checked
+2026-12-19: about US$1.06, A$1.78 incl. GST, and 15 to 30 minutes), and after that only the keys missing or no longer
+in the set (`smallfirst` and `medium`, added later, were 58,012 PUTs: about US$0.32). `verify` checks that the bucket
+holds the set and nothing else, each object's size, headers, metadata, tags, storage class, part count and whether it
+has a CRC32 checksum, and downloads every object up to 64 MiB to check its SHA-256; it says which key is wrong. Under
+`listing/` it checks the key count and checksum against the manifest, and that each object is 1 byte. A key dropped
+from the golden set has to be deleted by hand (`verify` lists it); under `listing/`, `seed` deletes it. `DEEP_ARCHIVE`
+is billed for at least 180 days, so overwriting the archived object early bills the rest of them: a fraction of a
+cent.
 
 After changing the set: `go run ./tools/stagingset manifest > internal/stagingset/manifest.json`, commit it, and seed.
 
 ### Test timings
 
-An early, approximate sign that a change made something slower, on every real-S3 run, pushes to any branch
-included. The job keeps each passing test's seconds (top-level tests and subtests, from the `-v` output) as its
-`test-timings` artifact (90 days; only a run that succeeded, below), and compares them with each test's median in
-the last 5 successful `master` runs' artifacts. A test more than 2× **and** more than 10 seconds slower than its median gets a warning in the log and a
-table in the job summary. It never fails the run: the tests run 8 at a time against real S3 from a shared runner,
-so their timings are noisy. With no earlier `master` run's timings to read, it only says so
+An early, approximate sign that a change made something slower, on every real-S3 run, pushes to any branch included.
+The job keeps each passing test's seconds (top-level tests and subtests, from the `-v` output) as its `test-timings`
+artifact (90 days; only a run that succeeded, below), and compares them with each test's median in the last 5
+successful `master` runs' artifacts. A test more than 2× **and** more than 10 seconds slower than its median gets a
+warning in the log and a table in the job summary. It never fails the run: the tests run 8 at a time against real S3
+from a shared runner, so their timings are noisy. With no earlier `master` run's timings to read, it only says so
 ([tools/benchgate/timings.go](tools/benchgate/timings.go); `go run ./tools/benchgate -timings tests.txt`).
 
 ### Benchmarks
@@ -245,13 +246,13 @@ replaces it). It runs in **rounds**: each round runs every operation once on eac
 going first, 5 rounds (3 for the 5.5 GiB copy), so both binaries see the same network and S3 within seconds of each
 other. The gate compares the two medians. Without a base (no release tag yet), the run only records its times.
 
-**One benchmark at a time, everywhere.** The `benchmarks` job and [bench-listing.yml](.github/workflows/bench-listing.yml)
-share one concurrency group, `s3kor-benchmarks`, with `queue: max`: whichever workflow, branch or release starts one,
-it waits for the one running, and up to 100 waiting runs keep their places (GitHub's default would cancel all but
-the newest). The tests themselves still overlap with other runs' (they share the account's S3, not the benchmarks'
-prefixes); each benchmark run records how many other Integration (AWS) runs were in progress when it started and
-when it ended, so a noisy result can be told apart. It has its own run ID (`r<run>-<attempt>-b`), so its cleanup and
-the tests' never touch each other's prefixes.
+**One benchmark at a time, everywhere.** The `benchmarks` job and
+[bench-listing.yml](.github/workflows/bench-listing.yml) share one concurrency group, `s3kor-benchmarks`, with `queue:
+max`: whichever workflow, branch or release starts one, it waits for the one running, and up to 100 waiting runs keep
+their places (GitHub's default would cancel all but the newest). The tests themselves still overlap with other runs'
+(they share the account's S3, not the benchmarks' prefixes); each benchmark run records how many other Integration
+(AWS) runs were in progress when it started and when it ended, so a noisy result can be told apart. It has its own run
+ID (`r<run>-<attempt>-b`), so its cleanup and the tests' never touch each other's prefixes.
 
 Each operation is chosen to time s3kor's own work (parts in flight, many objects at once, listing and comparing),
 not one request's round trip; MiB/s is given only from 32 MiB up.
@@ -276,12 +277,13 @@ history again.
 
 - **The gate** ([tools/benchgate](tools/benchgate), settings in [gate.json](tools/benchgate/gate.json)): a gated
   benchmark is over the line when its median is more than **1.25×** the base binary's (`ratio`; a benchmark's own
-  `ratio` in `gate.json` replaces it). In a release, once `gate.json` enforces, one over the line runs again (3 rounds,
-  A/B again), and only slow twice counts. Holes count as a slowdown too, so none slips through unseen: a gated
+  `ratio` in `gate.json` replaces it). In a release, once `gate.json` enforces, one over the line runs again (3
+  rounds, A/B again), and only slow twice counts. Holes count as a slowdown too, so none slips through unseen: a gated
   benchmark not timed, one not timed on the base binary, and a base that couldn't be found or built. Until
-  `gate.json`'s `enforce` is `true`, any of these is a warning; then it stops the release before anything is tagged, unless the release is run with
-  `accept-slower` (below). The same goes for anything else that leaves nothing to compare (benchmarks that failed or
-  timed out, an unreadable `gate.json`): a warning while the gate only warns, never a block with `accept-slower`.
+  `gate.json`'s `enforce` is `true`, any of these is a warning; then it stops the release before anything is tagged,
+  unless the release is run with `accept-slower` (below). The same goes for anything else that leaves nothing to
+  compare (benchmarks that failed or timed out, an unreadable `gate.json`): a warning while the gate only warns, never
+  a block with `accept-slower`.
 - **The trend**, a warning only: each benchmark's median against the median of the last 7 successful nightly runs'
   medians, counting only runs from the same place (GitHub's runners, or the same CodeBuild project). More than 1.5×
   it (`trend_ratio`) is a warning in the log and the table; it never blocks. It shows a slow drift that each A/B,
@@ -305,15 +307,15 @@ history again.
 
 #### Benchmarks on CodeBuild
 
-The benchmarks can run in an AWS CodeBuild build in ap-southeast-2, beside the buckets, instead of on GitHub's
-runner: set `bench_where` to `codebuild` (a by-hand run's input, or the repository variable `S3KOR_BENCH_WHERE` for
-every run; `github` is the default). The job then starts a build of the same commit
+The benchmarks can run in an AWS CodeBuild build in ap-southeast-2, beside the buckets, instead of on GitHub's runner:
+set `bench_where` to `codebuild` (a by-hand run's input, or the repository variable `S3KOR_BENCH_WHERE` for every run;
+`github` is the default). The job then starts a build of the same commit
 ([tools/benchgate/codebuild.sh](tools/benchgate/codebuild.sh)), passing the commit, the run ID, the base commit, the
 version and, for a second look, the operations; waits for it, polling every 30 seconds for at most 52 minutes (then
 stops it); reads back what it wrote to S3; and goes on to the trend and the gate as on GitHub. The listing benchmark
-uses the same project and settings ("Listing benchmark" below). Both run the same
-script, [tools/benchgate/run-bench.sh](tools/benchgate/run-bench.sh), which builds the base binary, runs
-`TestAWSBench` with it, and writes `bench/run.jsonl`, `context.json`, `benchmarks.json` and `benchmarks.md`.
+uses the same project and settings ("Listing benchmark" below). Both run the same script,
+[tools/benchgate/run-bench.sh](tools/benchgate/run-bench.sh), which builds the base binary, runs `TestAWSBench` with
+it, and writes `bench/run.jsonl`, `context.json`, `benchmarks.json` and `benchmarks.md`.
 
 The projects (`s3kor-bench-small` and `s3kor-bench-medium`), their role and their buildspec are set up outside this
 repository. The job overrides environment variables only (the role is denied the compute type, image, source and the
@@ -370,20 +372,27 @@ Listing a large key set is benchmarked separately, branch against `master` (belo
 build against `master`'s, on GitHub's runner as the integration tests' role (read-only on staging), or in CodeBuild as
 the project's role (below; the integration role then only starts the build and reads its results). Run it by hand
 (**Actions → Benchmark listing → Run workflow**, with the branch's name), and before a release that changes how s3kor
-lists. A push that
-changes the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh),
-[run-bench.sh or codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the
-benchmarks' concurrency group, so it never runs beside a benchmark.
+lists. To measure what a change already on `master` did, run it on a branch at the commit before the change with
+**`baseline`** ticked: the ref is then the old code, so being slower than `master`, or over a `Faster` bound (below),
+is marked in the table but doesn't fail the run, and the summary says which side is the old code. A push that changes
+the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh), [run-bench.sh or
+codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the benchmarks'
+concurrency group, so it never runs beside a benchmark.
 
 Where it runs follows the repository variable `S3KOR_BENCH_WHERE`, as the benchmarks do ("Benchmarks on CodeBuild"
 above): `github` (the default) on GitHub's runner, where the WAN to ap-southeast-2 is in the times, or `codebuild` in
-the CodeBuild project `S3KOR_BENCH_CODEBUILD_PROJECT`, beside the buckets. In CodeBuild the job runs
-`tools/benchgate/codebuild.sh listing 52`, which passes the build `S3KOR_BENCH_MODE=listing`, the branch's commit as
-`S3KOR_BENCH_REF` and `master`'s as `S3KOR_BENCH_BASE` (both full 40-hex commits; anything else is refused), with
-the run's own commit as `S3KOR_SHA`. The build runs that commit's `run-bench.sh`, which in listing mode builds both
-commits and runs that commit's `benchlisting.sh` on them, writing the table to `bench/listing.md` and the build's
-Region and ID to `bench/context.json`; the job reads them back under the results prefix's `RUN/listing/` and puts
-them in its summary. Either way the summary says where it ran.
+the CodeBuild project `S3KOR_BENCH_CODEBUILD_PROJECT`, beside the buckets. Either way, the run's own commit's
+`run-bench.sh`, in listing mode, builds both commits and runs that commit's `benchlisting.sh` on them, writing the
+table to `bench/listing.md`, its medians to `bench/listing.json` and where it ran to `bench/context.json`. For
+CodeBuild the job runs `tools/benchgate/codebuild.sh listing 52`, which passes the build `S3KOR_BENCH_MODE=listing`,
+the branch's commit as `S3KOR_BENCH_REF` and `master`'s as `S3KOR_BENCH_BASE` (both full 40-hex commits; anything else
+is refused), with the run's own commit as `S3KOR_SHA` (and `S3KOR_BENCH_BASELINE=1` for a baseline run), and reads the
+files back under the results prefix's `RUN/listing/`.
+
+Either way the table and where it ran are in the job's log and its summary, and the three files are kept as the run's
+`benchmarks-listing` artifact for 90 days: on every run that got as far as its medians, one that failed on them too.
+That differs from the `benchmarks` artifact, since nothing compares with this one.
+`tools/benchgate/fetch-artifact.sh RUN benchmarks-listing DIR` reads it back, if the run's latest attempt uploaded it.
 
 Each layout is listed 3 times, taking turns run by run: `ls` on the branch (always serial), `du` on the branch, `du`
 on `master`, then `compare` of the layout with itself on the branch and on `master`. `compare` lists both sides as
@@ -405,8 +414,8 @@ must speed up has a `Faster` bound ([listing.go](internal/stagingset/listing.go)
 a threshold that judges a level mostly small too early, and lists it serially, fails the run instead of passing as no
 slower than `master`. The bound holds once the branch traces its listing; a layout it left no trace of fails too.
 
-What `du` should do with each, in a build with the parallel listing
-([PR 194](https://github.com/sethkor/s3kor/pull/194); before it, `du` lists every layout serially, as `ls` does):
+What `du` should do with each, in a build with the parallel listing ([PR
+194](https://github.com/sethkor/s3kor/pull/194); before it, `du` lists every layout serially, as `ls` does):
 
 | Layout | Keys | What `du`'s parallel listing should do |
 |---|---|---|
@@ -431,44 +440,43 @@ Releases come only from `master`, and only the repository owner makes one: **Act
 `master` with a version such as `v0.1.0`. A tag push on its own releases nothing, and the workflow refuses anyone
 else, any other branch, or a version that isn't above the last tag. It runs the CI checks again on that commit, then
 the real-S3 integration tests (above; `integration-aws.yml`, called from `release.yml`), and only if both pass does
-the workflow tag it. Releases are frequent, so the benchmarks run only in a release with **`benchmark`** ticked
-(about 35 minutes more; the maintainer, 2026-12-21): then the release goes ahead only if, once `gate.json` enforces, no
-benchmark is slower than on the last release's binary, timed beside it (the gate, above). A release with benchmarks that is meant to be slower is
-run with `accept-slower` set to the reason; its release notes then name the slower benchmarks and give that reason.
-Leave it empty otherwise. GoReleaser then builds the binaries, archives and `checksums.txt`, writes the release notes
-from the merged pull requests' titles (grouped by `.github/release.yml`). A signed build provenance attestation is
-attached as `s3kor.sigstore.json` (README.md, "Verifying a download", says how to check it), with `benchmarks.json`
-and its table in the notes in a release with benchmarks, the release is published, and only
-then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homebrew-tap) updated. While the tap still has the old
-`Formula/s3kor.rb`, that step then adds `"s3kor": "s3kor"` to the tap's `tap_migrations.json` (which moves formula
-installs to the cask on their next `brew update`, where the user trusts the cask) and deletes the formula, once.
-Then the Scoop manifest goes to the same repository as `bucket/s3kor.json`. Last, the winget manifest GoReleaser
+the workflow tag it. Releases are frequent, so the benchmarks run only in a release with **`benchmark`** ticked (about
+35 minutes more; the maintainer, 2026-12-21): then the release goes ahead only if, once `gate.json` enforces, no
+benchmark is slower than on the last release's binary, timed beside it (the gate, above). A release with benchmarks
+that is meant to be slower is run with `accept-slower` set to the reason; its release notes then name the slower
+benchmarks and give that reason. Leave it empty otherwise. GoReleaser then builds the binaries, archives and
+`checksums.txt`, writes the release notes from the merged pull requests' titles (grouped by `.github/release.yml`). A
+signed build provenance attestation is attached as `s3kor.sigstore.json` (README.md, "Verifying a download", says how
+to check it), with `benchmarks.json` and its table in the notes in a release with benchmarks, the release is
+published, and only then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homebrew-tap) updated. While the tap still
+has the old `Formula/s3kor.rb`, that step then adds `"s3kor": "s3kor"` to the tap's `tap_migrations.json` (which moves
+formula installs to the cask on their next `brew update`, where the user trusts the cask) and deletes the formula,
+once. Then the Scoop manifest goes to the same repository as `bucket/s3kor.json`. Last, the winget manifest GoReleaser
 wrote (`dist/winget/manifests/s/sethkor/s3kor/<version>/`, three files) is pushed as one commit, on microsoft's
 `master`, to a branch `s3kor-<version>` of the fork of microsoft/winget-pkgs that the account named in the `release`
 environment's variable `WINGET_FORK_OWNER` owns (the fork's own `master` is never used), and a pull request to
-microsoft/winget-pkgs is opened from it ("New package" the first time, then "New version"), its description
-following winget-pkgs' pull request template, with only the true boxes ticked (the manifest isn't run through `winget
-validate`, which needs Windows); a re-run that finds this version's pull request open moves it to the new commit and
-leaves its description. Microsoft's checks take
-hours to days; `winget install sethkor.s3kor` gets the version once it merges. Until Microsoft has accepted the
-package, a release whose "New package" pull request would sit beside another version's still-open one opens none (a notice says so): the first
-release after Microsoft accepts the package brings winget up to date. Until the variable and the secret
-`WINGET_GITHUB_TOKEN` are both set, that job does nothing but say so in a notice.
-Once only, on that account's first pull request: Microsoft's CLA bot asks it to agree to Microsoft's Contributor
-License Agreement in a comment, and the pull request waits until it has.
+microsoft/winget-pkgs is opened from it ("New package" the first time, then "New version"), its description following
+winget-pkgs' pull request template, with only the true boxes ticked (the manifest isn't run through `winget validate`,
+which needs Windows); a re-run that finds this version's pull request open moves it to the new commit and leaves its
+description. Microsoft's checks take hours to days; `winget install sethkor.s3kor` gets the version once it merges.
+Until Microsoft has accepted the package, a release whose "New package" pull request would sit beside another
+version's still-open one opens none (a notice says so): the first release after Microsoft accepts the package brings
+winget up to date. Until the variable and the secret `WINGET_GITHUB_TOKEN` are both set, that job does nothing but say
+so in a notice. Once only, on that account's first pull request: Microsoft's CLA bot asks it to agree to Microsoft's
+Contributor License Agreement in a comment, and the pull request waits until it has.
 
-A run that fails after tagging leaves the tag. If it has no release yet, not even a draft, "Re-run failed jobs" goes on
-from there. Otherwise delete the draft and release again with the next version. If only the Homebrew step failed (the release is out), copy the cask
-from that step's log into `Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or formula delete
-that didn't happen is done by the next release. If the Scoop step failed, copy the manifest from its log into
-`bucket/s3kor.json` there; if it failed because the manifest lacks the amd64 or arm64 build, add that build to it
-first. Two failures leave no manifest in the log: GoReleaser wrote none (the step says so), or the Homebrew step
+A run that fails after tagging leaves the tag. If it has no release yet, not even a draft, "Re-run failed jobs" goes
+on from there. Otherwise delete the draft and release again with the next version. If only the Homebrew step failed
+(the release is out), copy the cask from that step's log into `Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or
+formula delete that didn't happen is done by the next release. If the Scoop step failed, copy the manifest from its
+log into `bucket/s3kor.json` there; if it failed because the manifest lacks the amd64 or arm64 build, add that build
+to it first. Two failures leave no manifest in the log: GoReleaser wrote none (the step says so), or the Homebrew step
 failed, so the Scoop step didn't run. Then the tap keeps the previous version's manifest, and the next release
 replaces it (or write it by hand from the previous one, with this version, its URLs and the hashes from
-`checksums.txt`). The winget pull request is a job of its own, which runs only
-once the release job has succeeded. If it failed, re-run that job alone ("Re-run failed jobs", within GitHub's 30 days): it still has this
-release's manifests, and moves on from whatever it had done. If it can't be made to work, or the release job failed
-before it, leave it: the next release's pull request brings winget up to date.
+`checksums.txt`). The winget pull request is a job of its own, which runs only once the release job has succeeded. If
+it failed, re-run that job alone ("Re-run failed jobs", within GitHub's 30 days): it still has this release's
+manifests, and moves on from whatever it had done. If it can't be made to work, or the release job failed before it,
+leave it: the next release's pull request brings winget up to date.
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
@@ -477,7 +485,9 @@ the winget token, `WINGET_GITHUB_TOKEN`: a classic token with only `public_repo`
 maintainer's machine account, which owns the fork (the maintainer's decision, 2026-12-22). That account has Write here
 and on other public repositories, so a leaked token, until someone revokes it, could:
 
-- push branches to any of them; one pushed here runs its code in `integration-aws.yml` with the AWS test role;
+- push branches to any of them; one pushed here runs its code in `integration-aws.yml` (and in `bench-listing.yml`, if
+  it changes the listing benchmark) with the AWS test role. It has no `workflow` scope, so GitHub refuses it a push that
+  adds or changes a workflow file;
 - publish a release outside this workflow, on a tag that already exists or isn't a `v*` one. Such a release has no
   attestation from this workflow on `master`, so README.md's "Verifying a download" fails it.
 
@@ -493,19 +503,24 @@ If it may have leaked:
 2. Look in every public repository where the account has Write for branches, tags and releases that nobody meant to
    make, and remove them. Deleting a tag needs an administrator, whom the `release tags` ruleset lets past.
 3. For a bad version tag here (made with the deploy key below, or before the ruleset stopped it), deleting it doesn't
-   take it out of the Go module proxy. Release a higher v0 or v1 version whose go.mod has a `retract` for both the bad version and itself, so `@latest` goes back to the last good one.
-4. Check the runs of `integration-aws.yml` for branches nobody knows, which had the AWS test role.
+   take it out of the Go module proxy. Release a higher v0 or v1 version whose go.mod has a `retract` for both the bad
+   version and itself, so `@latest` goes back to the last good one.
+4. Check every workflow's runs here (the Actions tab, all workflows, not only `integration-aws.yml`'s) for branches
+   nobody knows: any of them could have had the AWS test role, and after a leaked deploy key a run can be of a workflow
+   the branch brought with it.
 5. Then make a new token and replace the secret.
 
-The winget token has to be classic: opening the pull request writes to
-microsoft/winget-pkgs, and GitHub's docs list contributing to public repositories the user isn't a member of as
-something a fine-grained token can't do.
+The winget token has to be classic: opening the pull request writes to microsoft/winget-pkgs, and GitHub's docs list
+contributing to public repositories the user isn't a member of as something a fine-grained token can't do.
 
 The version tag is pushed with `RELEASE_TAG_KEY`, a secret of the same environment: the private half of a deploy key
-with write access to this repository alone. Two rulesets cover `v*` tags: `release tags` lets only administrators
-move or delete one, and `release tags: creation` lets only administrators and deploy keys make one. They're apart
-because a bypass covers its whole ruleset: in one, the key could move and delete tags too. It's a deploy key because
-GitHub Actions' own token can't be let past a ruleset in a personal account's repository. Only the `tag` job gets it. Someone who had it could push branches and make version tags here, so if it may have leaked, delete
+with write access to this repository alone. Two rulesets cover `v*` tags: `release tags` lets only administrators move
+or delete one, and `release tags: creation` lets only administrators and deploy keys make one. They're apart because a
+bypass covers its whole ruleset: in one, the key could move and delete tags too. It's a deploy key because GitHub
+Actions' own token can't be let past a ruleset in a personal account's repository. Only the `tag` job gets it. Someone
+who had it could make version tags here and push branches, including, unlike with the winget token, ones that add or
+change workflow files: such a branch runs a workflow of its own, which can ask for the AWS test role and any
+permission of its `GITHUB_TOKEN`, though not for the `release` environment's secrets. So if it may have leaked, delete
 the deploy key first, then do steps 2 to 4 above and make a new pair. Never add another deploy key with write access:
 the creation ruleset lets them all make tags.
 

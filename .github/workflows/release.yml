@@ -1,26 +1,26 @@
 # Release: only by the repository owner, only from master: Actions → Release → Run workflow on master, with a version
-# such as v0.1.0 (works from the GitHub mobile app too). Never on a pushed tag: the README's verify pins
-# --source-ref refs/heads/master, which a tag-push release's provenance (refs/tags/…) wouldn't match.
-# The CI checks run again on that commit, then the real-S3 integration tests (integration-aws.yml), with the
-# benchmarks only when the benchmark input asks for them (releases are frequent: the maintainer, 2026-12-21). Only if
-# both pass, and, with benchmarks, (once tools/benchgate/gate.json enforces) no benchmark is slower than the last
-# release's binary, timed beside it, unless accept-slower gives a reason, does the workflow tag it, and GoReleaser
-# build the binaries, archives and checksums, and make a draft release with notes generated from the merged pull
-# requests (.github/release.yml). A signed build provenance attestation of every archive goes to GitHub's attestation
-# store and is attached as s3kor.sigstore.json (OpenSSF Scorecard's Signed-Releases looks for it), with the
-# release run's benchmarks.json if it has one, and their table goes into the notes; then the draft is published, after
-# which immutable releases keep it as it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb
-# (and the old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the
-# Scoop manifest as bucket/s3kor.json in the same repository, and last the winget manifest, pushed to a fork of
+# such as v0.1.0 (works from the GitHub mobile app too). Never on a pushed tag: the README's verify pins --source-ref
+# refs/heads/master, which a tag-push release's provenance (refs/tags/…) wouldn't match. The CI checks run again on
+# that commit, then the real-S3 integration tests (integration-aws.yml), with the benchmarks only when the benchmark
+# input asks for them (releases are frequent: the maintainer, 2026-12-21). Only if both pass, and, with benchmarks,
+# (once tools/benchgate/gate.json enforces) no benchmark is slower than the last release's binary, timed beside it,
+# unless accept-slower gives a reason, does the workflow tag it, and GoReleaser build the binaries, archives and
+# checksums, and make a draft release with notes generated from the merged pull requests (.github/release.yml). A
+# signed build provenance attestation of every archive goes to GitHub's attestation store and is attached as
+# s3kor.sigstore.json (OpenSSF Scorecard's Signed-Releases looks for it), with the release run's benchmarks.json if it
+# has one, and their table goes into the notes; then the draft is published, after which immutable releases keep it as
+# it is, and only then is the Homebrew cask GoReleaser wrote pushed to sethkor/homebrew-tap as Casks/s3kor.rb (and the
+# old Formula/s3kor.rb deleted, once the tap's tap_migrations.json moves its installs to the cask), then the Scoop
+# manifest as bucket/s3kor.json in the same repository, and last the winget manifest, pushed to a fork of
 # microsoft/winget-pkgs with a pull request to microsoft/winget-pkgs.
 #
 # Needs two secrets of the `release` environment, which only master may deploy to, so no workflow on any other branch
 # can read them: RELEASE_TAG_KEY, the private half of a deploy key with write access here, for the tag, and
 # HOMEBREW_TAP_TOKEN, a fine-grained token with contents: write on sethkor/homebrew-tap only, for the cask and the
-# Scoop manifest. For winget, the same environment holds WINGET_GITHUB_TOKEN, a classic public_repo
-# token of the maintainer's machine account, which owns the fork and has Write here (CONTRIBUTING.md, Releases, says
-# what the token could do), and the variable WINGET_FORK_OWNER, that account's name; without both, the winget job
-# does nothing but say so in a notice.
+# Scoop manifest. For winget, the same environment holds WINGET_GITHUB_TOKEN, a classic public_repo token of the
+# maintainer's machine account, which owns the fork and has Write here (CONTRIBUTING.md, Releases, says what the token
+# could do), and the variable WINGET_FORK_OWNER, that account's name; without both, the winget job does nothing but
+# say so in a notice.
 name: Release
 
 on:
@@ -111,10 +111,10 @@ jobs:
       benchmark: ${{ inputs.benchmark }}
       accept-slower: ${{ inputs.accept-slower }}
 
-  # The tag, made with a deploy key: the "release tags: creation" ruleset lets only administrators and deploy keys make
-  # v* tags, so a token with Write here can't tag code of its own for `go install …@latest` (CONTRIBUTING.md, Releases). GitHub
-  # Actions' own token can't be let past it in a personal account's repository. A job of its own, with no action and no
-  # checkout, so nothing else is on the machine that holds the key.
+  # The tag, made with a deploy key: the "release tags: creation" ruleset lets only administrators and deploy keys
+  # make v* tags, so a token with Write here can't tag code of its own for `go install …@latest` (CONTRIBUTING.md,
+  # Releases). GitHub Actions' own token can't be let past it in a personal account's repository. A job of its own,
+  # with no action and no checkout, so nothing else is on the machine that holds the key.
   tag:
     needs: [version, checks, integration-aws]
     runs-on: ubuntu-latest
@@ -364,12 +364,20 @@ jobs:
           if ! grep -q 'Architecture: x64' "$inst" || ! grep -q 'Architecture: arm64' "$inst"; then
             fail "$inst lacks the amd64 or arm64 build"
           fi
-          # The files come from the release job: only this release's own downloads go to Microsoft.
+          # The files come from the release job: only this release's own downloads go to Microsoft. Every InstallerUrl
+          # must be on a line of its own, as GoReleaser writes it, so none is missed: any other mention of one (a flow
+          # mapping, a quoted key), or an escape in a double-quoted string, which could spell one, is refused.
           urls=$(sed -n 's/^[ -]*InstallerUrl: *//p' "$inst" | tr -d "\"'")
           [ -n "$urls" ] || fail "$inst names no installer"
+          if [ "$(grep -oi InstallerUrl "$inst" | wc -l)" -ne "$(wc -l <<<"$urls")" ] || grep -q '"[^"]*\\' "$inst"; then
+            fail "$inst has an InstallerUrl this check can't read"
+          fi
+          downloads=https://github.com/sethkor/s3kor/releases/download/$TAG/
           while read -r url; do
-            [[ $url == "https://github.com/sethkor/s3kor/releases/download/$TAG/"* ]] ||
+            # One file name after the prefix: no / or %, and no .. either.
+            if [[ $url != "$downloads"* ]] || [[ ! ${url#"$downloads"} =~ ^[A-Za-z0-9._-]+\.zip$ ]] || [[ $url == *..* ]]; then
               fail "$inst has an installer that isn't one of $TAG's downloads"
+            fi
           done <<<"$urls"
           upstream=repos/microsoft/winget-pkgs
           fork=repos/$FORK_OWNER/winget-pkgs
