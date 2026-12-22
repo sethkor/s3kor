@@ -1748,7 +1748,9 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    each `only in destination: s3://bucket/key` line is a key the old bucket lacks. Delete each one with `s3kor
    --profile new rm --raw 's3://bucket/key'` ([Remove](#remove---rm)). The `--raw` and the quotes matter: without them
    a key containing `*` or `?` is a pattern that deletes every key it matches, and the shell splits a key containing a
-   space.
+   space. For a key that itself contains `'`, write each one as `'\''` in a Unix shell, or `''` in PowerShell; Windows'
+   cmd.exe takes double quotes instead. On Windows, don't type a key containing `"` or `%`: it can reach s3kor as
+   another key. `compare --output=json` gives each key exactly, for a script to pass on without a shell.
 4. Finish with a `--checksum` pass, which compares same-sized pairs by content rather than by modification time
    ([Comparing with --checksum](#comparing-with---checksum)), then check with `compare --strict`, which exits `0` only
    when the two match and every pair was compared by content. Move your apps to the new bucket only once it exits `0`,
