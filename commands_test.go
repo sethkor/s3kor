@@ -673,6 +673,20 @@ func (b *fakeBucket) delimited() int {
 	return n
 }
 
+// lookups counts the listings with a delimiter from a start-after: only a lookup of folders makes one, not a level's own
+// delimited listing.
+func (b *fakeBucket) lookups() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, l := range b.lists {
+		if strings.Split(l, "|")[1] != "" && strings.Contains(l, "|after=") {
+			n++
+		}
+	}
+	return n
+}
+
 // folderKeys is n keys in each of folders, each under prefix, in key order.
 func folderKeys(prefix string, folders []string, n int) []string {
 	var keys []string

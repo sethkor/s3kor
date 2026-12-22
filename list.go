@@ -1186,8 +1186,9 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 // is an error: taken, the serial listing wouldn't know its keys for its own, and they would be given twice.
 //
 // If the level gone down into starts with a full page of keys in no folder, none are sent, and the listing goes on by
-// key range (race.flatten), as one that starts so at its top does: to look for folders after them would be to list the
-// level twice, a page at a time.
+// key range (race.flatten), as one that starts so at its top does: to look here for folders after them would be to list
+// the level twice, a page at a time. The listing by key range finds them, usually with one delimited page, once its
+// keys run into a folder (folderpoints.go).
 func (r *race) feed(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	folders chan<- string) error {
 	prefix := aws.ToString(input.Prefix)

@@ -352,7 +352,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `--dest-profile` | The source profile needs the reading actions above on the source, and the destination profile the writing ones on the destination, since s3kor downloads with one and uploads with the other (`compare` only reads, with both) |
 | Transfer Acceleration (`--accelerate`), `--request-payer` | None of their own |
 
-Two examples, for one bucket (replace `my-bucket`). Read only (`ls`, `du`, `cat`, `head`, `compare`, and `cp` or `sync`
+Two examples, for one bucket (replace `my-bucket`, and `arn:aws:` in [GovCloud or China](#tested-with)). Read only (`ls`, `du`, `cat`, `head`, `compare`, and `cp` or `sync`
 from it):
 
 ```json
@@ -961,8 +961,9 @@ s3kor cp -r s3://src-bucket/ --profile src --dest-profile dest --storage-class S
 
 **The archive can be at most 5 TiB.** S3 takes objects up to 48.8 TiB, but in at most 10,000 parts, which s3kor holds in
 memory, so larger archives would need several times the memory ([issue 304](https://github.com/sethkor/s3kor/issues/304)). A source that
-could make a bigger one is refused before anything is uploaded (exit `2`): archive it in pieces, by prefix or with
-`--start-after` and `--stop-at`.
+could make a bigger one, by its size when the run starts, is refused before anything is uploaded (exit `2`): archive it
+in pieces, by prefix or with `--start-after` and `--stop-at`. One that grows during the run can take the archive to
+about 5.5 TiB (**Size**, below).
 
 The archive is the same as one written to a file, but for failures:
 
@@ -990,7 +991,7 @@ The archive is the same as one written to a file, but for failures:
   size suggests; if so many are restored that the archive outgrows the parts, it is aborted and the error says so. An
   object replaced after it was listed fails, as with a file.
 - **Memory:** the archive's own, above, plus the upload's: about 110 MiB, or about four parts where that is more, for an
-  archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.0 GiB).
+  archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.3 GiB).
 - **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run
   would archive this one's archive: write it outside the source's prefix, or `--exclude` it. Buckets are compared by
   name, so an access point's alias isn't recognised.
@@ -1272,7 +1273,9 @@ my-photos
 
 `--output=json` adds each bucket's creation date and Region. The flags that select keys (`--all-versions`, `--include`,
 `--exclude`, `--raw`, the size and date filters, `--start-after`, `--stop-at`) are refused without a bucket, and so is
-`--no-sign-request`, except with a custom endpoint. `-c` and `--detect-region` have no effect there. Directory buckets (S3 Express One Zone) aren't in the list: S3
+`--no-sign-request`, except with a custom endpoint. `-c` and `--detect-region` have no effect there. Any Region gives
+the whole list, so with none set `ls` asks `us-east-1`; AWS GovCloud (US) and China credentials don't work there, so
+set one of their own Regions ([Tested with](#tested-with)). Directory buckets (S3 Express One Zone) aren't in the list: S3
 lists those with a separate API and permission.
 
 You can list all versions if you like, the version id is outputted first:
@@ -2264,6 +2267,17 @@ Please raise an issue for anything you'd like added.
 CI runs the tests on Linux, macOS and Windows. s3kor has been used against AWS S3, AWS Snowball, S3 through a VPC
 endpoint (see Custom Endpoints) and Backblaze B2 ([what was tested](#moving-between-providers)). If you run it against
 another S3-compatible store, an issue saying whether it worked helps others.
+
+s3kor is untested in AWS GovCloud (US) and the AWS China Regions: they need accounts of their own, which the maintainer
+doesn't have. It should work there, since the AWS SDK picks the endpoints from the Region, but:
+
+- Set the Region (`--region`, the profile or `AWS_REGION`), such as `us-gov-west-1` or `cn-north-1`. That goes
+  for every command, `ls` with no argument included.
+- In IAM policies, such as the examples in [IAM permissions](#iam-permissions), write `arn:aws-us-gov:s3:::` or
+  `arn:aws-cn:s3:::` in place of `arn:aws:s3:::`.
+- `restore --estimate` gives no estimate there.
+
+If you use it in either, an issue saying what worked and what didn't helps others.
 
 ## Contributing
 
