@@ -1577,6 +1577,12 @@ The safety rules:
 
 - Deletes start only after every copy has ended, and only if nothing failed: a failed copy, a failed or partial
   listing, or an error walking a local folder means nothing is deleted (a note on stderr says so) and exit `1`.
+- From a local folder, each key's file is looked for again shortly before its delete (a batch at a time), as the walk
+  may have read its folder some time before: a file moved or written there while the sync ran keeps its key (a note on
+  stderr says how many), and one that can't be checked (a folder that can no longer be read, or a source folder that
+  has gone) keeps its key too, as a failure. The name has to match exactly, so a file renamed only in case still has
+  its old key deleted. `--max-delete` counts such keys, and `--dry-run` leaves them out of its list. The next `sync`
+  uploads the file if its key needs it.
 - `--max-delete N` counts the deletes first and, if there are more than `N`, deletes none of them, reports one failure
   and exits `1` (the copies have still run). `--max-delete 0` only ever copies. It needs `--delete`.
 - Refused before anything is copied (exit `2`): an S3 to S3 sync within one bucket whose source and destination

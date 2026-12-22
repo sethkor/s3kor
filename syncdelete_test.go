@@ -712,6 +712,206 @@ func TestSyncDeleteUpload(t *testing.T) {
 	}
 }
 
+// uploadDeleter is a sync --delete from src to s3://bucket/p that has listed keys at the destination and found none of
+// their files, ready for deleteMissing: what a test then writes to src appeared after the walk.
+func uploadDeleter(t *testing.T, src string, stub *deleteStub, rec *recordingReporter, keys ...string) *BucketSyncer {
+	t.Helper()
+	sy, err := NewSync(false, src, "s3://bucket/p", 4, rec, offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	for _, k := range keys {
+		sy.destMap[k] = objDateSize{}
+	}
+	return sy
+}
+
+func (s *deleteStub) deleted() []string {
+	var got []string
+	for _, b := range s.batches {
+		got = append(got, b...)
+	}
+	slices.Sort(got)
+	return got
+}
+
+// A file that reaches the local source after the walk read its folder keeps its key: the walk may have read the folder
+// long before the deletes. A folder that has taken a file's name doesn't.
+func TestSyncDeleteUploadFileCameBack(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dryRun=%v", dryRun), func(t *testing.T) {
+			src := t.TempDir()
+			stub, rec := &deleteStub{}, &recordingReporter{}
+			sy := uploadDeleter(t, src, stub, rec, "p/d/moved", "p/d/gone", "p/top", "p/now-a-folder", "p/d//moved",
+				"p/"+strings.Repeat("n", 300))
+			sy.dryRun = dryRun
+			if err := os.MkdirAll(filepath.Join(src, "now-a-folder"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(src, "d"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"top", filepath.Join("d", "moved")} {
+				if err := os.WriteFile(filepath.Join(src, name), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitOrFail(t, sy.deleteMissing)
+			if len(sy.errorList.errorList) != 0 {
+				t.Errorf("failures %v, want none", sy.errorList.errorList)
+			}
+			want := []string{"p/d//moved", "p/d/gone", "p/" + strings.Repeat("n", 300), "p/now-a-folder"}
+			slices.Sort(want)
+			var reported []string
+			for _, ev := range rec.events {
+				if ev.op == opDelete {
+					reported = append(reported, strings.TrimPrefix(ev.src, "s3://bucket/"))
+				}
+			}
+			slices.Sort(reported)
+			if !slices.Equal(reported, want) {
+				t.Errorf("reported as deleted %q, want %q", reported, want)
+			}
+			if dryRun {
+				want = nil
+			}
+			if got := stub.deleted(); !slices.Equal(got, want) {
+				t.Errorf("deleted %q, want %q", got, want)
+			}
+			if !slices.ContainsFunc(rec.notes, func(n string) bool { return strings.Contains(n, "2 keys not deleted") }) {
+				t.Errorf("notes %q, want one for the 2 keys kept", rec.notes)
+			}
+		})
+	}
+}
+
+// With every file back, no delete is sent at all: an empty batch would be refused.
+func TestSyncDeleteUploadAllCameBack(t *testing.T) {
+	src := t.TempDir()
+	stub, rec := &deleteStub{}, &recordingReporter{}
+	sy := uploadDeleter(t, src, stub, rec, "p/a")
+	if err := os.WriteFile(filepath.Join(src, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitOrFail(t, sy.deleteMissing)
+	if len(stub.batches) != 0 || len(sy.errorList.errorList) != 0 {
+		t.Errorf("batches %q, failures %v; want neither", stub.batches, sy.errorList.errorList)
+	}
+}
+
+// A file or folder renamed only in case has its old key deleted, on a file system that ignores case too, where a lookup
+// by the old name still finds it.
+func TestSyncDeleteUploadCaseRename(t *testing.T) {
+	src := t.TempDir()
+	if err := os.Mkdir(filepath.Join(src, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"readme", filepath.Join("dir", "f")} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub, rec := &deleteStub{}, &recordingReporter{}
+	sy := uploadDeleter(t, src, stub, rec, "p/README", "p/Dir/f")
+	waitOrFail(t, sy.deleteMissing)
+	if got, want := stub.deleted(), []string{"p/Dir/f", "p/README"}; !slices.Equal(got, want) {
+		t.Errorf("deleted %q, want %q", got, want)
+	}
+}
+
+// A file that comes while a batch is being looked up, after another in its folder was found, counts as there.
+func TestSourceHasFileComesMidBatch(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	there, errs := sourceHas(root, []string{"a", "b", "c"}, func(path string) (os.FileInfo, error) {
+		if filepath.Base(path) == "b" {
+			if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return os.Lstat(path)
+	})
+	if want := []bool{true, true, false}; !slices.Equal(there, want) {
+		t.Errorf("there %v, want %v", there, want)
+	}
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("name %d: %v", i, err)
+		}
+	}
+}
+
+// With the whole source folder gone, nothing can be told from its files' absence: nothing is deleted, as a failure.
+func TestSyncDeleteUploadSourceGone(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stub, rec := &deleteStub{}, &recordingReporter{}
+	sy := uploadDeleter(t, src, stub, rec, "p/a", "p/b")
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	waitOrFail(t, sy.deleteMissing)
+	if len(stub.batches) != 0 || len(sy.errorList.errorList) != 1 {
+		t.Errorf("batches %q, failures %v; want no batch and one failure", stub.batches, sy.errorList.errorList)
+	}
+}
+
+// To a whole bucket (no destination prefix), over more than one batch: only the file that came back keeps its key.
+func TestSyncDeleteUploadCameBackWholeBucket(t *testing.T) {
+	src := t.TempDir()
+	stub, rec := &deleteStub{}, &recordingReporter{}
+	sy, err := NewSync(false, src, "s3://bucket", 4, rec, offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sy.withDelete(-1)
+	for i := range 1500 {
+		sy.destMap[fmt.Sprintf("d/%04d", i)] = objDateSize{}
+	}
+	if err := os.Mkdir(filepath.Join(src, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "d", "1200"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitOrFail(t, sy.deleteMissing)
+	got := stub.deleted()
+	if len(got) != 1499 || slices.Contains(got, "d/1200") || len(sy.errorList.errorList) != 0 {
+		t.Errorf("deleted %d keys (d/1200: %v), failures %v; want the other 1499 and none", len(got),
+			slices.Contains(got, "d/1200"), sy.errorList.errorList)
+	}
+}
+
+// A key whose file can't be looked for is kept, as a failure; the others are still deleted.
+func TestSyncDeleteUploadCannotLook(t *testing.T) {
+	src := t.TempDir()
+	locked := filepath.Join(src, "locked")
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) // or TempDir's own clean-up fails
+	if _, err := os.Lstat(filepath.Join(locked, "f")); !os.IsPermission(err) {
+		t.Skip("a folder without permissions can still be read here (root, or Windows)")
+	}
+	stub, rec := &deleteStub{}, &recordingReporter{}
+	sy := uploadDeleter(t, src, stub, rec, "p/gone", "p/locked/f")
+	waitOrFail(t, sy.deleteMissing)
+	if got, want := stub.deleted(), []string{"p/gone"}; !slices.Equal(got, want) {
+		t.Errorf("deleted %q, want %q", got, want)
+	}
+	if n := len(sy.errorList.errorList); n != 1 {
+		t.Errorf("%d failures, want 1: %v", n, sy.errorList.errorList)
+	}
+}
+
 // https://github.com/sethkor/s3kor/issues/146: local to S3 with --delete, a key a symbolic link in the source names
 // (a linked file's), and every key under a linked folder's path, is kept and reported (kept, reason link, a note per
 // link), while a key that only shares the link's name as a prefix, and a plain missing one, are still deleted.
