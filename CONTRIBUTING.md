@@ -107,9 +107,11 @@ git push origin HEAD:refs/heads/itest/my-branch
 ```
 
 The run's result shows on the pull request, whose head is the same commit. It isn't a required check, so look for it
-before merging. A later commit that changes more than `*.md` files needs a new run. Delete the `itest/` branch once the
-pull request has merged. Only someone with write access can push one: for a fork's pull request, a maintainer reads the
-code first, since the run gives it the test role.
+before merging. A later commit that changes more than `*.md` files needs a new run: push it to the same `itest/`
+branch (with `--force` if the pull request's branch was rebased). To run the same commit again, re-run the job from
+the Actions page, since pushing it again starts nothing. Delete the `itest/` branch once the pull request has merged.
+Only someone with write access can push one: for a fork's pull request, a maintainer reads the code first, since the
+run gives it the test role.
 
 Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
