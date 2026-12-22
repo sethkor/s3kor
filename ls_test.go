@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 func init() {
@@ -38,8 +40,13 @@ func bucketPages(r *http.Request) (int, http.Header, string) {
 
 // ls with no argument prints every page's bucket names, one per line, with and without a Region set.
 func TestLsBuckets(t *testing.T) {
-	for _, region := range []string{"ap-southeast-2", ""} {
-		fake := &fakeS3{answer: bucketPages}
+	for region, host := range map[string]string{"ap-southeast-2": "ap-southeast-2", "": bucketListRegion} {
+		fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+			if !strings.Contains(r.URL.Host, host) {
+				t.Errorf("region %q: asked %s, want %s", region, r.URL.Host, host)
+			}
+			return bucketPages(r)
+		}}
 		sess := offlineSessionWith(t, fake)
 		sess.cfg.Region = region
 		var out bytes.Buffer
@@ -142,6 +149,24 @@ func TestLsBucketsRefusals(t *testing.T) {
 	} {
 		if err := checkLsBuckets(tc.versions, &tc.sf, tc.unsigned); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: error %v, want one naming %s", tc.name, err, tc.want)
+		}
+	}
+}
+
+// Only AWS refuses an unsigned list: a custom endpoint may allow one.
+func TestLsBucketsUnsigned(t *testing.T) {
+	saved := *pNoSignRequest
+	t.Cleanup(func() { *pNoSignRequest = saved })
+	*pNoSignRequest = true
+	for _, endpoint := range []*string{nil, aws.String("http://localhost:9000")} {
+		fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) {
+			return 200, nil, `<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>`
+		}}
+		sess := offlineSessionWith(t, fake)
+		sess.endpoint = endpoint
+		err := runLsBuckets(sess, nil)
+		if refused := err != nil && exitCode(err) == exitUsage && len(fake.calls) == 0; refused != (endpoint == nil) {
+			t.Errorf("endpoint %q: error %v after %d requests", aws.ToString(endpoint), err, len(fake.calls))
 		}
 	}
 }

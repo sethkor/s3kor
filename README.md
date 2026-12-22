@@ -267,7 +267,7 @@ help [<command>...]
 rm [<flags>] <S3Uri>
     remove
 
-ls [<flags>] <S3Uri>
+ls [<flags>] [<S3Uri>]
     list
 
 cp [<flags>] <source> [<destination>]
@@ -568,7 +568,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
 | `estimate` | `plan` | `--estimate`'s: `{"currency":"USD","region":...,"total":...,"complete":...,"items":[...]}`. Each item has `storage_class` (and `archive_status`), `part` (`retrieval`, `requests` or `restored copy`), `quantity` (GB, or requests), `usage_type` (the one priced, as listed, or the one looked for), and either its `unit`, `price_per_unit` and `cost`, or `no_estimate` and why. `complete` is false when a part has no price, so `total` is a lower bound. Without an estimate at all: `no_estimate` and why, and no `total`. No `estimate` field after a failed listing, or for a restore it refuses (without `--dry-run`) |
 | `tier`, `days`, `days_needed`, `classes` | `plan` | `restore`'s plan: the tier and `--days` it would use (`days` left out when not given), how many of the objects need `--days`, and the objects to restore by class: `[{"storage_class":"GLACIER","objects":2,"bytes":128}]`, Intelligent-Tiering's with its `archive_status` |
-| `buckets` | `summary` | Buckets listed (`ls` with no argument, whose `objects` and `bytes` are `0`); left out otherwise |
+| `buckets` | `summary` | Buckets listed (`ls` with no argument, whose `objects` and `bytes` are `0`); left out otherwise, and when that is refused before it lists |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
@@ -859,7 +859,7 @@ For optimal throughput consider using a S3 VPC Gateway endpoint if you are execu
 
 And remember the performance of the source storage device is important, you don't want to choke it reading lots of data at once.  Use an optimized iops device or SAN.
 
-As well as the usual S3 storage classes, `cp` (not `sync`) takes some additional classes:
+As well as the usual S3 storage classes, `cp` and `mv` (not `sync`) take some additional classes:
 * `S3KOR_OPT_IA`: `STANDARD_IA` for objects of 128 KiB or more, `STANDARD` below
 * `S3KOR_OPT_GLACIER`: `GLACIER` for objects of 12 KiB or more, `STANDARD` below
 * `S3KOR_OPT_DEEPARCHIVE`: `DEEP_ARCHIVE` for objects of 4 KiB or more, `STANDARD` below
@@ -1037,7 +1037,7 @@ Sets the ACL for the object when the command is performed. Every upload and copy
 Defaults to `private`
 
 ### Storage Class
-The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`, and for `cp` the `S3KOR_OPT_*` classes [above](#copy---cp).
+The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`, and for `cp` and `mv` the `S3KOR_OPT_*` classes [above](#copy---cp).
 
 Defaults to `STANDARD`
 

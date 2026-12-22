@@ -40,7 +40,8 @@ func optionalArg(arg *kingpin.ArgClause) *optionalValue {
 // account with a quota over 10,000 buckets refuses a request without it.
 const bucketsPerPage = 1000
 
-// bucketListRegion is where ListBuckets is sent when no Region is set: any Region answers for all of them.
+// bucketListRegion is where ListBuckets is sent when no Region is set: any Region answers for all of them, but those of
+// AWS's other partitions (GovCloud, China), whose credentials need --region.
 const bucketListRegion = "us-east-1"
 
 // runLsBuckets lists the buckets on stdout: their names, or a record each with --output=json (jsonRep not nil).

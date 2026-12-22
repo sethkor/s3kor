@@ -90,7 +90,8 @@ CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions, the ke
 so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command against real S3 buckets in a test
 account. CI runs it in [integration-aws.yml](.github/workflows/integration-aws.yml) on a push to `master` or an
 `itest/` branch (below), nightly on `master`, by hand, and in every release (below), never on a pull request: it
-assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets.
+assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets, and
+list the account's bucket names.
 The environment's `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which
 only secrets are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in
 buckets of its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group
