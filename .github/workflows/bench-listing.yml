@@ -17,11 +17,14 @@
 #
 # By hand (Actions → Benchmark listing → Run workflow) with a branch of this repo, never a fork's: the job runs that
 # branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push that changes the
-# benchmark itself, which times the pushed commit's build against master's. Never on pull_request or
-# pull_request_target (integration-aws.yml says why).
+# benchmark itself, which times the pushed commit's build against master's. And weekly, master's build against the last
+# release's: a push that changes only the code that lists isn't benchmarked, nor what an updated dependency does to it.
+# Never on pull_request or pull_request_target (integration-aws.yml says why).
 name: Benchmark listing
 
 on:
+  schedule:
+    - cron: "43 19 * * 0" # Sunday 19:43 UTC, over three hours after integration-aws.yml's nightly run starts
   workflow_dispatch:
     inputs:
       branch:
@@ -72,18 +75,21 @@ jobs:
       S3KOR_BENCH_PROJECT: ${{ vars.S3KOR_BENCH_CODEBUILD_PROJECT }}
       S3KOR_BENCH_RESULTS: s3://${{ secrets.S3KOR_BENCH_RESULT_BUCKET }}/${{ vars.S3KOR_BENCH_RESULT_PREFIX }}
     steps:
-      # This run's own commit, for the benchmark script and the listing set's layouts.
+      # This run's own commit, for the benchmark script and the listing set's layouts. The weekly run's with its history
+      # and tags too, to find the last release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name != 'schedule' && 1 || 0 }}
           persist-credentials: false
       # The build benchmarked: a branch of this repo (refs/heads/, so never a fork's pull request), or on a push the
-      # pushed commit.
+      # pushed commit, and weekly master's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', inputs.branch) || github.sha }}
           path: build/ref
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'schedule'
         with:
           ref: refs/heads/master
           path: build/base
@@ -99,12 +105,20 @@ jobs:
             echo "::error::the CodeBuild project '$S3KOR_BENCH_PROJECT': want s3kor-bench-NAME"
             exit 1
           fi
-          ref=$(git -C build/ref rev-parse HEAD) base=$(git -C build/base rev-parse HEAD)
-          echo "::notice::listing benchmark on $WHERE: ref ${ref:0:12} against master ${base:0:12}"
+          ref=$(git -C build/ref rev-parse HEAD)
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then # the newest release tag in this commit's history
+            name=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD) || { echo "::error::no release tag"; exit 1; }
+            [[ $name =~ ^v[0-9A-Za-z.-]+$ ]] || { echo "::error::the release tag isn't vX.Y.Z"; exit 1; }
+            base=$(git rev-parse --verify "$name^{commit}")
+          else
+            name=master base=$(git -C build/base rev-parse HEAD)
+          fi
+          echo "::notice::listing benchmark on $WHERE: ref ${ref:0:12} against $name ${base:0:12}"
           {
             echo "where=$WHERE"
             echo "ref=$ref"
             echo "base=$base"
+            echo "name=$name"
           } >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.plan.outputs.where == 'github'
@@ -151,9 +165,10 @@ jobs:
         env:
           REF: ${{ steps.plan.outputs.ref }}
           BASE: ${{ steps.plan.outputs.base }}
+          BASE_NAME: ${{ steps.plan.outputs.name }}
         run: |
           {
-            echo "## Listing: ref ${REF:0:7} against master ${BASE:0:7}"
+            echo "## Listing: ref ${REF:0:7} against $BASE_NAME ${BASE:0:7}"
             echo
             if [ "$S3KOR_BENCH_BASELINE" = 1 ]; then
               echo "**Baseline run:** the ref, ${REF:0:7}, is the old code, and master, ${BASE:0:7}, has the change" \

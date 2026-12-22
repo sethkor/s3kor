@@ -395,6 +395,12 @@ the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh), [ru
 codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the benchmarks'
 concurrency group, so it never runs beside a benchmark.
 
+It also runs every week (Sunday 19:43 UTC), `master` against the last release: a push that changes only the code that
+lists isn't benchmarked, so a slowdown from it, or from an updated dependency, shows there. That run fails under the
+same rule as any other (below), so a smaller slowdown, or one on a layout that takes well under half a second, shows
+only in its table. When nothing has been merged since the last release, both sides are the same code, and the run
+shows how much S3 itself varies. Below, "the branch" is `master` in this run, and "`master`" the last release.
+
 Where it runs follows the repository variable `S3KOR_BENCH_WHERE`, as the benchmarks do ("Benchmarks on CodeBuild"
 above): `github` (the default) on GitHub's runner, where the WAN to ap-southeast-2 is in the times, or `codebuild` in
 the CodeBuild project `S3KOR_BENCH_CODEBUILD_PROJECT`, beside the buckets. Either way, the run's own commit's
