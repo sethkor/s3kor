@@ -167,8 +167,8 @@ func TestTarToS3FailureAborts(t *testing.T) {
 			[]string{"big", "failed after", "arc.tar not written", "aborted"}},
 		{"the sizing listing", noList(1), false, []string{"arc.tar", "AccessDenied"}},
 		{"the listing archived", noList(2), false, []string{"AccessDenied", "arc.tar not written"}},
-		{"a key that can't be archived", tarStub(map[string]tarObject{"big": {body: big}, "../x": {body: []byte("x")}}, 0),
-			false, []string{"../x", "arc.tar not written"}},
+		{"a key that can't be archived, found before the upload", tarStub(map[string]tarObject{"big": {body: big}, "../x": {body: []byte("x")}}, 0),
+			false, []string{"../x", "arc.tar not written", "1 of the source's keys", "--exclude"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dest := newStreamStub()
@@ -354,6 +354,9 @@ func TestTarToS3NoClobber(t *testing.T) {
 		if string(dest.objects["arc.tar"]) != "old" || len(rec.events) != 1 || rec.events[0].op != opKept {
 			t.Errorf("archive %q, events %+v; want it kept", dest.objects["arc.tar"], rec.events)
 		}
+		if !strings.Contains(strings.Join(rec.notes, "\n"), "no manifest was written") {
+			t.Errorf("notes %q, want one that no manifest was written", rec.notes)
+		}
 	})
 	for _, manifest := range []string{file, "s3://dest/m.jsonl"} {
 		t.Run("the manifest exists: "+filepath.Ext(manifest)+fmt.Sprint(isS3URI(manifest)), func(t *testing.T) {
@@ -444,6 +447,27 @@ func TestTarToS3Size(t *testing.T) {
 	checkNothing(t, dest)
 	if len(dest.creating) != 1 {
 		t.Error("no multipart upload was begun, so its abort wasn't tested")
+	}
+}
+
+// With --skip-archived, objects in an archived class may be left out, so they count towards the parts alone, not the
+// 5 TiB limit or an S3KOR_OPT_ class. Without it they count as any other.
+func TestTarEstimateSkipArchived(t *testing.T) {
+	const size = 6 << 40
+	for _, skip := range []bool{true, false} {
+		est := tarEstimate{skipArchived: skip}
+		for key, class := range map[string]types.ObjectStorageClass{"a": types.ObjectStorageClassGlacier,
+			"b": types.ObjectStorageClassDeepArchive, "c": types.ObjectStorageClassStandard} {
+			n := int64(size)
+			if key == "c" {
+				n = 1000
+			}
+			est.add(types.Object{Key: aws.String(key), Size: aws.Int64(n), StorageClass: class})
+		}
+		if small := est.most() < 1<<20; small != skip || (est.archived >= 2*size) != skip {
+			t.Errorf("skip %v: up to %d bytes and %d archived; want the archived objects apart only when skipped", skip,
+				est.most(), est.archived)
+		}
 	}
 }
 

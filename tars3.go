@@ -220,17 +220,32 @@ type tarEstimate struct {
 	objects  int64
 	bytes    int64 // the entries: headers, data and padding
 	manifest int64 // the manifest's lines
+	// skipArchived is --skip-archived. archived is then the entries and manifest lines of the objects in an archived
+	// class: a listing doesn't say which of them are restored, so they may be left out or not.
+	skipArchived bool
+	archived     int64
+	// refused is how many keys no archive can hold, and refusals why, for the first few.
+	refused  int64
+	refusals []error
 }
+
+// tarRefusalsShown is how many of the keys that can't be archived the error names.
+const tarRefusalsShown = 5
 
 // sha256Placeholder is as long as the SHA-256 in a manifest line.
 var sha256Placeholder = strings.Repeat("0", 64)
 
-// add counts object as addSmall and addLarge archive it, but for the metadata a listing doesn't give. An object that
-// can't be archived adds nothing.
+// add counts object as addSmall and addLarge archive it, but for the metadata a listing doesn't give.
 func (e *tarEstimate) add(object types.Object) {
 	key, marker := aws.ToString(object.Key), isFolderMarker(object)
 	name, err := tarName(key, marker)
-	if err != nil || name == "" {
+	if err != nil {
+		if e.refused++; e.refused <= tarRefusalsShown {
+			e.refusals = append(e.refusals, fmt.Errorf("%s: %w", key, err))
+		}
+		return
+	}
+	if name == "" {
 		return
 	}
 	meta := objectMeta{}.withListing(object)
@@ -248,6 +263,11 @@ func (e *tarEstimate) add(object types.Object) {
 	rec.SHA256 = sum
 	line, err := json.Marshal(rec)
 	if err != nil {
+		return
+	}
+	if e.skipArchived && (object.StorageClass == types.ObjectStorageClassGlacier ||
+		object.StorageClass == types.ObjectStorageClassDeepArchive) {
+		e.archived += n + tarPadded(size) + int64(len(line)) + 1 + tarMetadataAllowance
 		return
 	}
 	e.objects++
@@ -302,7 +322,7 @@ func (cp *BucketCopier) estimateTar(ctx context.Context) (tarEstimate, error) {
 	lister.serial = cp.serialListing
 	defer context.AfterFunc(ctx, lister.stop)()
 	go listObjectsReported(lister, false, "source")
-	var est tarEstimate
+	est := tarEstimate{skipArchived: cp.skipArchived}
 	for page := range lister.objects {
 		for _, object := range page {
 			est.add(object)
@@ -424,7 +444,7 @@ func notUploaded(why string, err error) error {
 	var multipart transfermanager.MultipartUploadError
 	switch {
 	case maybeWritten(err):
-		return fmt.Errorf("may have been written: %s after all of the archive was sent and before S3 confirmed it, so "+
+		return fmt.Errorf("may have been written: %s after all of the archive was read and before S3 confirmed it, so "+
 			"check whether it is there (if not, S3 may hold its parts until they are aborted); no manifest was written: %w",
 			why, err)
 	case abortFailed:
@@ -495,6 +515,10 @@ func (cp *BucketCopier) prepareTarUpload(ctx context.Context) (sizes transferSiz
 	}
 	if kept {
 		cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, strings.TrimPrefix(cp.source.Path, "/")), dst: dst})
+		if up.manifest != nil || up.manifestFile != "" {
+			cp.rep.note(fmt.Sprintf("no manifest was written: %s was there already (its own is its last entry, %s)", dst,
+				tarManifestName))
+		}
 		return transferSizes{}, false
 	}
 	if where, err := cp.manifestKept(); err != nil {
@@ -506,6 +530,10 @@ func (cp *BucketCopier) prepareTarUpload(ctx context.Context) (sizes transferSiz
 	if err != nil {
 		return fail(err)
 	}
+	if est.refused > 0 {
+		return fail(fmt.Errorf("not written: %d of the source's keys can't be archived, so leave them out with --exclude "+
+			"(the first %d are given): %w", est.refused, len(est.refusals), errors.Join(est.refusals...)))
+	}
 	if est.most() > maxObjectSize {
 		return fail(asSetupError(fmt.Errorf("not written: the archive of %d objects would be up to %s, over the 5 TiB "+
 			"that s3kor uploads as one object: archive the source in parts, by prefix or with --start-after and --stop-at",
@@ -514,7 +542,7 @@ func (cp *BucketCopier) prepareTarUpload(ctx context.Context) (sizes transferSiz
 	if cp.optimize != nil {
 		cp.template.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(est.known()))
 	}
-	return transferSizes{part: tarPartSize(est.most())}, true
+	return transferSizes{part: tarPartSize(est.most() + est.archived)}, true
 }
 
 // manifestKept names the manifest if it exists already and --no-clobber keeps it: the archive would then sit beside
@@ -577,8 +605,8 @@ func (cp *BucketCopier) writeTarManifest(ctx context.Context, dst string) {
 	if err == nil {
 		return
 	}
-	err = fmt.Errorf("(the manifest) not written: %w; the archive %s is complete, with the manifest as its last entry, %s",
-		err, dst, tarManifestName)
+	err = fmt.Errorf("(the manifest) not written: %w; the archive %s is complete, with the manifest as its last entry, "+
+		"%s, so don't use one already there: it isn't this archive's", err, dst, tarManifestName)
 	if up.manifest != nil {
 		cp.addFailure(bucket, key, err)
 		return

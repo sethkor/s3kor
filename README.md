@@ -958,17 +958,20 @@ The archive is the same as one written to a file, but for failures:
   skips aren't failures. The lines and counts of objects archived before the failure are of what was sent, not of
   anything kept. If the abort itself fails, or s3kor is killed (a second Ctrl-C), S3 keeps the parts, and bills for
   them, until they're aborted: a lifecycle rule for incomplete multipart uploads does that. There is one moment when
-  s3kor can't tell: interrupted, or cut off, after the whole archive was sent and before S3 confirmed it. S3 may then
+  s3kor can't tell: interrupted, or cut off, after the whole archive was read and before S3 confirmed it. S3 may then
   finish it, so the error says it may have been written (exit `1`, no manifest): check the key.
 - **The manifest comes last,** after the archive's upload has completed. If it can't be written, s3kor says so and
-  exits `1`; the archive stays, and has the same manifest as its last entry.
+  exits `1`; the archive stays, and has the same manifest as its last entry. A manifest already there is then an older
+  archive's, or for a file may be cut short.
 - **Size:** the source is listed twice: once to size the archive (headers, padding and manifest included, and 4 KiB an
   object for metadata that a listing doesn't give), then to archive it. The first costs a request per 1,000 objects and
   keeps nothing in memory. It sets the size of the parts, with a tenth to spare, so there is no `--expected-size`, and
   `--part-size` and `--multipart-threshold` are refused. An archive that could be over 5 TiB is refused before anything
   is uploaded (exit `2`): split it by prefix, or with `--start-after` and `--stop-at`. The second listing is what is
   archived, so objects added or grown since the first are in it; if they outgrow the parts, the upload is aborted when
-  it gets there and the error says so. An object replaced after it was listed fails, as with a file.
+  it gets there and the error says so. A key that no archive can hold (one with a `..` segment, say) stops the run before
+  the upload starts. With `--skip-archived`, objects in `GLACIER` and `DEEP_ARCHIVE` don't count towards the 5 TiB or an
+  `S3KOR_OPT_*` class, since a listing doesn't say which are restored. An object replaced after it was listed fails, as with a file.
 - **Memory:** the archive's own, above, plus the upload's: about 110 MiB, or about four parts where that is more, for an
   archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.0 GiB).
 - **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run
