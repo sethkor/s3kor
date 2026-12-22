@@ -721,8 +721,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   folders that come after a page of flat keys are listed by key range too, not each on its own.
 - `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in
   their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), through the one folder that holds
-  everything too. A key beside that folder, such as a folder marker for the prefix itself, stops that: give them the
-  folder.
+  everything too. A key beside that folder stops that, such as a folder marker `a/` where everything else is in
+  `a/logs/`: give them the folder, `s3://bucket/a/logs/`.
 
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in

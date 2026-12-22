@@ -482,6 +482,17 @@ type topLevel struct {
 	levels map[string][]localEntry // by folder: "" for the first level
 }
 
+// takeTop is top for the last time folder sub's level is wanted: it isn't kept for the rest of the join.
+func (l localSide) takeTop(sub string) []localEntry {
+	entries := l.top(sub)
+	if l.first != nil {
+		l.first.mu.Lock()
+		defer l.first.mu.Unlock()
+		delete(l.first.levels, sub)
+	}
+	return entries
+}
+
 // top is the side's first level (sub ""), those of its entries whose names start with q, or folder sub's: none if it isn't
 // a folder here by that name (reached). It is shared: not to be changed.
 func (l localSide) top(sub string) []localEntry {

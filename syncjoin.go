@@ -1183,7 +1183,7 @@ func (l localSide) level(sub string) joinProducer {
 		}
 		read := l.read
 		if sub != "" {
-			read = l.top // as ranges may have read it, so that what can't be read is reported once
+			read = l.takeTop // as ranges may have read it, so that what can't be read is reported once
 		}
 		for _, e := range read(sub) {
 			if sub == "" && !strings.HasPrefix(e.name, l.q) {
