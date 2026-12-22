@@ -716,7 +716,7 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   `--no-parallel-listing` for such a store. If a request that checks where two ranges meet fails, after its retries,
   the command fails too: a join that couldn't be checked may be one where keys were missed.
 - It works the same through the one folder that holds every key (`s3://bucket`, or `s3://bucket/logs`, with everything
-  right under `logs/`).
+  right under `logs/`), if that folder starts with a full page of keys in no folder of its own, and more follow.
 - Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split, and
   folders that come after a page of flat keys are listed by key range too, not each on its own.
 - `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in

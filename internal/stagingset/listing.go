@@ -24,8 +24,9 @@ type Layout struct {
 	// a layout the parallel listing must speed up, so that a level judged mostly small too early, and listed
 	// serially, fails the run instead of passing as no slower than master.
 	Faster float64
-	// DuOnly says the Faster bound is du's alone: compare's time isn't held to it.
-	DuOnly  bool
+	// Above, when set, is what listing the layout by its prefix without the / should do: the benchmark times that too,
+	// over the same objects. It holds du to Faster, not compare, whose join doesn't look inside the one folder there is.
+	Above   string
 	Folders []Folder
 	Flat    int // keys directly under the layout's prefix, after its folders
 }
@@ -50,9 +51,9 @@ func Layouts() []Layout {
 		// The first page is all in one folder, so du lists the 16 folders at once.
 		{Name: "big", Expect: "du several times faster than ls", Faster: 0.5, Folders: folders("f", 16, 6250)},
 		// No folders to fan out to, so du lists it by several key ranges at once. compare joins its two sides by key range
-		// too (joinranges.go); the bound becomes compare's as well once a few runs have timed it.
-		{Name: "flat", Expect: "du faster: key ranges at once; compare too", Faster: 0.7, DuOnly: true,
-			Flat: 20000},
+		// too (joinranges.go). From above, du finds the one folder first, then does the same (race.flatten).
+		{Name: "flat", Expect: "faster: key ranges at once", Faster: 0.7,
+			Above: "du faster: key ranges at once, once it has found the one folder; compare the same: serial", Flat: 20000},
 		// The first page is all in the big folder, so du lists folders alongside its serial listing, until they
 		// turn out small.
 		{Name: "mixed", Expect: "about the same: serial, folders alongside it until they turn out small",
