@@ -28,7 +28,7 @@ func TestManifestMatchesGenerator(t *testing.T) {
 func TestContentIsDeterministic(t *testing.T) {
 	for _, o := range Objects() {
 		if o.Size > 16<<20 {
-			continue // the big object: Manifest hashes it
+			continue // a big object: Manifest hashes it
 		}
 		a, err := io.ReadAll(Content(o))
 		if err != nil {
@@ -52,7 +52,7 @@ func TestSetShape(t *testing.T) {
 			t.Errorf("%s: %s under %s, which the reset copies", o.Key, o.StorageClass, GoldenPrefix)
 		}
 	}
-	for _, k := range []string{BigKey, ArchiveKey} {
+	for _, k := range []string{BigKey, BenchBigKey, ArchiveKey} {
 		if strings.HasPrefix(k, GoldenPrefix) {
 			t.Errorf("%s is under %s, which the reset copies", k, GoldenPrefix)
 		}
@@ -60,8 +60,9 @@ func TestSetShape(t *testing.T) {
 			t.Errorf("%s isn't in the set", k)
 		}
 	}
-	big, _ := Lookup(BigKey)
-	if big.Size <= 5<<30 {
-		t.Errorf("%s: %d bytes, want over 5 GiB (CopyObject's limit)", BigKey, big.Size)
+	for _, k := range []string{BigKey, BenchBigKey} {
+		if big, _ := Lookup(k); big.Size <= 5<<30 || !Composed(big) {
+			t.Errorf("%s: %d bytes, composed %t; want over 5 GiB (CopyObject's limit), composed", k, big.Size, Composed(big))
+		}
 	}
 }
