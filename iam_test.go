@@ -49,7 +49,7 @@ var iamActions = map[string][]string{
 	"RestoreObject":        {"s3:RestoreObject"},
 	"UploadPart":           {"s3:PutObject"},
 	"UploadPartCopy":       {"s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "kms:Decrypt", "kms:GenerateDataKey"},
-	// The AWS Price List, for restore --estimate (estimate.go).
+	// The AWS Price List, for restore --estimate (internal/pricing).
 	"GetProducts": {"pricing:GetProducts"},
 }
 
@@ -76,8 +76,8 @@ var waiterOperations = map[string]string{"BucketExists": "HeadBucket", "BucketNo
 
 // calledOperations is the S3 and Price List operations s3kor's own (non-test) Go files name, by method
 // (svc.HeadObject(…), or svc.HeadObject passed as a value) or through a paginator (s3.NewListObjectsV2Paginator) or a
-// waiter (s3.NewObjectExistsWaiter), with the files that name each. Only the main package: internal/ and tools/ are
-// test and maintainer tools, whose permissions aren't s3kor's. Presigning (s3.PresignClient's Presign…) is left out on
+// waiter (s3.NewObjectExistsWaiter), with the files that name each. The main package and internal/'s; not tools/, which
+// are maintainer tools, whose permissions aren't s3kor's. Presigning (s3.PresignClient's Presign…) is left out on
 // purpose: making a URL needs no permission.
 func calledOperations(t *testing.T, ops map[string]bool) map[string][]string {
 	t.Helper()
@@ -85,6 +85,11 @@ func calledOperations(t *testing.T, ops map[string]bool) map[string][]string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	internal, err := filepath.Glob("internal/*/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, internal...)
 	paginator := regexp.MustCompile(`^New(\w+)Paginator$`)
 	waiter := regexp.MustCompile(`^New(\w+)Waiter$`)
 	called := map[string][]string{}
