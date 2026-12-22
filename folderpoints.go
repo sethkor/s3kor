@@ -28,10 +28,11 @@ const maxFolderLookups = 3
 // that at small folders would use up the requests allowed to give little (spareRequests), and leave the big ones unsplit.
 const maxFolderTries = 4
 
-// provenSpare is how many requests more than spareRequests a listing or join may have out, or have had give little, once
+// provenSpare is how many requests more than spareRequests a listing may have out, or have had give little, once
 // one of its folders has proved big. A folder's name has keys right after it, unlike a guess, so with spareRequests alone
 // a level of 16 big folders was begun half at a time, a round of requests more than it takes. It stays if a folder then
-// proves small, so that the ones begun with it don't leave the rest unsplit.
+// proves small, so that the ones begun with it don't leave the rest unsplit. A join
+// has none (joinRanges.split).
 const provenSpare = 8
 
 // folderPoints is the folders found in a level, and the lookups made for them. Its user's lock guards it.

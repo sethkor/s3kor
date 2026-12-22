@@ -244,8 +244,9 @@ func (rs *joinRanges) claim() *joinRange {
 // A range's split points are the folders left in it on either side, and its guesses where there are none, or
 // none to be used.
 // As for a listing by key range (spans.split), it needs spanAfterPages pages first, and keeps the ranges that gave
-// little, with those that have given nothing much yet, to spareRequests, one more for every 4 pages, and provenSpare once a folder
-// has proved big. rs.mu is held.
+// little, with those that have given nothing much yet, to spareRequests and one more for every 4 pages. There is no
+// provenSpare here: a range is a request on each side, and with 16 more at once each took longer, and the join no less.
+// rs.mu is held.
 func (rs *joinRanges) split() *joinRange {
 	if rs.off {
 		return nil
@@ -258,7 +259,7 @@ func (rs *joinRanges) split() *joinRange {
 			spare++
 		}
 	}
-	if useful < spanAfterPages || spare >= spareRequests+max(rs.folders[0].spare(), rs.folders[1].spare())+useful/4 {
+	if useful < spanAfterPages || spare >= spareRequests+useful/4 {
 		return nil
 	}
 	best, at, most := "", 0, 0

@@ -706,9 +706,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower), a
   far. That listing goes on until it reaches the range, never waiting for it. So whatever the guesses, every key is in
   exactly one range: none is missed or listed twice.
 - It costs more requests than one page at a time: guesses that find little, and the last page of each range. At most 8
-  such requests, plus one for every 4 pages of keys (and 8 more once it has split at a folder that proved big), are made
-  before it stops guessing; each range still being listed
-  then may make one more. Where keys are written or deleted as they are listed (`rm`, `mv`), checking where two ranges
+  such requests, plus one for every 4 pages of keys (and, but for `sync` and `compare`, 8 more once it has split at a
+  folder that proved big), are made before it stops guessing; each range still being listed then may make one more. Where keys are written or deleted as they are listed (`rm`, `mv`), checking where two ranges
   meet can take one or two small requests more.
 - If a range's first request fails (refused, throttled, any other error), or the store ignores `start-after`, no more
   ranges are begun and the listing goes on (`--debug` says so). A range that fails later fails the command.
