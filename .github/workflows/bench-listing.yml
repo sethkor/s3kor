@@ -133,7 +133,7 @@ jobs:
           S3KOR_BENCH_MODE: listing
           S3KOR_BENCH_REF: ${{ steps.plan.outputs.ref }}
           S3KOR_BENCH_BASE: ${{ steps.plan.outputs.base }}
-          S3KOR_BENCH_TIMEOUT: 50m # inside the job's 60, leaving time for the results and their upload
+          S3KOR_BENCH_TIMEOUT: 45m # inside the job's 60, leaving time for the builds before it and the results after
         run: tools/benchgate/run-bench.sh
       # The build runs this run's commit (GITHUB_SHA) for the scripts, and builds the two commits it's given. The
       # project's own limits (45 minutes, 5 queued) bound it: codebuild.sh waits at most 52, and this step's timeout

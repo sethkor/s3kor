@@ -111,12 +111,13 @@ versus() {
 	echo "$ratio"
 }
 
-# beyond TIME LS BOUND REQUESTS: " **not faster**" if TIME is over BOUND of LS, " **no trace**" if REQUESTS is empty.
+# beyond TIME LS BOUND REQUESTS: " **not faster**" if TIME is over BOUND of LS, and " **no trace**" if REQUESTS is empty: either or both.
 beyond() {
 	if awk -v t="$1" -v s="$2" -v m="$3" 'BEGIN {exit !(s > 0 && t / s > m)}'; then
-		echo " **not faster**"
-	elif [ ! -s "$4" ]; then
-		echo " **no trace**"
+		printf ' **not faster**'
+	fi
+	if [ ! -s "$4" ]; then
+		printf ' **no trace**'
 	fi
 }
 
