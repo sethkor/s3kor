@@ -1202,7 +1202,7 @@ my-photos
 
 `--output=json` adds each bucket's creation date and Region. The flags that select keys (`--all-versions`, `--include`,
 `--exclude`, `--raw`, the size and date filters, `--start-after`, `--stop-at`) are refused without a bucket, and so is
-`--no-sign-request`, except with a custom endpoint. Directory buckets (S3 Express One Zone) aren't in the list: S3
+`--no-sign-request`, except with a custom endpoint. `-c` and `--detect-region` have no effect there. Directory buckets (S3 Express One Zone) aren't in the list: S3
 lists those with a separate API and permission.
 
 You can list all versions if you like, the version id is outputted first:
