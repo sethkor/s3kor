@@ -400,7 +400,7 @@ and `sync --delete`):
 ```
 
 Add the `*Version` actions for `--version-id` and `--all-versions`, `s3:ListMultipartUploadParts` on the objects (and,
-to the first, `s3:ListBucketMultipartUploads` on the bucket) for `ls --multi-part` and a `--dry-run` of `rm --multi-part`, `s3:RestoreObject`
+to the read-only policy, `s3:ListBucketMultipartUploads` on the bucket) for `ls --multi-part` and a `--dry-run` of `rm --multi-part`, `s3:RestoreObject`
 for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
 
 The tests keep this section true to the code: `iam_test.go` lists every AWS API call s3kor makes with the IAM actions
