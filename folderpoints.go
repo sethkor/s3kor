@@ -28,11 +28,18 @@ const maxFolderLookups = 3
 // that at small folders would use up the requests allowed to give little (spareRequests), and leave the big ones unsplit.
 const maxFolderTries = 4
 
+// provenSpare is how many requests more than spareRequests a listing or join may have out, or have had give little, once
+// one of its folders has proved big. A folder's name has keys right after it, unlike a guess, so with spareRequests alone
+// a level of 16 big folders was begun half at a time, a round of requests more than it takes. It stays if a folder then
+// proves small, so that the ones begun with it don't leave the rest unsplit.
+const provenSpare = 8
+
 // folderPoints is the folders found in a level, and the lookups made for them. Its user's lock guards it.
 type folderPoints struct {
 	names   []string // each with its /, sorted
 	from    string   // the least key looked up after; "" before the first lookup
 	lookups int
+	looking bool // a lookup is in flight: one at a time, so a listing makes one request at once more, not three
 
 	// trying is the folders ranges were begun at that have given no verdict yet (result). proven: one gave half a page.
 	// off: one gave less, so there are small folders among them, and the guesses do better.
@@ -41,18 +48,20 @@ type folderPoints struct {
 }
 
 // ask reports whether to look for folders after key, the last of a page whose keys run into a folder (intoFolder), and
-// counts the lookup if so: the first time, and again only for a key before every one looked up after.
+// counts the lookup if so: the first time, and again only for a key before every one looked up after, once that one is in.
 func (f *folderPoints) ask(key string) bool {
-	if f.off || f.lookups >= maxFolderLookups || (f.lookups > 0 && key >= f.from) {
+	if f.off || f.looking || f.lookups >= maxFolderLookups || (f.lookups > 0 && key >= f.from) {
 		return false
 	}
 	f.lookups++
+	f.looking = true
 	f.from = key
 	return true
 }
 
 // add takes a lookup's folders, or its error: the next would most likely fail as well, so there is none.
 func (f *folderPoints) add(names []string, err error) {
+	f.looking = false
 	if err != nil {
 		f.lookups = maxFolderLookups
 		return
@@ -81,6 +90,14 @@ func (f *folderPoints) result(start string, big bool) {
 	delete(f.trying, start)
 	f.proven = f.proven || big
 	f.off = f.off || !big
+}
+
+// spare is the requests that may give little (provenSpare), beside those of the guesses.
+func (f *folderPoints) spare() int {
+	if f.proven {
+		return provenSpare
+	}
+	return 0
 }
 
 // points is the folders to split at, none if the guesses are to be used. It is shared: not to be changed.

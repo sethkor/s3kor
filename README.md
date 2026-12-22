@@ -696,7 +696,7 @@ already finish in none. How s3kor decides:
   unless it was given back first.
 
 **A flat key space,** thousands of keys in one level with no folders to share out, is listed by several key ranges at
-once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
+once, up to 16 beside the listing one page at a time (fewer if `-c` is lower), and one request for where folders begin:
 
 - It starts once two pages of 1,000 keys have been listed and more follow, so a smaller listing makes no extra request.
 - The ranges start at guesses made from the keys of the last page: its last key with one character changed for a later
@@ -706,7 +706,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   far. That listing goes on until it reaches the range, never waiting for it. So whatever the guesses, every key is in
   exactly one range: none is missed or listed twice.
 - It costs more requests than one page at a time: guesses that find little, and the last page of each range. At most 8
-  such requests, plus one for every 4 pages of keys, are made before it stops guessing; each range still being listed
+  such requests, plus one for every 4 pages of keys (and 8 more once it has split at a folder that proved big), are made
+  before it stops guessing; each range still being listed
   then may make one more. Where keys are written or deleted as they are listed (`rm`, `mv`), checking where two ranges
   meet can take one or two small requests more.
 - If a range's first request fails (refused, throttled, any other error), or the store ignores `start-after`, no more

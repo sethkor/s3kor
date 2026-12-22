@@ -589,6 +589,7 @@ func withDelimiter(b *flatBucket) *flatBucket {
 			return nil, nil
 		}
 		out, prefix, last := &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}, aws.ToString(in.Prefix), ""
+		left := 0 // entries after the start-after
 		for _, k := range b.keys {
 			rest, ok := strings.CutPrefix(k, prefix)
 			if !ok {
@@ -597,10 +598,19 @@ func withDelimiter(b *flatBucket) *flatBucket {
 			i := strings.IndexByte(rest, '/')
 			if i < 0 {
 				out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(1)})
+				if k > aws.ToString(in.StartAfter) {
+					left++
+				}
 			} else if f := prefix + rest[:i+1]; f != last {
 				out.CommonPrefixes = append(out.CommonPrefixes, types.CommonPrefix{Prefix: aws.String(f)})
 				last = f
+				if f > aws.ToString(in.StartAfter) {
+					left++
+				}
 			}
+		}
+		if b.truncate && in.StartAfter != nil {
+			out.IsTruncated = aws.Bool(left > b.pageSize)
 		}
 		return out, nil
 	}

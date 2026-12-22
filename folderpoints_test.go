@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -105,15 +106,29 @@ func TestSplitAtFolders(t *testing.T) {
 	}
 }
 
-// A big folder with many small ones after it takes about as long as where no folder is looked up: the small ones don't
-// use up the ranges that may give little, nor keep the big one from being split at its keys.
+// Small folders after big ones cost at most a few rounds of requests more than where no folder is looked up: they don't
+// use up the ranges that may give little, nor keep the big ones from being split at their keys. The small ones are tried
+// first in one layout, and once a big one has been in the other.
 func TestSplitAtFoldersSmall(t *testing.T) {
-	keys := append(numbered("k", 150), folderKeys("", []string{"m"}, 5000)...)
+	oneBig := append(numbered("k", 150), folderKeys("", []string{"m"}, 5000)...)
 	for i := range 90 {
-		keys = append(keys, fmt.Sprintf("n%04d/x", i))
+		oneBig = append(oneBig, fmt.Sprintf("n%04d/x", i))
 	}
-	for _, how := range []string{"list", "join"} {
+	someBig := numbered("k", 150)
+	for i := range 16 {
+		n := 500
+		if i%4 == 3 {
+			n = 1
+		}
+		someBig = append(someBig, folderKeys("", []string{fmt.Sprintf("m%02d", i)}, n)...)
+	}
+	for _, how := range []string{"list", "join", "list, some big", "join, some big"} {
 		t.Run(how, func(t *testing.T) {
+			how, some := strings.CutSuffix(how, ", some big")
+			keys := oneBig
+			if some {
+				keys = someBig
+			}
 			var took [2]time.Duration
 			for i := range took {
 				synctest.Test(t, func(t *testing.T) {
@@ -145,6 +160,9 @@ func TestSplitAtFoldersSmall(t *testing.T) {
 			if serial := time.Duration(len(keys)/100) * 5 * time.Millisecond; took[1] > serial/2 {
 				t.Errorf("took %s, want at most half of the %s one page at a time takes", took[1], serial)
 			}
+			if took[1] > took[0]+6*5*time.Millisecond {
+				t.Errorf("took %s, want at most 6 requests' time more than the %s without folders", took[1], took[0])
+			}
 		})
 	}
 }
@@ -160,26 +178,77 @@ func refuseLookups(b *flatBucket) {
 	}
 }
 
-// Keys in no folder, or in many small ones, are listed with no lookup of folders.
+// Keys in no folder are listed with no lookup of folders, and so are many small ones but where a page has the first few.
 func TestNoFolderLookup(t *testing.T) {
-	small := numbered("a", 300)
-	for i := range 2000 {
-		small = append(small, fmt.Sprintf("b%05d/x", i))
+	small := func(loose int) []string {
+		keys := numbered("a", loose)
+		for i := range 2000 {
+			keys = append(keys, fmt.Sprintf("b%05d/x", i))
+		}
+		return keys
 	}
-	for name, keys := range map[string][]string{"flat": numbered("k", 3000), "small folders": small} {
+	for name, c := range map[string]struct {
+		keys []string
+		most int
+	}{
+		"flat":          {numbered("k", 3000), 0},
+		"small folders": {small(300), 0},
+		// The page that leaves the loose keys has two folders, which could be big. Too many come after it to split at.
+		"small folders from within a page": {small(298), maxFolderLookups},
+	} {
 		t.Run(name, func(t *testing.T) {
+			keys := c.keys
 			synctest.Test(t, func(t *testing.T) {
-				b := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+				b := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond, truncate: true})
 				got, err := listed(t.Context(), b, "", 16)
 				if err != nil || !slices.Equal(got, keys) {
 					t.Fatalf("error %v, listed %d keys, want %d, each once", err, len(got), len(keys))
 				}
-				if n := lookups(b); n != 0 {
-					t.Errorf("%d lookups of folders, want none", n)
+				if n := lookups(b); n > c.most {
+					t.Errorf("%d lookups of folders, want at most %d", n, c.most)
 				}
 			})
 		})
 	}
+}
+
+// A lookup that never answers holds nothing up: it is cancelled once every key is listed, or joined.
+func TestFolderLookupStuck(t *testing.T) {
+	keys := looseFirst("")
+	bucket := func(cancelled *atomic.Int64) *flatBucket {
+		b := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+		answer := b.before
+		b.before = func(ctx context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+			if aws.ToString(in.Delimiter) != "" && in.StartAfter != nil {
+				<-ctx.Done()
+				cancelled.Add(1)
+				return nil, ctx.Err()
+			}
+			return answer(ctx, in)
+		}
+		return b
+	}
+	t.Run("list", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var cancelled atomic.Int64
+			got, err := listed(t.Context(), bucket(&cancelled), "", 16)
+			if err != nil || !slices.Equal(got, keys) || cancelled.Load() != 1 {
+				t.Errorf("error %v, listed %d keys, want %d; %d lookups cancelled, want 1", err, len(got), len(keys),
+					cancelled.Load())
+			}
+		})
+	})
+	t.Run("join", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var cancelled atomic.Int64
+			r := newRangeJoin(t.Context(), bucket(&cancelled), bucket(&cancelled), 16, nil, silentReporter{})
+			r.run()
+			r.check(t, keys, keys)
+			if n := cancelled.Load(); n < 1 || n > 2 {
+				t.Errorf("%d lookups cancelled, want one a side at most", n)
+			}
+		})
+	})
 }
 
 func TestFolderPoints(t *testing.T) {
@@ -191,6 +260,10 @@ func TestFolderPoints(t *testing.T) {
 		if got := f.ask(c.key); got != c.want { // the last: past maxFolderLookups
 			t.Errorf("ask(%q) = %v, want %v", c.key, got, c.want)
 		}
+		if c.want && f.ask("a") {
+			t.Errorf("a lookup while the one after %q is in flight", c.key)
+		}
+		f.add(nil, nil)
 	}
 	f.add([]string{"m6/", "m7/"}, nil)
 	f.add([]string{"m3/", "m6/", "m7/"}, nil)
@@ -227,6 +300,9 @@ func TestFolderPointsTried(t *testing.T) {
 	usable(&f, true, "one big, at its end")
 	f.result("b/", false)
 	usable(&f, false, "one small")
+	if f.spare() != provenSpare {
+		t.Error("the requests to spare went with a small folder after a big one")
+	}
 	if f.ask("a") {
 		t.Error("another lookup with a small folder found")
 	}
@@ -234,6 +310,9 @@ func TestFolderPointsTried(t *testing.T) {
 	f = folderPoints{}
 	if !f.ask("b") {
 		t.Fatal("no first lookup")
+	}
+	if f.spare() != 0 {
+		t.Error("requests to spare before a folder has proved big")
 	}
 	f.add(nil, errors.New("denied"))
 	if f.ask("a") {

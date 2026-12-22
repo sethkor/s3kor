@@ -398,7 +398,7 @@ func (s *spans) next() *span {
 // divides, in what is left of any span. A span's split points are the folders left in it (folderpoints.go), and its
 // guesses where there are none, or none to be used. s.mu is held.
 func (s *spans) split() string {
-	if s.off || s.useful < spanAfterPages || s.probing+s.wasted >= spareRequests+s.useful/4 {
+	if s.off || s.useful < spanAfterPages || s.probing+s.wasted >= spareRequests+s.folders.spare()+s.useful/4 {
 		return ""
 	}
 	best, most := "", 0

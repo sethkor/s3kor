@@ -28,6 +28,7 @@ type flatBucket struct {
 	keys     []string
 	pageSize int
 	delay    time.Duration
+	truncate bool // a lookup of folders is truncated where more than a page of entries is left (withDelimiter)
 	reqs     []*s3.ListObjectsV2Input
 	now, top int // requests in flight, and the most at once
 	// before, when set, may answer a request itself (an output or an error), after its delay, or change it.
@@ -117,11 +118,11 @@ func (b *flatBucket) counts() (all, serial, begun int) {
 }
 
 // spanRequests is the most requests listing n keys by key range may make: each that gives less than half a page is
-// one of spareRequests, or of one more for every 4 that gave a page, or a range's last (a range for each worker and the
+// one of spareRequests, or provenSpare, or of one more for every 4 that gave a page, or a range's last (a range for each worker and the
 // serial listing), or a lookup of the level's folders; each other gives at least half a page.
 func spanRequests(n, pageSize, workers int) int {
 	pages := 2 * n / pageSize
-	return pages + pages/4 + spareRequests + workers + 1 + maxFolderLookups
+	return pages + pages/4 + spareRequests + provenSpare + workers + 1 + maxFolderLookups
 }
 
 // listed lists api under prefix through listAllObjects, and returns the keys given, sorted.
