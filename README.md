@@ -712,7 +712,7 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   ranges are begun and the listing goes on (`--debug` says so). A range that fails later fails the command.
 - A store that lists keys out of byte order is listed one page at a time if its first pages show it. If it shows only
   once ranges are in use, on a page or where one range meets the next, the command fails rather than miss a key: give
-  `-c 1` for such a store, which lists one page at a time.
+  `-c 1` for such a store, which lists one page at a time (and copies one object at a time). `du` has no `-c`.
 - Only the first page decides: flat keys that come after a folder, or beside many small ones, aren't split. Nor are
   those seen through the one folder that holds them (`s3://bucket`, or `s3://bucket/logs`, with every key right under
   `logs/`): give the folder itself, `s3://bucket/logs/`.

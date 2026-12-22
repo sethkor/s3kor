@@ -53,6 +53,9 @@ const (
 	guessPositions, guessChars = 8, 64
 )
 
+// serialHint ends the error of a store whose order a listing by spans can't go on with.
+const serialHint = "; -c 1, where the command takes it, lists such a store one page at a time"
+
 // span is a range of the listing: the keys after start.
 type span struct {
 	start string // exclusive; "" for the first span
@@ -189,7 +192,7 @@ func (s *spans) pass(l *span, keys []types.Object, more bool, guesses []string) 
 		key := aws.ToString(o.Key)
 		if key <= l.pos && l.pos != "" {
 			if s.owned > 1 {
-				return nil, nil, "", fmt.Errorf("%w: %q after %q", errKeyOrder, key, l.pos)
+				return nil, nil, "", fmt.Errorf("%w: %q after %q%s", errKeyOrder, key, l.pos, serialHint)
 			}
 			s.unsplit(fmt.Errorf("%w: %q after %q", errKeyOrder, key, l.pos))
 		}
@@ -272,7 +275,7 @@ func (s *spans) joined(ctx context.Context, api s3.ListObjectsV2APIClient, input
 	if now, err := firstAfter(ctx, api, input, pos); err != nil || now != end {
 		return err
 	}
-	return fmt.Errorf("%w: after %q comes %q, but after %q comes %q", errKeyOrder, pos, end, start, first)
+	return fmt.Errorf("%w: after %q comes %q, but after %q comes %q%s", errKeyOrder, pos, end, start, first, serialHint)
 }
 
 // firstAfter is the first key of input's prefix after after, or "" if there is none.
