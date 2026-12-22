@@ -1,7 +1,7 @@
 //go:build awsintegration
 
 // Real restores (https://github.com/sethkor/s3kor/issues/229), in the restore bucket: unversioned, ap-southeast-2,
-// objects expiring after about 7 days. Each run uploads its own fresh objects of a few bytes straight into an archive
+// objects expiring after 14 days. Each run uploads its own fresh objects of a few bytes straight into an archive
 // class (a PutObject with the storage class archives at once, with no lifecycle transition), so nothing shared is
 // restored and nothing needs resetting: a run can be repeated at once.
 //
@@ -35,8 +35,8 @@ const (
 	// restorePending is where TestAWSRestorePending's DEEP_ARCHIVE objects wait for their restore, across runs.
 	restorePending = "restore/pending/"
 	// restoreSeedEvery: a new DEEP_ARCHIVE object is uploaded once the newest under restorePending is older than this.
-	// The nightly run's start drifts by minutes, so a little over 6 days makes it weekly; the bucket's expiry (about
-	// 7 days) removes the old ones.
+	// The nightly run's start drifts by minutes, so a little over 6 days makes it weekly; the bucket's expiry (14
+	// days) removes the old ones.
 	restoreSeedEvery = 6*24*time.Hour + 12*time.Hour
 	// restorePendingMax: a DEEP_ARCHIVE object whose Standard restore (up to 12 hours) is still in progress this long
 	// after upload fails the test.
