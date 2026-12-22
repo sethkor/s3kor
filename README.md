@@ -673,7 +673,8 @@ already finish in none. How s3kor decides:
   one page at a time reaches it is given back: that listing gives its keys, and the folder's own request is
   cancelled, so the listing never waits for the first page of a folder it has already passed.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
-  gone down into, up to 4 levels, to find folders to list alongside.
+  gone down into, up to 4 levels, to find folders to list alongside. If that folder starts with a page of 1,000 keys in
+  no folder, and more follow, the listing goes on by key range instead (below).
 - Once at least 32 of the folders listed alongside have been listed and 3 in 4 of them were small (one page of under
   100 keys), no more are: a small folder listed on its own costs a request and saves nothing. A folder given back
   counts as small too: it saved nothing either.
@@ -714,11 +715,13 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   once ranges are in use, on a page or where one range meets the next, the command fails rather than miss a key: give
   `--no-parallel-listing` for such a store. If a request that checks where two ranges meet fails, after its retries,
   the command fails too: a join that couldn't be checked may be one where keys were missed.
-- Only the first page decides: flat keys that come after a folder, or beside many small ones, aren't split. Nor are
-  those seen through the one folder that holds them (`s3://bucket`, or `s3://bucket/logs`, with every key right under
-  `logs/`): give the folder itself, `s3://bucket/logs/`.
+- It works the same through the one folder that holds every key (`s3://bucket`, or `s3://bucket/logs`, with everything
+  right under `logs/`).
+- Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split, and
+  folders that come after a page of flat keys are listed by key range too, not each on its own.
 - `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in
-  their own way ([Memory and key order](#memory-and-key-order---no-merge-join)).
+  their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), but not through the one folder that
+  holds it: give them the folder itself, `s3://bucket/logs/`.
 
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in

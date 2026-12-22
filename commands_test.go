@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -646,6 +647,17 @@ func (b *fakeBucket) resumed() bool {
 		}
 	}
 	return false
+}
+
+// folderListed says whether a folder was listed on its own: a listing without a delimiter, of another prefix than the
+// serial listing's.
+func (b *fakeBucket) folderListed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.lists, func(l string) bool {
+		f := strings.Split(l, "|")
+		return f[1] == "" && f[0] != b.serial
+	})
 }
 
 // delimited counts the listings with a delimiter, the ones a parallel listing makes.

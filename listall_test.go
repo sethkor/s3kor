@@ -135,6 +135,64 @@ func TestListAllObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("one flat folder that holds everything is listed by key range", func(t *testing.T) {
+		flat := numbered("data/k", 2000)
+		for _, c := range []struct {
+			name, prefix string
+			keys         []string
+			delimited    int // the delimited listings: one a level, and no more of the flat one than its first page
+		}{
+			{"a bucket", "", flat, 2},
+			{"a prefix without its /", "data", append([]string{"data.txt"}, flat...), 2},
+			{"a folder named in digits, as the keys are", "", numbered("20261222/", 2000), 2},
+			{"three levels down", "", numbered("a/b/data/k", 2000), 4},
+			{"keys beside it", "", append(append([]string{"a.txt"}, flat...), "readme.txt"), 2},
+			{"folders after its flat start", "", append(slices.Clone(flat), folderKeys("data/", []string{"x", "y"}, 300)...), 2},
+		} {
+			for _, workers := range []int{2, 16} {
+				t.Run(fmt.Sprintf("%s, %d workers", c.name, workers), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) { // as TestListSpans: the fake's delays pass on the bubble's clock
+						b := &fakeBucket{keys: c.keys, pageSize: 100}
+						got, err := listed(t.Context(), b, c.prefix, workers)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !slices.Equal(got, c.keys) {
+							t.Fatalf("listed %d keys, want %d, each once", len(got), len(c.keys))
+						}
+						if b.delimited() != c.delimited || b.folderListed() {
+							t.Errorf("listings %v; want %d delimited, and no folder's own", b.lists, c.delimited)
+						}
+						folder := c.keys[1000][:strings.LastIndex(c.keys[1000], "/")+1]
+						serial := 0
+						for _, l := range b.lists {
+							if _, after, ok := strings.Cut(l, "|after="); ok && !strings.HasPrefix(after, folder) {
+								t.Errorf("a key range begun at %q, outside the folder %s", after, folder)
+							}
+							if !strings.Contains(l, "|after=") && strings.Split(l, "|")[1] == "" {
+								serial++
+							}
+						}
+						// With 2 workers, as slow as the serial listing, a few poor guesses leave it most of the pages.
+						if _, plain := b.serialPages(c.prefix); serial >= plain || (workers == 16 && serial*3 > plain*2) {
+							t.Errorf("the serial listing made %d requests of a plain one's %d; want it spared pages, a third of "+
+								"them with 16 workers", serial, plain)
+						}
+						if most := spanRequests(len(got), b.pageSize, workers); len(b.lists)-b.delimited() > most {
+							t.Errorf("%d requests, want at most %d", len(b.lists)-b.delimited(), most)
+						}
+					})
+				})
+			}
+		}
+
+		// Two pages: the serial listing ends before there is anything to split.
+		b := &fakeBucket{keys: numbered("data/k", 200), pageSize: 100}
+		if got, err := listed(t.Context(), b, "", 16); err != nil || !slices.Equal(got, b.keys) || b.resumed() {
+			t.Errorf("two pages: error %v, listed %d keys in %v; want all 200, no key ranges", err, len(got), b.lists)
+		}
+	})
+
 	t.Run("many small folders: no more listed on their own, the serial listing goes on", func(t *testing.T) {
 		// a/ of 150 keys, then 300 one-key folders, with keys at the level between them and at the end.
 		b := &fakeBucket{keys: folderKeys("", []string{"a"}, 150), pageSize: 10, serialDelay: 2 * time.Millisecond}
@@ -872,7 +930,7 @@ func TestNoParallelListing(t *testing.T) {
 // listing folders alongside the serial listing and jumping past them, with keys of awkward shapes (markers ending in
 // /, //, multi-byte UTF-8, keys between folders and beside them), and the serial listing slowed by a random amount. A
 // layout that starts with keys in no folder is listed by key range instead, within its own bound on requests
-// (spanRequests).
+// (spanRequests), and so is one that starts so in the one folder that holds it all, once that is found.
 func TestListAllObjectsRandomLayouts(t *testing.T) {
 	rng := rand.New(rand.NewPCG(188, 1))
 	segs := []string{"a", "b", "d", "x", "0", "z", ".", "é", "日", "-"}
@@ -883,7 +941,7 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 		}
 		return sb.String()
 	}
-	fanned, resumed, ranged := 0, 0, 0
+	fanned, resumed, ranged, handed := 0, 0, 0, 0
 	for run := range 450 {
 		set := map[string]bool{}
 		base := []string{"", "d/", "d/sub/"}[rng.IntN(3)]
@@ -943,10 +1001,13 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 			t.Fatalf("run %d, prefix %q, %d workers, pages of %d: listed %d keys, want %d, each once\nkeys %q",
 				run, prefix, workers, b.pageSize, len(got), len(want), b.keys)
 		}
-		if b.delimited() == 0 && b.resumed() {
+		if b.resumed() && !b.folderListed() { // no folder to jump past: a listing from a start-after is a key range's
 			ranged++
-			if most := spanRequests(len(got), b.pageSize, workers); len(b.lists) > most {
-				t.Fatalf("run %d, prefix %q: %d requests by key range, want at most %d", run, prefix, len(b.lists), most)
+			if b.delimited() > 0 {
+				handed++
+			}
+			if made, most := len(b.lists)-b.delimited(), spanRequests(len(got), b.pageSize, workers); made > most {
+				t.Fatalf("run %d, prefix %q: %d requests by key range, want at most %d", run, prefix, made, most)
 			}
 			continue
 		}
@@ -961,9 +1022,9 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 			resumed++
 		}
 	}
-	if fanned < 30 || resumed < 5 || ranged < 30 {
-		t.Errorf("%d layouts listed by folder, %d with a jump past folders, %d by key range: want the layouts to reach all",
-			fanned, resumed, ranged)
+	if fanned < 30 || resumed < 5 || ranged < 30 || handed < 10 {
+		t.Errorf("%d layouts listed by folder, %d with a jump past folders, %d by key range, %d of those in one folder: want "+
+			"the layouts to reach all", fanned, resumed, ranged, handed)
 	}
 }
 
