@@ -16,9 +16,9 @@
 # gate's too.
 #
 # By hand (Actions → Benchmark listing → Run workflow) with a branch of this repo, never a fork's: the job runs that
-# branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push to master or an
-# itest/ branch (integration-aws.yml says what those are) that changes the benchmark itself, which times the pushed
-# commit's build against master's. Never on pull_request or pull_request_target (integration-aws.yml says why).
+# branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push that changes the
+# benchmark itself, which times the pushed commit's build against master's. Never on pull_request or
+# pull_request_target (integration-aws.yml says why).
 name: Benchmark listing
 
 on:
@@ -33,7 +33,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [master, "itest/**"]
+    branches-ignore: ["dependabot/**"]
     paths:
       - .github/workflows/bench-listing.yml
       - tools/benchlisting.sh

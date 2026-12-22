@@ -15,8 +15,9 @@ name: Integration (AWS)
 
 on:
   push:
+    # No paths or paths-ignore: a new itest/ branch holds only commits already pushed, in which GitHub's path filters
+    # find no changed file, so the run would never start (seen 2026-12-22).
     branches: [master, "itest/**"]
-    paths-ignore: ["**.md"]
   schedule:
     - cron: "17 16 * * *" # 16:17 UTC
   workflow_dispatch:

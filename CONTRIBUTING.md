@@ -89,15 +89,15 @@ The emulators above can't show some of what real S3 does (composite checksums on
 CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions, the key order a parallel listing relies on),
 so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command against real S3 buckets in a test
 account. CI runs it in [integration-aws.yml](.github/workflows/integration-aws.yml) on a push to `master` or an
-`itest/` branch (below; Markdown-only pushes excepted), nightly on `master`, by hand, and in every release (below),
-never on a pull request: it assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that
-may use only the test buckets. The environment's `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because
-it holds the account ID, which only secrets are masked for in the public logs). Each run works only in its own prefix
-of each shared bucket and in buckets of its own, so runs, a laptop's included, never get in each other's way; the
-workflow's `concurrency` group only limits cost, one run at a time per group, the rest waiting their turn: pushes to
-`itest/` branches share one; pushes to `master`, nightly and by-hand runs, and a release's run each have their own, so
-none of those waits for a branch's. The benchmarks are a job of their own with one group for every workflow (below). A
-run first checks that staging holds the golden set.
+`itest/` branch (below), nightly on `master`, by hand, and in every release (below), never on a pull request: it
+assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets.
+The environment's `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which
+only secrets are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in
+buckets of its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group
+only limits cost, one run at a time per group, the rest waiting their turn: pushes to `itest/` branches share one;
+pushes to `master`, nightly and by-hand runs, and a release's run each have their own, so none of those waits for a
+branch's. The benchmarks are a job of their own with one group for every workflow (below). A run first checks that
+staging holds the golden set.
 
 **On a pull request, run it once, last.** A push to the pull request's own branch doesn't start it. Once the review has
 passed, its findings are fixed and the branch is up to date with `master`, push that commit to `itest/<branch>`:
@@ -388,10 +388,10 @@ the project's role (below; the integration role then only starts the build and r
 lists. To measure what a change already on `master` did, run it on a branch at the commit before the change with
 **`baseline`** ticked: the ref is then the old code, so being slower than `master`, or over a `Faster` bound (below),
 is marked in the table but doesn't fail the run, and the summary says which side is the old code. The base is always
-today's `master`, so the run measures everything merged since that commit, not that change alone. A push to `master`
-or an `itest/` branch that changes the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh),
-[run-bench.sh or codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the
-benchmarks' concurrency group, so it never runs beside a benchmark.
+today's `master`, so the run measures everything merged since that commit, not that change alone. A push that changes
+the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh), [run-bench.sh or
+codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the benchmarks'
+concurrency group, so it never runs beside a benchmark.
 
 Where it runs follows the repository variable `S3KOR_BENCH_WHERE`, as the benchmarks do ("Benchmarks on CodeBuild"
 above): `github` (the default) on GitHub's runner, where the WAN to ap-southeast-2 is in the times, or `codebuild` in
