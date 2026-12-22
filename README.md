@@ -950,6 +950,11 @@ s3kor cp -r s3://src-bucket/ --profile src --dest-profile dest --storage-class S
   --tar s3://dest-bucket/src-bucket.tar --tar-manifest s3://dest-bucket/src-bucket.tar.manifest
 ```
 
+**The archive can be at most 5 TiB.** S3 takes objects up to 48.8 TiB, but in at most 10,000 parts, which s3kor holds in
+memory, so larger archives would need several times the memory ([issue 304](https://github.com/sethkor/s3kor/issues/304)). A source that
+could make a bigger one is refused before anything is uploaded (exit `2`): archive it in pieces, by prefix or with
+`--start-after` and `--stop-at`.
+
 The archive is the same as one written to a file, but for failures:
 
 - **Whole or not at all:** the object appears only once every object listed is in it. If one can't be archived, or fails
@@ -967,8 +972,7 @@ The archive is the same as one written to a file, but for failures:
 - **Size:** the source is listed twice: once to size the archive (headers, padding and manifest included, and 4 KiB an
   object for metadata that a listing doesn't give), then to archive it. The first costs a request per 1,000 objects and
   keeps nothing in memory. It sets the size of the parts, with a tenth to spare, so there is no `--expected-size`, and
-  `--part-size` and `--multipart-threshold` are refused. An archive that could be over 5 TiB is refused before anything
-  is uploaded (exit `2`): split it by prefix, or with `--start-after` and `--stop-at`. The second listing is what is
+  `--part-size` and `--multipart-threshold` are refused. The second listing is what is
   archived, so objects added or grown since the first are in it; if they outgrow the parts, the upload is aborted when
   it gets there and the error says so. A key that no archive can hold (one with a `..` segment, say) stops the run before
   the upload starts. With `--skip-archived`, objects in `GLACIER` and `DEEP_ARCHIVE` don't count towards the 5 TiB or an
@@ -1005,8 +1009,8 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
   a longer one goes as a multipart upload as it arrives. Its size isn't known up front, and S3 takes at most 10,000
   parts, so the parts are larger than a file's: **64 MiB by default, so a stream of up to 625 GiB fits**. If you know
   about how large it is, or an upper bound, give `--expected-size` (as with `aws s3 cp -`): the parts are then sized to
-  fit it before anything is uploaded, at least 5 MiB (or `--part-size`), up to 5 TiB, S3's largest object (a larger
-  `--expected-size` is refused). `--part-size` alone sets them yourself:
+  fit it before anything is uploaded, at least 5 MiB (or `--part-size`), up to 5 TiB, s3kor's limit for a stream (a
+  larger `--expected-size` is refused). `--part-size` alone sets them yourself:
 
   | Part size | Largest stream | Memory (about) |
   |---|---|---|
@@ -2224,6 +2228,8 @@ contain `*` or `?` needs `--raw`. A pattern that matches nothing is not an error
 - Character classes (`[0-9]`) in wildcards and filters: `[` is a plain character in a source key, and refused in
   `--include` and `--exclude` ([Wildcards and filters](#wildcards-and-filters)).
 - Wildcards in a local source (the shell expands those) or in a destination.
+- Archives to S3 (`--tar s3://bucket/key`) and streams from stdin with an `--expected-size` over 5 TiB
+  ([issue 304](https://github.com/sethkor/s3kor/issues/304)).
 - `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 
 Please raise an issue for anything you'd like added.

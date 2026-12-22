@@ -36,7 +36,8 @@ const (
 	// stdinDefaultPartSize is the part size of an upload from stdin without --part-size: 64 MiB, so a stream of
 	// up to 625 GiB fits in S3's 10,000 parts. A file's size is known, so its parts can be 5 MiB; a stream's isn't.
 	stdinDefaultPartSize = 64 << 20
-	// maxObjectSize is S3's largest object, 5 TiB: the most --expected-size takes.
+	// maxObjectSize is the most --expected-size and --tar to S3 take, 5 TiB: S3's largest object is now 48.8 TiB, but the
+	// parts for that are up to 5 GiB each, and about four are in memory at once.
 	maxObjectSize = 5 << 40
 	// stdinContentType is the Content-Type of an object uploaded from stdin without --content-type: there is no
 	// file name to guess one from. --no-guess-mime-type sends none instead, as a file's upload does (S3's default).
@@ -207,7 +208,7 @@ func validateStdio(source, dest string, f cpStreamFlags) error {
 			return errors.New("--if-size-differ and --if-source-newer compare the source's size or time, which stdin " +
 				"hasn't: --no-clobber works")
 		case f.expectedSize > maxObjectSize:
-			return fmt.Errorf("--expected-size %s is over S3's largest object, 5 TiB", formatSize(f.expectedSize))
+			return fmt.Errorf("--expected-size %s is over 5 TiB, the most s3kor takes for a stream", formatSize(f.expectedSize))
 		case f.versionID != "":
 			return errors.New("--version-id reads a version of the source object: stdin has none")
 		}

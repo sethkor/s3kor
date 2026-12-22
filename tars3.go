@@ -546,7 +546,7 @@ func (cp *BucketCopier) prepareTarUpload(ctx context.Context) (sizes transferSiz
 	}
 	if est.most() > maxObjectSize {
 		return fail(asSetupError(fmt.Errorf("not written: the archive of %d objects would be up to %s, over the 5 TiB "+
-			"that s3kor uploads as one object: archive the source in parts, by prefix or with --start-after and --stop-at",
+			"that s3kor uploads as one archive: archive the source in parts, by prefix or with --start-after and --stop-at",
 			est.objects, humanBytes(est.most()))))
 	}
 	if cp.optimize != nil {
