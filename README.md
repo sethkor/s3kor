@@ -795,7 +795,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
-      --expected-size=SIZE      With - as the source: stdin's size, or more, e.g. 200GiB. Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, 64MiB for stdin by default: 625 GiB).
+      --expected-size=SIZE      With - as the source: stdin's size, or more, e.g. 200GiB. Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, 64MiB for stdin by default: 625 GiB). The S3KOR_OPT_* storage classes choose by this size.
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
@@ -867,7 +867,8 @@ As well as the usual S3 storage classes, `cp` (not `sync`) takes some additional
 
 These additional storage classes instruct s3kor to optimise the storage class based on the source object/file size.  Doing
 this when copying the object/file removes the need for a lifecycle transition event to do the transition for you which can become
-very expensive when you have a bucket with a lot of objects.
+very expensive when you have a bucket with a lot of objects.  With stdin (`-`) as the source, they go by
+`--expected-size` instead ([Streaming stdin and stdout](#streaming-stdin-and-stdout--)).
 
 ### Archiving to a tar stream (--tar)
 
@@ -985,7 +986,11 @@ s3kor cp s3://bucket/backups/mydb.sql.zst - | zstd -d | psql mydb
   file's upload, as do `--sse`, `--acl`, `--storage-class`, `--accelerate` and `--dest-profile`. With no file name to
   guess from, the Content-Type is `application/octet-stream` unless `--content-type` gives one; with
   `--no-guess-mime-type` none is sent, so the object gets S3's default, as a file's upload does. The `S3KOR_OPT_*`
-  storage classes are refused: they choose a class by the object's size, which a stream doesn't have up front.
+  storage classes choose by `--expected-size`, since a stream's own size isn't known up front, and are refused (exit
+  `2`) without it. It's an upper bound, so it must be over the size the class starts at (128 KiB for `S3KOR_OPT_IA`,
+  12 KiB for `S3KOR_OPT_GLACIER`, 4 KiB for `S3KOR_OPT_DEEPARCHIVE`): at or under that the stream may be too small for
+  it, so choose the class yourself. A stream that turns out smaller than that size still gets the class
+  `--expected-size` chose.
 - **Overwriting:** `--no-clobber` works: a destination that exists is kept without reading stdin, and one created while
   the stream uploads is kept by the conditional write (`If-None-Match`), the upload aborted. An endpoint without
   conditional writes fails the copy then (exit 1): stdin can't be read again to write it without the condition.

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 )
 
 // The positional arguments are read as kingpin reads them: flags and their values aren't, a bare - and anything
@@ -126,7 +127,18 @@ func TestCpStdioRefusals(t *testing.T) {
 		{[]string{"cp", "--no-clobber", "-", "s3://b/k"}, ""},
 		{[]string{"cp", "--no-clobber", "s3://b/k", "-"}, "never overwritten"},
 		{[]string{"cp", "--if-size-differ", "s3://b/k", "-"}, "never overwritten"},
-		{[]string{"cp", "--storage-class", StorageClassOptimizeIA, "-", "s3://b/k"}, "choose the class"},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeIA, "-", "s3://b/k"}, "--expected-size (over 128 KiB)"},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeGlacier, "-", "s3://b/k"}, "--expected-size (over 12 KiB)"},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeDeepArchive, "-", "s3://b/k"}, "--expected-size (over 4 KiB)"},
+		// --expected-size is an upper bound: at the size the class starts from, or under it, the stream may be smaller.
+		{[]string{"cp", "--storage-class", StorageClassOptimizeIA, "--expected-size", "1000", "-", "s3://b/k"}, "stdin may be smaller"},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeIA, "--expected-size", "131072", "-", "s3://b/k"}, "stdin may be smaller"},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeIA, "--expected-size", "131073", "-", "s3://b/k"}, ""},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeGlacier, "--expected-size", "12288", "-", "s3://b/k"}, "stdin may be smaller"},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeGlacier, "--expected-size", "12289", "-", "s3://b/k"}, ""},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeDeepArchive, "--expected-size", "4096", "-", "s3://b/k"}, "stdin may be smaller"},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeDeepArchive, "--expected-size", "4097", "-", "s3://b/k"}, ""},
+		{[]string{"cp", "--storage-class", StorageClassOptimizeIA, "--expected-size", "6TiB", "-", "s3://b/k"}, "5 TiB"},
 		{[]string{"cp", "--storage-class", "STANDARD_IA", "-", "s3://b/k"}, ""},
 		{[]string{"cp", "--dest-profile", "other", "s3://b/k", "-"}, "--dest-profile"},
 		{[]string{"cp", "--multipart-threshold", "64MiB", "s3://b/k", "-"}, "--multipart-threshold"},
@@ -746,6 +758,49 @@ func TestCopyStdinToS3PartSizes(t *testing.T) {
 			}
 			if !slices.Equal(got, tt.wantParts) || !bytes.Equal(stub.objects["key"], body) {
 				t.Errorf("parts %v, want %v, the object whole", got, tt.wantParts)
+			}
+		})
+	}
+}
+
+// An S3KOR_OPT_* class for stdin follows --expected-size, not what the stream turns out to hold, in one PutObject or
+// in parts. Any other class is sent as given.
+func TestCopyStdinToS3StorageClass(t *testing.T) {
+	small, large := pattern(1000), pattern(6<<20)
+	for _, tt := range []struct {
+		class    string
+		expected int64
+		body     []byte
+		want     string
+	}{
+		{StorageClassOptimizeIA, 128<<10 + 1, small, "STANDARD_IA"},
+		{StorageClassOptimizeIA, 80 << 30, large, "STANDARD_IA"},
+		{StorageClassOptimizeGlacier, 12<<10 + 1, small, "GLACIER"},
+		{StorageClassOptimizeDeepArchive, 4<<10 + 1, small, "DEEP_ARCHIVE"},
+		{"ONEZONE_IA", 1000, small, "ONEZONE_IA"},
+	} {
+		t.Run(fmt.Sprintf("%s %d", tt.class, tt.expected), func(t *testing.T) {
+			stub := newStreamStub()
+			template := uploadTemplate()
+			template.StorageClass = tmtypes.StorageClass(tt.class)
+			c, err := NewBucketCopier(false, "-", "s3://bucket/key", 8, nil, offlineSessionWith(t, stub), template, "",
+				false, false, withStreams(), withExpectedSize(tt.expected))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.stdin = bytes.NewReader(tt.body)
+			waitOrFail(t, func() { err = c.copy() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stub.headers["key"].Get("X-Amz-Storage-Class"); got != tt.want {
+				t.Errorf("storage class %q, want %q", got, tt.want)
+			}
+			if inParts := len(tt.body) > len(small); (stub.completed == 1) != inParts || (stub.puts == 1) == inParts {
+				t.Errorf("%d multipart uploads and %d PutObjects, want in parts: %v", stub.completed, stub.puts, inParts)
+			}
+			if !bytes.Equal(stub.objects["key"], tt.body) {
+				t.Errorf("uploaded %d bytes, want stdin's %d", len(stub.objects["key"]), len(tt.body))
 			}
 		})
 	}

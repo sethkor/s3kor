@@ -18,6 +18,7 @@ import (
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
@@ -205,14 +206,13 @@ func validateStdio(source, dest string, f cpStreamFlags) error {
 		case f.overwrite.ifSizeDiffer || f.overwrite.ifSourceNewer:
 			return errors.New("--if-size-differ and --if-source-newer compare the source's size or time, which stdin " +
 				"hasn't: --no-clobber works")
-		case f.storageClass == StorageClassOptimizeIA || f.storageClass == StorageClassOptimizeGlacier ||
-			f.storageClass == StorageClassOptimizeDeepArchive:
-			return fmt.Errorf("--storage-class %s picks a class by the object's size, which stdin doesn't give: "+
-				"choose the class", f.storageClass)
 		case f.expectedSize > maxObjectSize:
 			return fmt.Errorf("--expected-size %s is over S3's largest object, 5 TiB", formatSize(f.expectedSize))
 		case f.versionID != "":
 			return errors.New("--version-id reads a version of the source object: stdin has none")
+		}
+		if err := validateStdinClass(f.storageClass, f.expectedSize); err != nil {
+			return err
 		}
 		return streamObjectURI(dest)
 	}
@@ -227,6 +227,26 @@ func validateStdio(source, dest string, f cpStreamFlags) error {
 			"ranges of --part-size")
 	}
 	return streamObjectURI(source)
+}
+
+// validateStdinClass refuses an s3kor optimisation class for stdin unless --expected-size (expected, 0 if not given)
+// is over the smallest size it picks its class for. --expected-size is an upper bound, so one at that size or under
+// it leaves the stream's side of it open, or can only mean STANDARD: refused, not guessed.
+func validateStdinClass(class string, expected int64) error {
+	o, ok := optimizedClasses[class]
+	if !ok {
+		return nil
+	}
+	smallest := o.over + 1
+	switch {
+	case expected == 0:
+		return fmt.Errorf("--storage-class %s picks a class by the object's size, which stdin doesn't give: choose the "+
+			"class, or give stdin's size, or more, with --expected-size (over %d KiB)", class, smallest>>10)
+	case expected <= smallest:
+		return fmt.Errorf("--storage-class %s picks %s for %d KiB or more, and stdin may be smaller: --expected-size %s "+
+			"isn't over that, so choose the class", class, o.class, smallest>>10, formatSize(expected))
+	}
+	return nil
 }
 
 // withExpectedSize is the copierOption for --expected-size.
@@ -314,6 +334,9 @@ func (cp *BucketCopier) copyStdinToS3() {
 	input := cp.template
 	input.Key = aws.String(key)
 	input.Body = body
+	if cp.optimize != nil {
+		input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(cp.expectedSize)) // validateStdinClass
+	}
 	input.ContentType = cp.template.ContentType
 	if input.ContentType == nil && !cp.noGuessMimeType {
 		input.ContentType = aws.String(stdinContentType)
