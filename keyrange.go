@@ -35,6 +35,28 @@ func (r keyRange) past(key string) bool {
 	return r.stopAt != "" && key > r.stopAt
 }
 
+// rebase is the range of the keys to+name whose from+name is in r: a sync's range is of the source's keys, and its
+// destination has the same names below another root. A bound outside from's keys leaves out all of them or none.
+func (r keyRange) rebase(from, to string) keyRange {
+	none := keyRange{startAfter: to + "\U0010FFFF"} // after every name: U+10FFFF is the greatest character
+	var out keyRange
+	if r.startAfter != "" {
+		if name, ok := strings.CutPrefix(r.startAfter, from); ok {
+			out.startAfter = to + name
+		} else if r.startAfter > from {
+			return none
+		}
+	}
+	if r.stopAt != "" {
+		if name, ok := strings.CutPrefix(r.stopAt, from); ok && to+name != "" {
+			out.stopAt = to + name
+		} else if ok || r.stopAt < from {
+			return none
+		}
+	}
+	return out
+}
+
 // check refuses a range that can select nothing.
 func (r keyRange) check() error {
 	if r.startAfter != "" && r.stopAt != "" && r.stopAt <= r.startAfter {

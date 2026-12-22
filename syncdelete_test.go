@@ -316,6 +316,12 @@ func TestCheckDeleteOneBucketTwoNames(t *testing.T) {
 			[]stubObject{{"new/a", day1}, {"old", day1}}, []stubObject{{"old", day1}}, "", ""},
 		{"the same key outside the overlap, the other way", "s3://b/", "s3://b/new/",
 			[]stubObject{{"new/a", day1}, {"old", day1}}, []stubObject{{"old", day1}}, "", ""},
+		{"an empty source folder in one bucket", "s3://b/new/", "s3://b/",
+			[]stubObject{{"old", day1}}, []stubObject{{"old", day1}}, "", `"old"`},
+		{"an empty source folder, two buckets", "s3://b/new/", "s3://b/",
+			[]stubObject{{"old", day1}}, []stubObject{{"old", day2}}, "", ""},
+		{"an empty destination folder in one bucket", "s3://b/", "s3://b/new/",
+			[]stubObject{{"old", day1}}, []stubObject{{"old", day1}}, "", ""},
 		{"the source can't be listed", "s3://b/", "s3://b/", nil, nil, "source", "listing the source"},
 		{"the destination can't be listed", "s3://b/", "s3://b/", []stubObject{{"a", day1}}, nil, "destination",
 			"listing the destination"},
@@ -323,7 +329,7 @@ func TestCheckDeleteOneBucketTwoNames(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			from, to := listedOptions(tt.from...), listedOptions(tt.to...)
-			from.BaseEndpoint, to.BaseEndpoint = aws.String("https://s3.wasabisys.com"), aws.String("https://s3.front.com")
+			from.BaseEndpoint, to.BaseEndpoint = aws.String("https://s3.example.com"), aws.String("https://s3.example.net")
 			switch tt.denied {
 			case "source":
 				from.HTTPClient = refuse
@@ -778,6 +784,59 @@ func TestSyncDeleteUploadKeepsLinks(t *testing.T) {
 		return strings.Contains(n, filepath.Join(src, "sub", "ld")) && strings.Contains(n, "2 keys")
 	}) {
 		t.Errorf("notes %q, want one per link, sub/ld's naming 2 keys", rec.notes)
+	}
+}
+
+// Keys kept for a link stay kept, and out of --max-delete's count, in a dry run too.
+func TestSyncDeleteLinksLimitAndDryRun(t *testing.T) {
+	src := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(src, "ld")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	for _, tt := range []struct {
+		name      string
+		maxDelete int
+		dryRun    bool
+		wantErr   bool
+		deletes   int // reported
+		sent      int
+	}{
+		{"at the limit", 1, false, false, 1, 1},
+		{"over the limit", 0, false, true, 0, 0},
+		{"dry run", -1, true, false, 1, 0},
+		{"dry run at the limit", 1, true, false, 1, 0},
+		{"dry run over the limit", 0, true, true, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := &deleteStub{keys: []string{"p/gone", "p/ld/a", "p/ld/b"}}
+			rec := &recordingReporter{}
+			sy, err := NewSync(false, src, "s3://bucket/p", 4, rec, offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.dryRun = tt.dryRun
+			sy.withDelete(tt.maxDelete)
+			waitOrFail(t, func() { err = sy.sync() })
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("sync = %v, want an error %v", err, tt.wantErr)
+			}
+			var kept, deletes, sent int
+			for _, ev := range rec.events {
+				switch {
+				case ev.op == opKept && ev.reason == reasonLink:
+					kept++
+				case ev.op == opDelete:
+					deletes++
+				}
+			}
+			for _, b := range stub.batches {
+				sent += len(b)
+			}
+			if kept != 2 || deletes != tt.deletes || sent != tt.sent {
+				t.Errorf("%d kept for the link, %d deletes reported, %d sent; want 2, %d and %d", kept, deletes, sent,
+					tt.deletes, tt.sent)
+			}
+		})
 	}
 }
 

@@ -1540,9 +1540,11 @@ The safety rules:
   `nas.lan`), or one under no public top-level domain (`.internal`, `.local`, `.svc`). As one bucket can also be
   reached through two public domains (your own domain in front of a provider, say), s3kor then lists up to 1,000 keys
   of the part that overlaps through both sides, and refuses if any has the same ETag, size and modified time on both,
-  or if either listing fails. Two real buckets are refused too if a program wrote the same file to both in the same
-  second, or if replication between them keeps modified times. The check lists the overlapping prefix itself, which a
-  policy that allows exact prefixes only must name.
+  or if either listing fails. When the source is a folder inside what the deletes cover (`s3://b/new/` to `s3://b/`)
+  and holds nothing, it compares that whole part instead. Two real buckets are refused too if a program wrote the same file to both in the same
+  second, or if replication between them keeps modified times. The check lists the overlapping prefix itself (and,
+  for an empty source folder, the destination's prefix through the source's side too), which a policy that allows
+  exact prefixes only must name.
 - Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
@@ -2061,7 +2063,9 @@ s3kor cp -r --start-after data/part-01234 s3://bucket/data/ ./data              
 
 Copies run in parallel and finish out of order, so keys just before the last one printed may not have finished:
 resume from a key a little before it. Copying a key again is harmless, and `sync` copies only what differs. The
-range bounds the source's listing; `sync` still lists the whole destination to compare it.
+range bounds the source's listing, and in `sync` and `compare` an S3 destination's too: only the keys the range's
+copies would have are listed there. A local destination folder is walked whole, and so is the listing of an S3
+destination that is held in memory ([Memory and key order](#memory-and-key-order---no-merge-join)).
 
 **`?`, `#` and `%` in keys.** An `s3://` URI's key is everything after the bucket's `/`, as typed: `#` and `%` are
 plain characters (`s3://bucket/a%20b` is the key `a%20b`, not `a b`), and `?` is a wildcard unless `--raw`. A bucket

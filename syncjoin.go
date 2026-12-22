@@ -113,7 +113,8 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 			return nil
 		}
 		j.src = src.side(sy.srcLister)
-		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot, q: src.q}.side(sy.destLister)
+		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot, q: src.q,
+			ranged: sy.destRange(src.root, destRoot)}.side(sy.destLister)
 		j.destKey = func(name string) string { return destRoot + name }
 		j.srcKey = func(e *joinEntry) string { return sy.s3DestKey(aws.ToString(e.obj.Key)) }
 	case sy.dest.Scheme == "s3": // from a local folder
@@ -128,7 +129,8 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 			return nil
 		}
 		j.src = localSide{sy: sy, root: sy.source.Path, source: true, onLink: onLink}.side()
-		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot}.side(sy.destLister)
+		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot,
+			ranged: sy.destRange("", destRoot)}.side(sy.destLister)
 		j.destKey = func(name string) string { return destRoot + name }
 		j.srcKey = func(e *joinEntry) string {
 			_, key := sy.uploadPaths(e.file)
@@ -182,6 +184,16 @@ func (sy *BucketSyncer) concurrent() int {
 		return sy.srcLister.threads
 	}
 	return cap(sy.threads)
+}
+
+// destRange is the source's key range as the S3 destination's keys, to bound its listings by: the destination's keys
+// outside it are never compared, nor deleted (selectedAtDest). srcRoot and destRoot are the two sides' roots; a local
+// source's is "", as its range is of paths below its folder. nil: no range.
+func (sy *BucketSyncer) destRange(srcRoot, destRoot string) *selection {
+	if sy.sel == nil || !sy.sel.keys.set() {
+		return nil
+	}
+	return &selection{keys: sy.sel.keys.rebase(srcRoot, destRoot)}
 }
 
 // mappedRoot is the destination's root for a source root: rename maps root+name to it plus name for any name, a
@@ -599,7 +611,7 @@ type s3Side struct {
 	bucket     string
 	root, q    string
 	source     *BucketLister // the source's lister, whose selection picks its keys; nil: the destination, all of them
-	ranged     *selection    // the source's key range, where it bounds the listings
+	ranged     *selection    // the key range that bounds the listings, in this side's keys (destRange); nil: none
 	found      func(objects, bytes int64)
 	countBytes bool // found counts the bytes too (S3 to S3)
 	// first holds the first page bigFolders listed, for a serial join's listing to start from rather than list again.
@@ -638,7 +650,7 @@ func (s s3Side) listable(ctx context.Context, sub string) bool {
 
 // bigFolders lists the first page of the side's keys, from its key range's start, and reports whether it is worth
 // joining by folder as PR 194's listing judges it (fewBigFolders): truncated, its keys in 1 to maxFanOutFolders
-// first-level folders below root.
+// first-level folders below root. A page that reaches the end of the key range is all there is to list.
 func (s s3Side) bigFolders(ctx context.Context) (bool, error) {
 	in := &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(s.root + s.q)}
 	if a := s.ranged.startAfter(); a != "" {
@@ -650,6 +662,9 @@ func (s s3Side) bigFolders(ctx context.Context) (bool, error) {
 	}
 	if s.first != nil {
 		s.first.page = page
+	}
+	if n := len(page.Contents); n > 0 && s.ranged.pastRange(aws.ToString(page.Contents[n-1].Key)) {
+		return false, nil
 	}
 	return fewBigFolders(page, s.root), nil
 }
@@ -708,8 +723,12 @@ func (s s3Side) level(sub string) joinProducer {
 				folders = append(folders, aws.ToString(p.Prefix))
 			}
 			for _, f := range folders {
+				if s.ranged.pastRange(f) {
+					past = true // and so is every key and folder after it
+					continue
+				}
 				name, ok := strings.CutPrefix(f, s.root)
-				if ok && strings.HasPrefix(f, prefix) && f != lastFolder && !s.ranged.pastRange(f) {
+				if ok && strings.HasPrefix(f, prefix) && f != lastFolder {
 					batch = append(batch, joinEntry{name: name, folder: true})
 					lastFolder = f
 				}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -426,5 +428,136 @@ func TestListKeyRangeDirectoryBucket(t *testing.T) {
 	}
 	if tot.total.objects != 2 || listCalls() != 4 {
 		t.Errorf("du: %d objects, requests %q; want 2 objects in 2 more listing requests", tot.total.objects, fake.calls)
+	}
+}
+
+func TestKeyRangeRebase(t *testing.T) {
+	const none = "\U0010FFFF"
+	for _, tt := range []struct {
+		name, from, to string
+		in, want       keyRange
+	}{
+		{"both inside", "p/", "m/x/", keyRange{"p/a", "p/y/z"}, keyRange{"m/x/a", "m/x/y/z"}},
+		{"to the bucket's root", "p/", "", keyRange{"p/a", "p/y"}, keyRange{"a", "y"}},
+		{"a local source", "", "m/", keyRange{"a", "y"}, keyRange{"m/a", "m/y"}},
+		{"not given", "p/", "m/", keyRange{}, keyRange{}},
+		{"around every key", "p/", "m/", keyRange{"a", "z"}, keyRange{}},
+		{"start after every key", "p/", "m/", keyRange{"q", ""}, keyRange{"m/" + none, ""}},
+		{"stop before every key", "p/", "m/", keyRange{"", "a"}, keyRange{"m/" + none, ""}},
+		{"at the root", "p/", "m/", keyRange{"p/", ""}, keyRange{"m/", ""}},
+		{"stop at the root", "p/", "m/", keyRange{"", "p/"}, keyRange{"", "m/"}},
+		{"stop at the root, to the bucket's root", "p/", "", keyRange{"", "p/"}, keyRange{none, ""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.in.rebase(tt.from, tt.to)
+			if got != tt.want {
+				t.Errorf("rebase(%q, %q) of %q = %q, want %q", tt.from, tt.to, tt.in, got, tt.want)
+			}
+			for _, name := range []string{"0", "a", "a.b", "a/b", "m", "y", "y/z", "y/zz", "z"} {
+				if in, out := tt.in.in(tt.from+name), got.in(tt.to+name); in != out {
+					t.Errorf("%q: in the source's range %v, in the destination's %v", name, in, out)
+				}
+			}
+		})
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/217: with a key range, sync lists only the range at an S3 destination too,
+// and copies and deletes what the map path, which lists it all, does.
+func TestSyncKeyRangeBoundsDestination(t *testing.T) {
+	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
+	var source, dest []stubObject
+	for f := range 20 {
+		for k := range 10 {
+			name := fmt.Sprintf("f%02d/k%d", f, k)
+			if k != 3 {
+				source = append(source, stubObject{"p/" + name, old})
+			}
+			if k != 5 {
+				dest = append(dest, stubObject{"m/" + name, newer})
+			}
+		}
+	}
+	local := t.TempDir()
+	for _, o := range source {
+		path := filepath.Join(local, filepath.FromSlash(strings.TrimPrefix(o.key, "p/")))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pageSize := range []int{0, 7, 25} { // in one page, by folder (a page is in one folder), and serially
+		for _, keys := range []keyRange{
+			{startAfter: "f03/k4"}, {stopAt: "f03/k4"}, {startAfter: "f08/k2", stopAt: "f10/k6"},
+			{startAfter: "f08", stopAt: "f08/k5"}, {startAfter: "f08/", stopAt: "f09"}, {startAfter: "g"}, {stopAt: "a"},
+		} {
+			t.Run(fmt.Sprintf("pages of %d, %q to %q", pageSize, keys.startAfter, keys.stopAt), func(t *testing.T) {
+				for _, src := range []string{"s3://src/p/", local} {
+					r := keys
+					if src != local {
+						if r.startAfter != "" {
+							r.startAfter = "p/" + r.startAfter
+						}
+						if r.stopAt != "" {
+							r.stopAt = "p/" + r.stopAt
+						}
+					}
+					// run is a dry run's copies and deletes, and how many listings of the destination it made.
+					run := func(noJoin bool) (copied, deleted []string, lists int) {
+						stub := &bucketsStub{pageSize: pageSize, buckets: map[string][]stubObject{"src": source, "dst": dest}}
+						rec := &recordingReporter{}
+						sy, err := NewSync(false, src, "s3://dst/m", 4, rec, offlineSessionWith(t, stub.client()),
+							uploadTemplate(), "", false, withSelection(&selectFlags{keys: r}))
+						if err != nil {
+							t.Fatal(err)
+						}
+						sy.noJoin, sy.dryRun = noJoin, true
+						sy.withDelete(-1)
+						waitOrFail(t, func() { err = sy.sync() })
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, ev := range rec.events {
+							switch ev.op {
+							case opCopy, opUpload:
+								copied = append(copied, ev.dst)
+							case opDelete:
+								deleted = append(deleted, cmp.Or(ev.dst, ev.src))
+							}
+						}
+						slices.Sort(copied)
+						slices.Sort(deleted)
+						for _, p := range stub.prefixes {
+							if strings.HasPrefix(p, "dst/") {
+								lists++
+							}
+						}
+						return copied, deleted, lists
+					}
+					copied, deleted, lists := run(false)
+					allCopied, allDeleted, allLists := run(true)
+					if !slices.Equal(copied, allCopied) || !slices.Equal(deleted, allDeleted) {
+						t.Errorf("from %s: copied %q, deleted %q; the map path copied %q, deleted %q", src, copied, deleted,
+							allCopied, allDeleted)
+					}
+					for _, k := range slices.Concat(copied, deleted) {
+						if !keys.in(strings.TrimPrefix(k, "s3://dst/m/")) {
+							t.Errorf("from %s: %q is outside the range", src, k)
+						}
+					}
+					// f08/k2 to f10/k6 is a tenth of the destination.
+					if pageSize > 0 && keys.startAfter == "f08/k2" {
+						if len(copied) == 0 || len(deleted) == 0 {
+							t.Errorf("from %s: copied %q, deleted %q, want some of each", src, copied, deleted)
+						}
+						if lists >= allLists {
+							t.Errorf("from %s: %d listings of the destination, want fewer than the whole's %d", src, lists, allLists)
+						}
+					}
+				}
+			})
+		}
 	}
 }
