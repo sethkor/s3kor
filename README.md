@@ -718,10 +718,11 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
 - It works the same through the one folder that holds every key (`s3://bucket`, or `s3://bucket/logs`, with everything
   right under `logs/`), if that folder starts with a full page of keys in no folder of its own, and more follow.
 - Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split.
-  Folders that come after a page of flat keys are listed by key range too: once the listing runs into a big one, the
-  ranges are split where the folders after it begin, which takes one more request, with `/` as the delimiter (up to 3,
-  if a later folder is reached first). If that request fails, or finds more than a page of them, the ranges are split at
-  guesses alone.
+  Folders that come after a page of flat keys are listed by key range too: once a page runs into one, the ranges are
+  split where the folders after it begin. That takes one more request, with `/` as the delimiter (up to 3, if a later
+  folder is reached first; `sync` and `compare` make them on each side). The ranges are split at guesses instead if
+  that request fails, if more than a page of keys and folders is left in the level, or once one of the folders turns
+  out small.
 - `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in
   their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), through the one folder that holds
   everything too. A key beside that folder stops that, such as a folder marker `a/` where everything else is in
@@ -1655,7 +1656,7 @@ holds a few more pages.
 
 **By key range:** thousands of keys in one level are cut into ranges, each joined on both sides by one of the same
 workers. A worker with nothing to do takes the far part of a range being joined, at a guess made from its keys
-([Concurrency](#concurrency)), or where a folder begins if big ones follow the keys, so every key is in exactly one
+([Concurrency](#concurrency)), or where a folder begins if folders follow the keys, so every key is in exactly one
 range whatever the guesses, and no range waits for another. It takes a few more listing requests on each side than one
 page at a time. A key range's listing that fails fails the command, and so does a store that turns out not to list in
 byte order where two ranges meet. If the store ignores `start-after`, no more ranges are begun, and those that have

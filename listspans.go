@@ -138,7 +138,7 @@ func listWithSpans(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			s.folders.add(names)
+			s.folders.add(names, err)
 			s.cond.Broadcast()
 		})
 	}
@@ -250,6 +250,7 @@ func (s *spans) pass(l *span, keys []types.Object, more bool, guesses []string) 
 		}
 		l.pos = key
 	}
+	s.folders.result(l.start, 2*len(give) >= s.full)
 	if 2*len(give) < s.full {
 		s.wasted++
 	} else {
@@ -276,6 +277,7 @@ func (s *spans) giveBack(i int) {
 	g := s.all[i]
 	g.revoked = true
 	g.stop()
+	delete(s.folders.trying, g.start)
 	s.all = slices.Delete(s.all, i, i+1)
 	s.probing--
 	s.wasted++
@@ -384,6 +386,7 @@ func (s *spans) next() *span {
 			})
 			s.all = slices.Insert(s.all, at, g)
 			s.probing++
+			s.folders.begin(start)
 			return g
 		}
 		s.cond.Wait()
@@ -393,7 +396,7 @@ func (s *spans) next() *span {
 
 // split is the best start for a new span, or "": the middle of the longest run of split points that no guess in flight
 // divides, in what is left of any span. A span's split points are the folders left in it (folderpoints.go), and its
-// guesses where there are none. s.mu is held.
+// guesses where there are none, or none to be used. s.mu is held.
 func (s *spans) split() string {
 	if s.off || s.useful < spanAfterPages || s.probing+s.wasted >= spareRequests+s.useful/4 {
 		return ""

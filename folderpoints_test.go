@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -104,6 +105,50 @@ func TestSplitAtFolders(t *testing.T) {
 	}
 }
 
+// A big folder with many small ones after it takes about as long as where no folder is looked up: the small ones don't
+// use up the ranges that may give little, nor keep the big one from being split at its keys.
+func TestSplitAtFoldersSmall(t *testing.T) {
+	keys := append(numbered("k", 150), folderKeys("", []string{"m"}, 5000)...)
+	for i := range 90 {
+		keys = append(keys, fmt.Sprintf("n%04d/x", i))
+	}
+	for _, how := range []string{"list", "join"} {
+		t.Run(how, func(t *testing.T) {
+			var took [2]time.Duration
+			for i := range took {
+				synctest.Test(t, func(t *testing.T) {
+					src := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+					dst := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+					if i == 0 {
+						refuseLookups(src)
+						refuseLookups(dst)
+					}
+					start := time.Now()
+					if how == "list" {
+						got, err := listed(t.Context(), src, "", 16)
+						took[i] = time.Since(start)
+						if err != nil || !slices.Equal(got, keys) {
+							t.Fatalf("error %v, listed %d keys, want %d, each once", err, len(got), len(keys))
+						}
+					} else {
+						r := newRangeJoin(t.Context(), src, dst, 16, nil, silentReporter{})
+						r.run()
+						took[i] = time.Since(start)
+						r.check(t, keys, keys)
+					}
+					if lookups(src)+lookups(dst) == 0 {
+						t.Error("no lookup of folders")
+					}
+				})
+			}
+			t.Logf("%s without folders, %s with", took[0], took[1])
+			if serial := time.Duration(len(keys)/100) * 5 * time.Millisecond; took[1] > serial/2 {
+				t.Errorf("took %s, want at most half of the %s one page at a time takes", took[1], serial)
+			}
+		})
+	}
+}
+
 // refuseLookups has b, which takes a delimiter, refuse one from a start-after.
 func refuseLookups(b *flatBucket) {
 	answer := b.before
@@ -147,13 +192,52 @@ func TestFolderPoints(t *testing.T) {
 			t.Errorf("ask(%q) = %v, want %v", c.key, got, c.want)
 		}
 	}
-	f.add([]string{"m6/", "m7/"})
-	f.add([]string{"m3/", "m6/", "m7/"})
+	f.add([]string{"m6/", "m7/"}, nil)
+	f.add([]string{"m3/", "m6/", "m7/"}, nil)
 	if got, want := f.after("m3/"), []string{"m6/", "m7/"}; !slices.Equal(got, want) {
 		t.Errorf("after m3/: %q, want %q", got, want)
 	}
 	if got, want := f.after("m3"), []string{"m3/", "m6/", "m7/"}; !slices.Equal(got, want) {
 		t.Errorf("after m3: %q, want %q", got, want)
+	}
+}
+
+// Folders are split at a few at a time until one proves big, and no more once one proves small; a lookup that failed is
+// the last.
+func TestFolderPointsTried(t *testing.T) {
+	names := []string{"a/", "b/", "c/", "d/", "e/", "f/"}
+	usable := func(f *folderPoints, want bool, when string) {
+		t.Helper()
+		if got := len(f.after("")) > 0; got != want {
+			t.Errorf("%s: folders to split at %v, want %v", when, got, want)
+		}
+	}
+	var f folderPoints
+	f.add(names, nil)
+	f.begin("a/guess")
+	for _, n := range names[:maxFolderTries] {
+		usable(&f, true, "before "+n)
+		f.begin(n)
+	}
+	usable(&f, false, "as many as may be tried")
+	f.result("a/guess", false)
+	f.result("a/", true)
+	usable(&f, true, "one big")
+	f.result("a/", false) // its result is in
+	usable(&f, true, "one big, at its end")
+	f.result("b/", false)
+	usable(&f, false, "one small")
+	if f.ask("a") {
+		t.Error("another lookup with a small folder found")
+	}
+
+	f = folderPoints{}
+	if !f.ask("b") {
+		t.Fatal("no first lookup")
+	}
+	f.add(nil, errors.New("denied"))
+	if f.ask("a") {
+		t.Error("another lookup after one failed")
 	}
 }
 

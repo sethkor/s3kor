@@ -24,17 +24,26 @@ import (
 // One is enough unless a range far ahead runs into a folder before the ranges behind it do.
 const maxFolderLookups = 3
 
+// maxFolderTries is how many ranges may be begun at folders at once before one of them has given half a page. More than
+// that at small folders would use up the requests allowed to give little (spareRequests), and leave the big ones unsplit.
+const maxFolderTries = 4
+
 // folderPoints is the folders found in a level, and the lookups made for them. Its user's lock guards it.
 type folderPoints struct {
 	names   []string // each with its /, sorted
 	from    string   // the least key looked up after; "" before the first lookup
 	lookups int
+
+	// trying is the folders ranges were begun at that have given no verdict yet (result). proven: one gave half a page.
+	// off: one gave less, so there are small folders among them, and the guesses do better.
+	trying      map[string]bool
+	proven, off bool
 }
 
 // ask reports whether to look for folders after key, the last of a page whose keys run into a folder (intoFolder), and
 // counts the lookup if so: the first time, and again only for a key before every one looked up after.
 func (f *folderPoints) ask(key string) bool {
-	if f.lookups >= maxFolderLookups || (f.lookups > 0 && key >= f.from) {
+	if f.off || f.lookups >= maxFolderLookups || (f.lookups > 0 && key >= f.from) {
 		return false
 	}
 	f.lookups++
@@ -42,20 +51,54 @@ func (f *folderPoints) ask(key string) bool {
 	return true
 }
 
-// add takes a lookup's folders.
-func (f *folderPoints) add(names []string) {
+// add takes a lookup's folders, or its error: the next would most likely fail as well, so there is none.
+func (f *folderPoints) add(names []string, err error) {
+	if err != nil {
+		f.lookups = maxFolderLookups
+		return
+	}
 	f.names = append(f.names, names...)
 	slices.Sort(f.names)
 	f.names = slices.Compact(f.names)
 }
 
-// after is the folders whose names sort after key. It is shared: not to be changed.
+// begin notes a range begun at start, which may be a folder.
+func (f *folderPoints) begin(start string) {
+	if _, found := slices.BinarySearch(f.names, start); found {
+		if f.trying == nil {
+			f.trying = map[string]bool{}
+		}
+		f.trying[start] = true
+	}
+}
+
+// result takes what the range begun at start gave, at its first page or its end: at least half a page of keys (big), or
+// less. Nothing changes for a range not begun at a folder, or whose result is in.
+func (f *folderPoints) result(start string, big bool) {
+	if !f.trying[start] {
+		return
+	}
+	delete(f.trying, start)
+	f.proven = f.proven || big
+	f.off = f.off || !big
+}
+
+// points is the folders to split at, none if the guesses are to be used. It is shared: not to be changed.
+func (f *folderPoints) points() []string {
+	if f.off || (!f.proven && len(f.trying) >= maxFolderTries) {
+		return nil
+	}
+	return f.names
+}
+
+// after is those of points that sort after key. It is shared: not to be changed.
 func (f *folderPoints) after(key string) []string {
-	at, found := slices.BinarySearch(f.names, key)
+	names := f.points()
+	at, found := slices.BinarySearch(names, key)
 	if found {
 		at++
 	}
-	return f.names[at:]
+	return names[at:]
 }
 
 // intoFolder reports whether a page's keys run into a folder of level worth splitting at: the last key is in one, and
@@ -70,8 +113,8 @@ func intoFolder(keys []types.Object, level string) bool {
 }
 
 // foldersAfter lists level, of input's bucket, with Delimiter "/" from after on, one page of it, and returns its folders
-// that sort after it. A level with more than a page of entries left gives none: its folders are most likely small, and
-// those named would all be in the next few pages.
+// that sort after it. A level with more than a page of entries left, keys and folders, gives none: those named would be
+// only the next few, and where there are that many folders the guesses, made of their names' characters, do well.
 func foldersAfter(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, level, after string) (
 	[]string, error) {
 	in := input

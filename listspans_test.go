@@ -100,7 +100,8 @@ func (b *flatBucket) remove(objects []types.Object) {
 	b.keys = slices.DeleteFunc(slices.Clone(b.keys), func(k string) bool { return gone[k] })
 }
 
-// counts is the requests made: all of them, the serial listing's (never from a start-after), and the ranges begun.
+// counts is the requests made: all of them, the serial listing's (never from a start-after), and the ranges begun (not
+// the lookups of folders, with a delimiter from a start-after).
 func (b *flatBucket) counts() (all, serial, begun int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -108,7 +109,7 @@ func (b *flatBucket) counts() (all, serial, begun int) {
 		switch {
 		case r.StartAfter == nil:
 			serial++
-		case r.ContinuationToken == nil:
+		case r.ContinuationToken == nil && aws.ToString(r.Delimiter) == "":
 			begun++
 		}
 	}
@@ -273,6 +274,9 @@ func TestListSpansAnySplit(t *testing.T) {
 		slices.Sort(starts)
 		starts = slices.Compact(starts)
 		b := &flatBucket{keys: keys, pageSize: 2 + rng.IntN(20), delay: time.Duration(50+rng.IntN(300)) * time.Microsecond}
+		if run%2 == 0 {
+			b = withDelimiter(b) // split at folders too
+		}
 		guess := func(_ string, page []types.Object) []string {
 			last := aws.ToString(page[len(page)-1].Key)
 			at, found := slices.BinarySearch(starts, last)

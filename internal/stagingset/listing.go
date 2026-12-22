@@ -76,7 +76,8 @@ func Layouts() []Layout {
 		// folder, so du and compare go by key range, from above too, where the one folder is gone down into first (list.go,
 		// feedLevel), and split the ranges where the folders begin once they run into one (folderpoints.go).
 		{Name: "loosefirst", Expect: "faster: key ranges at once, split at the folders",
-			Above: "faster: key ranges at once, split at the folders, once the one folder is found", Loose: 1500, Folders: folders("m", 16, 2500)},
+			Above:  "faster: key ranges at once, split at the folders, once the one folder is found",
+			Faster: 0.4, Loose: 1500, Folders: folders("m", 16, 2500)},
 	}
 }
 

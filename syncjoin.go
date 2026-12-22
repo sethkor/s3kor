@@ -107,7 +107,7 @@ type syncJoin struct {
 	scope     string
 
 	mu      sync.Mutex     // destMap and seen
-	streams sync.WaitGroup // every producer: run returns once they have ended
+	streams sync.WaitGroup // every producer, and lookup of folders to split ranges at: run returns once they have ended
 	failed  atomic.Bool
 	listed  atomic.Int64 // folders joined
 	small   atomic.Int64 // of those, the ones with under smallFolderKeys entries

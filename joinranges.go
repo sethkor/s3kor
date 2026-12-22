@@ -173,7 +173,11 @@ func (rs *joinRanges) take(l *joinRange, names [2]*string) (string, bool) {
 	for i, n := range names {
 		if n != nil && *n == name && l.last[i] != name {
 			l.last[i] = name
-			if l.taken[i]++; l.taken[i]%rs.full == 0 {
+			l.taken[i]++
+			if l.taken[i] == (rs.full+1)/2 {
+				rs.tried(l, true)
+			}
+			if l.taken[i]%rs.full == 0 {
 				rs.cond.Broadcast() // a page more may be what a split waits for
 			}
 		}
@@ -202,11 +206,19 @@ func (rs *joinRanges) ask(side int, name string) bool {
 	return !rs.off && rs.folders[side].ask(name)
 }
 
+// tried takes whether range l gave half a page, if it was begun at a folder. rs.mu is held.
+func (rs *joinRanges) tried(l *joinRange, big bool) {
+	for i := range rs.folders {
+		rs.folders[i].result(l.after, big)
+	}
+	rs.cond.Broadcast()
+}
+
 // found takes the folders side has after a name asked about.
-func (rs *joinRanges) found(side int, names []string) {
+func (rs *joinRanges) found(side int, names []string, err error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	rs.folders[side].add(names)
+	rs.folders[side].add(names, err)
 	rs.cond.Broadcast()
 }
 
@@ -229,7 +241,8 @@ func (rs *joinRanges) claim() *joinRange {
 }
 
 // split splits a new range off the one with the most split points left, at the middle of them; nil if none is worth it.
-// A range's split points are the folders left in it on either side, and its guesses where there are none.
+// A range's split points are the folders left in it on either side, and its guesses where there are none, or
+// none to be used.
 // As for a listing by key range (spans.split), it needs spanAfterPages pages first, and keeps the ranges that gave
 // little, with those that have given nothing much yet, to spareRequests and one more for every 4 pages. rs.mu is held.
 func (rs *joinRanges) split() *joinRange {
@@ -256,7 +269,7 @@ func (rs *joinRanges) split() *joinRange {
 		if rs.limit != "" && (upper == "" || rs.limit < upper) {
 			upper = rs.limit
 		}
-		middle, n := middleOf([2][]string{rs.folders[0].names, rs.folders[1].names}, l.pos, upper)
+		middle, n := middleOf([2][]string{rs.folders[0].points(), rs.folders[1].points()}, l.pos, upper)
 		if n == 0 {
 			middle, n = middleOf(l.guesses, l.pos, upper)
 		}
@@ -272,6 +285,9 @@ func (rs *joinRanges) split() *joinRange {
 	l.end = best
 	rs.all = slices.Insert(rs.all, at+1, n)
 	rs.active++
+	for i := range rs.folders {
+		rs.folders[i].begin(best)
+	}
 	return n
 }
 
@@ -297,6 +313,7 @@ func (rs *joinRanges) finish(l *joinRange) {
 	defer rs.mu.Unlock()
 	l.done, l.guesses = true, [2][]string{}
 	rs.active--
+	rs.tried(l, 2*max(l.taken[0], l.taken[1]) >= rs.full)
 	if l.after != "" && l.first == [2]string{} && (rs.limit == "" || l.after < rs.limit) {
 		rs.limit = l.after
 	}
@@ -350,16 +367,17 @@ func (j *syncJoin) joinByRange(sub string, pair func(src, dst *joinEntry)) {
 		defer rs.mu.Unlock()
 		rs.cond.Broadcast()
 	})()
-	var wg, lookups sync.WaitGroup
-	lookCtx, stopLooking := context.WithCancel(j.ctx) // no lookup outlives the ranges
+	var wg sync.WaitGroup
+	lookCtx, stopLooking := context.WithCancel(j.ctx) // no lookup goes on once the ranges are joined
 	defer stopLooking()
 	look := func(side int, of joinSide, after string) {
-		lookups.Go(func() {
+		// run waits for it: the producer calling look has a place in streams, so the wait isn't over.
+		j.streams.Go(func() {
 			names, err := of.foldersAfter(lookCtx, sub, after)
 			if err != nil && lookCtx.Err() == nil {
 				zap.S().Debugf("joining: no key ranges split at folders: %v", err)
 			}
-			rs.found(side, names)
+			rs.found(side, names, err)
 		})
 	}
 	for range j.workers {
@@ -371,8 +389,6 @@ func (j *syncJoin) joinByRange(sub string, pair func(src, dst *joinEntry)) {
 		})
 	}
 	wg.Wait()
-	stopLooking()
-	lookups.Wait()
 	j.checkMeets(rs)
 }
 
