@@ -352,18 +352,22 @@ jobs:
         # environment), as one commit on microsoft's master on a branch s3kor-<version>, and opens its pull request
         # to microsoft/winget-pkgs.
         # Skipped, with a notice, until both WINGET_FORK_OWNER and WINGET_GITHUB_TOKEN are set.
+        # This job can be re-run alone, which skips the other jobs' owner checks, so it makes its own.
         env:
           GH_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
           FORK_OWNER: ${{ vars.WINGET_FORK_OWNER }}
           MANIFESTS: ${{ needs.release.outputs.winget-manifests }}
           TAG: ${{ needs.version.outputs.tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
         run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [ "$ACTOR" = "$OWNER" ] || fail "only $OWNER releases (this run is $ACTOR's)"
           if [ -z "$GH_TOKEN" ] || [ -z "$FORK_OWNER" ]; then
             echo "::notice::winget skipped: set the release environment's secret WINGET_GITHUB_TOKEN and variable WINGET_FORK_OWNER (CONTRIBUTING.md, Releases)"
             exit 0
           fi
-          fail() { echo "::error::$*"; exit 1; }
           [[ $FORK_OWNER =~ ^[A-Za-z0-9-]+$ ]] || fail "WINGET_FORK_OWNER '$FORK_OWNER' isn't a GitHub account name"
           version=${TAG#v}
           pkg=manifests/s/sethkor/s3kor
