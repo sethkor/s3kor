@@ -142,6 +142,57 @@ func TestIntegrationParallelListing(t *testing.T) {
 	})
 }
 
+// TestIntegrationFlatListing: a flat key space listed by key range (https://github.com/sethkor/s3kor/issues/188) on
+// this server's key order: 3,300 keys in one level, in names of several shapes, some not ASCII (oddKeys), so its first two
+// pages are full and more follow. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
+func TestIntegrationFlatListing(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	bucket := newBucket(t, false)
+	want := oddKeys(3300)
+	src := t.TempDir()
+	for _, k := range want {
+		if err := os.WriteFile(filepath.Join(src, k), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s3kor(t, "cp", "-r", "-q", src, "s3://"+bucket+"/")
+	if got := keys(t, bucket, ""); !slices.Equal(got, want) {
+		t.Fatalf("uploaded %d keys, want %d", len(got), len(want))
+	}
+	ranges := func(res result) int { // the listings from a start-after
+		n := 0
+		for _, r := range res.reqs {
+			if r.query.Get("list-type") == "2" && r.query.Get("start-after") != "" {
+				n++
+			}
+		}
+		return n
+	}
+
+	res := s3kor(t, "du", "s3://"+bucket)
+	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+		t.Errorf("du:\n%s\nwant\n%s", res.stdout, w)
+	}
+	if ranges(res) == 0 {
+		t.Error("du listed nothing from a start-after; want key ranges listed at once")
+	}
+	res = s3kor(t, "ls", "s3://"+bucket+"/")
+	if got := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n"); !slices.Equal(got, want) || ranges(res) != 0 {
+		t.Errorf("ls listed %d keys, %d requests from a start-after; want the bucket's %d in key order, serially",
+			len(got), ranges(res), len(want))
+	}
+	dst := t.TempDir()
+	s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/", dst)
+	if got := localKeys(t, dst); !slices.Equal(got, want) {
+		t.Errorf("copied %d files, want the bucket's %d keys", len(got), len(want))
+	}
+	s3kor(t, "rm", "-r", "-q", "s3://"+bucket+"/")
+	if left := keys(t, bucket, ""); len(left) != 0 {
+		t.Errorf("rm -r left %d keys", len(left))
+	}
+}
+
 // localKeys is the files under dir as keys (slash-separated paths relative to it), sorted.
 func localKeys(t *testing.T, dir string) []string {
 	t.Helper()

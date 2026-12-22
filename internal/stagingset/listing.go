@@ -47,8 +47,9 @@ func Layouts() []Layout {
 	return []Layout{
 		// The first page is all in one folder, so du lists the 16 folders at once.
 		{Name: "big", Expect: "du several times faster than ls", Faster: 0.5, Folders: folders("f", 16, 6250)},
-		// No folders to fan out to, so du lists serially.
-		{Name: "flat", Expect: "the same: serial", Flat: 20000},
+		// No folders to fan out to, so du lists it by several key ranges at once. compare's join still lists it serially
+		// (https://github.com/sethkor/s3kor/issues/188).
+		{Name: "flat", Expect: "du faster: key ranges at once; compare the same: serial", Flat: 20000},
 		// The first page is all in the big folder, so du lists folders alongside its serial listing, until they
 		// turn out small.
 		{Name: "mixed", Expect: "about the same: serial, folders alongside it until they turn out small",
