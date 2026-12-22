@@ -408,12 +408,13 @@ Then each layout is listed once more with `du --debug` and `compare --debug` on 
 s3kor logs every listing request as `list request` (listtrace.go): its prefix, delimiter and start-after, whether it
 continued a listing, its keys and folders, when it started and how long it took, and whether its connection was new
 (with its TLS handshake's time). A second table counts those requests by kind (the first page, a level's delimited
-listings, folders, listings from a start-after, serial pages) with their median latency, the requests on new
-connections, and when the first started and the last ended: where a layout's time goes. A layout the parallel listing
-must speed up has a `Faster` bound ([listing.go](internal/stagingset/listing.go)): the job also fails if `du` or
-`compare` on the branch takes more than that fraction of its own `ls`'s time (`ls` lists serially in every build), so
-a threshold that judges a level mostly small too early, and lists it serially, fails the run instead of passing as no
-slower than `master`. The bound holds once the branch traces its listing; a layout it left no trace of fails too.
+listings, folders, listings from a start-after (a flat layout's key ranges), serial pages) with their median latency,
+the requests on new connections, and when the first started and the last ended: where a layout's time goes. A layout the
+parallel listing must speed up has a `Faster` bound ([listing.go](internal/stagingset/listing.go)): the job also fails
+if `du` or `compare` on the branch takes more than that fraction of its own `ls`'s time (`ls` lists serially in every
+build), so a threshold that judges a level mostly small too early, and lists it serially, fails the run instead of
+passing as no slower than `master`. The bound holds once the branch traces its listing; a layout it left no trace of
+fails too.
 
 What `du` should do with each, in a build with the parallel listing ([PR
 194](https://github.com/sethkor/s3kor/pull/194); before it, `du` lists every layout serially, as `ls` does):
@@ -421,17 +422,18 @@ What `du` should do with each, in a build with the parallel listing ([PR
 | Layout | Keys | What `du`'s parallel listing should do |
 |---|---|---|
 | `listing/big/` | 16 folders of 6,250 | list the folders at once: several times as fast as `ls` (`Faster`: 0.5 of `ls`) |
-| `listing/flat/` | 20,000, no folders | list serially: the same |
+| `listing/flat/` | 20,000, no folders | list several key ranges at once: faster (`Faster`: 0.7, `du` only) |
 | `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | list serially, with folders alongside it until they turn out small: about the same |
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
 | `listing/smallfirst/` | 1 folder of 2,000, 12 folders of 1, then 24 of 1,000 | list the folders of 1,000 alongside: faster, though the first folders listed are small (`Faster`: 0.6) |
 | `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
 
 `compare` should be about as fast as on `master` on big (folder by folder), flat and tiny (serially: their first pages
-say so). mixed goes folder by folder until 32 folders are joined and its one-key folders prove small, then serially:
-about 60 ms more than `ls`. On smallfirst and medium, `compare` lists the big folders folder by folder, as `du` does,
-within their `Faster` bounds; it judges on as many folders as `du` (`minFoldersToJudge`), since smallfirst's first 13
-folders are mixed's, and its one-key folders finish first.
+say so; `sync`'s and `compare`'s merge-join doesn't list by key range). mixed goes folder by folder until 32 folders are
+joined and its one-key folders prove small, then serially: about 60 ms more than `ls`. On smallfirst and medium,
+`compare` lists the big folders folder by folder, as `du` does, within their `Faster` bounds; it judges on as many
+folders as `du` (`minFoldersToJudge`), since smallfirst's first 13 folders are mixed's, and its one-key folders finish
+first.
 
 A run makes about 12,000 LIST requests, about US$0.07.
 

@@ -62,7 +62,7 @@ type BucketLister struct {
 	// sel, when set, is the source's wildcards and filters: the listing asks for its prefix and gives only the keys it
 	// selects (match.go).
 	sel *selection
-	// keyOrder keeps the listing in key order (ls): one request at a time, never folders in parallel.
+	// keyOrder keeps the listing in key order (ls): one request at a time, never folders or key ranges in parallel.
 	keyOrder bool
 	// onExcluded, when set (sync --delete to a local folder), is called with each listed key sel leaves out, from any
 	// of the listing's goroutines, several at once: it must be safe for that (excludedSource locks).
@@ -506,7 +506,8 @@ func NewBucketListerWithSvc(source url.URL, sel *selection, versions bool, threa
 	return bl
 }
 
-// listWorkers is how many folders a listing lists at once, at most: the -c of the command caps it (issue 188, step 1).
+// listWorkers is how many folders, or key ranges of a flat key space, a listing lists at once beside the serial one, at
+// most: the -c of the command caps it (issue 188).
 const listWorkers = 16
 
 // maxDescend is how many levels a listing goes down to find more than one folder to list in parallel: the prefix
@@ -522,7 +523,8 @@ const maxFanOutFolders = 4
 // --start-after or --stop-at (rl) is listed one page at a time, from --start-after, and stops once a page ends past
 // --stop-at: emit is called from one goroutine, in key order. Any other is listed by listAllObjects, with up to workers
 // listings at once. A bounded listing isn't listed by folder in parallel: it is the one a large job is split or resumed
-// by, so it is usually a part of a prefix already, and the folders listed alongside would have to keep to its range.
+// by, so it is usually a part of a prefix already, and the folders or key ranges listed alongside would have to keep to
+// its range.
 func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, rl *rangeListing,
 	workers int, emit func([]types.Object)) error {
 	after := rl.startAfter()
@@ -559,13 +561,15 @@ func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefi
 // listAllObjects lists every object in bucket under prefix ("" for all), giving each page's objects to emit, and
 // returns the first listing failure.
 //
-// A listing that fits in one page, workers below 2, a directory bucket, or a first page whose keys fall in no folder
-// or more than maxFanOutFolders of them lists serially, one page after another from that first page, as before. Any
-// other listing also goes on serially from its first page, never waiting for anything else, while up to workers
-// folders are listed alongside it, each in full, ahead of it: the serial listing drops the keys of folders already
-// taken that way, and jumps past a run of them once they are listed (listWithFolders). So it is never slower than the
-// serial listing, only faster where folders listed ahead of it save it pages. Pages then arrive in no particular
-// order, and emit is called from several goroutines at once.
+// A listing that fits in one page, workers below 2, a directory bucket, or a first page whose keys fall in more than
+// maxFanOutFolders folders lists serially, one page after another from that first page, as before. Any other listing
+// also goes on serially from its first page, never waiting for anything else, while up to workers listings go on
+// alongside it, ahead of it. If the first page's keys are in folders, those list a folder each, in full: the serial
+// listing drops the keys of folders already taken that way, and jumps past a run of them once they are listed
+// (listWithFolders). If they are in none, those list a range of keys each, and each listing stops where the next range
+// began (listWithSpans). So it is meant never to be slower than the serial listing, only faster where the listings
+// ahead of it save it pages. Pages then arrive in no particular order, and emit is called from several goroutines at
+// once.
 //
 // On the first failure the rest of the listing is cancelled. A cancel of ctx ends the listing with ctx's error.
 func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, workers int,
@@ -578,10 +582,15 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 	if err != nil {
 		return err
 	}
-	if workers < 2 || isDirectoryBucket(bucket) || !fewBigFolders(first, prefix) {
+	switch {
+	case workers < 2 || isDirectoryBucket(bucket) || !aws.ToBool(first.IsTruncated):
 		return listSerially(ctx, api, input, first, emit)
+	case fewBigFolders(first, prefix):
+		return listWithFolders(ctx, api, input, first, workers, emit)
+	case firstLevelFolders(first.Contents, prefix, 1) == 0:
+		return listWithSpans(ctx, api, input, first, workers, splitGuesses, emit)
 	}
-	return listWithFolders(ctx, api, input, first, workers, emit)
+	return listSerially(ctx, api, input, first, emit)
 }
 
 // sideIdleTimeout is how long a connection of sidePool's stays open idle: the folder listings keep theirs busy, so

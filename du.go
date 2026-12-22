@@ -89,8 +89,8 @@ func (t *duTotals) write(out io.Writer, humanize, byClass bool) {
 }
 
 // countObjects adds up the objects under prefix that sel selects (nil: all): the current ones, or with allVersions
-// every version. The current ones are listed by folder in parallel where that pays (listAllObjects); versions one page
-// at a time.
+// every version. The current ones are listed in parallel, by folder or by key range, where that pays (listAllObjects);
+// versions one page at a time.
 func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, sel *selection, allVersions bool) (
 	*duTotals, error) {
 	t := &duTotals{}

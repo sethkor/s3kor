@@ -15,7 +15,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 ## Highlights
 
 - **Many small objects, fast:** each object is mostly a round trip, and s3kor runs 256 at once by default (`-c`).
-- **Large prefixes listed in parallel:** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder,
+- **Large prefixes listed in parallel:** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder
+  (all but most `sync`s list one without folders by key range),
   up to 16 at once: `du` of 100,000 keys in 16 folders takes under 1 s rather than about 7 s
   ([Performance](#performance)).
 - **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped
@@ -72,8 +73,8 @@ faster too: 4.8 s against 6.3 s.
 setting makes little difference.
 
 **Listing large prefixes:** a prefix whose keys sit in big folders lists about 8 times as fast as one page at a
-time, by listing its folders in parallel ([Concurrency](#concurrency)); other layouts list as fast as before (their
-differences below are within the spread between runs). `du` times, beside the buckets (CodeBuild in ap-southeast-2),
+time, by listing its folders in parallel ([Concurrency](#concurrency)); with that change other layouts listed as fast
+as before (their differences below are within the spread between runs). `du` times, beside the buckets (CodeBuild in ap-southeast-2),
 median of 3, before and after the change that brought parallel listing (2026-12-21,
 https://github.com/sethkor/s3kor/pull/194):
 
@@ -83,6 +84,9 @@ https://github.com/sethkor/s3kor/pull/194):
 | No folders | 20,000 | 1.36 s | 1.16 s |
 | 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.31 s | 0.37 s |
 | 5,000 folders of 2 | 10,000 | 0.62 s | 0.53 s |
+
+Since then a prefix with no folders is listed by several key ranges at once: `du` of the same 20,000 keys took 0.60 s
+rather than 1.46 s (same place, median of 3, 2026-12-22, https://github.com/sethkor/s3kor/pull/282).
 
 `compare` lists both sides as `sync` does, so its times are those of a `sync` with nothing to copy. Each layout compared
 with itself, in the same place, before (v0.18.0) and after the change that lists each folder by its own prefix, median of
@@ -614,7 +618,7 @@ elsewhere answers with a redirect (301). With no region configured at all, each 
 Every command (`cp`, `mv`, `sync`, `rm`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
 `sync` and 30 for `rm`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm` and `sync --delete` to S3, the most delete
 requests (each of up to 1,000 objects) at once; for `restore`, the most RestoreObject requests at once. `ls` reads the listing one page at a time, so for it the value only sets
-how many pages are buffered. The other commands list a large prefix by folder in parallel (below).
+how many pages are buffered. The other commands list a large prefix in parallel, by folder or by key range (below).
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
 faster well past 100. Measured from S3 in us-east-1 to a Mac over a home connection (2026-12-18), each figure the
@@ -658,8 +662,8 @@ up to 16 folders at once (fewer if `-c` is lower). Their objects then arrive in 
 already finish in none. How s3kor decides:
 
 - It lists the first page of 1,000 keys. If that is the whole listing, or its keys fall in more than 4 folders one
-  level down (many small folders, where a request per folder would cost more than it saves), or in none, it carries on
-  one page at a time, as before.
+  level down (many small folders, where a request per folder would cost more than it saves), it carries on one page at
+  a time, as before. If they fall in none, it lists by key range (below).
 - Otherwise it carries on one page at a time all the same, never waiting for anything else, and alongside that lists
   the level's folders it hasn't reached yet, each in full, found by listing the level once with `/` as the delimiter.
   It drops the keys of the folders taken that way (their own listings give them), and once a run of them has been
@@ -690,13 +694,37 @@ already finish in none. How s3kor decides:
   at a time (`--debug` says so). A folder listed alongside that fails in any other way fails the command,
   unless it was given back first.
 
+**A flat key space,** thousands of keys in one level with no folders to share out, is listed by several key ranges at
+once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
+
+- It starts once two pages of 1,000 keys have been listed and more follow, so a smaller listing makes no extra request.
+- The ranges start at guesses made from the keys of the last page: its last key with one character changed for a later
+  one (after `k01999`: `k03`, `k05`, `k1`, `k2` and so on). That suits names that count up, dates, hashes and UUIDs. A
+  range is split again when there is a request to spare, so a poor guess, or most keys in one range, costs speed only.
+- A range is used only once its first page has come back with keys, and only if the listing before it hasn't got that
+  far. That listing goes on until it reaches the range, never waiting for it. So whatever the guesses, every key is in
+  exactly one range: none is missed or listed twice.
+- It costs more requests than one page at a time: guesses that find little, and the last page of each range. At most 8
+  such requests, plus one for every 4 pages of keys, are made before it stops guessing; each range still being listed
+  then may make one more. Where keys are written or deleted as they are listed (`rm`, `mv`), checking where two ranges
+  meet can take one or two small requests more.
+- If a range's first request fails (refused, throttled, any other error), or the store ignores `start-after`, no more
+  ranges are begun and the listing goes on (`--debug` says so). A range that fails later fails the command.
+- A store that lists keys out of byte order is listed one page at a time if its first pages show it. If it shows only
+  once ranges are in use, on a page or where one range meets the next, the command fails rather than miss a key: give
+  `-c 1` for such a store, which lists one page at a time (and copies one object at a time). `du` has no `-c`.
+- Only the first page decides: flat keys that come after a folder, or beside many small ones, aren't split. Nor are
+  those seen through the one folder that holds them (`s3://bucket`, or `s3://bucket/logs`, with every key right under
+  `logs/`): give the folder itself, `s3://bucket/logs/`.
+- `sync` and `compare` don't list by key range where they join the two sides as they list them, as most do
+  ([Memory and key order](#memory-and-key-order---no-merge-join)): a flat side is listed one page at a time.
+
 `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
 `--start-after` or `--stop-at` (but for `sync --delete` and `compare` to a local folder, which list every key and keep
 the range themselves), and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
 ([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
-one page for each folder being listed, up to 16, and one for the serial listing), so a bucket of millions of keys
-isn't held in memory while they catch up. Splitting a flat key space by key range comes later
-(https://github.com/sethkor/s3kor/issues/188).
+one page for each folder or key range being listed, up to 16, and one for the serial listing), so a bucket of millions
+of keys isn't held in memory while they catch up.
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
 holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, but no more
@@ -1137,7 +1165,7 @@ When deleting a large number of objects, the final outcome may not be reflected 
 ## List - ls
 `ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
 folders, and prints no sizes or dates. Its output is in key order (S3's UTF-8 binary order; a directory bucket's
-listing has none): `ls` lists one page of 1,000 keys at a time, never folders in parallel as the other commands do
+listing has none): `ls` lists one page of 1,000 keys at a time, never folders or key ranges in parallel as the other commands do
 ([Concurrency](#concurrency)). `--output=json` gives each object's size, date, ETag, storage class and, with
 `--all-versions`, version ID ([JSON output](#json-output)). Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
 `a/b` and `ab` alike. `ls 's3://bucket/logs/*.gz'` lists only the keys that match
@@ -1195,7 +1223,7 @@ Total Objects: 3
    Total Size: 42
 ```
 
-It lists a large prefix by folder, 16 at once ([Concurrency](#concurrency)), and every version (`--all-versions`) one
+It lists a large prefix by folder, or a flat one by key range, 16 at once ([Concurrency](#concurrency)), and every version (`--all-versions`) one
 page at a time.
 
 ```
@@ -1610,7 +1638,8 @@ Some syncs hold the destination's whole listing in memory and look each source u
 `--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order: without it, such
 a store fails the sync with "the listing's keys aren't in ascending order". Every key a listing reads is checked, but
 a listing that stops early (at the end of a folder, or at `--stop-at`) can't check the keys it never reads: give
-`--no-merge-join` for such a store rather than rely on the check.
+`--no-merge-join` for such a store rather than rely on the check. If its listing in parallel fails so too
+([Concurrency](#concurrency)), add `-c 1`.
 
 ### Moving between providers
 

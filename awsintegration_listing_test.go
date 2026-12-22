@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,4 +75,61 @@ func TestAWSParallelListing(t *testing.T) {
 			t.Errorf("rm -r left %d keys: %q", len(left), left[:min(len(left), 5)])
 		}
 	})
+}
+
+// TestAWSFlatListing: a flat key space listed by key range (https://github.com/sethkor/s3kor/issues/188) on
+// real S3's key order: 3,300 keys in one level, in names of several shapes, some not ASCII (oddKeys), so its first two
+// pages are full and more follow. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
+func TestAWSFlatListing(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	want := oddKeys(3300)
+	src := t.TempDir()
+	for _, k := range want {
+		if err := os.WriteFile(filepath.Join(src, k), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s3korAWS(t, "cp", "-r", "-q", src, s3uri(awsMain, p))
+	if got := listKeys(t, awsMain, p); !slices.Equal(got, want) {
+		t.Fatalf("uploaded %d keys, want %d", len(got), len(want))
+	}
+
+	res := s3korAWS(t, "--debug", "du", s3uri(awsMain, p))
+	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+		t.Errorf("du:\n%s\nwant\n%s", res.stdout, w)
+	}
+	ranges := 0 // the listings from a start-after, as the trace gives them (listtrace.go)
+	for line := range strings.Lines(res.stderr) {
+		if _, fields, ok := strings.Cut(line, "\tlist request\t"); ok {
+			var req struct {
+				StartAfter string `json:"start_after"`
+			}
+			if err := json.Unmarshal([]byte(fields), &req); err != nil {
+				t.Fatalf("trace line %q: %v", line, err)
+			}
+			if req.StartAfter != "" {
+				ranges++
+			}
+		}
+	}
+	if ranges == 0 {
+		t.Error("du listed nothing from a start-after; want key ranges listed at once")
+	}
+	var listed []string
+	for line := range strings.Lines(s3korAWS(t, "ls", s3uri(awsMain, p)).stdout) {
+		listed = append(listed, strings.TrimPrefix(strings.TrimSuffix(line, "\n"), p))
+	}
+	if !slices.Equal(listed, want) {
+		t.Errorf("ls listed %d keys, want the prefix's %d in key order", len(listed), len(want))
+	}
+	dst := t.TempDir()
+	s3korAWS(t, "cp", "-r", "-q", s3uri(awsMain, p), dst)
+	if got := awsFiles(t, downloaded(dst, p)); !slices.Equal(got, want) { // under the key's whole path
+		t.Errorf("copied %d files, want the prefix's %d keys", len(got), len(want))
+	}
+	s3korAWS(t, "rm", "-r", "-q", s3uri(awsMain, p))
+	if left := listKeys(t, awsMain, p); len(left) != 0 {
+		t.Errorf("rm -r left %d keys: %q", len(left), left[:min(len(left), 5)])
+	}
 }
