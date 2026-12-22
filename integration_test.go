@@ -1840,6 +1840,15 @@ func TestIntegrationLs(t *testing.T) {
 		}
 	})
 
+	t.Run("buckets", func(t *testing.T) {
+		if got := lines(s3kor(t, "ls").stdout); !slices.Contains(got, bucket) {
+			t.Errorf("listed buckets %q, want %q among them", got, bucket)
+		}
+		if res := runS3kor(t, nil, "ls", "--exclude", "a*"); res.code != exitUsage || !strings.Contains(res.stderr, "--exclude") {
+			t.Errorf("--exclude without a bucket: exit %d, stderr %q; want %d and the flag named", res.code, res.stderr, exitUsage)
+		}
+	})
+
 	t.Run("all versions", func(t *testing.T) {
 		versioned := newBucket(t, true)
 		putObject(t, versioned, "v.txt", []byte("1\n"))

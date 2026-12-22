@@ -545,6 +545,10 @@ type jsonRecord struct {
 	Mtime        string `json:"mtime,omitempty"`    // RFC 3339, UTC
 	ETag         string `json:"etag,omitempty"`     // without S3's quotes
 	StorageClass string `json:"storage_class,omitempty"`
+	// Bucket, Created (RFC 3339, UTC) and Region are a bucket record's: ls with no argument.
+	Bucket  string `json:"bucket,omitempty"`
+	Created string `json:"created,omitempty"`
+	Region  string `json:"region,omitempty"`
 	// IsLatest and DeleteMarker are ls --all-versions': whether this is the key's current version, and a delete marker.
 	IsLatest     *bool  `json:"is_latest,omitempty"`
 	DeleteMarker bool   `json:"delete_marker,omitempty"`
@@ -560,6 +564,7 @@ type jsonRecord struct {
 
 	// The summary's.
 	Objects *int64 `json:"objects,omitempty"`
+	Buckets *int64 `json:"buckets,omitempty"` // ls with no argument: the buckets listed
 	Bytes   *int64 `json:"bytes,omitempty"`
 	Skipped *int64 `json:"skipped,omitempty"`
 	Kept    *int64 `json:"kept,omitempty"`

@@ -48,7 +48,7 @@ help [<command>...]
 rm [<flags>] <S3Uri>
     remove
 
-ls [<flags>] <S3Uri>
+ls [<flags>] [<S3Uri>]
     list
 
 cp [<flags>] <source> [<destination>]
@@ -226,7 +226,7 @@ Args:
   <S3Uri>  S3 URL
 
 === s3kor ls --help
-usage: s3kor ls [<flags>] <S3Uri>
+usage: s3kor ls [<flags>] [<S3Uri>]
 
 list
 
@@ -298,7 +298,7 @@ Flags:
                                  the next.
 
 Args:
-  <S3Uri>  S3 URL
+  [<S3Uri>]  S3 URL. Without one, ls lists your buckets.
 
 === s3kor cp --help
 usage: s3kor cp [<flags>] <source> [<destination>]

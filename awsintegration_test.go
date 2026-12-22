@@ -1415,6 +1415,24 @@ func TestAWSRegions(t *testing.T) {
 			t.Errorf("ls --detect-region: no a.txt in\n%s", out)
 		}
 	})
+	// ls with no argument gives each bucket's Region, which S3 sends only when asked for pages.
+	t.Run("ls of the buckets", func(t *testing.T) {
+		records := map[string]jsonRecord{}
+		for line := range strings.Lines(s3korAWS(t, "--output", "json", "ls").stdout) {
+			var rec jsonRecord
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatalf("line %q: %v", line, err)
+			}
+			if rec.Op == "bucket" {
+				records[rec.Bucket] = rec
+			}
+		}
+		for bucket, region := range map[string]string{awsMain: awsRegion, awsXReg: awsXRegion} {
+			if rec := records[bucket]; rec.Region != region || rec.Created == "" {
+				t.Errorf("bucket %s: record %+v, want Region %s and a creation date", bucket, rec, region)
+			}
+		}
+	})
 	t.Run("copy across Regions", func(t *testing.T) {
 		s3korAWS(t, "--detect-region", "cp", s3uri(awsMain, golden(o.Key)), s3uri(awsXReg, p+"copy/b.txt"))
 		if sum := objectSum(t, awsXReg, p+"copy/b.txt", "--region", awsXRegion); sum != o.SHA256 {
