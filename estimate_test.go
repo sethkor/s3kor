@@ -3,12 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
 	"encoding/json"
 	"io"
 	"math"
-	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -16,10 +13,11 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
-	"github.com/aws/aws-sdk-go-v2/service/pricing"
+	awspricing "github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+
+	"github.com/sethkor/s3kor/internal/pricing"
 )
 
 // fakePrices is the Price List Query API for the tests: a recorded GetProducts response (testdata/pricing/<region>.json,
@@ -47,7 +45,7 @@ func loadPrices(t *testing.T, region string) *fakePrices {
 	return &fakePrices{docs: out.PriceList}
 }
 
-func (f *fakePrices) GetProducts(_ context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+func (f *fakePrices) GetProducts(_ context.Context, in *awspricing.GetProductsInput, _ ...func(*awspricing.Options)) (*awspricing.GetProductsOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -60,52 +58,18 @@ func (f *fakePrices) GetProducts(_ context.Context, in *pricing.GetProductsInput
 		return nil, f.err
 	}
 	if aws.ToString(in.ServiceCode) != "AmazonS3" {
-		return &pricing.GetProductsOutput{}, nil
+		return &awspricing.GetProductsOutput{}, nil
 	}
 	start := 0
 	if in.NextToken != nil {
 		start, _ = strconv.Atoi(*in.NextToken)
 	}
 	end := min(start+10, len(f.docs))
-	out := &pricing.GetProductsOutput{PriceList: f.docs[start:end]}
+	out := &awspricing.GetProductsOutput{PriceList: f.docs[start:end]}
 	if end < len(f.docs) {
 		out.NextToken = aws.String(strconv.Itoa(end))
 	}
 	return out, nil
-}
-
-// The Price List Query API is served from three Regions; the nearest is used.
-func TestPricingRegion(t *testing.T) {
-	for region, want := range map[string]string{"us-east-1": "us-east-1", "us-west-2": "us-east-1",
-		"ca-central-1": "us-east-1", "sa-east-1": "us-east-1", "eu-west-1": "eu-central-1", "me-south-1": "eu-central-1",
-		"af-south-1": "eu-central-1", "il-central-1": "eu-central-1", "ap-southeast-2": "ap-south-1",
-		"ap-northeast-1": "ap-south-1"} {
-		if got := pricingRegion(region); got != want {
-			t.Errorf("pricingRegion(%s) = %s, want %s", region, got, want)
-		}
-	}
-}
-
-// A usage type matches with or without a Region prefix, but not with another word in front, or another name.
-func TestIsUsage(t *testing.T) {
-	for _, tc := range []struct {
-		usage, want string
-		ok          bool
-	}{
-		{"Requests-Tier3", "Requests-Tier3", true},
-		{"APS2-Requests-Tier3", "Requests-Tier3", true},
-		{"EU-Requests-Tier3", "Requests-Tier3", true},
-		{"USE1-Requests-INT-AA-Tier3", "Requests-INT-AA-Tier3", true},
-		{"APS2-Requests-INT-Tier6", "Requests-Tier6", false},
-		{"Vectors-TimedStorage-ByteHrs", "TimedStorage-ByteHrs", false},
-		{"USE1-Files-TimedStorage-ByteHrs", "TimedStorage-ByteHrs", false},
-		{"APS2-TimedStorage-INT-AA-ByteHrs", "TimedStorage-ByteHrs", false},
-		{"APS2-Vectors-Request-Tier3", "Requests-Tier3", false},
-	} {
-		if got := isUsage(tc.usage, tc.want); got != tc.ok {
-			t.Errorf("isUsage(%s, %s) = %v, want %v", tc.usage, tc.want, got, tc.ok)
-		}
-	}
 }
 
 // estimatePlan is a plan to restore 2 GiB in 2 GLACIER objects, 1 GiB in a DEEP_ARCHIVE one, and 1 GiB in an
@@ -120,7 +84,7 @@ func estimatePlan() planCounts {
 
 // estimateRestorer is a restorer for a bucket in us-east-1 (offlineSessionWith's) at the tier and days, pricing
 // from prices.
-func estimateRestorer(t *testing.T, prices productsAPI, tier string, days int32) *restorer {
+func estimateRestorer(t *testing.T, prices pricing.ProductsAPI, tier string, days int32) *restorer {
 	t.Helper()
 	r := testRestorer(t, &restoreStub{}, &recordingReporter{}, "s3://bucket/k", restoreOptions{tier: tier, days: days,
 		estimate: true})
@@ -313,23 +277,6 @@ func TestRestoreEstimate(t *testing.T) {
 	}
 }
 
-// findPrice gives no price when more than one listed price matches and they differ, as GetProducts' order can't
-// pick one; the same price listed twice is fine.
-func TestFindPriceAmbiguous(t *testing.T) {
-	prices := []listPrice{{usageType: "APS2-Requests-Tier5", unit: "Requests", usd: 0},
-		{usageType: "APS2-Requests-Tier5", operation: "RestoreObjectBulk", unit: "Requests", usd: 0.001}}
-	if _, reason := findPrice(prices, "Requests-Tier5", requestOp); !strings.Contains(reason, "more than one") {
-		t.Errorf("two prices: reason %q", reason)
-	}
-	prices[1].usd = 0
-	if p, reason := findPrice(prices, "Requests-Tier5", requestOp); reason != "" || p.usd != 0 {
-		t.Errorf("the same price twice: %+v, %q", p, reason)
-	}
-	if _, reason := findPrice(prices, "Requests-Tier5", storageOp); reason != "" {
-		t.Errorf("storageOp takes the one without an operation: %q", reason)
-	}
-}
-
 // A bucket in GovCloud (US), a China Region or another partition's (ISO, European Sovereign Cloud) gets no estimate,
 // with the reason, and no lookup: their credentials can't sign for the aws partition's Price List, and China's prices
 // aren't in USD.
@@ -347,84 +294,5 @@ func TestEstimateGovCloudChina(t *testing.T) {
 			t.Errorf("%s: estimate %+v after %d lookups, want no estimate (%s...) and no lookup", region, e,
 				prices.calls, want)
 		}
-	}
-}
-
-// The Price List client verifies TLS even under --no-verify-ssl, which is for an S3 endpoint's self-signed
-// certificate: an insecure client there would let anyone on the path change the prices. Without the flag it keeps
-// the session's own client.
-func TestPricingClientVerifiesTLS(t *testing.T) {
-	insecure := insecureHTTPClient()
-	sess := &awsSession{cfg: aws.Config{HTTPClient: insecure}, insecure: true}
-	c, ok := newPricingClient(sess, "ap-southeast-2").(*pricing.Client)
-	if !ok {
-		t.Fatal("newPricingClient isn't a *pricing.Client")
-	}
-	if got := c.Options().Region; got != "ap-south-1" {
-		t.Errorf("region %s, want ap-south-1", got)
-	}
-	b, ok := c.Options().HTTPClient.(*awshttp.BuildableClient)
-	if !ok || b == insecure {
-		t.Fatalf("--no-verify-ssl: HTTP client %T, want a new *awshttp.BuildableClient", c.Options().HTTPClient)
-	}
-	if tls := b.GetTransport().TLSClientConfig; tls != nil && tls.InsecureSkipVerify {
-		t.Error("--no-verify-ssl: the Price List client skips TLS verification")
-	}
-
-	c = newPricingClient(&awsSession{cfg: aws.Config{HTTPClient: insecure}}, "us-east-1").(*pricing.Client)
-	if c.Options().HTTPClient != insecure {
-		t.Errorf("without --no-verify-ssl: HTTP client %T, want the session's", c.Options().HTTPClient)
-	}
-}
-
-// Under --no-verify-ssl the Price List client is the session's client, verifying: it keeps the custom CA bundle
-// (AWS_CA_BUNDLE or a profile's ca_bundle, which the SDK adds as RootCAs) and the proxy, so a TLS-intercepting proxy
-// still gets an estimate, and the session's own client still skips verification. A client that isn't the SDK's
-// BuildableClient is replaced with a new one.
-func TestPricingClientKeepsCABundle(t *testing.T) {
-	roots := x509.NewCertPool()
-	proxy, _ := url.Parse("http://proxy.example:3128")
-	insecure := insecureHTTPClient().WithTransportOptions(func(tr *http.Transport) {
-		tr.TLSClientConfig.RootCAs = roots
-		tr.Proxy = http.ProxyURL(proxy)
-	})
-	sess := &awsSession{cfg: aws.Config{HTTPClient: insecure}, insecure: true}
-	c := newPricingClient(sess, "us-east-1").(*pricing.Client)
-	b, ok := c.Options().HTTPClient.(*awshttp.BuildableClient)
-	if !ok {
-		t.Fatalf("HTTP client %T, want a *awshttp.BuildableClient", c.Options().HTTPClient)
-	}
-	tr := b.GetTransport()
-	if tr.TLSClientConfig == nil || tr.TLSClientConfig.InsecureSkipVerify {
-		t.Error("the Price List client skips TLS verification")
-	}
-	if tr.TLSClientConfig != nil && tr.TLSClientConfig.RootCAs != roots {
-		t.Error("the Price List client dropped the session's RootCAs")
-	}
-	req := &http.Request{URL: &url.URL{Scheme: "https", Host: "api.pricing.us-east-1.amazonaws.com"}}
-	if got, err := tr.Proxy(req); err != nil || got == nil || got.String() != proxy.String() {
-		t.Errorf("proxy %v (%v), want %s", got, err, proxy)
-	}
-	if !insecure.GetTransport().TLSClientConfig.InsecureSkipVerify {
-		t.Error("the session's client now verifies TLS: --no-verify-ssl no longer applies to S3")
-	}
-
-	sess = &awsSession{cfg: aws.Config{HTTPClient: http.DefaultClient}, insecure: true}
-	c = newPricingClient(sess, "us-east-1").(*pricing.Client)
-	if _, ok := c.Options().HTTPClient.(*awshttp.BuildableClient); !ok {
-		t.Errorf("another client: HTTP client %T, want a new *awshttp.BuildableClient", c.Options().HTTPClient)
-	}
-}
-
-// A global endpoint_url (the session's BaseEndpoint), meant for an S3-compatible server, isn't used for the Price
-// List lookups, which go to AWS's own endpoint.
-func TestPricingClientIgnoresGlobalEndpoint(t *testing.T) {
-	sess := &awsSession{cfg: aws.Config{BaseEndpoint: aws.String("https://s3.example.com")}}
-	c, ok := newPricingClient(sess, "ap-southeast-2").(*pricing.Client)
-	if !ok {
-		t.Fatal("newPricingClient isn't a *pricing.Client")
-	}
-	if ep := c.Options().BaseEndpoint; ep != nil {
-		t.Errorf("the Price List client's BaseEndpoint is %q, want none", *ep)
 	}
 }
