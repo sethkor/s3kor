@@ -1113,9 +1113,9 @@ func TestAWSFilters(t *testing.T) {
 			t.Errorf("files %q, want %q", got, want)
 		}
 	})
-	t.Run("tar to stdout", func(t *testing.T) {
-		res := s3korAWS(t, "cp", "-r", "--tar", "-", s3uri(awsMain, golden(tree)))
-		tr := tar.NewReader(strings.NewReader(res.stdout))
+	checkTar := func(t *testing.T, archive string) {
+		t.Helper()
+		tr := tar.NewReader(strings.NewReader(archive))
 		var got []string
 		for {
 			hdr, err := tr.Next()
@@ -1149,6 +1149,18 @@ func TestAWSFilters(t *testing.T) {
 		slices.Sort(got)
 		if want := goldenUnder(tree); !slices.Equal(got, want) {
 			t.Errorf("archive holds %q, want %q", got, want)
+		}
+	}
+	t.Run("tar to stdout", func(t *testing.T) {
+		checkTar(t, s3korAWS(t, "cp", "-r", "--tar", "-", s3uri(awsMain, golden(tree))).stdout)
+	})
+	t.Run("tar to S3", func(t *testing.T) {
+		archive, manifest := s3uri(awsMain, p+"tree.tar"), s3uri(awsMain, p+"tree.jsonl")
+		s3korAWS(t, "cp", "-r", "--no-clobber", "--tar", archive, "--tar-manifest", manifest, s3uri(awsMain, golden(tree)))
+		data := s3korAWS(t, "cat", archive).stdout
+		checkTar(t, data)
+		if m := s3korAWS(t, "cat", manifest).stdout; m == "" || !strings.Contains(data, m) {
+			t.Errorf("the manifest uploaded (%d bytes) isn't the archive's", len(m))
 		}
 	})
 	t.Run("stdin and stdout", func(t *testing.T) {

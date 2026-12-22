@@ -165,7 +165,7 @@ func withObjectProps(f objectPropsFlags) copierOption {
 			cp.replaceMetadata = true
 		}
 
-		if cp.source.Scheme == "s3" && cp.dest.Scheme == "s3" && !cp.replaceMetadata && setsHeaders(*t) {
+		if cp.source.Scheme == "s3" && cp.dest.Scheme == "s3" && !cp.tarUpload && !cp.replaceMetadata && setsHeaders(*t) {
 			return errors.New("an S3 to S3 copy keeps each source object's metadata and headers: add " +
 				"--metadata-directive REPLACE to set them from --content-type, --cache-control, --content-encoding, " +
 				"--content-disposition and --expires instead")
