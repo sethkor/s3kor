@@ -14,11 +14,13 @@
 # Scoop manifest as bucket/s3kor.json in the same repository, and last the winget manifest, pushed to a fork of
 # microsoft/winget-pkgs with a pull request to microsoft/winget-pkgs.
 #
-# Needs HOMEBREW_TAP_TOKEN (for the cask and the Scoop manifest), a fine-grained token with contents: write on
-# sethkor/homebrew-tap only, as a secret of the `release` environment, which only master may deploy to: no workflow on
-# any other branch can read it. For winget, the same environment holds WINGET_GITHUB_TOKEN, a classic public_repo
-# token of a separate account that has Write on nothing of sethkor's and owns the fork, and the variable
-# WINGET_FORK_OWNER, that account's name; without both, the winget step is skipped with a notice.
+# Needs two secrets of the `release` environment, which only master may deploy to, so no workflow on any other branch
+# can read them: RELEASE_TAG_KEY, the private half of a deploy key with write access here, for the tag, and
+# HOMEBREW_TAP_TOKEN, a fine-grained token with contents: write on sethkor/homebrew-tap only, for the cask and the
+# Scoop manifest. For winget, the same environment holds WINGET_GITHUB_TOKEN, a classic public_repo
+# token of the maintainer's machine account, which owns the fork and has Write here (CONTRIBUTING.md, Releases, says
+# what the token could do), and the variable WINGET_FORK_OWNER, that account's name; without both, the winget job
+# does nothing but say so in a notice.
 name: Release
 
 on:
@@ -109,15 +111,48 @@ jobs:
       benchmark: ${{ inputs.benchmark }}
       accept-slower: ${{ inputs.accept-slower }}
 
-  release:
+  # The tag, made with a deploy key: the "release tags: creation" ruleset lets only administrators and deploy keys make
+  # v* tags, so a token with Write here can't tag code of its own for `go install …@latest` (CONTRIBUTING.md, Releases). GitHub
+  # Actions' own token can't be let past it in a personal account's repository. A job of its own, with no action and no
+  # checkout, so nothing else is on the machine that holds the key.
+  tag:
     needs: [version, checks, integration-aws]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    steps:
+      - name: Tag the commit the checks ran on
+        env:
+          GH_TOKEN: ${{ github.token }}   # only to read GitHub's host keys
+          KEY: ${{ secrets.RELEASE_TAG_KEY }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::the release environment has no RELEASE_TAG_KEY (CONTRIBUTING.md, Releases)"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$KEY" >"$RUNNER_TEMP/key"
+          # GitHub's own host keys, over HTTPS, so ssh can't be sent to another host.
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' >"$RUNNER_TEMP/hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/hosts"
+          git init -q "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          git fetch -q --depth=1 "git@github.com:$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git push "git@github.com:$GITHUB_REPOSITORY.git" "$GITHUB_SHA:refs/tags/$TAG"
+
+  release:
+    needs: [version, checks, integration-aws, tag]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: release
     permissions:
-      contents: write      # create the tag and the release
+      contents: write      # create the release
       id-token: write      # sign the provenance attestation
       attestations: write
+    outputs:
+      winget-manifests: ${{ steps.winget.outputs.manifests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,17 +180,18 @@ jobs:
             echo "::warning::no benchmarks from the benchmarks job: the release goes without them"
             rm -f "$BENCH/benchmarks.json" "$BENCH/benchmarks.md"
           fi
-      - name: Tag the commit the checks ran on
-        # On GitHub too, before GoReleaser: its github-native notes need a tag GitHub knows. A run that fails after
-        # this leaves the tag, so release again with the next version (the release tags ruleset keeps tags in place).
-        # That ruleset must block only updates and deletions of tags, never their creation: this POST is made with
-        # GITHUB_TOKEN, which a creation rule would refuse unless GitHub Actions were a bypass actor. It doesn't today.
+      - name: The tag is this commit's, and has no release yet
+        # A re-run after GoReleaser made a release, even a draft, stops here: release again with the next version.
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --jq .ref
-          git tag "$TAG" "$GITHUB_SHA"
+          fail() { echo "::error::$*"; exit 1; }
+          [ "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA" ] || fail "$TAG isn't on $GITHUB_SHA"
+          # The list has drafts too, which reading one release by its tag leaves out.
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id") ||
+            fail "couldn't list the releases"
+          [ -z "$ids" ] || fail "$TAG already has a release or a draft: release again with the next version"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -213,7 +249,7 @@ jobs:
           echo "::group::$f"; cat "$f"; echo "::endgroup::"
           sha=$(sha_of Casks/s3kor.rb)
           # The contents API's sha is the git blob sha, so if the tap already has this exact cask there is no tap
-          # commit. (A re-run of the job never gets here: it fails earlier, at the tag POST, as the tag exists.) On its
+          # commit. (A re-run of the job never gets here: it stops earlier, as the tag has a release.) On its
           # own line, so a failed hash-object stops the step rather than matching a missing cask's empty sha.
           new=$(git hash-object --no-filters "$f")
           if [ -n "$sha" ] && [ "$sha" = "$new" ]; then
@@ -267,6 +303,35 @@ jobs:
             gh api -X PUT "$path" -f branch=master -f message="s3kor $TAG (Scoop)" \
               -f content="$(base64 -w0 "$f")" ${sha:+-f sha="$sha"} --jq '.commit.html_url'
           fi
+      - name: Hand the winget manifests to the winget job
+        # An output, not an artifact: the winget job then needs no action to fetch it, and re-running that job alone
+        # gets this run's files. One JSON object, file name to text. A missing one is a warning here, since the release
+        # is out by now and this job can't be re-run (the tag has a release); the winget job then fails on it.
+        id: winget
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          dir=dist/winget/manifests/s/sethkor/s3kor/${TAG#v}
+          files=(sethkor.s3kor.yaml sethkor.s3kor.installer.yaml sethkor.s3kor.locale.en-US.yaml)
+          for f in "${files[@]}"; do
+            if [ ! -s "$dir/$f" ]; then
+              echo "::warning::GoReleaser wrote no $dir/$f" >&2
+              continue
+            fi
+            jq -n --arg name "$f" --rawfile text "$dir/$f" '{($name): $text}'
+          done | jq -sc 'add // {}' >"$RUNNER_TEMP/winget.json"
+          echo "manifests=$(cat "$RUNNER_TEMP/winget.json")" >>"$GITHUB_OUTPUT"
+
+  # A job of its own, so nothing the release job ran (GoReleaser, the actions) is on the machine that holds the winget
+  # token, which could push and tag here (CONTRIBUTING.md, Releases). It checks nothing out, uses no action, and
+  # GITHUB_TOKEN has no permission in it. If it fails, re-run it alone: the release is already out.
+  winget:
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
       - name: Open the winget pull request
         # Last, as it is the one that waits on Microsoft: pushes the manifest GoReleaser wrote to the fork of
         # microsoft/winget-pkgs owned by the account named in WINGET_FORK_OWNER (a variable of the release
@@ -276,6 +341,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
           FORK_OWNER: ${{ vars.WINGET_FORK_OWNER }}
+          MANIFESTS: ${{ needs.release.outputs.winget-manifests }}
           TAG: ${{ needs.version.outputs.tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -287,17 +353,24 @@ jobs:
           [[ $FORK_OWNER =~ ^[A-Za-z0-9-]+$ ]] || fail "WINGET_FORK_OWNER '$FORK_OWNER' isn't a GitHub account name"
           version=${TAG#v}
           pkg=manifests/s/sethkor/s3kor
-          dir=dist/winget/$pkg/$version
+          dir=winget
+          mkdir -p "$dir"
           files=(sethkor.s3kor.yaml sethkor.s3kor.installer.yaml sethkor.s3kor.locale.en-US.yaml)
           for f in "${files[@]}"; do
-            [ -s "$dir/$f" ] || fail "GoReleaser wrote no $dir/$f"
-            # In the log, so a failed step can be finished by hand (CONTRIBUTING.md, Releases).
+            jq -ej --arg name "$f" '.[$name] // empty' <<<"$MANIFESTS" >"$dir/$f" || fail "the release job passed on no $f"
             echo "::group::$dir/$f"; cat "$dir/$f"; echo "::endgroup::"
           done
           inst=$dir/sethkor.s3kor.installer.yaml
           if ! grep -q 'Architecture: x64' "$inst" || ! grep -q 'Architecture: arm64' "$inst"; then
             fail "$inst lacks the amd64 or arm64 build"
           fi
+          # The files come from the release job: only this release's own downloads go to Microsoft.
+          urls=$(sed -n 's/^[ -]*InstallerUrl: *//p' "$inst" | tr -d "\"'")
+          [ -n "$urls" ] || fail "$inst names no installer"
+          while read -r url; do
+            [[ $url == "https://github.com/sethkor/s3kor/releases/download/$TAG/"* ]] ||
+              fail "$inst has an installer that isn't one of $TAG's downloads"
+          done <<<"$urls"
           upstream=repos/microsoft/winget-pkgs
           fork=repos/$FORK_OWNER/winget-pkgs
           branch=s3kor-$version
@@ -349,7 +422,7 @@ jobs:
             # The checklist's text, its "1.28 schema" box included, is the template's verbatim; it isn't derived from
             # $schema (GoReleaser's ManifestVersion), so keep it in step when winget-pkgs' template changes.
             schema=$(sed -n 's/^ManifestVersion: *//p' "$dir/sethkor.s3kor.yaml")
-            schema=${schema:-unknown}
+            [[ $schema =~ ^[0-9.]+$ ]] || schema=unknown
             cat >winget-body.md <<EOF
           ## 📖 Description
 
@@ -373,7 +446,7 @@ jobs:
           - [ ] Tested manifest locally with \`winget install --manifest <path>\`
           - [ ] Manifest conforms to the [1.28 schema](https://github.com/microsoft/winget-pkgs/tree/master/doc/manifest/schema/1.28.0)
           EOF
-            # In the log too, for a pull request opened by hand (CONTRIBUTING.md, Releases).
+            # In the log too, so it can be read there.
             echo "::group::pull request description"; cat winget-body.md; echo "::endgroup::"
             gh api -X POST "$upstream/pulls" -f title="$title" -f head="$FORK_OWNER:$branch" -f base=master \
               -F body=@winget-body.md --jq .html_url
