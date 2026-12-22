@@ -19,7 +19,7 @@ import (
 
 func init() {
 	wantFlags["restore"] = append([]string{"quiet q false", "recursive r false", "days  ", "tier  Standard",
-		"yes  false", "status  false", "estimate  false", "concurrent c 30", "version-id  "}, selectFlagNames...)
+		"yes  false", "status  false", "estimate  false", "concurrent c 30", "version-id  ", "parallel-listing  true"}, selectFlagNames...)
 }
 
 // restoreStub is an S3 for restore's tests: a listing of objects (key to storage class, "" leaving the class out, as

@@ -64,6 +64,9 @@ type BucketLister struct {
 	sel *selection
 	// keyOrder keeps the listing in key order (ls): one request at a time, never folders or key ranges in parallel.
 	keyOrder bool
+	// serial (--no-parallel-listing) lists one page at a time, as with threads 1, which it leaves alone: transfers and
+	// deletes keep -c.
+	serial bool
 	// onExcluded, when set (sync --delete to a local folder), is called with each listed key sel leaves out, from any
 	// of the listing's goroutines, several at once: it must be safe for that (excludedSource locks).
 	onExcluded func(key string)
@@ -307,9 +310,10 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
 
-	// A single key (mv without -r) is one listing's worth of work, and ls keeps its key order: both list serially.
+	// A single key (mv without -r) is one listing's worth of work, ls keeps its key order, and serial is the user's
+	// choice: each lists serially.
 	workers := min(listWorkers, bl.threads)
-	if bl.onlyKey != "" || bl.keyOrder {
+	if bl.onlyKey != "" || bl.keyOrder || bl.serial {
 		workers = 1
 	}
 	// --start-after and --stop-at bound the listing, but not for a single key (mv without -r): before the range, it
@@ -507,7 +511,7 @@ func NewBucketListerWithSvc(source url.URL, sel *selection, versions bool, threa
 }
 
 // listWorkers is how many folders, or key ranges of a flat key space, a listing lists at once beside the serial one, at
-// most: the -c of the command caps it (issue 188).
+// most: the -c of the command caps it (issue 188), and --no-parallel-listing makes it none.
 const listWorkers = 16
 
 // maxDescend is how many levels a listing goes down to find more than one folder to list in parallel: the prefix
@@ -909,7 +913,7 @@ func (r *race) sift(keys []types.Object) (give []types.Object, after string, err
 	for _, o := range keys {
 		key := aws.ToString(o.Key)
 		if r.seen != "" && key <= r.seen {
-			return nil, "", fmt.Errorf("%w: %q after %q", errKeyOrder, key, r.seen)
+			return nil, "", fmt.Errorf("%w: %q after %q%s", errKeyOrder, key, r.seen, serialHint)
 		}
 		r.seen = key
 		if f := r.folderOf(key); f != "" && r.taken[f] != nil {

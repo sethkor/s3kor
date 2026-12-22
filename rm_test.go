@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	wantFlags["rm"] = append([]string{"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30", "version-id  "}, selectFlagNames...)
+	wantFlags["rm"] = append([]string{"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "concurrent c 30", "version-id  ", "parallel-listing  true"}, selectFlagNames...)
 }
 
 // https://github.com/sethkor/s3kor/issues/159: rm --multi-part aborts only the uploads of the keys rm selects. A

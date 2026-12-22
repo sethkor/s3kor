@@ -125,6 +125,24 @@ func TestIntegrationParallelListing(t *testing.T) {
 		}
 	})
 
+	t.Run("--no-parallel-listing: one page at a time, every key once", func(t *testing.T) {
+		res := s3kor(t, "du", "--no-parallel-listing", "s3://"+bucket)
+		if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+			t.Errorf("du:\n%s\nwant\n%s", res.stdout, w)
+		}
+		if delimited(res) != 0 {
+			t.Errorf("du made %d delimited listings, want none", delimited(res))
+		}
+		dst := t.TempDir()
+		res = s3kor(t, "sync", "-q", "--no-parallel-listing", "s3://"+bucket+"/", dst)
+		if got := localKeys(t, dst); !slices.Equal(got, want) {
+			t.Errorf("sync copied %d files, want the bucket's %d keys", len(got), len(want))
+		}
+		if delimited(res) != 0 {
+			t.Errorf("sync made %d delimited listings, want none", delimited(res))
+		}
+	})
+
 	t.Run("ls keeps key order", func(t *testing.T) {
 		res := s3kor(t, "ls", "s3://"+bucket+"/")
 		var got []string
@@ -176,6 +194,10 @@ func TestIntegrationFlatListing(t *testing.T) {
 	}
 	if ranges(res) == 0 {
 		t.Error("du listed nothing from a start-after; want key ranges listed at once")
+	}
+	res = s3kor(t, "du", "--no-parallel-listing", "s3://"+bucket)
+	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w || ranges(res) != 0 {
+		t.Errorf("du --no-parallel-listing, %d requests from a start-after:\n%s\nwant none, and\n%s", ranges(res), res.stdout, w)
 	}
 	res = s3kor(t, "ls", "s3://"+bucket+"/")
 	if got := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n"); !slices.Equal(got, want) || ranges(res) != 0 {

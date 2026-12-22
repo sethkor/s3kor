@@ -6,13 +6,14 @@ import (
 
 // sync's flags and arguments; sync itself is made in the command table (commands.go).
 var (
-	syncSource      = syncOp.Arg("source", "file or s3 location").Required().String()
-	syncDestination = syncOp.Arg("destination", "file or s3 location").Required().String()
-	syncQuiet       = syncOp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
-	syncConcurrent  = concurrentFlag(syncOp, DefaultTransferConcurrent, transferConcurrentHelp)
-	syncSSE         = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
-	syncSSEKMSKeyID = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	syncACL         = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+	syncSource          = syncOp.Arg("source", "file or s3 location").Required().String()
+	syncDestination     = syncOp.Arg("destination", "file or s3 location").Required().String()
+	syncQuiet           = syncOp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
+	syncConcurrent      = concurrentFlag(syncOp, DefaultTransferConcurrent, transferConcurrentHelp)
+	syncParallelListing = parallelListingFlag(syncOp)
+	syncSSE             = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
+	syncSSEKMSKeyID     = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
+	syncACL             = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
 		string(types.ObjectCannedACLBucketOwnerRead),
@@ -64,6 +65,7 @@ func runSync(sess *awsSession, rep reporter) error {
 		withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}),
 		withObjectProps(syncProps),
 		withSkipArchived(*syncSkipArchived),
+		withParallelListing(*syncParallelListing),
 		withSelection(syncSelect))
 	err = asSetupError(err)
 	if err == nil {

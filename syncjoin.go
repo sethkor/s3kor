@@ -104,6 +104,9 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		return nil
 	}
 	j := &syncJoin{sy: sy, workers: max(1, min(listWorkers, sy.concurrent())), scope: sy.deleteScope()}
+	if sy.serialListing {
+		j.workers = 1 // --no-parallel-listing: serially, as with -c 1 (fanOut)
+	}
 	switch {
 	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
 		src, ok := sy.s3SourceSide()
@@ -298,7 +301,7 @@ func (j *syncJoin) listable(sub string) bool {
 // truncated and falls in few folders, so they are big enough to list one at a time. Otherwise (small folders, or few
 // keys) it joins everything serially, which takes fewer requests: a folder's listing costs a request however few keys
 // it has. A first page that fails goes folder by folder, whose listings report the failure.
-// With one worker (-c 1) it is always serial: folder by folder would only cost more requests.
+// With one worker (-c 1, --no-parallel-listing) it is always serial: folder by folder would only cost more requests.
 func (j *syncJoin) fanOut() bool {
 	if j.workers == 1 {
 		return false
@@ -607,7 +610,8 @@ func (j *syncJoin) fail(side joinSide, err error) {
 		return
 	}
 	if errors.Is(err, errKeyOrder) || errors.Is(err, errKeyMismatch) {
-		err = fmt.Errorf("%w; give --no-merge-join to compare through the destination's whole listing instead", err)
+		err = fmt.Errorf("%w; give --no-merge-join to compare through the destination's whole listing instead, "+
+			"with --no-parallel-listing if the store doesn't list keys in byte order", err)
 	}
 	side.fail(err)
 }

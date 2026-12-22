@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -165,6 +166,8 @@ func oddKeys(n int) []string {
 	return keys
 }
 
+// Each case runs in a synctest bubble: the fake's delays pass on the bubble's clock, which moves only once every goroutine
+// is waiting, so how far the ranges get ahead of the serial listing doesn't depend on how busy the machine is.
 func TestListSpans(t *testing.T) {
 	hash := func(i int) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(i))))[:32] }
 	each := func(n int, key func(i int) string) []string {
@@ -210,32 +213,34 @@ func TestListSpans(t *testing.T) {
 				if !slices.IsSorted(c.keys) {
 					t.Fatal("the test's keys aren't in key order")
 				}
-				b := &flatBucket{keys: c.keys, pageSize: 100, delay: 5 * time.Millisecond}
-				b.before = func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
-					if in.StartAfter == nil { // slower than the ranges, so a stall of theirs doesn't decide the test
-						time.Sleep(3 * b.delay)
+				synctest.Test(t, func(t *testing.T) {
+					b := &flatBucket{keys: c.keys, pageSize: 100, delay: 5 * time.Millisecond}
+					b.before = func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+						if in.StartAfter == nil { // slower than the ranges, so that they get ahead of it
+							time.Sleep(3 * b.delay)
+						}
+						return nil, nil
 					}
-					return nil, nil
-				}
-				got, err := listed(t.Context(), b, c.prefix, workers)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !slices.Equal(got, c.keys) {
-					t.Fatalf("listed %d keys, want %d, each once", len(got), len(c.keys))
-				}
-				plain := (len(c.keys) + b.pageSize - 1) / b.pageSize
-				all, serial, begun := b.counts()
-				t.Logf("%d requests (%d the serial listing's, %d ranges begun) for %d pages", all, serial, begun, plain)
-				if most := spanRequests(len(c.keys), b.pageSize, workers); all > most || serial > plain {
-					t.Errorf("%d requests, %d of them the serial listing's; want at most %d, and %d", all, serial, most, plain)
-				}
-				if b.top > workers+1 {
-					t.Errorf("%d requests at once, want at most %d", b.top, workers+1)
-				}
-				if c.split && serial*3 > plain*2 {
-					t.Errorf("the serial listing made %d requests of a plain one's %d; want it spared a third", serial, plain)
-				}
+					got, err := listed(t.Context(), b, c.prefix, workers)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(got, c.keys) {
+						t.Fatalf("listed %d keys, want %d, each once", len(got), len(c.keys))
+					}
+					plain := (len(c.keys) + b.pageSize - 1) / b.pageSize
+					all, serial, begun := b.counts()
+					t.Logf("%d requests (%d the serial listing's, %d ranges begun) for %d pages", all, serial, begun, plain)
+					if most := spanRequests(len(c.keys), b.pageSize, workers); all > most || serial > plain {
+						t.Errorf("%d requests, %d of them the serial listing's; want at most %d, and %d", all, serial, most, plain)
+					}
+					if b.top > workers+1 {
+						t.Errorf("%d requests at once, want at most %d", b.top, workers+1)
+					}
+					if c.split && serial*3 > plain*2 {
+						t.Errorf("the serial listing made %d requests of a plain one's %d; want it spared a third", serial, plain)
+					}
+				})
 			})
 		}
 	}
@@ -334,11 +339,17 @@ func TestListSpansStores(t *testing.T) {
 			c[0], c[1] = c[1], c[0]
 		}
 	}
+	sortSplitsLate := func(in *s3.ListObjectsV2Input) {
+		if a := aws.ToString(in.StartAfter); a != "" && len(a) < len("k00000") {
+			in.StartAfter = aws.String(a + "4999"[:len("k00000")-len(a)])
+		}
+	}
 	for _, c := range []struct {
 		name   string
 		before func(ctx context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error)
 		after  func(in *s3.ListObjectsV2Input, out *s3.ListObjectsV2Output)
 		want   string // in the error; "" for every key once
+		hint   bool   // the error names --no-parallel-listing
 		plain  bool   // the serial listing gave every key
 	}{
 		{name: "a range refused", plain: true,
@@ -384,7 +395,7 @@ func TestListSpansStores(t *testing.T) {
 			}},
 		{name: "keys out of order from the start", plain: true,
 			after: func(_ *s3.ListObjectsV2Input, out *s3.ListObjectsV2Output) { swap(out) }},
-		{name: "keys out of order in a range", want: errKeyOrder.Error(),
+		{name: "keys out of order in a range", want: errKeyOrder.Error(), hint: true,
 			after: func(in *s3.ListObjectsV2Input, out *s3.ListObjectsV2Output) {
 				if in.StartAfter != nil && in.ContinuationToken != nil {
 					swap(out)
@@ -393,37 +404,50 @@ func TestListSpansStores(t *testing.T) {
 		// Every listing's keys ascend, but the store sorts the split points (short names) after some keys that sort
 		// after them: k05000 to k05499 come before "k05". Neither the listing that stops at k05000 nor the one that
 		// starts after k05 gives them.
-		{name: "split points sorted otherwise", want: errKeyOrder.Error(),
+		{name: "split points sorted otherwise", want: errKeyOrder.Error(), hint: true,
 			before: func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
-				if a := aws.ToString(in.StartAfter); a != "" && len(a) < len("k00000") {
-					in.StartAfter = aws.String(a + "4999"[:len("k00000")-len(a)])
+				sortSplitsLate(in)
+				return nil, nil
+			}},
+		// The same, and every one-key request that would show it fails: the command fails too, rather than take the
+		// ranges' keys for all of them (joined).
+		{name: "where two ranges meet can't be checked", want: "InternalError", hint: true,
+			before: func(_ context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+				if aws.ToInt32(in.MaxKeys) == 1 {
+					return nil, &smithy.GenericAPIError{Code: "InternalError"}
 				}
+				sortSplitsLate(in)
 				return nil, nil
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b := &flatBucket{keys: numbered("k", 20000), pageSize: 1000, delay: 5 * time.Millisecond, before: c.before,
-				after: c.after}
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-			defer cancel()
-			got, err := listed(ctx, b, "", 8)
-			all, serial, _ := b.counts()
-			if c.want != "" {
-				if err == nil || !strings.Contains(err.Error(), c.want) {
-					t.Fatalf("error %v, %d keys listed; want an error, %s", err, len(got), c.want)
+			synctest.Test(t, func(t *testing.T) { // on the bubble's clock, as TestListSpans
+				b := &flatBucket{keys: numbered("k", 20000), pageSize: 1000, delay: 5 * time.Millisecond, before: c.before,
+					after: c.after}
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				got, err := listed(ctx, b, "", 8)
+				all, serial, _ := b.counts()
+				if c.want != "" {
+					if err == nil || !strings.Contains(err.Error(), c.want) {
+						t.Fatalf("error %v, %d keys listed; want an error, %s", err, len(got), c.want)
+					}
+					if named := strings.Contains(err.Error(), "--no-parallel-listing"); named != c.hint {
+						t.Errorf("error %v; want it to name --no-parallel-listing: %v", err, c.hint)
+					}
+					return
 				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(got, b.keys) {
-				t.Errorf("listed %d keys, want %d, each once", len(got), len(b.keys))
-			}
-			if c.plain && (serial != 20 || all > 20+spareRequests+20/4) {
-				t.Errorf("%d requests, %d of them the serial listing's; want its 20 pages and at most %d more", all, serial,
-					spareRequests+20/4)
-			}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, b.keys) {
+					t.Errorf("listed %d keys, want %d, each once", len(got), len(b.keys))
+				}
+				if c.plain && (serial != 20 || all > 20+spareRequests+20/4) {
+					t.Errorf("%d requests, %d of them the serial listing's; want its 20 pages and at most %d more", all, serial,
+						spareRequests+20/4)
+				}
+			})
 		})
 	}
 }

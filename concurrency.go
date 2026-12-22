@@ -44,6 +44,14 @@ func concurrentFlag(cmd *kingpin.CmdClause, def int, help string) *int {
 	return (*int)(v)
 }
 
+// parallelListingFlag adds the shared --parallel-listing flag to a command, on by default: --no-parallel-listing lists
+// one page at a time, whatever -c is (BucketLister.serial).
+func parallelListingFlag(cmd *kingpin.CmdClause) *bool {
+	return cmd.Flag("parallel-listing", "List a large prefix by several folders or key ranges at once; "+
+		"--no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order "+
+		"(README: Concurrency)").Default("true").Bool()
+}
+
 // maxServerSideCopies caps the server-side copies in flight of an S3 to S3 copy with the same credentials: 1,000
 // times --concurrent, as before, but no more than v0.2.2's default gave (30 x 1,000). S3 takes about 3,500 copies a
 // second per prefix, so far fewer already reach that rate; more only adds SlowDown retries and connections

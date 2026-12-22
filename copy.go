@@ -105,6 +105,8 @@ type BucketCopier struct {
 	// skipArchived (--skip-archived) skips a source S3 won't read because it's archived, rather than failing it
 	// (skipIfArchived).
 	skipArchived bool
+	// serialListing (--no-parallel-listing) lists each side one page at a time (BucketLister.serial).
+	serialListing bool
 
 	// overwrite is --no-clobber, --if-size-differ and --if-source-newer (overwrite.go); zero overwrites.
 	overwrite overwritePolicy
@@ -201,6 +203,14 @@ func (cp *BucketCopier) skipIfArchived(err copyError) bool {
 func withSkipArchived(skip bool) copierOption {
 	return func(cp *BucketCopier) error {
 		cp.skipArchived = skip
+		return nil
+	}
+}
+
+// withParallelListing sets whether the listings may go by folder or key range in parallel (--parallel-listing).
+func withParallelListing(parallel bool) copierOption {
+	return func(cp *BucketCopier) error {
+		cp.serialListing = !parallel
 		return nil
 	}
 }
@@ -1439,6 +1449,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.srcObjects = make(chan []types.Object, threads)
 		cp.srcLister.objects = cp.srcObjects
 		cp.srcLister.threads = threads
+		cp.srcLister.serial = cp.serialListing
 		cp.srcLister.sizeChan = cp.sizeChan
 		if cp.toName {
 			// Copied to one name, so only the key itself, not the others it prefixes (x.txt.bak too would overwrite it).
