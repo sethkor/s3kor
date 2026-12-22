@@ -13,7 +13,7 @@ import (
 )
 
 // The real-S3 tests' own timings, an early and approximate sign that a change made something slower: every run of
-// integration-aws.yml, branch pushes included, records how long each test took, and compares it with the median of
+// integration-aws.yml, itest/ pushes included, records how long each test took, and compares it with the median of
 // the last successful master runs. Only ever a warning: the tests run 8 at a time against real S3 from a shared
 // runner, so their timings are noisy, which the ratio and the floor allow for.
 const (
