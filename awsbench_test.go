@@ -57,8 +57,11 @@ type benchOp struct {
 	objects    int
 	throughput bool // MiB/s means something: the bytes cross the network or are copied in S3
 	n          int  // rounds, if fewer than S3KOR_AWS_BENCH_N's
-	prepare    func(t *testing.T, i int) []string
-	after      func(t *testing.T, i int)
+	// from names the benchmark whose sample i this one's sample i works on: if that one's was timed and failed, it may
+	// have left only part of it, so this one's is skipped.
+	from    string
+	prepare func(t *testing.T, i int) []string
+	after   func(t *testing.T, i int)
 }
 
 func TestAWSBench(t *testing.T) {
@@ -129,6 +132,9 @@ func TestAWSBench(t *testing.T) {
 	// baseFailed: the base binary failed a sample of that benchmark, so it times this build alone after that, and the
 	// gate reports the missing base as a hole rather than losing this build's times too.
 	baseFailed := make([]bool, len(ops))
+	// partial holds the samples that started and didn't succeed, by sampleKey (benchOp.from).
+	partial := map[string]bool{}
+	sampleKey := func(op string, i int) string { return fmt.Sprintf("%s/%d", op, i) }
 	var last time.Duration // the last round's time
 	for round := range n {
 		// Go's -timeout panics and loses every line; stop before a round that wouldn't finish, and keep the rest.
@@ -154,7 +160,12 @@ func TestAWSBench(t *testing.T) {
 			// a hole.
 			failed[i] = !t.Run(fmt.Sprintf("%s-round%d", op.name, round+1), func(t *testing.T) {
 				for _, b := range bins {
+					if op.from != "" && partial[sampleKey(op.from, b.i)] {
+						t.Logf("no sample %d: %s's failed, and may have left only part of it", b.i, op.from)
+						continue
+					}
 					args := op.prepare(t, b.i)
+					partial[sampleKey(op.name, b.i)] = true
 					start := time.Now()
 					res := runBinAWS(t, b.path, nil, args...)
 					took := time.Since(start).Seconds()
@@ -167,6 +178,7 @@ func TestAWSBench(t *testing.T) {
 					if res.code != 0 {
 						t.Fatalf("%s %s: exit %d\nstderr: %s", b.path, strings.Join(args, " "), res.code, res.stderr)
 					}
+					delete(partial, sampleKey(op.name, b.i))
 					*b.seconds = append(*b.seconds, took)
 					if op.after != nil {
 						op.after(t, b.i)
@@ -317,8 +329,8 @@ func benchOps(t *testing.T) []benchOp {
 		},
 		{
 			// Removes what copy-1000-small-s3-to-s3 made, one copy a sample: with S3KOR_AWS_BENCH_OPS naming it
-			// alone, it makes its own first.
-			name: "rm-1000-small", objects: benchSmall,
+			// alone, it makes its own first; a copy that failed gives no sample.
+			name: "rm-1000-small", objects: benchSmall, from: "copy-1000-small-s3-to-s3",
 			prepare: func(t *testing.T, i int) []string {
 				return []string{"rm", "-r", "--all-versions", seeded(t, "cp", fmt.Sprintf("small-copy-%d/", i))}
 			},

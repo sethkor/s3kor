@@ -156,7 +156,11 @@ jobs:
           set -o pipefail
           mkdir -p bench
           if [ -z "$S3KOR_B2_KEY_ID" ] || [ -z "$S3KOR_B2_KEY" ]; then
-            echo "::notice::no B2 key, so TestAWSTwoProviders is skipped"
+            if [ "$S3KOR_B2_READY" = 1 ]; then
+              echo "::notice::no B2 key, though S3KOR_B2_READY is 1: TestAWSTwoProviders fails"
+            else
+              echo "::notice::no B2 key, so TestAWSTwoProviders is skipped"
+            fi
           fi
           go test -tags awsintegration -count=1 -parallel 8 -timeout 23m -v -run '^TestAWS' -skip '^TestAWSBench$' . 2>&1 |
             tee bench/tests.txt
@@ -287,28 +291,32 @@ jobs:
           where=${INPUT_WHERE:-${VAR_WHERE:-github}}
           case $where in
             github | codebuild) ;;
-            *) echo "::error::bench_where '$where': want github or codebuild"; exit 1 ;;
+            *) echo "::error::bench_where: want github or codebuild"; exit 1 ;;
           esac
           if [ "$where" = codebuild ] && [[ ! $S3KOR_BENCH_PROJECT =~ ^s3kor-bench-[a-z]+$ ]]; then
-            echo "::error::the CodeBuild project '$S3KOR_BENCH_PROJECT': want s3kor-bench-NAME"
+            echo "::error::the CodeBuild project (bench_project, or its variable): want s3kor-bench-NAME"
             exit 1
           fi
           base=${INPUT_BASE:-$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)}
-          sha=
+          # Inputs are printed and passed on only once they're valid: one with a newline in it could otherwise add
+          # an output or a workflow command of its own.
+          sha='' name=''
           if [ -n "$base" ]; then
-            if [[ ! $base =~ ^[A-Za-z0-9._/-]+$ ]] || ! sha=$(git rev-parse -q --verify "$base^{commit}"); then
-              echo "::warning::the base '$base' isn't a tag or commit here"
-              echo "the base, $base, isn't a tag or commit here" >>bench/gaps.txt
+            if [[ $base =~ ^[A-Za-z0-9._/-]+$ ]] && sha=$(git rev-parse -q --verify "$base^{commit}"); then
+              name=$base
+            else
               sha=
+              echo "::warning::the base input isn't a tag or commit here"
+              echo "the base input isn't a tag or commit here" >>bench/gaps.txt
             fi
           else
             echo "::notice::no release tag in this commit's history: no base binary, nothing to compare with"
           fi
-          echo "::notice::benchmarks on $where, base ${base:-none} ${sha:0:12}"
+          echo "::notice::benchmarks on $where, base ${name:-none} ${sha:0:12}"
           {
             echo "where=$where"
             echo "base=$sha"
-            echo "base-name=$base"
+            echo "base-name=$name"
           } >>"$GITHUB_OUTPUT"
           # The other Integration (AWS) runs in progress now (their tests share the account's S3); unknown if gh
           # can't say.
