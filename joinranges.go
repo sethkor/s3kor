@@ -36,7 +36,7 @@ type joinRange struct {
 	started    bool
 	done       bool
 	taken      [2]int
-	first      [2]string // the first name after after that the side listed, in the range or not; "" for none
+	first      [2]string // the first name the side listed when asked for those after after, in the range or not; "" for none
 	last       [2]string // the last name of the side's taken
 	next       [2]string // the first name past the end, where the side's join stopped; "" if its listing ended first
 	guesses    [2][]string
@@ -52,7 +52,7 @@ type joinRanges struct {
 	active int          // ranges not done
 	full   int          // the keys of a full page
 	limit  string       // the least after with no name past it on either side ("" for none known)
-	off    bool         // no more splitting: the store ignores start-after
+	off    bool         // no more splitting: the store gave a range a name from before it (misplaced)
 }
 
 func newJoinRanges(ctx context.Context, full int) *joinRanges {
@@ -85,7 +85,7 @@ func (m *rangeMerge) step(src, dst *joinStream) rangeStep {
 	for i, s := range streams {
 		if e := s.peek(); e != nil {
 			if m.l.after != "" && e.name <= m.l.after {
-				m.rs.ignored()
+				m.rs.misplaced(m.l, i, e.name)
 				s.pop()
 				return dropped
 			}
@@ -109,11 +109,16 @@ func (m *rangeMerge) step(src, dst *joinStream) rangeStep {
 	return joinable
 }
 
-// ignored ends the splitting: the store gave a range a name from before it, so it ignores start-after.
-func (rs *joinRanges) ignored() {
+// misplaced is told of a name side gave range l from at or before its start: the store ignores start-after, or lists in
+// some other order than bytes. It ends the splitting, and records the name as l's first if none is yet, for checkMeets: what the
+// range before stopped at may be listed before that name, and missed by both.
+func (rs *joinRanges) misplaced(l *joinRange, side int, name string) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	rs.off = true
+	if l.first[side] == "" {
+		l.first[side] = name
+	}
 }
 
 // take takes the lesser of the two sides' next names (nil: the side's listing has ended) for range l, if it is in it:

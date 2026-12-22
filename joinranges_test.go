@@ -18,6 +18,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -226,7 +227,7 @@ func TestJoinRangesSplit(t *testing.T) {
 		t.Errorf("the ranges meet at %q and %q, want %q and zzz twice", l.next, n.first, past)
 	}
 	rs.listed(n, 0, past, []string{"f", "g", "h"})
-	rs.ignored()
+	rs.misplaced(rs.all[0], 0, "a")
 	if got := rs.split(); got != nil { // no other goroutine: rs.mu needn't be held
 		t.Errorf("split %+v for a store that ignores start-after, want no more ranges", got)
 	}
@@ -265,6 +266,17 @@ func TestJoinRangesStores(t *testing.T) {
 			before: func(in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
 				if a := aws.ToString(in.StartAfter); a != "" && len(a) < len("k00000") {
 					in.StartAfter = aws.String(a + "4999"[:len("k00000")-len(a)])
+				}
+				return nil, nil
+			}},
+		// The store lists a key after the split point that sorts before it, and the keys just past the split point before
+		// that: the range before stops at those, and the range after never sees them.
+		{name: "a key from before the split point after it", want: errKeyOrder.Error(),
+			before: func(in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+				if a := aws.ToString(in.StartAfter); begins(in) && a != "" && len(a) < len("k00000") {
+					return &s3.ListObjectsV2Output{Contents: []types.Object{{Key: aws.String("j"), Size: aws.Int64(1)}},
+						IsTruncated:           aws.Bool(true),
+						NextContinuationToken: aws.String(a + "4999"[:len("k00000")-len(a)])}, nil
 				}
 				return nil, nil
 			}},
