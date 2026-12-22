@@ -337,7 +337,7 @@ jobs:
           echo "manifests=$(cat "$RUNNER_TEMP/winget.json")" >>"$GITHUB_OUTPUT"
 
   # A job of its own, so nothing the release job ran (GoReleaser, the actions) is on the machine that holds the winget
-  # token, which could push and tag here (CONTRIBUTING.md, Releases). It checks nothing out, uses no action, and
+  # token, which could push branches here (CONTRIBUTING.md, Releases). It checks nothing out, uses no action, and
   # GITHUB_TOKEN has no permission in it. If it fails, re-run it alone: the release is already out.
   winget:
     needs: [version, release]
