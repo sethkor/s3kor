@@ -85,7 +85,8 @@ func peakHeap(f func() error) (uint64, error) {
 }
 
 // liveHeap runs a GC and returns the bytes it found live. Not MemStats.HeapAlloc read after it: that also counts what
-// other goroutines allocate, garbage included, between the GC and the read, which a loaded machine can make long.
+// other goroutines allocate, garbage included, between the GC and the read, which a loaded machine can make long. What
+// they allocate while the GC is marking still counts.
 func liveHeap() uint64 {
 	runtime.GC()
 	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
