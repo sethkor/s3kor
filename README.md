@@ -931,9 +931,13 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   skipped instead (no failure).
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
-  itself can't be written (a full disk), s3kor stops downloading and listing, and reports that once. A pipe
-  closed by its reader ends s3kor at once, as it would any command. An interrupted run can't
-  resume: run it again.
+  itself can't be written (a full disk, or a pipe whose reader has gone), s3kor stops downloading and listing, and
+  reports once that the archive is incomplete, and how much went into it (exit 1). The `--tar-manifest` file then lists
+  the objects written until then and ends with a line that no complete one has: `{"incomplete":true,"error":"..."}`.
+  The last objects it lists may be missing from the archive: up to about 1 MiB of it was still in memory, and a pipe
+  holds some more. If the manifest's own disk is full, it may have that line alone, or be empty. A manifest without that line is
+  a whole archive's only if s3kor exited `0`: objects left out (above) are reported, not marked in it. An interrupted run (Ctrl-C) can't resume, and leaves the
+  `--tar-manifest` file empty: run it again.
 - **Size:** expect about 2 KB per object on top of the data: tar's 512-byte header and padding, a PAX header for the
   metadata, and the object's manifest line (2.1 KB measured on buckets of 2,000 and 264 objects).
 - **Compression** isn't built in: pipe it. It pays only for text (logs, CSV, JSON, templates, source code), which
