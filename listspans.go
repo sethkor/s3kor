@@ -54,7 +54,7 @@ const (
 )
 
 // serialHint ends the error of a store whose order a listing by spans can't go on with.
-const serialHint = "; -c 1, where the command takes it, lists such a store one page at a time"
+const serialHint = "; give --no-parallel-listing, which lists one page at a time, for such a store"
 
 // span is a range of the listing: the keys after start.
 type span struct {
@@ -261,6 +261,10 @@ func (s *spans) unsplit(why error) {
 // In a bucket that is being written to, or whose keys are being deleted as they are listed (rm, mv), the two can
 // differ too, so only then is the start listed again: if its first key is still next's, and l's end is still what
 // follows l's last key, the store's order is at fault, and that is an error.
+//
+// If one of those requests fails, after its retries, the listing fails too, though it may have been complete: a join
+// that can't be checked may be one where keys were missed, and a listing short of keys passed off as whole would have
+// sync --delete delete files whose source is there, or rm and mv leave objects behind and exit 0.
 func (s *spans) joined(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, l, next *span,
 	end string) error {
 	s.mu.Lock()
@@ -269,11 +273,15 @@ func (s *spans) joined(ctx context.Context, api s3.ListObjectsV2APIClient, input
 	if end == first {
 		return nil
 	}
-	if now, err := firstAfter(ctx, api, input, start); err != nil || now != first {
-		return err // changed since
-	}
-	if now, err := firstAfter(ctx, api, input, pos); err != nil || now != end {
-		return err
+	for _, side := range []struct{ after, was string }{{start, first}, {pos, end}} {
+		now, err := firstAfter(ctx, api, input, side.after)
+		if err != nil {
+			return fmt.Errorf("checking where two key ranges listed at once meet, after %q: %w; --no-parallel-listing "+
+				"lists one page at a time, with nothing to check", side.after, err)
+		}
+		if now != side.was {
+			return nil // changed since
+		}
 	}
 	return fmt.Errorf("%w: after %q comes %q, but after %q comes %q%s", errKeyOrder, pos, end, start, first, serialHint)
 }

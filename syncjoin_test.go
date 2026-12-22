@@ -129,7 +129,8 @@ func TestSyncJoinDestListingFails(t *testing.T) {
 }
 
 // -c caps the folders a join lists at once, for a server-side sync too, whose copies run at many times -c; -c 1 lists
-// serially, with no folder listed by its own prefix (https://github.com/sethkor/s3kor/issues/146).
+// serially, with no folder listed by its own prefix (https://github.com/sethkor/s3kor/issues/146), and so does
+// --no-parallel-listing, whatever -c is.
 func TestSyncJoinWorkersCappedByConcurrent(t *testing.T) {
 	var source []stubObject
 	for _, f := range []string{"a", "b", "c"} {
@@ -137,10 +138,13 @@ func TestSyncJoinWorkersCappedByConcurrent(t *testing.T) {
 			source = append(source, stubObject{fmt.Sprintf("p/%s/%d", f, i), "2000-01-01T00:00:00.000Z"})
 		}
 	}
-	for _, tt := range []struct{ concurrent, want int }{{1, 1}, {4, 4}, {256, listWorkers}} {
+	for _, tt := range []struct {
+		concurrent, want int
+		serial           bool
+	}{{1, 1, false}, {4, 4, false}, {256, listWorkers, false}, {4, 1, true}} {
 		stub := &bucketsStub{pageSize: 5, buckets: map[string][]stubObject{"src": source, "dst": {}}}
 		sy, err := NewSync(false, "s3://src/p/", "s3://dst/mirror", tt.concurrent, &recordingReporter{},
-			offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+			offlineSessionWith(t, stub.client()), uploadTemplate(), "", false, withParallelListing(!tt.serial))
 		if err != nil {
 			t.Fatal(err)
 		}

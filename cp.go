@@ -17,12 +17,13 @@ var (
 	cpSource      = cp.Arg("source", "file or s3 location, or - for stdin").Required().String()
 	cpDestination = cp.Arg("destination", "file or s3 location, or - for stdout (none with --tar). "+
 		destinationHelp).Default("").String()
-	cpQuiet       = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
-	cpRecursive   = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
-	cpConcurrent  = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
-	cpSSE         = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
-	cpSSEKMSKeyID = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	cpACL         = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+	cpQuiet           = cp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
+	cpRecursive       = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
+	cpConcurrent      = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
+	cpParallelListing = parallelListingFlag(cp)
+	cpSSE             = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
+	cpSSEKMSKeyID     = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
+	cpACL             = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
 		string(types.ObjectCannedACLBucketOwnerRead),
@@ -105,13 +106,14 @@ func runCp(sess *awsSession, rep reporter) error {
 	}
 	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && *cpTar != "" {
 		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect),
-			withSkipArchived(*cpSkipArchived))
+			withSkipArchived(*cpSkipArchived), withParallelListing(*cpParallelListing))
 	} else if err == nil {
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
 			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 			withObjectProps(cpProps),
 			withOverwrite(cpOverwrite),
 			withSkipArchived(*cpSkipArchived),
+			withParallelListing(*cpParallelListing),
 			withStreams(),
 			withExpectedSize(*cpExpectedSize),
 			withSelection(cpSelect))

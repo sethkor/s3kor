@@ -18,15 +18,16 @@ import (
 // destination, and the same comparison as sync --size-only, or with --checksum as sync --checksum. What only the
 // destination has is what sync --delete would delete. The command is made in the command table (commands.go).
 var (
-	compareSource      = compareCmd.Arg("source", "file or s3 location").Required().String()
-	compareDestination = compareCmd.Arg("destination", "file or s3 location").Required().String()
-	compareQuiet       = compareCmd.Flag("quiet", "Print nothing but errors: --output=silent. The exit code still says whether they match.").Short('q').Default("false").Bool()
-	compareConcurrent  = concurrentFlag(compareCmd, DefaultConcurrent, "Maximum number of objects to work on at once; --checksum compares at most 16 at once.")
-	compareDestProfile = compareCmd.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
-	compareChecksumOn  = compareCmd.Flag("checksum", "Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone").Default("false").Bool()
-	compareStrict      = compareCmd.Flag("strict", "With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone").Default("false").Bool()
-	compareMergeJoin   = compareCmd.Flag("merge-join", "Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)").Default("true").Bool()
-	compareSelect      = selectFlagsFor(compareCmd)
+	compareSource          = compareCmd.Arg("source", "file or s3 location").Required().String()
+	compareDestination     = compareCmd.Arg("destination", "file or s3 location").Required().String()
+	compareQuiet           = compareCmd.Flag("quiet", "Print nothing but errors: --output=silent. The exit code still says whether they match.").Short('q').Default("false").Bool()
+	compareConcurrent      = concurrentFlag(compareCmd, DefaultConcurrent, "Maximum number of objects to work on at once; --checksum compares at most 16 at once.")
+	compareParallelListing = parallelListingFlag(compareCmd)
+	compareDestProfile     = compareCmd.Flag("dest-profile", "Destination bucket AWS credentials/config file profile to use if different from --profile").String()
+	compareChecksumOn      = compareCmd.Flag("checksum", "Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone").Default("false").Bool()
+	compareStrict          = compareCmd.Flag("strict", "With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone").Default("false").Bool()
+	compareMergeJoin       = compareCmd.Flag("merge-join", "Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)").Default("true").Bool()
+	compareSelect          = selectFlagsFor(compareCmd)
 )
 
 func init() {
@@ -47,7 +48,8 @@ func runCompare(sess *awsSession, rep reporter) error {
 		return out.setupFailed(err)
 	}
 	sy, err := NewSync(*pDetectRegion, *compareSource, *compareDestination, *compareConcurrent, out, sess,
-		transfermanager.UploadObjectInput{}, *compareDestProfile, false, withSelection(compareSelect))
+		transfermanager.UploadObjectInput{}, *compareDestProfile, false,
+		withParallelListing(*compareParallelListing), withSelection(compareSelect))
 	if err != nil {
 		return out.setupFailed(err)
 	}

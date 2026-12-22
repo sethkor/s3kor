@@ -21,6 +21,8 @@ var (
 	duAllVersions *bool
 	duPath        *string
 	duSelect      *selectFlags
+
+	duParallelListing *bool
 )
 
 func init() {
@@ -29,10 +31,11 @@ func init() {
 		Default("false").Bool()
 	duAllVersions = duCmd.Flag("all-versions", "Count every version of each object, not only the current one "+
 		"(delete markers have no size and aren't counted)").Default("false").Bool()
+	duParallelListing = parallelListingFlag(duCmd)
 	duSelect = selectFlagsFor(duCmd)
 	duPath = duCmd.Arg("S3Uri", "s3://bucket or s3://bucket/prefix").Required().String()
 	addCommand(duCmd, command{run: func(sess *awsSession, _ reporter) error {
-		return diskUsage(sess, *pDetectRegion, *duPath, *duHumanize, *duByClass, *duAllVersions, os.Stdout, duSelect)
+		return diskUsage(sess, *pDetectRegion, *duPath, *duHumanize, *duByClass, *duAllVersions, *duParallelListing, os.Stdout, duSelect)
 	}, noJSON: true})
 }
 
@@ -89,9 +92,10 @@ func (t *duTotals) write(out io.Writer, humanize, byClass bool) {
 }
 
 // countObjects adds up the objects under prefix that sel selects (nil: all): the current ones, or with allVersions
-// every version. The current ones are listed in parallel, by folder or by key range, where that pays (listAllObjects);
-// versions one page at a time.
-func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, sel *selection, allVersions bool) (
+// every version. The current ones are listed in parallel, by folder or by key range, where that pays, with up
+// to workers listings at once beside the serial one (listAllObjects; below 2, one page at a time); versions always one
+// page at a time.
+func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, sel *selection, allVersions bool, workers int) (
 	*duTotals, error) {
 	t := &duTotals{}
 	var p *string
@@ -127,7 +131,7 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 		return t, nil
 	}
 	var mu sync.Mutex // listRange gives pages from several goroutines at once
-	err := listRange(ctx, svc, bucket, prefix, rl, listWorkers, func(contents []types.Object) {
+	err := listRange(ctx, svc, bucket, prefix, rl, workers, func(contents []types.Object) {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, o := range contents {
@@ -145,9 +149,9 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 
 // diskUsage is du. The prefix is matched as ls matches it: s3://bucket/photos counts photos/ and photos.txt alike.
 // A listing that fails part way prints nothing. sf is du's --include, --exclude and --raw (nil for none); a wildcard
-// matches whole keys, as ls's.
-func diskUsage(sess *awsSession, detectRegion bool, uri string, humanize, byClass, allVersions bool, out io.Writer,
-	sf *selectFlags) error {
+// matches whole keys, as ls's. parallel is --parallel-listing.
+func diskUsage(sess *awsSession, detectRegion bool, uri string, humanize, byClass, allVersions, parallel bool,
+	out io.Writer, sf *selectFlags) error {
 	bucket, key, err := splitS3URI(uri)
 	if err != nil {
 		return asSetupError(err)
@@ -162,7 +166,11 @@ func diskUsage(sess *awsSession, detectRegion bool, uri string, humanize, byClas
 	if err != nil {
 		return asSetupError(err)
 	}
-	t, err := countObjects(context.Background(), svc, bucket, prefix, sel, allVersions)
+	workers := listWorkers
+	if !parallel {
+		workers = 1
+	}
+	t, err := countObjects(context.Background(), svc, bucket, prefix, sel, allVersions, workers)
 	if err != nil {
 		return err
 	}

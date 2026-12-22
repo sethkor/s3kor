@@ -678,7 +678,7 @@ already finish in none. How s3kor decides:
   100 keys), no more are: a small folder listed on its own costs a request and saves nothing. A folder given back
   counts as small too: it saved nothing either.
 - Keys that come back out of order (as S3 never gives them) fail the listing rather than risk a key missed or listed
-  twice. The jumps past a run of folders trust the listing with `/` as the delimiter to have no key between them, so
+  twice; `--no-parallel-listing` (below) lists such a store. The jumps past a run of folders trust the listing with `/` as the delimiter to have no key between them, so
   they are made only once that listing has read the whole level in order; until then, or if it reads only part of it,
   the listing jumps past one folder at a time. Pages of that listing out of order, or repeating an entry, stop the
   folders listed alongside, as its failure does (next).
@@ -712,15 +712,24 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
   ranges are begun and the listing goes on (`--debug` says so). A range that fails later fails the command.
 - A store that lists keys out of byte order is listed one page at a time if its first pages show it. If it shows only
   once ranges are in use, on a page or where one range meets the next, the command fails rather than miss a key: give
-  `-c 1` for such a store, which lists one page at a time (and copies one object at a time). `du` has no `-c`.
+  `--no-parallel-listing` for such a store. If a request that checks where two ranges meet fails, after its retries,
+  the command fails too: a join that couldn't be checked may be one where keys were missed.
 - Only the first page decides: flat keys that come after a folder, or beside many small ones, aren't split. Nor are
   those seen through the one folder that holds them (`s3://bucket`, or `s3://bucket/logs`, with every key right under
   `logs/`): give the folder itself, `s3://bucket/logs/`.
 - `sync` and `compare` don't list by key range where they join the two sides as they list them, as most do
   ([Memory and key order](#memory-and-key-order---no-merge-join)): a flat side is listed one page at a time.
 
-`-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`), a listing bounded by
-`--start-after` or `--stop-at` (but for `sync --delete` and `compare` to a local folder, which list every key and keep
+**`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
+restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
+parallel, or for making fewer requests at once. `cp`, `mv`, `rm`, `rb` (for `--force`), `sync`,
+`compare`, `restore` and `du` take it.
+`sync` and `compare` list the two sides at the same time, a page at a time each, and still join them as they list them,
+which needs key order too: for a store without it, give `--no-merge-join` as well
+([Memory and key order](#memory-and-key-order---no-merge-join)).
+
+`--no-parallel-listing`, `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`),
+a listing bounded by `--start-after` or `--stop-at` (but for `sync --delete` and `compare` to a local folder, which list every key and keep
 the range themselves), and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
 ([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
 one page for each folder or key range being listed, up to 16, and one for the serial listing), so a bucket of millions
@@ -764,6 +773,7 @@ Please raise an issue if theres a specific feature you. would like considered or
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -r, --[no-]recursive          Recursively copy
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
+      --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
@@ -1034,6 +1044,7 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -r, --[no-]recursive          Recursively move
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
+      --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
@@ -1126,6 +1137,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --[no-]all-versions   Delete all versions and delete markers
       --[no-]multi-part     Also abort the in-progress multipart uploads of the keys rm selects
   -c, --concurrent=30       Maximum number of objects to work on at once.
+      --[no-]parallel-listing
+                            List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --version-id=ID       Delete this version of the object for good (or this delete marker: if it's the current version, the version before it becomes current), rather than adding a delete marker; without -r or --all-versions
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
@@ -1203,6 +1216,8 @@ characters no bucket can have (anything but letters, digits, `.`, `-` and `_`) i
   -q, --[no-]quiet          With --force, report no deletes, only errors: --output=silent. remove_bucket is still printed.
       --[no-]force          Empty the bucket first: delete every object, object version and delete marker, and abort its multipart uploads, as rm -r --all-versions --multi-part does
   -c, --concurrent=30       With --force: maximum number of delete requests at once.
+      --[no-]parallel-listing
+                            List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
 
 Args:
   <S3Uri>  s3://bucket
@@ -1223,7 +1238,8 @@ Total Objects: 3
    Total Size: 42
 ```
 
-It lists a large prefix by folder, or a flat one by key range, 16 at once ([Concurrency](#concurrency)), and every version (`--all-versions`) one
+It lists a large prefix by folder, or a flat one by key range, 16 at once ([Concurrency](#concurrency);
+`--no-parallel-listing` lists one page at a time), and every version (`--all-versions`) one
 page at a time.
 
 ```
@@ -1231,6 +1247,8 @@ page at a time.
       --[no-]group-by-storage-class
                             A line for each storage class, then the totals
       --[no-]all-versions   Count every version of each object, not only the current one (delete markers have no size and aren't counted)
+      --[no-]parallel-listing
+                            List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.
@@ -1420,6 +1438,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
       --[no-]status         Report how many objects are restored, in progress, not started or not archived, and restore nothing
       --[no-]estimate       Add an estimate of the restore's cost at list price, in USD, to the plan, looked up from the AWS Price List (needs pricing:GetProducts); never stops the restore
   -c, --concurrent=30       Maximum number of objects to work on at once.
+      --[no-]parallel-listing
+                            List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --version-id=ID       Restore this version of the object; without -r
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
@@ -1452,6 +1472,7 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
+      --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
@@ -1609,8 +1630,8 @@ part of the keys and they fall in a few folders, the first level below the sourc
 on each side, then each folder either side has is joined by one of up to 16 workers (fewer if `-c` is lower), each
 listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
 prefix, from the side's own), until at least 32 folders have been joined and 3 in 4 of them prove small (under 100
-keys), when the rest of the level is listed serially; otherwise (small folders, few keys, or `-c 1`) both sides are
-listed serially, a page at a time each.
+keys), when the rest of the level is listed serially; otherwise (small folders, few keys, `-c 1` or
+`--no-parallel-listing`) both sides are listed serially, a page at a time each.
 Memory is then a few pages per worker, whatever the size of the destination: at a million destination objects, about
 12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
 holds a few more pages.
@@ -1638,8 +1659,10 @@ Some syncs hold the destination's whole listing in memory and look each source u
 `--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order: without it, such
 a store fails the sync with "the listing's keys aren't in ascending order". Every key a listing reads is checked, but
 a listing that stops early (at the end of a folder, or at `--stop-at`) can't check the keys it never reads: give
-`--no-merge-join` for such a store rather than rely on the check. If its listing in parallel fails so too
-([Concurrency](#concurrency)), add `-c 1`.
+`--no-merge-join` for such a store rather than rely on the check, and `--no-parallel-listing` with it, as
+`--no-merge-join` alone lists each side in parallel, which needs key order as well ([Concurrency](#concurrency)).
+Neither flag implies the other: `--no-parallel-listing` alone still joins the two sides, as one listing each rather than folder by
+folder.
 
 ### Moving between providers
 
@@ -1831,6 +1854,7 @@ listed in full. `--dry-run` is refused: `compare` changes nothing.
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent. The exit code still says whether they match.
   -c, --concurrent=30           Maximum number of objects to work on at once; --checksum compares at most 16 at once.
+      --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone

@@ -42,6 +42,8 @@ var (
 	restoreVersionID    *string
 	restoreSelect       *selectFlags
 	restorePath         *string
+
+	restoreParallelListing *bool
 )
 
 func init() {
@@ -64,6 +66,7 @@ func init() {
 		"to the plan, looked up from the AWS Price List (needs pricing:GetProducts); never stops the restore").
 		Default("false").Bool()
 	restoreConcurrent = concurrentFlag(restoreCmd, DefaultConcurrent, "Maximum number of objects to work on at once.")
+	restoreParallelListing = parallelListingFlag(restoreCmd)
 	restoreVersionID = versionIDFlag(restoreCmd.Flag("version-id", "Restore this version of the object; without -r").
 		PlaceHolder("ID"))
 	restoreSelect = selectFlagsFor(restoreCmd)
@@ -95,6 +98,8 @@ type restoreOptions struct {
 	dryRun   bool
 	yes      bool // --yes: don't ask
 	estimate bool // --estimate: price the plan (estimate.go)
+	// serialListing is --no-parallel-listing (BucketLister.serial).
+	serialListing bool
 }
 
 // runRestore is restore.
@@ -119,7 +124,7 @@ func runRestore(sess *awsSession, rep reporter) error {
 	r, err := newRestorer(sess, *pDetectRegion, *restorePath, restoreOptions{recursive: *restoreRecursive,
 		versionID: *restoreVersionID, days: *restoreDays, tier: *restoreTier, threads: *restoreConcurrent,
 		selFlags: restoreSelect, status: *restoreStatus, dryRun: *pDryRun, yes: *restoreYes,
-		estimate: *restoreEstimateFlag})
+		estimate: *restoreEstimateFlag, serialListing: !*restoreParallelListing})
 	if err != nil {
 		return asSetupError(err)
 	}
@@ -439,6 +444,7 @@ func (r *restorer) planOne(key string, add func(restoreItem, error)) {
 // --concurrent at once. Objects of other classes need no HeadObject: they aren't archived.
 func (r *restorer) planListed(add func(restoreItem, error)) error {
 	lister := NewBucketListerWithSvc(r.source, r.sel, false, r.threads, r.svc)
+	lister.serial = r.serialListing
 	pages := make(chan []types.Object, r.threads)
 	lister.objects = pages
 	listed := make(chan error, 1)

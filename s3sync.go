@@ -496,6 +496,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 		sy.destLister = NewBucketListerWithSvc(sy.dest, nil, false, threads, sy.destSvc) // all of it: deleteCandidates filters
 		sy.destObjects = make(chan []types.Object, threads)
 		sy.destLister.objects = sy.destObjects
+		sy.destLister.serial = sy.serialListing
 	}
 	return sy, nil
 }

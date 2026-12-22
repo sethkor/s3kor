@@ -227,7 +227,7 @@ func TestListVersionsAndDuKeyRange(t *testing.T) {
 
 	for _, allVersions := range []bool{false, true} {
 		calls := len(fake.calls)
-		tot, err := countObjects(t.Context(), svc, "b", "p/", sel, allVersions)
+		tot, err := countObjects(t.Context(), svc, "b", "p/", sel, allVersions, listWorkers)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -361,7 +361,7 @@ func TestListKeyRangeUnsorted(t *testing.T) {
 	if !slices.Equal(got, []string{"p/a", "p/c", "p/d"}) || len(fake.calls) != 2 {
 		t.Errorf("listed %q in %d requests, want p/a, p/c and p/d in 2", got, len(fake.calls))
 	}
-	tot, err := countObjects(t.Context(), svc, "b", "p/", sel, false)
+	tot, err := countObjects(t.Context(), svc, "b", "p/", sel, false, listWorkers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestListKeyRangeDirectoryBucket(t *testing.T) {
 	if !slices.Equal(got, []string{"p/b", "p/c"}) || listCalls() != 2 {
 		t.Errorf("listed %q in requests %q, want p/b and p/c in 2 listing requests", got, fake.calls)
 	}
-	tot, err := countObjects(t.Context(), svc, bucket, "p/", sel, false)
+	tot, err := countObjects(t.Context(), svc, bucket, "p/", sel, false, listWorkers)
 	if err != nil {
 		t.Fatal(err)
 	}
