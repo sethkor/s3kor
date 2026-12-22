@@ -218,7 +218,7 @@ func TestUploadIDRefusedEmpty(t *testing.T) {
 // An excluded key's uploads are left alone, with a note; a failed abort names its key and upload; and an upload with no
 // parts yet has "parts":0 in a dry run's record.
 func TestRmUploadsReported(t *testing.T) {
-	run := func(t *testing.T, rep reporter, sf *selectFlags, dry bool) (error, int) {
+	run := func(t *testing.T, rep reporter, sf *selectFlags, dry bool) (int, error) {
 		t.Helper()
 		fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
 			switch q := r.URL.Query(); {
@@ -236,16 +236,16 @@ func TestRmUploadsReported(t *testing.T) {
 		}
 		bd.abortOnly, bd.dryRun = true, dry
 		err = bd.delete()
-		return err, len(fake.calls)
+		return len(fake.calls), err
 	}
 	var out, errOut strings.Builder
 	chatty := &chattyReporter{out: &out, errOut: &errOut}
 	excluded := &selectFlags{rules: []filterRule{{pattern: "*", glob: mustGlob(t, "*", true)}}}
-	if err, calls := run(t, chatty, excluded, false); err != nil || calls != 0 ||
+	if calls, err := run(t, chatty, excluded, false); err != nil || calls != 0 ||
 		!strings.Contains(errOut.String(), "so nothing is aborted") {
 		t.Errorf("excluded: %v, %d requests, notes %q", err, calls, errOut.String())
 	}
-	err, _ := run(t, chatty, &selectFlags{}, false)
+	_, err := run(t, chatty, &selectFlags{}, false)
 	if err == nil || !strings.Contains(err.Error(), "s3://bkt/k (upload ID u1)") {
 		t.Errorf("a refused abort: %v, want its key and upload ID", err)
 	}
@@ -254,7 +254,7 @@ func TestRmUploadsReported(t *testing.T) {
 	}
 	var js strings.Builder
 	j := &jsonReporter{enc: json.NewEncoder(&js), errOut: &errOut}
-	if err, _ := run(t, j, &selectFlags{}, true); err != nil || !strings.Contains(js.String(), `"parts":0`) {
+	if _, err := run(t, j, &selectFlags{}, true); err != nil || !strings.Contains(js.String(), `"parts":0`) {
 		t.Errorf("dry run of an upload with no parts: %v, %s", err, js.String())
 	}
 }
