@@ -12,8 +12,6 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-latest, mode: cold}
-          - {os: macos-latest, mode: warm}
-          - {os: windows-latest, mode: warm}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -26,4 +24,4 @@ jobs:
       - shell: bash
         env:
           JOINSPEED: ${{ matrix.mode }}
-        run: go test -count=1 -timeout 38m -run TestZZ -v .
+        run: go test -count=1 -timeout 38m -run TestZZWalk -v .

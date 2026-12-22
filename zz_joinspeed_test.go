@@ -122,29 +122,30 @@ func TestZZWalk(t *testing.T) {
 		writeTree(t, filepath.Join(root, fmt.Sprint(i)), trees[n])
 		slices.Sort(trees[n])
 	}
-	aheads := []int{0, 2, 4, 8, 16}
+	aheads := []int{0, -1, 4, 8} // -1: as 0, a control
 	for _, sc := range []struct {
 		name string
 		cold bool
 		dst  bool
 		base time.Duration
 		reps int
-	}{{"empty S3 side, warm cache", false, false, 0, 9}, {"empty S3 side, cold cache", true, false, 0, 3},
-		{"unchanged, 60 ms a page, warm", false, true, 60 * time.Millisecond, 3}, {"unchanged, 60 ms a page, cold", true, true, 60 * time.Millisecond, 3}} {
+	}{{"empty S3 side, cold cache", true, false, 0, 8},
+		{"unchanged, 60 ms a page, cold", true, true, 60 * time.Millisecond, 6}} {
 		if sc.cold && os.Getenv("JOINSPEED") != "cold" {
 			continue
 		}
 		aheads := aheads
 		if sc.dst {
-			aheads = []int{0, 8}
+			aheads = []int{0, -1, 8}
 		}
 		for i, n := range order {
 			if sc.dst && !strings.HasPrefix(n, "wide") && !strings.HasPrefix(n, "deep") {
 				continue
 			}
 			got := map[int][]time.Duration{}
-			for range sc.reps {
-				for _, ahead := range aheads {
+			for rep := range sc.reps {
+				for k := range aheads {
+					ahead := aheads[(rep+k)%len(aheads)] // each goes first in turn
 					if sc.cold {
 						dropCaches(t)
 					}
@@ -173,7 +174,8 @@ func TestZZWalk(t *testing.T) {
 			}
 			line := fmt.Sprintf("WALK | %s | %s | %d files", sc.name, n, len(trees[n]))
 			for _, ahead := range aheads {
-				line += fmt.Sprintf(" | ahead %d: %.2f ms", ahead, float64(medianOf(got[ahead]).Microseconds())/1000)
+				m := medianOf(got[ahead])
+				line += fmt.Sprintf(" | ahead %d: %d ms (%d-%d)", ahead, m.Milliseconds(), got[ahead][0].Milliseconds(), got[ahead][len(got[ahead])-1].Milliseconds())
 			}
 			fmt.Println(line)
 		}
