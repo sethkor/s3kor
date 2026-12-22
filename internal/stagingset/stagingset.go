@@ -26,18 +26,22 @@ import (
 // The staging bucket's prefixes.
 const (
 	// GoldenPrefix holds the objects each run copies into its own prefix of the main bucket, and into scratch, by
-	// server-side copy. It has neither the big object nor the archived one.
+	// server-side copy. It has neither a big object nor the archived one.
 	GoldenPrefix = "golden/"
 	// BigKey is the object over 5 GiB, for a server-side copy that must go in parts (UploadPartCopy): S3's CopyObject
 	// stops at 5 GiB. A run's reset doesn't copy it: only TestAWSBigCopy does, deleting its copy after.
 	BigKey = "big/5.5GiB.bin"
+	// BenchBigKey is the benchmarks' own object over 5 GiB, the same bytes as BigKey's, so that a benchmark and a
+	// TestAWSBigCopy running at once don't read the same object (https://github.com/sethkor/s3kor/issues/246).
+	BenchBigKey = "bench/5.5GiB.bin"
 	// ArchiveKey is the one tiny DEEP_ARCHIVE object, under its own prefix so the reset never tries to copy it (S3
 	// refuses a copy of an archived object): https://github.com/sethkor/s3kor/issues/187.
 	ArchiveKey = "archive/deep-archive.txt"
 )
 
-// The big object is BigParts copies of one generated BigBlockSize block, joined by UploadPartCopy, so seeding it
-// uploads 64 MiB rather than 5.5 GiB. BigBlockKey is the block's key while the seed composes it; seed deletes it after.
+// Each big object (Composed) is BigParts copies of one generated BigBlockSize block, joined by UploadPartCopy, so
+// seeding it uploads 64 MiB rather than 5.5 GiB. BigBlockKey is the block's key while the seed composes one; seed
+// deletes it after.
 const (
 	BigBlockSize = 64 << 20
 	BigParts     = 88 // 88 × 64 MiB = 5.5 GiB
@@ -104,6 +108,7 @@ func Objects() []Object {
 		{Key: "golden/multipart/12MiB.bin", Size: 12 * mib, ContentType: "application/octet-stream", ChecksumAlgorithm: "CRC32"},
 
 		{Key: BigKey, Size: BigParts * BigBlockSize, ContentType: "application/octet-stream", Parts: BigParts},
+		{Key: BenchBigKey, Size: BigParts * BigBlockSize, ContentType: "application/octet-stream", Parts: BigParts},
 
 		{Key: ArchiveKey, Size: 64, ContentType: "text/plain", StorageClass: "DEEP_ARCHIVE", text: true},
 	}
@@ -148,7 +153,7 @@ func Lookup(key string) (Object, bool) {
 // Content is the object's bytes: Size of them, the same every time. o must come from Objects, Golden or Lookup, not
 // from the manifest, which doesn't say whether an object is text.
 func Content(o Object) io.Reader {
-	if o.Key == BigKey {
+	if Composed(o) {
 		block, err := io.ReadAll(Content(BigBlock())) // generated once, not BigParts times
 		if err != nil {
 			panic(err) // a ChaCha8 stream doesn't fail
@@ -166,7 +171,10 @@ func Content(o Object) io.Reader {
 	return io.LimitReader(mathrand.NewChaCha8(seed), o.Size)
 }
 
-// BigBlock is the block the big object repeats.
+// Composed says whether the seed joins o from copies of BigBlock (UploadPartCopy) rather than uploading it.
+func Composed(o Object) bool { return o.Key == BigKey || o.Key == BenchBigKey }
+
+// BigBlock is the block the big objects repeat.
 func BigBlock() Object {
 	return Object{Key: BigBlockKey, Size: BigBlockSize, ContentType: "application/octet-stream",
 		StorageClass: "STANDARD", Parts: BigBlockSize / SeedPartSize}
@@ -211,12 +219,20 @@ type File struct {
 // Manifest is the manifest the generator makes, as manifest.json should hold it.
 func Manifest() (File, error) {
 	objs := Objects()
+	composed := "" // the big objects' SHA-256: they hold the same 5.5 GiB, so it is hashed once
 	for i := range objs {
+		if Composed(objs[i]) && composed != "" {
+			objs[i].SHA256 = composed
+			continue
+		}
 		sum, err := Sum(objs[i])
 		if err != nil {
 			return File{}, err
 		}
 		objs[i].SHA256 = sum
+		if Composed(objs[i]) {
+			composed = sum
+		}
 	}
 	return File{Objects: objs, Listing: ListingSummary(ListingKeys())}, nil
 }

@@ -202,7 +202,8 @@ without the objects ever being in the repo. Its test fails if the manifest and t
 | `golden/` | a small tree, keys with a space, UTF-8, `?`, `#`, `%2F` and `+`, an object with headers, metadata and tags, a 5 MiB object and a 12 MiB one in two parts with a CRC32 checksum | what each run copies |
 | `big/` | one 5.5 GiB object | a server-side copy over 5 GiB, which must go in parts (UploadPartCopy) |
 | `archive/` | one 64-byte `DEEP_ARCHIVE` object | what s3kor does with an archived object ([issue 187](https://github.com/sethkor/s3kor/issues/187)); never copied |
-| `listing/` | 193,012 1-byte objects in six layouts ([listing.go](internal/stagingset/listing.go)) | the listing benchmark (below); the tests never touch it |
+| `bench/` | one 5.5 GiB object, the same bytes as the one in `big/` | the benchmarks' server-side copy, so that a benchmark and `TestAWSBigCopy` never read the same object ([issue 246](https://github.com/sethkor/s3kor/issues/246)) |
+| `listing/` | 234,512 1-byte objects in seven layouts ([listing.go](internal/stagingset/listing.go)) | the listing benchmark (below); the tests never touch it |
 
 The listing set is made by a rule (folder and key names, and counts), so the manifest holds only its key count and a
 SHA-256 of its sorted keys, not an entry per object.
@@ -219,19 +220,19 @@ go run ./tools/stagingset verify -bucket sethkor-s3kor-test-staging-$ACCOUNT_ID
 
 from the repo's root, with `ADMIN_PROFILE` replaced by your profile's name.
 
-`seed` uploads every object with `aws s3api`, over any object already there: about 81 MiB in all, since the 5.5 GiB
+`seed` uploads every object with `aws s3api`, over any object already there: about 145 MiB in all, since each 5.5 GiB
 object is joined in the bucket from 88 copies of a 64 MiB block, which it then deletes, even if that fails. `seed -key
 KEY` does one object, and `seed -listing` only the listing set. After the golden set, `seed` syncs the listing set
-with `aws s3 sync --size-only --delete` from a local folder of the 193,012 1-byte files: the first time that's 193,012
+with `aws s3 sync --size-only --delete` from a local folder of the 234,512 1-byte files: the first time that's 234,512
 PUTs (at US$0.0055 per 1,000 PUT or LIST requests in ap-southeast-2, AWS's price list of 2026-12-14, checked
-2026-12-19: about US$1.06, A$1.78 incl. GST, and 15 to 30 minutes), and after that only the keys missing or no longer
-in the set (`smallfirst` and `medium`, added later, were 58,012 PUTs: about US$0.32). `verify` checks that the bucket
-holds the set and nothing else, each object's size, headers, metadata, tags, storage class, part count and whether it
-has a CRC32 checksum, and downloads every object up to 64 MiB to check its SHA-256; it says which key is wrong. Under
-`listing/` it checks the key count and checksum against the manifest, and that each object is 1 byte. A key dropped
-from the golden set has to be deleted by hand (`verify` lists it); under `listing/`, `seed` deletes it. `DEEP_ARCHIVE`
-is billed for at least 180 days, so overwriting the archived object early bills the rest of them: a fraction of a
-cent.
+2026-12-19: about US$1.29, A$2.17 incl. GST, and 20 to 35 minutes), and after that only the keys missing or no longer
+in the set (`loosefirst`, added last, was 41,500 PUTs: about US$0.23). Storing the two 5.5 GiB objects costs about
+US$0.28 a month (US$0.025 per GB-month). `verify` checks that the bucket holds the set and nothing else, each object's
+size, headers, metadata, tags, storage class, part count and whether it has a CRC32 checksum, and downloads every
+object up to 64 MiB to check its SHA-256; it says which key is wrong. Under `listing/` it checks the key count and
+checksum against the manifest, and that each object is 1 byte. A key dropped from the golden set has to be deleted by
+hand (`verify` lists it); under `listing/`, `seed` deletes it. `DEEP_ARCHIVE` is billed for at least 180 days, so
+overwriting the archived object early bills the rest of them: a fraction of a cent.
 
 After changing the set: `go run ./tools/stagingset manifest > internal/stagingset/manifest.json`, commit it, and seed.
 
@@ -284,11 +285,10 @@ not one request's round trip; MiB/s is given only from 32 MiB up.
 | `sync-up-1000-small` | `sync` up to an empty prefix | 1,000 × 1 KiB | 5 | yes |
 | `sync-unchanged-1000-small` | a `sync` that copies nothing: listing and comparing alone | 1,000 × 1 KiB | 5 | yes |
 
-Listing is benchmarked by [bench-listing.yml](.github/workflows/bench-listing.yml) (below), branch against
-`master`, so `ls-listing-big` and `du-listing-big` are no longer here. The 5.5 GiB copy still reads `big/5.5GiB.bin`,
-the object `TestAWSBigCopy` copies too; a copy of its own was left out until the role's access to another staging
-prefix is confirmed. The names are what `gate.json` and every `benchmarks.json` know them by: renaming one starts its
-history again.
+Listing is benchmarked by [bench-listing.yml](.github/workflows/bench-listing.yml) (below), branch against `master`,
+so `ls-listing-big` and `du-listing-big` are no longer here. The 5.5 GiB copy reads `bench/5.5GiB.bin`, an object of
+its own, not the one `TestAWSBigCopy` copies. The names are what `gate.json` and every `benchmarks.json` know them by:
+renaming one starts its history again.
 
 - **The gate** ([tools/benchgate](tools/benchgate), settings in [gate.json](tools/benchgate/gate.json)): a gated
   benchmark is over the line when its median is more than **1.25×** the base binary's (`ratio`; a benchmark's own
@@ -449,6 +449,8 @@ What `du` should do with each, in a build with the parallel listing ([PR
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
 | `listing/smallfirst/` | 1 folder of 2,000, 12 folders of 1, then 24 of 1,000 | list the folders of 1,000 alongside: faster, though the first folders listed are small (`Faster`: 0.6) |
 | `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
+| `listing/loosefirst/` | 1,500 in no folder, then 16 folders of 2,500 | list several key ranges at once, since the first page is in no folder: faster (no `Faster` yet) |
+| `listing/loosefirst` | the same objects, its prefix given without the `/` | find the one folder, then list several key ranges at once: faster (no `Faster` yet) |
 
 `compare` should be about as fast as on `master` on big (folder by folder) and tiny (serially: its first page
 says so), and within flat's `Faster` bound, as it joins that by key range (joinranges.go). It does the same from above
@@ -456,9 +458,9 @@ flat's folder, once it has found that. mixed goes folder by folder until 32 fold
 joined and its one-key folders prove small, then serially: about 60 ms more than `ls`. On smallfirst and medium,
 `compare` lists the big folders folder by folder, as `du` does, within their `Faster` bounds; it judges on as many
 folders as `du` (`minFoldersToJudge`), since smallfirst's first 13 folders are mixed's, and its one-key folders finish
-first.
+first. It joins loosefirst by key range, as flat, from above its folder too.
 
-A run makes about 12,000 LIST requests, about US$0.07.
+A run makes about 14,000 LIST requests, about US$0.08.
 
 ## Releases (maintainers)
 
