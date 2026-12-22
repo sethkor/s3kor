@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // normalizeBucketLocation turns a bucket's location constraint into its region: none is us-east-1, and EU is
@@ -33,12 +35,31 @@ func noSuchBucket(err error) (string, bool) {
 	return "", false
 }
 
-// checkBucket checks a buckets region.  We use the HeadObject function as this is can be used anonymously and is not
-// subject to the buckets policy like GetBucketRegion.  The region is returned in the header of the HTTP response.
+// refusedBucketRegion is the region S3 names in the X-Amz-Bucket-Region header of the response behind err, "" if none:
+// it sends one with a refusal (403) and with a redirect to the bucket's own region (301), not for a missing bucket.
+func refusedBucketRegion(err error) string {
+	var re *smithyhttp.ResponseError
+	if errors.As(err, &re) && re.Response != nil && re.Response.Response != nil &&
+		(re.HTTPStatusCode() == http.StatusForbidden || re.HTTPStatusCode() == http.StatusMovedPermanently) {
+		return re.Response.Header.Get("X-Amz-Bucket-Region")
+	}
+	return ""
+}
+
+// checkBucket gives a client for the bucket's region: the session's own, unless detectRegion or it has none. The
+// region is then what GetBucketLocation says, or, where that fails, the header of the response to an unsigned
+// HeadBucket, which S3 sends even with its refusal. With no region set, both are asked in bucketListRegion, since the
+// SDK sends nothing without one.
 func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Client, err error) {
 	svc = sess.s3Client()
 	if !detectRegion && sess.cfg.Region != "" {
 		return svc, nil
+	}
+
+	region := sess.cfg.Region
+	if region == "" {
+		region = bucketListRegion
+		svc = sess.s3Client(withRegion(region))
 	}
 
 	ctx := context.Background()
@@ -54,9 +75,10 @@ func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Cl
 		return svc, fmt.Errorf("%s: %s", msg, bucket)
 	}
 
-	//Try getting the region via head-bucket, unsigned. Like aws-sdk-go v1's anonymous session, this client has the
-	// session's region but none of its S3 client options (custom endpoint, path-style, accelerate).
+	// Try getting the region via head-bucket, unsigned. Like aws-sdk-go v1's anonymous session, this client has the
+	// region above but none of the session's S3 client options (custom endpoint, path-style, accelerate).
 	anon := s3.NewFromConfig(sess.cfg, func(o *s3.Options) {
+		o.Region = region
 		o.Credentials = aws.AnonymousCredentials{}
 		o.BaseEndpoint = nil // not even a profile's endpoint_url, which v1 never read
 	})
@@ -67,6 +89,10 @@ func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Cl
 	if err != nil {
 		if msg, ok := noSuchBucket(err); ok {
 			return anon, fmt.Errorf("%s: %s", msg, bucket)
+		}
+		// Not with a custom endpoint: this asked AWS, where a private bucket of that name is somebody else's.
+		if found := refusedBucketRegion(err); found != "" && !sess.hasCustomEndpoint() {
+			return sess.s3Client(withRegion(found)), nil
 		}
 		return anon, fmt.Errorf("finding the region of bucket %s: %w", bucket, err)
 	}

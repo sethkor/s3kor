@@ -519,9 +519,10 @@ func TestTarPartSize(t *testing.T) {
 		1 << 20:   minPartSize,
 		40 << 30:  minPartSize,
 		500 << 30: (550<<30 + 9999) / 10000,
-		5 << 40:   (5<<40 + 9999) / 10000,
+		5 << 40:   (5<<40 + 5<<40/10 + 9999) / 10000, // the largest archive taken has its tenth to spare too
+		20 << 40:  (5<<40 + 5<<40/10 + 9999) / 10000, // mostly objects that --skip-archived may skip
 	} {
-		if got := tarPartSize(most); got != want || got*uploadPartLimit < most {
+		if got := tarPartSize(most); got != want {
 			t.Errorf("tarPartSize(%d) = %d, want %d", most, got, want)
 		}
 	}

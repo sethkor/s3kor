@@ -479,7 +479,7 @@ type awsResult struct {
 }
 
 // runS3korAWS runs the binary with stdin (none if nil), with --region ap-southeast-2 unless args name a Region
-// (--detect-region, when given, overrides it).
+// (--detect-region, when given, overrides it). --region "" runs it with no Region set, in the environment either.
 func runS3korAWS(t *testing.T, stdin []byte, args ...string) awsResult {
 	t.Helper()
 	return runBinAWS(t, awsBinary, stdin, args...)
@@ -495,6 +495,9 @@ func runBinAWS(t *testing.T, bin string, stdin []byte, args ...string) awsResult
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(os.Environ(), "AWS_PAGER=")
+	if i := slices.Index(args, "--region"); i+1 < len(args) && args[i+1] == "" {
+		cmd.Env = append(cmd.Env, "AWS_REGION=", "AWS_DEFAULT_REGION=") // here: the tests are parallel, so no t.Setenv
+	}
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -1426,6 +1429,12 @@ func TestAWSRegions(t *testing.T) {
 		s3korAWS(t, "--detect-region", "cp", file, s3uri(awsXReg, p+"up/a.txt"))
 		if out := s3korAWS(t, "--detect-region", "ls", s3uri(awsXReg, p+"up/")).stdout; !strings.Contains(out, "a.txt") {
 			t.Errorf("ls --detect-region: no a.txt in\n%s", out)
+		}
+	})
+	// With no Region set anywhere, the bucket's own is looked up, from us-east-1: main's is another.
+	t.Run("no Region set", func(t *testing.T) {
+		if out := s3korAWS(t, "--region", "", "ls", s3uri(awsMain, golden(o.Key))).stdout; !strings.Contains(out, "b.txt") {
+			t.Errorf("ls with no Region set: no b.txt in\n%s", out)
 		}
 	})
 	// ls with no argument gives each bucket's Region, which S3 sends only when asked for pages.

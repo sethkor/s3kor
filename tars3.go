@@ -310,9 +310,11 @@ func tarHeaderSize(hdr *tar.Header) (int64, error) {
 }
 
 // tarPartSize is the part size for an archive of up to most bytes: what fits it in S3's 10,000 parts with a tenth to
-// spare, for objects added or grown between the listing that sized it and the one that is archived.
+// spare, for objects added or grown between the listing that sized it and the one that is archived. The largest archive
+// taken, maxObjectSize, gets its tenth too, so the parts are of up to about 577 MiB; most can be more than that, by
+// archived objects that --skip-archived may skip, and the parts then grow no further.
 func tarPartSize(most int64) int64 {
-	return stdinPartSize(0, min(most+most/10, maxObjectSize))
+	return stdinPartSize(0, min(most+most/10, maxObjectSize+maxObjectSize/10))
 }
 
 // estimateTar lists the source once to size the archive. It keeps only the totals, so a listing of any length costs no
