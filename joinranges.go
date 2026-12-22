@@ -39,6 +39,7 @@ type joinRange struct {
 	first      [2]string // the first name the side listed when asked for those after after, in the range or not; "" for none
 	last       [2]string // the last name of the side's taken
 	next       [2]string // the first name past the end, where the side's join stopped; "" if its listing ended first
+	stopped    bool      // a side's listing, or the join, stopped for having got past the end: it can't move out again
 	guesses    [2][]string
 }
 
@@ -85,7 +86,9 @@ func (m *rangeMerge) step(src, dst *joinStream) rangeStep {
 	for i, s := range streams {
 		if e := s.peek(); e != nil {
 			if m.l.after != "" && e.name <= m.l.after {
-				m.rs.misplaced(m.l, i, e.name)
+				if m.rs.misplaced(m.l, i, e.name) {
+					return rangeDone
+				}
 				s.pop()
 				return dropped
 			}
@@ -112,13 +115,24 @@ func (m *rangeMerge) step(src, dst *joinStream) rangeStep {
 // misplaced is told of a name side gave range l from at or before its start: the store ignores start-after, or lists in
 // some other order than bytes. It ends the splitting, and records the name as l's first if none is yet, for checkMeets: what the
 // range before stopped at may be listed before that name, and missed by both.
-func (rs *joinRanges) misplaced(l *joinRange, side int, name string) {
+//
+// Such a listing of l may start from the bucket's start, so l is given back if it can be (true: l is over): the range
+// before takes its names too, if it and both its listings are still going. That one lists on from where it is, every
+// key checked for its order.
+func (rs *joinRanges) misplaced(l *joinRange, side int, name string) bool {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	rs.off = true
+	if i := slices.Index(rs.all, l); i > 0 && l.pos == l.after && !rs.all[i-1].done && !rs.all[i-1].stopped {
+		rs.all[i-1].end = l.end
+		rs.all = slices.Delete(rs.all, i, i+1)
+		l.first[side] = name // not empty: its start isn't past every name (finish)
+		return true
+	}
 	if l.first[side] == "" {
 		l.first[side] = name
 	}
+	return false
 }
 
 // take takes the lesser of the two sides' next names (nil: the side's listing has ended) for range l, if it is in it:
@@ -144,6 +158,7 @@ func (rs *joinRanges) take(l *joinRange, names [2]*string) (string, bool) {
 				l.next[i] = *n
 			}
 		}
+		l.stopped = true
 		return "", false
 	}
 	name := *least
@@ -168,7 +183,9 @@ func (rs *joinRanges) listed(l *joinRange, side int, last string, guesses []stri
 		l.guesses[side] = guesses
 		rs.cond.Broadcast()
 	}
-	return l.end != "" && last > l.end
+	past := l.end != "" && last > l.end
+	l.stopped = l.stopped || past
+	return past
 }
 
 // claim waits for a range to join, the first or one split off another, and returns nil once every range is done or the
