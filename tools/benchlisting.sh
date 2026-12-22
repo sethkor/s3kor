@@ -12,8 +12,8 @@
 # from their trace ("list request" lines, logged by a build with the trace: listtrace.go): requests by kind with
 # their median latency, new connections, and when the first started and the last ended. A layout with a Faster bound
 # (internal/stagingset/listing.go) also fails the run if REF_BIN traces its listing and its du or compare takes more
-# than that fraction of its own ls's time (ls lists serially in every build), or leaves no trace of that layout; a
-# DuOnly layout's bound is du's alone.
+# than that fraction of its own ls's time (ls lists serially in every build), or leaves no trace of that layout.
+# A layout with an Above is timed a second time by its prefix without the /, where the bound is du's alone.
 #
 # With S3KOR_BENCH_BASELINE=1 the ref is the old code, timed against a base that has the change being measured: a ref
 # that is slower, or over a Faster bound, is still marked in the table but doesn't fail the run. A wrong key count and
