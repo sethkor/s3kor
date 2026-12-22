@@ -1,5 +1,5 @@
-# GoReleaser v2 (https://goreleaser.com). Run by .github/workflows/release.yml (Run workflow on master), on a tag it
-# makes locally on the checked commit; `make snapshot` makes a local build, nothing published.
+# GoReleaser v2 (https://goreleaser.com). Run by .github/workflows/release.yml (Run workflow on master), on the tag
+# its tag job made on the checked commit; `make snapshot` makes a local build, nothing published.
 version: 2
 
 before:
@@ -101,7 +101,7 @@ winget:
     # Written to dist/winget/ only: release.yml pushes it to the fork of microsoft/winget-pkgs and opens the pull
     # request after the release is published, like the cask, so the manifest never points at a draft's downloads.
     # The repository below isn't used while skip_upload is true: it says where release.yml sends the manifest. Its
-    # branch and base are hard-coded in release.yml's winget step too: change both together.
+    # branch and base are hard-coded in release.yml's winget job too: change both together.
     # WINGET_FORK_OWNER is the release environment's variable naming the account that owns the fork.
     skip_upload: true
     repository:

@@ -442,33 +442,61 @@ leaves its description. Microsoft's checks take
 hours to days; `winget install sethkor.s3kor` gets the version once it merges. Until Microsoft has accepted the
 package, a release whose "New package" pull request would sit beside another version's still-open one opens none (a notice says so): the first
 release after Microsoft accepts the package brings winget up to date. Until the variable and the secret
-`WINGET_GITHUB_TOKEN` are both set, that step is skipped with a notice.
+`WINGET_GITHUB_TOKEN` are both set, that job does nothing but say so in a notice.
 Once only, on that account's first pull request: Microsoft's CLA bot asks it to agree to Microsoft's Contributor
 License Agreement in a comment, and the pull request waits until it has.
 
-A run that fails after tagging leaves the tag (and perhaps an unpublished draft: delete the draft): release again
-with the next version. If only the Homebrew step failed (the release is out), copy the cask
+A run that fails after tagging leaves the tag. If it has no release yet, not even a draft, "Re-run failed jobs" goes on
+from there. Otherwise delete the draft and release again with the next version. If only the Homebrew step failed (the release is out), copy the cask
 from that step's log into `Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or formula delete
 that didn't happen is done by the next release. If the Scoop step failed, copy the manifest from its log into
 `bucket/s3kor.json` there; if it failed because the manifest lacks the amd64 or arm64 build, add that build to it
 first. Two failures leave no manifest in the log: GoReleaser wrote none (the step says so), or the Homebrew step
 failed, so the Scoop step didn't run. Then the tap keeps the previous version's manifest, and the next release
 replaces it (or write it by hand from the previous one, with this version, its URLs and the hashes from
-`checksums.txt`). The winget step runs last, so it didn't run if an earlier step failed. If it failed after
-logging the manifests (other than on its amd64/arm64 check, which means they're wrong), copy its three manifests from
-the step's log into `manifests/s/sethkor/s3kor/<version>/` on a branch of the fork made from microsoft's `master`
-(the fork's own is never synced), push it as the bot account, and open the pull request to microsoft/winget-pkgs
-from it, its description copied from the step's log (or winget-pkgs' template, with only the true boxes ticked). If it didn't run, its log has none: write them by hand from the previous version's (in
-microsoft/winget-pkgs, or the last log), with this version, its URLs and the hashes from `checksums.txt`, or leave
-it, and the next release's pull request brings winget up to date.
+`checksums.txt`). The winget pull request is a job of its own, which runs only
+once the release job has succeeded. If it failed, re-run that job alone ("Re-run failed jobs", within GitHub's 30 days): it still has this
+release's manifests, and moves on from whatever it had done. If it can't be made to work, or the release job failed
+before it, leave it: the next release's pull request brings winget up to date.
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
 writes the Scoop manifest too) is a secret of the `release` environment, which only `master` can deploy to. So is
-the winget token, `WINGET_GITHUB_TOKEN`: a classic token with only `public_repo`, of a separate account that has
-Write on nothing of sethkor's and owns the fork. It has to be classic: opening the pull request writes to
+the winget token, `WINGET_GITHUB_TOKEN`: a classic token with only `public_repo` and no expiry, of the
+maintainer's machine account, which owns the fork (the maintainer's decision, 2026-12-22). That account has Write here
+and on other public repositories, so a leaked token, until someone revokes it, could:
+
+- push branches to any of them; one pushed here runs its code in `integration-aws.yml` with the AWS test role;
+- publish a release outside this workflow, on a tag that already exists or isn't a `v*` one. Such a release has no
+  attestation from this workflow on `master`, so README.md's "Verifying a download" fails it.
+
+It couldn't make a `v*` tag, which `go install github.com/sethkor/s3kor@latest` would install: the
+`release tags: creation` ruleset lets only administrators and deploy keys make one. It couldn't merge to `master`,
+whose ruleset wants the maintainer's approval as code owner. The workflow gives the token to the winget job alone,
+which runs on its own machine, uses no action and checks nothing out, so nothing the release job ran (GoReleaser, the
+Go setup or attestation actions) can reach it.
+
+If it may have leaked:
+
+1. Delete it in that account's settings.
+2. Look in every public repository where the account has Write for branches, tags and releases that nobody meant to
+   make, and remove them. Deleting a tag needs an administrator, whom the `release tags` ruleset lets past.
+3. For a bad version tag here (made with the deploy key below, or before the ruleset stopped it), deleting it doesn't
+   take it out of the Go module proxy. Release a higher v0 or v1 version whose go.mod has a `retract` for both the bad version and itself, so `@latest` goes back to the last good one.
+4. Check the runs of `integration-aws.yml` for branches nobody knows, which had the AWS test role.
+5. Then make a new token and replace the secret.
+
+The winget token has to be classic: opening the pull request writes to
 microsoft/winget-pkgs, and GitHub's docs list contributing to public repositories the user isn't a member of as
 something a fine-grained token can't do.
+
+The version tag is pushed with `RELEASE_TAG_KEY`, a secret of the same environment: the private half of a deploy key
+with write access to this repository alone. Two rulesets cover `v*` tags: `release tags` lets only administrators
+move or delete one, and `release tags: creation` lets only administrators and deploy keys make one. They're apart
+because a bypass covers its whole ruleset: in one, the key could move and delete tags too. It's a deploy key because
+GitHub Actions' own token can't be let past a ruleset in a personal account's repository. Only the `tag` job gets it. Someone who had it could push branches and make version tags here, so if it may have leaked, delete
+the deploy key first, then do steps 2 to 4 above and make a new pair. Never add another deploy key with write access:
+the creation ruleset lets them all make tags.
 
 ## Licence of contributions
 
