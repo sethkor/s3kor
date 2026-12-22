@@ -444,15 +444,15 @@ What `du` should do with each, in a build with the parallel listing ([PR
 |---|---|---|
 | `listing/big/` | 16 folders of 6,250 | list the folders at once: several times as fast as `ls` (`Faster`: 0.5 of `ls`) |
 | `listing/flat/` | 20,000, no folders | list several key ranges at once: faster (`Faster`: 0.7) |
-| `listing/flat` | the same objects, its prefix given without the `/` | find the one folder, then list several key ranges at once: faster (`Faster`: 0.7, `du` only) |
+| `listing/flat` | the same objects, its prefix given without the `/` | find the one folder, then list several key ranges at once: faster (`Faster`: 0.7) |
 | `listing/mixed/` | 1 folder of 2,000, then 3,000 folders of 1 | list serially, with folders alongside it until they turn out small: about the same |
 | `listing/tiny/` | 5,000 folders of 2 | list serially (the first page is in 500 folders): about the same |
 | `listing/smallfirst/` | 1 folder of 2,000, 12 folders of 1, then 24 of 1,000 | list the folders of 1,000 alongside: faster, though the first folders listed are small (`Faster`: 0.6) |
 | `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
 
 `compare` should be about as fast as on `master` on big (folder by folder) and tiny (serially: its first page
-says so), and within flat's `Faster` bound, as it joins that by key range (joinranges.go). From above flat's folder it
-lists serially: its join doesn't look inside the one folder there is. mixed goes folder by folder until 32 folders are
+says so), and within flat's `Faster` bound, as it joins that by key range (joinranges.go). It does the same from above
+flat's folder, once it has found that. mixed goes folder by folder until 32 folders are
 joined and its one-key folders prove small, then serially: about 60 ms more than `ls`. On smallfirst and medium,
 `compare` lists the big folders folder by folder, as `du` does, within their `Faster` bounds; it judges on as many
 folders as `du` (`minFoldersToJudge`), since smallfirst's first 13 folders are mixed's, and its one-key folders finish

@@ -71,12 +71,14 @@ type joinSide struct {
 	ahead  int // how many folders a serial walk of a local side reads ahead at once (localSide.ahead)
 	// For a join by key range (joinranges.go):
 
-	// flatPage, set for an S3 side, is how many keys its first page holds, if they are in no folder and more follow;
-	// otherwise 0; asked once bigFolders has listed that page.
-	flatPage func() int
-	// ranges, where set, reports whether the side can be listed from any name.
-	ranges func() bool
-	within func(after string, page pageHook) joinProducer // the entries after a name, for pick to select
+	// flatPage, set for an S3 side, is how many keys its first page holds, if they are in no folder below folder sub ("":
+	// the root) and more follow; otherwise 0. byFolder says that page is worth joining by the folders below sub instead.
+	// Asked once bigFolders has listed that page, and before a listing starts from it.
+	flatPage func(sub string) (keys int, byFolder bool)
+	// ranges, where set, reports whether the side can be listed from any name, all it holds being in folder sub.
+	ranges func(sub string) bool
+	// within is the entries after a name, for pick to select, where all the side holds is in folder sub.
+	within func(sub, after string, page pageHook) joinProducer
 	// pick selects and counts an entry within gave, once it is known to be the range's; false: it is left out.
 	pick func(e *joinEntry) bool
 	// meets, set for an S3 side, checks where two ranges meet.
@@ -276,8 +278,8 @@ func (sy *BucketSyncer) s3SourceSide() (s3Side, bool) {
 // has none, from up to workers goroutines at once.
 func (j *syncJoin) run(pair func(src, dst *joinEntry)) {
 	if !j.fanOut() {
-		if j.flat() {
-			j.joinByRange(pair)
+		if j.flat("") {
+			j.joinByRange("", pair)
 		} else {
 			j.joinRun(nil, pair) // everything, one page at a time on each side
 		}
@@ -411,7 +413,8 @@ func (s *joinStream) pop() {
 // joinLevel merges the sides' first levels: a loose key or file is joined here, and each folder either side has
 // goes to a worker, until the folders joined have proved mostly small: then the rest of the level, from the next
 // folder on, goes to one worker's serial listing (a tail), as PR 194's listing stays serial for such a layout. A level of a single folder and nothing else is gone down into,
-// up to maxDescend levels, so that there are folders for the workers to share (as PR 194's listing goes down).
+// up to maxDescend levels, so that there are folders for the workers to share (as PR 194's listing goes down), or until
+// one is flat: then everything is joined by key range (joinranges.go).
 func (j *syncJoin) joinLevel(runs chan<- joinWork, pair func(src, dst *joinEntry)) {
 	var run []string
 	send := func(w joinWork) bool {
@@ -468,6 +471,10 @@ func (j *syncJoin) joinLevel(runs chan<- joinWork, pair func(src, dst *joinEntry
 		}
 		if held == "" {
 			break
+		}
+		if alone && j.flat(held) {
+			j.joinByRange(held, pair)
+			return
 		}
 		if !alone || !j.listable(held) {
 			if !add(held) {
@@ -673,7 +680,6 @@ type s3Side struct {
 // first key range.
 type firstPage struct {
 	page *s3.ListObjectsV2Output
-	flat int // how many keys it holds, if more follow and they are in no folder below root; otherwise 0
 }
 
 func (s s3Side) side(lister *BucketLister) joinSide {
@@ -724,9 +730,6 @@ func (s s3Side) bigFolders(ctx context.Context) (bool, error) {
 	}
 	if s.first != nil {
 		s.first.page = page
-		if aws.ToBool(page.IsTruncated) && firstLevelFolders(page.Contents, s.root, 1) == 0 {
-			s.first.flat = len(page.Contents)
-		}
 	}
 	if n := len(page.Contents); n > 0 && s.ranged.pastRange(aws.ToString(page.Contents[n-1].Key)) {
 		return false, nil
@@ -1067,11 +1070,11 @@ type localSide struct {
 	missing bool             // the side is empty: root is below a symbolic link, which the walk doesn't go into
 	names   *folderNames     // the names each folder reached holds, as reached (nil: read them each time)
 	ahead   int              // how many folders a serial walk reads ahead at once (walkAhead); under 2: none
-	first   *topLevel        // the first level, once read whole (top); nil: read each time
+	first   *topLevel        // the first level, and those gone down into, once read whole (top); nil: read each time
 }
 
 func (l localSide) side() joinSide {
-	l.first = &topLevel{}
+	l.first = &topLevel{levels: map[string][]localEntry{}}
 	l.names = &folderNames{byDir: map[string]map[string]bool{}}
 	return joinSide{
 		level:  l.level,
@@ -1178,7 +1181,11 @@ func (l localSide) level(sub string) joinProducer {
 		if sub != "" && !l.reached(sub) {
 			return nil // not a folder here by that name, or only through a link: nothing
 		}
-		for _, e := range l.read(sub) {
+		read := l.read
+		if sub != "" {
+			read = l.takeTop // as ranges may have read it, so that what can't be read is reported once
+		}
+		for _, e := range read(sub) {
 			if sub == "" && !strings.HasPrefix(e.name, l.q) {
 				continue
 			}
@@ -1272,7 +1279,7 @@ func (l localSide) span(folders []string) joinProducer {
 	return func(ctx context.Context, emit func([]joinEntry) bool) error {
 		b := batcher{emit: emit}
 		if len(folders) == 0 { // everything: the first level's files and folders whose names start with q
-			entries := l.top()
+			entries := l.top("")
 			read, stop := l.reader("", entries)
 			defer stop()
 			for _, e := range entries {
