@@ -41,7 +41,8 @@ func optionalArg(arg *kingpin.ArgClause) *optionalValue {
 const bucketsPerPage = 1000
 
 // bucketListRegion is where ListBuckets is sent when no Region is set: any Region answers for all of them, but those of
-// AWS's other partitions (GovCloud, China), whose credentials need --region.
+// AWS's other partitions (GovCloud, China), whose credentials need --region. A bucket's own Region is looked up from it
+// too (checkBucket).
 const bucketListRegion = "us-east-1"
 
 // runLsBuckets lists the buckets on stdout: their names, or a record each with --output=json (jsonRep not nil).

@@ -1,0 +1,79 @@
+package main
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+)
+
+// checkBucket finds the bucket's Region when none is set, or with --detect-region: from GetBucketLocation, or, where that
+// is refused, from the header S3 sends even with its answer to an unsigned HeadBucket of a private bucket (403), or of
+// one in another Region (301). It asks the session's Region, or us-east-1 where none is set.
+func TestCheckBucketRegion(t *testing.T) {
+	header := http.Header{"X-Amz-Bucket-Region": {"ap-southeast-2"}}
+	for name, c := range map[string]struct {
+		location   string // GetBucketLocation's answer; "" is AccessDenied
+		headStatus int
+		headHeader http.Header
+		endpoint   string
+		want       string // "" is an error
+	}{
+		"GetBucketLocation":                     {location: "ap-southeast-2", want: "ap-southeast-2"},
+		"HeadBucket allowed":                    {headStatus: 200, headHeader: header, want: "ap-southeast-2"},
+		"HeadBucket refused":                    {headStatus: 403, headHeader: header, want: "ap-southeast-2"},
+		"HeadBucket redirected":                 {headStatus: 301, headHeader: header, want: "ap-southeast-2"},
+		"HeadBucket refused, no Region":         {headStatus: 403},
+		"no such bucket":                        {headStatus: 404},
+		"HeadBucket refused, a custom endpoint": {headStatus: 403, headHeader: header, endpoint: "https://s3.example.com"},
+	} {
+		for region, asked := range map[string]string{"": "us-east-1", "eu-west-1": "eu-west-1"} {
+			t.Run(name+", Region "+region, func(t *testing.T) {
+				var hosts []string
+				fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+					hosts = append(hosts, r.URL.Host)
+					switch {
+					case r.Method == http.MethodHead:
+						if r.Header.Get("Authorization") != "" {
+							t.Error("HeadBucket was signed")
+						}
+						return c.headStatus, c.headHeader, ""
+					case c.location == "":
+						return 403, nil, s3Error("AccessDenied")
+					}
+					return 200, nil, "<LocationConstraint>" + c.location + "</LocationConstraint>"
+				}}
+				sess := offlineSessionWith(t, fake)
+				sess.cfg.Region = region
+				if c.endpoint != "" {
+					sess.endpoint = aws.String(c.endpoint)
+				}
+				svc, err := checkBucket(sess, region != "", "my-bucket") // no flag needed with none set
+				if c.want == "" {
+					if err == nil {
+						t.Errorf("found Region %q, want an error", svc.Options().Region)
+					}
+				} else if err != nil || svc.Options().Region != c.want {
+					t.Errorf("Region %q, error %v; want %q", svc.Options().Region, err, c.want)
+				}
+				if len(hosts) == 0 {
+					t.Fatal("no request was sent")
+				}
+				for _, h := range hosts {
+					if !strings.Contains(h, "."+asked+".") && !strings.HasSuffix(h, "example.com") {
+						t.Errorf("asked %s, want Region %s", h, asked)
+					}
+				}
+			})
+		}
+	}
+
+	t.Run("a Region set is taken as it is", func(t *testing.T) {
+		fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 500, nil, "" }}
+		svc, err := checkBucket(offlineSessionWith(t, fake), false, "my-bucket")
+		if err != nil || svc.Options().Region != "us-east-1" || len(fake.calls) != 0 {
+			t.Errorf("Region %q, error %v, requests %q; want us-east-1 and no request", svc.Options().Region, err, fake.calls)
+		}
+	})
+}

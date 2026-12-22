@@ -617,7 +617,8 @@ All commands can take the `--detect-region` flag to automatically detect the rig
 An S3 to S3 `cp`, `mv` or `sync` between buckets in different regions needs it when a region is configured: each
 bucket is then reached in its own region, and the copy still runs inside S3 (CopyObject, or UploadPartCopy over
 5 GiB), sent to the destination bucket's region. Without it, both buckets are reached in `--region`, and any bucket
-elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway.
+elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway,
+by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China accounts: they need one of their own regions set.
 
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
