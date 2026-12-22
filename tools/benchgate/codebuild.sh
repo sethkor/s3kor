@@ -5,7 +5,8 @@
 # every 30 seconds, at most MINUTES and never past the project's own limits, then stops it), and copies what it wrote
 # to S3KOR_BENCH_RESULTS/S3KOR_AWS_RUN/LABEL/ into bench/. LABEL is run, or confirm for a second look, or listing for
 # bench-listing.yml's listing benchmark: then the build runs run-bench.sh with S3KOR_BENCH_MODE=listing, timing
-# S3KOR_BENCH_REF's build against S3KOR_BENCH_BASE's (both full commits; GITHUB_SHA's scripts), into bench/listing.md.
+# S3KOR_BENCH_REF's build against S3KOR_BENCH_BASE's (both full commits; GITHUB_SHA's scripts), into bench/listing.md
+# and listing.json; S3KOR_BENCH_BASELINE=1 (the ref is the old code, so slower doesn't fail) goes to the build too.
 # A run or a listing adds the project and the build's compute type to bench/context.json.
 #
 # The projects and their buildspec are set up outside this repo. This overrides environment variables only (the role
@@ -26,7 +27,7 @@ if [ $# -ne 2 ]; then
 fi
 label=$1 minutes=$2
 case $label in
-run | confirm) unset S3KOR_BENCH_MODE S3KOR_BENCH_REF ;;
+run | confirm) unset S3KOR_BENCH_MODE S3KOR_BENCH_REF S3KOR_BENCH_BASELINE ;;
 listing)
 	# shellcheck disable=SC2034 # passed to the build through ${!name} below
 	S3KOR_BENCH_MODE=listing
@@ -80,7 +81,8 @@ mkdir -p bench
 # Only the settings a run takes, as environment variables (the build's only override); an empty one is left out.
 env=()
 for name in S3KOR_AWS_RUN S3KOR_SHA GITHUB_SHA S3KOR_BENCH_BASE S3KOR_BENCH_BASE_NAME S3KOR_AWS_BENCH_VERSION \
-	S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N S3KOR_BENCH_TIMEOUT S3KOR_BENCH_MODE S3KOR_BENCH_REF; do
+	S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N S3KOR_BENCH_TIMEOUT S3KOR_BENCH_MODE S3KOR_BENCH_REF \
+	S3KOR_BENCH_BASELINE; do
 	[ -z "${!name:-}" ] || env+=("$(jq -cn --arg n "$name" --arg v "${!name}" '{name: $n, value: $v, type: "PLAINTEXT"}')")
 done
 env+=("$(jq -cn --arg v "$uri" '{name: "S3KOR_BENCH_RESULT_URI", value: $v, type: "PLAINTEXT"}')")
@@ -107,7 +109,7 @@ echo "codebuild: build $id $status"
 # What the build wrote; its gaps add to this job's.
 got=$(mktemp -d)
 aws s3 cp --recursive --only-show-errors "$uri" "$got/" || echo "::warning::codebuild: no results at $uri"
-for f in run.jsonl confirm.jsonl context.json benchmarks.json benchmarks.md listing.md; do
+for f in run.jsonl confirm.jsonl context.json benchmarks.json benchmarks.md listing.md listing.json; do
 	[ ! -f "$got/$f" ] || cp "$got/$f" bench/
 done
 [ ! -f "$got/gaps.txt" ] || cat "$got/gaps.txt" >>bench/gaps.txt

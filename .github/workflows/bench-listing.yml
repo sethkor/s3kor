@@ -8,9 +8,12 @@
 #
 # Where it runs follows the repository variable S3KOR_BENCH_WHERE, as integration-aws.yml's benchmarks do: github
 # (the default) on this runner, or codebuild in the CodeBuild project S3KOR_BENCH_CODEBUILD_PROJECT in ap-southeast-2,
-# beside the buckets (CONTRIBUTING.md, "Benchmarks on CodeBuild"; tools/benchgate/codebuild.sh listing): the build runs
-# this run's commit's tools/benchgate/run-bench.sh in listing mode on the two commits, and the job reads its table back.
-# A push that changes run-bench.sh or codebuild.sh runs it too, since they now run the listing benchmark in CodeBuild.
+# beside the buckets (CONTRIBUTING.md, "Benchmarks on CodeBuild"; tools/benchgate/codebuild.sh listing). Either way
+# this run's commit's tools/benchgate/run-bench.sh, in listing mode, builds and times the two commits; from CodeBuild
+# the job reads its results back. So a push that changes run-bench.sh or codebuild.sh runs it too.
+#
+# The table goes to the job's log and summary, and with its medians into the benchmarks-listing artifact, a failed
+# gate's too.
 #
 # By hand (Actions → Benchmark listing → Run workflow) with a branch of this repo, never a fork's: the job runs that
 # branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push that changes the
@@ -25,6 +28,10 @@ on:
         description: "The branch to benchmark against master (its name, without refs/heads/)"
         required: true
         type: string
+      baseline:
+        description: "The branch is the old code, to measure a change master has: a slower branch doesn't fail the run"
+        type: boolean
+        default: false
   push:
     branches-ignore: ["dependabot/**"]
     paths:
@@ -57,6 +64,7 @@ jobs:
     timeout-minutes: ${{ vars.S3KOR_BENCH_WHERE == 'codebuild' && 70 || 60 }}
     env:
       WHERE: ${{ vars.S3KOR_BENCH_WHERE || 'github' }}
+      S3KOR_BENCH_BASELINE: ${{ inputs.baseline && '1' || '' }}
       # CodeBuild's settings, the benchmarks job's (integration-aws.yml): the project and the results' prefix are
       # repository variables, the results bucket the environment's secret (its name holds the account ID). The run's
       # own prefix for the results, r<run>-<attempt>-l, apart from the benchmarks' -b.
@@ -102,12 +110,6 @@ jobs:
         if: steps.plan.outputs.where == 'github'
         with:
           go-version-file: go.mod
-      - name: Build both
-        if: steps.plan.outputs.where == 'github'
-        run: |
-          echo "ref: $(git -C build/ref rev-parse HEAD), base (master): $(git -C build/base rev-parse HEAD)"
-          (cd build/ref && go build -o "$RUNNER_TEMP/s3kor-ref" .)
-          (cd build/base && go build -o "$RUNNER_TEMP/s3kor-base" .)
       - name: Check the role is set
         env:
           ROLE: ${{ secrets.S3KOR_INTEGRATION_ROLE_ARN }}
@@ -124,21 +126,15 @@ jobs:
           role-duration-seconds: 3600
           aws-region: ap-southeast-2
           mask-aws-account-id: true # the bucket's name holds it
+      # run-bench.sh fetches the two commits by their SHA and builds them, as in CodeBuild.
       - name: Benchmark
         if: steps.plan.outputs.where == 'github'
-        # bash, not the default: GitHub sets pipefail only when the shell is named, and without it the script's
-        # failure would be tee's success.
-        shell: bash
-        run: |
-          account=$(aws sts get-caller-identity --query Account --output text)
-          {
-            echo "## Listing: ref $(git -C build/ref rev-parse --short HEAD) against master $(git -C build/base rev-parse --short HEAD)"
-            echo
-            echo "Ran on GitHub's runner (${RUNNER_ENVIRONMENT:-unknown}): the WAN to ap-southeast-2 is in the times."
-            echo
-          } >>"$GITHUB_STEP_SUMMARY"
-          tools/benchlisting.sh "sethkor-s3kor-test-staging-$account" "$RUNNER_TEMP/s3kor-ref" "$RUNNER_TEMP/s3kor-base" 3 |
-            tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          S3KOR_BENCH_MODE: listing
+          S3KOR_BENCH_REF: ${{ steps.plan.outputs.ref }}
+          S3KOR_BENCH_BASE: ${{ steps.plan.outputs.base }}
+          S3KOR_BENCH_TIMEOUT: 45m # inside the job's 60, leaving time for the builds before it and the results after
+        run: tools/benchgate/run-bench.sh
       # The build runs this run's commit (GITHUB_SHA) for the scripts, and builds the two commits it's given. The
       # project's own limits (45 minutes, 5 queued) bound it: codebuild.sh waits at most 52, and this step's timeout
       # leaves the job time to stop a build left running.
@@ -149,9 +145,9 @@ jobs:
           S3KOR_BENCH_REF: ${{ steps.plan.outputs.ref }}
           S3KOR_BENCH_BASE: ${{ steps.plan.outputs.base }}
         run: tools/benchgate/codebuild.sh listing 52
-      # What the build wrote, and where it ran, whether it passed or not.
-      - name: Results from CodeBuild
-        if: ${{ !cancelled() && steps.plan.outputs.where == 'codebuild' }}
+      # The table and where it ran, in the log and the job summary, whether the benchmark passed or not.
+      - name: Results
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
         env:
           REF: ${{ steps.plan.outputs.ref }}
           BASE: ${{ steps.plan.outputs.base }}
@@ -159,15 +155,23 @@ jobs:
           {
             echo "## Listing: ref ${REF:0:7} against master ${BASE:0:7}"
             echo
-            if [ -s bench/context.json ]; then
+            if [ "$S3KOR_BENCH_BASELINE" = 1 ]; then
+              echo "**Baseline run:** the ref, ${REF:0:7}, is the old code, and master, ${BASE:0:7}, has the change" \
+                "being measured, and anything else merged since the ref. A slower ref doesn't fail the job."
+              echo
+            fi
+            if [ ! -s bench/context.json ]; then
+              echo "Where it ran: $WHERE, but it wrote no context (it failed before the benchmark)."
+            elif [ "$WHERE" = codebuild ]; then
               jq -r '"Ran in CodeBuild: project \(.project // "unknown"), \(.location // "unknown"), " +
                 "compute \(.compute // "unknown"), build \(.build // "unknown")."' bench/context.json
             else
-              echo "CodeBuild (project $S3KOR_BENCH_PROJECT): no build, or the build wrote no context."
+              jq -r '"Ran on GitHub\u0027s runner (\(.location // "unknown")): the WAN to ap-southeast-2 is in the times."' \
+                bench/context.json
             fi
             echo
             if [ -s bench/gaps.txt ]; then
-              echo "What the build couldn't do:"
+              echo "What it couldn't do, or why it failed:"
               echo
               sed 's/^/- /' bench/gaps.txt
               echo
@@ -175,16 +179,39 @@ jobs:
             if [ -s bench/listing.md ]; then
               cat bench/listing.md
             else
-              echo "No table: the build wrote none (its log has why)."
+              echo "No table: the benchmark wrote none (its log has why)."
             fi
-          } >>"$GITHUB_STEP_SUMMARY"
-          # The build's own ::error:: lines are in its log, not here: say why it failed.
+          } >"$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >>"$GITHUB_STEP_SUMMARY"
+          # On GitHub's runner the benchmark step printed the table and its ::error:: lines. The build's are only in
+          # its own log.
+          [ "$WHERE" = codebuild ] || exit 0
+          cat "$RUNNER_TEMP/summary.md"
+          level=error
+          [ "$S3KOR_BENCH_BASELINE" != 1 ] || level=notice
           if grep -q '\*\*slower\*\*' bench/listing.md 2>/dev/null; then
-            echo "::error::du or compare on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the summary's table)"
+            echo "::$level::du or compare on the ref is over 10% (and 0.5 s) slower than on the base (the table)"
           fi
-          if grep -qE '\*\*(not faster|no trace)\*\*' bench/listing.md 2>/dev/null; then
-            echo "::error::du or compare on the ref is over its Faster bound of ls's time on a layout, or its listing wasn't traced (the summary's table)"
+          if grep -q '\*\*not faster\*\*' bench/listing.md 2>/dev/null; then
+            echo "::$level::du or compare on the ref is over a layout's Faster bound (the table)"
           fi
+          if grep -q '\*\*no trace\*\*' bench/listing.md 2>/dev/null; then
+            echo "::error::du or compare on the ref left no trace of a layout with a Faster bound (the table)"
+          fi
+      # On every run that got as far as its medians, a failed gate's too: unlike the benchmarks artifact, this is a
+      # record to read, which nothing compares with. A re-run's attempt replaces the last attempt's;
+      # tools/benchgate/fetch-artifact.sh reads only the latest attempt's.
+      - name: Keep the results
+        if: ${{ !cancelled() && hashFiles('bench/listing.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmarks-listing
+          path: |
+            bench/listing.md
+            bench/listing.json
+            bench/context.json
+          retention-days: 90
+          overwrite: true
       # Again, in case the build outlasted the session.
       - name: Take the role again for the cleanup
         if: always() && steps.creds.outcome == 'success' && steps.plan.outputs.where == 'codebuild'

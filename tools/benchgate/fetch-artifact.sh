@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# fetch-artifact.sh RUN NAME DIR: downloads integration-aws.yml run RUN's artifact NAME into DIR, only if the run's
-# latest attempt uploaded it; exits 1 otherwise (no such artifact, or an earlier attempt's), saying why on stderr.
+# fetch-artifact.sh RUN NAME DIR: downloads workflow run RUN's artifact NAME into DIR, only if the run's latest attempt
+# uploaded it; exits 1 otherwise (no such artifact, or an earlier attempt's), saying why on stderr.
 #
 # integration-aws.yml uploads test-timings and benchmarks only when an attempt succeeds, with overwrite, so in a run
-# whose latest attempt succeeded they come from that attempt. This checks it, for older artifacts too: an artifact
-# belongs to the run, not an attempt, and stays when a re-run's attempt uploads nothing; a re-run's attempt resets
-# the run's run_started_at, so an artifact made before it is an earlier attempt's
+# whose latest attempt succeeded they come from that attempt. bench-listing.yml uploads benchmarks-listing from a
+# failed attempt too, once it has its medians. This checks it, for older artifacts too: an artifact belongs to the
+# run, not an attempt, and stays when a re-run's attempt uploads nothing; a re-run's attempt resets the run's
+# run_started_at, so an artifact made before it is an earlier attempt's
 # (https://github.com/sethkor/s3kor/issues/243).
 #
 # Needs gh, logged in with read access to the repository. Reads only; writes only DIR.

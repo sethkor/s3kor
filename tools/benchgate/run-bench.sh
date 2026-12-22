@@ -8,10 +8,11 @@
 #   - writes bench/context.json (where it ran) and bench/benchmarks.json and benchmarks.md, compared with the base
 #     binary alone (the workflow compares again with the trend and, in a release, a second look and the gate).
 # With S3KOR_AWS_BENCH_OPS (a second look) it times only those, into bench/confirm.jsonl, and writes nothing else.
-# With S3KOR_BENCH_MODE=listing (bench-listing.yml in CodeBuild, through codebuild.sh) it runs the listing benchmark
+# With S3KOR_BENCH_MODE=listing (bench-listing.yml, in CodeBuild through codebuild.sh) it runs the listing benchmark
 # instead (CONTRIBUTING.md, "Listing benchmark"): this commit's tools/benchlisting.sh, S3KOR_BENCH_REF's build against
-# S3KOR_BENCH_BASE's (both full commits), on the staging bucket; it writes bench/context.json and the table to
-# bench/listing.md, and exits with the script's status. Linux only, as the script is.
+# S3KOR_BENCH_BASE's (both full commits), on the staging bucket; it writes bench/context.json, the table to
+# bench/listing.md (and to the log) and its medians to bench/listing.json, and exits with the script's status. With
+# S3KOR_BENCH_BASELINE=1 the ref is the old code, and being slower doesn't fail it. Linux only, as the script is.
 # What it couldn't do goes to bench/gaps.txt, which the gate reports. It exits with TestAWSBench's status.
 #
 # Its own S3KOR_AWS_RUN (integration-aws.yml's is r<run>-<attempt>-b, bench-listing.yml's -l), so its cleanup
@@ -77,23 +78,32 @@ if [ "$mode" = listing ]; then
 		exit 1
 	fi
 	echo "run-bench: listing ${ref:0:12} against ${base:0:12}"
-	# Inside the build's 45 minutes, leaving it time for the upload.
+	# By default inside a CodeBuild build's 45 minutes, leaving it time for the upload.
 	timeout "${S3KOR_BENCH_TIMEOUT:-35m}" tools/benchlisting.sh "sethkor-s3kor-test-staging-$account" \
-		"$work/s3kor-ref" "$work/s3kor-base" 3 >bench/listing.md
+		"$work/s3kor-ref" "$work/s3kor-base" 3 bench/listing.json >bench/listing.md
 	code=$?
-	cat bench/listing.md # the tables in the build's log too, for reading a run without its results bucket
-	# Its ::error:: lines reach only the build's log: say why in the gaps, which the job's summary shows.
+	cat bench/listing.md # the tables in the log too, for reading a run without its summary or results bucket
+	# In CodeBuild its ::error:: lines reach only the build's log: say why in the gaps, which the job's summary shows.
 	case $code in
 	0) ;;
 	124) gap "the listing ran past its timeout, ${S3KOR_BENCH_TIMEOUT:-35m}" ;;
 	*)
-		if grep -q '\*\*slower\*\*' bench/listing.md; then
-			gap "the listing: du or compare on the ref is slower than on the base on a layout (the table)"
-		elif grep -q '\*\*not faster\*\*\|\*\*no trace\*\*' bench/listing.md; then
-			gap "the listing: du or compare on the ref is over a layout's Faster bound of its ls, or left no trace (the table)"
-		else
-			gap "the listing failed (exit $code) before its table: a wrong key count, or see the build's log"
+		why=
+		if [ "${S3KOR_BENCH_BASELINE:-}" != 1 ]; then # a baseline run doesn't fail on these two
+			if grep -q '\*\*slower\*\*' bench/listing.md; then
+				why=1
+				gap "the listing: du or compare on the ref is slower than on the base on a layout (the table)"
+			fi
+			if grep -q '\*\*not faster\*\*' bench/listing.md; then
+				why=1
+				gap "the listing: du or compare on the ref is over a layout's Faster bound of its ls (the table)"
+			fi
 		fi
+		if grep -q '\*\*no trace\*\*' bench/listing.md; then
+			why=1
+			gap "the listing: du or compare on the ref left no trace of a layout with a Faster bound (the table)"
+		fi
+		[ -n "$why" ] || gap "the listing failed (exit $code) before its table was whole: a wrong key count, or see the log"
 		;;
 	esac
 	exit "$code"
