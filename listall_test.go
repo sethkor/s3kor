@@ -181,7 +181,7 @@ func TestListAllObjects(t *testing.T) {
 							t.Errorf("the serial listing made %d requests of a plain one's %d; want it spared pages, a third of "+
 								"them with 16 workers", serial, plain)
 						}
-						if most := spanRequests(len(got), b.pageSize, workers); len(b.lists)-b.delimited() > most {
+						if most := spanRequests(len(got), b.pageSize, workers, b.delimited()); len(b.lists)-b.delimited() > most {
 							t.Errorf("%d requests, want at most %d", len(b.lists)-b.delimited(), most)
 						}
 					})
@@ -1009,7 +1009,7 @@ func TestListAllObjectsRandomLayouts(t *testing.T) {
 			if b.delimited() > 0 {
 				handed++
 			}
-			if made, most := len(b.lists)-b.delimited(), spanRequests(len(got), b.pageSize, workers); made > most {
+			if made, most := len(b.lists)-b.delimited(), spanRequests(len(got), b.pageSize, workers, b.delimited()); made > most {
 				t.Fatalf("run %d, prefix %q: %d requests by key range, want at most %d", run, prefix, made, most)
 			}
 			continue

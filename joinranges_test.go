@@ -140,7 +140,7 @@ func TestJoinRanges(t *testing.T) {
 						t.Errorf("%d and %d ranges begun by one worker, want none", srcBegun, dstBegun)
 					}
 					// A range costs each side up to two pages past its end, and one that gives little is one of spareRequests.
-					if most := 2 * (spanRequests(max(len(c.src), len(c.dst)), pageSize, workers)); max(srcAll, dstAll) > most {
+					if most := 2 * spanRequests(max(len(c.src), len(c.dst)), pageSize, workers, 0); max(srcAll, dstAll) > most {
 						t.Errorf("%d and %d requests, want at most %d a side", srcAll, dstAll, most)
 					}
 					if workers == 16 && c.faster && took > time.Duration(plain)*delay/2 {

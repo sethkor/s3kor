@@ -245,7 +245,8 @@ func (rs *joinRanges) claim() *joinRange {
 // none to be used.
 // As for a listing by key range (spans.split), it needs spanAfterPages pages first, and keeps the ranges that gave
 // little, with those that have given nothing much yet, to spareRequests and one more for every 4 pages. There is no
-// provenSpare here: a range is a request on each side, and with 16 more at once each took longer, and the join no less.
+// provenSpare here: a range is a request on each side, and with 8 more ranges, so 16 more requests, at once
+// each request took longer, and the join no less.
 // rs.mu is held.
 func (rs *joinRanges) split() *joinRange {
 	if rs.off {

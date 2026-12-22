@@ -877,7 +877,7 @@ func TestJoinRangesMemoryBounded(t *testing.T) {
 	if got > maxPeak {
 		t.Errorf("peak heap %d MiB, want at most %d MiB", got>>20, maxPeak>>20)
 	}
-	if most := int64(2 * 2 * spanRequests(objects, pageSize, workers)); requests > most {
+	if most := int64(2 * 2 * spanRequests(objects, pageSize, workers, 0)); requests > most {
 		t.Errorf("%d listing requests, want at most %d", requests, most)
 	}
 }
