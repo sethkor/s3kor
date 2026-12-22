@@ -151,15 +151,13 @@ jobs:
         env:
           REF: ${{ steps.plan.outputs.ref }}
           BASE: ${{ steps.plan.outputs.base }}
-        # bash by name, for its pipefail: without it, a failure before the tee would pass.
-        shell: bash
         run: |
           {
             echo "## Listing: ref ${REF:0:7} against master ${BASE:0:7}"
             echo
             if [ "$S3KOR_BENCH_BASELINE" = 1 ]; then
-              echo "**Baseline run:** the ref, ${REF:0:7}, is the old code, and master, ${BASE:0:7}, has the change being" \
-                "measured. A slower ref doesn't fail the job."
+              echo "**Baseline run:** the ref, ${REF:0:7}, is the old code, and master, ${BASE:0:7}, has the change" \
+                "being measured, and anything else merged since the ref. A slower ref doesn't fail the job."
               echo
             fi
             if [ ! -s bench/context.json ]; then
@@ -183,16 +181,19 @@ jobs:
             else
               echo "No table: the benchmark wrote none (its log has why)."
             fi
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          # On GitHub's runner benchlisting.sh's own ::error:: lines did this. The build's are only in its log.
+          } >"$RUNNER_TEMP/summary.md"
+          cat "$RUNNER_TEMP/summary.md" >>"$GITHUB_STEP_SUMMARY"
+          # On GitHub's runner the benchmark step printed the table and its ::error:: lines. The build's are only in
+          # its own log.
           [ "$WHERE" = codebuild ] || exit 0
+          cat "$RUNNER_TEMP/summary.md"
           level=error
           [ "$S3KOR_BENCH_BASELINE" != 1 ] || level=notice
           if grep -q '\*\*slower\*\*' bench/listing.md 2>/dev/null; then
-            echo "::$level::du or compare on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the table)"
+            echo "::$level::du or compare on the ref is over 10% (and 0.5 s) slower than on the base (the table)"
           fi
           if grep -q '\*\*not faster\*\*' bench/listing.md 2>/dev/null; then
-            echo "::$level::du or compare on the ref is over its Faster bound of ls's time on a layout (the table)"
+            echo "::$level::du or compare on the ref is over a layout's Faster bound (the table)"
           fi
           if grep -q '\*\*no trace\*\*' bench/listing.md 2>/dev/null; then
             echo "::error::du or compare on the ref left no trace of a layout with a Faster bound (the table)"

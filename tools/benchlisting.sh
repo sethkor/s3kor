@@ -206,7 +206,7 @@ fi
 level=error
 [ "$baseline" = false ] || level=notice
 if [ "$failed" -ne 0 ]; then
-	echo "::$level::du or compare on the ref is more than 10% (and 0.5 s) slower than on the base on a layout (the table)" >&2
+	echo "::$level::du or compare on the ref is over 10% (and 0.5 s) slower than on the base (the table)" >&2
 fi
 if [ "$not_faster" -ne 0 ]; then
 	echo "::$level::du or compare on the ref takes more than a layout's Faster bound of its ls's time (the table)" >&2

@@ -5,8 +5,8 @@
 # every 30 seconds, at most MINUTES and never past the project's own limits, then stops it), and copies what it wrote
 # to S3KOR_BENCH_RESULTS/S3KOR_AWS_RUN/LABEL/ into bench/. LABEL is run, or confirm for a second look, or listing for
 # bench-listing.yml's listing benchmark: then the build runs run-bench.sh with S3KOR_BENCH_MODE=listing, timing
-# S3KOR_BENCH_REF's build against S3KOR_BENCH_BASE's (both full commits; GITHUB_SHA's scripts), into bench/listing.md and
-# listing.json; S3KOR_BENCH_BASELINE=1 (the ref is the old code, so slower doesn't fail) goes to the build with them.
+# S3KOR_BENCH_REF's build against S3KOR_BENCH_BASE's (both full commits; GITHUB_SHA's scripts), into bench/listing.md
+# and listing.json; S3KOR_BENCH_BASELINE=1 (the ref is the old code, so slower doesn't fail) goes to the build too.
 # A run or a listing adds the project and the build's compute type to bench/context.json.
 #
 # The projects and their buildspec are set up outside this repo. This overrides environment variables only (the role

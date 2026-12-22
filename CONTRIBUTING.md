@@ -374,7 +374,8 @@ the project's role (below; the integration role then only starts the build and r
 (**Actions → Benchmark listing → Run workflow**, with the branch's name), and before a release that changes how s3kor
 lists. To measure what a change already on `master` did, run it on a branch at the commit before the change with
 **`baseline`** ticked: the ref is then the old code, so being slower than `master`, or over a `Faster` bound (below),
-is marked in the table but doesn't fail the run, and the summary says which side is the old code. A push that changes
+is marked in the table but doesn't fail the run, and the summary says which side is the old code. The base is always
+today's `master`, so the run measures everything merged since that commit, not that change alone. A push that changes
 the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh), [run-bench.sh or
 codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the benchmarks'
 concurrency group, so it never runs beside a benchmark.
@@ -486,8 +487,8 @@ maintainer's machine account, which owns the fork (the maintainer's decision, 20
 and on other public repositories, so a leaked token, until someone revokes it, could:
 
 - push branches to any of them; one pushed here runs its code in `integration-aws.yml` (and in `bench-listing.yml`, if
-  it changes the listing benchmark) with the AWS test role. It has no `workflow` scope, so GitHub refuses it a push that
-  adds or changes a workflow file;
+  it changes the listing benchmark) with the AWS test role and the B2 key ("A second provider" above). It has no
+  `workflow` scope, so GitHub refuses it a push that adds or changes a workflow file;
 - publish a release outside this workflow, on a tag that already exists or isn't a `v*` one. Such a release has no
   attestation from this workflow on `master`, so README.md's "Verifying a download" fails it.
 
@@ -506,8 +507,9 @@ If it may have leaked:
    take it out of the Go module proxy. Release a higher v0 or v1 version whose go.mod has a `retract` for both the bad
    version and itself, so `@latest` goes back to the last good one.
 4. Check every workflow's runs here (the Actions tab, all workflows, not only `integration-aws.yml`'s) for branches
-   nobody knows: any of them could have had the AWS test role, and after a leaked deploy key a run can be of a workflow
-   the branch brought with it.
+   nobody knows: any of them could have had the AWS test role, and after a leaked deploy key a run can be of a
+   workflow the branch brought with it. If there was one, replace the B2 key: unlike the role's credentials, it
+   doesn't expire.
 5. Then make a new token and replace the secret.
 
 The winget token has to be classic: opening the pull request writes to microsoft/winget-pkgs, and GitHub's docs list
@@ -519,10 +521,10 @@ or delete one, and `release tags: creation` lets only administrators and deploy 
 bypass covers its whole ruleset: in one, the key could move and delete tags too. It's a deploy key because GitHub
 Actions' own token can't be let past a ruleset in a personal account's repository. Only the `tag` job gets it. Someone
 who had it could make version tags here and push branches, including, unlike with the winget token, ones that add or
-change workflow files: such a branch runs a workflow of its own, which can ask for the AWS test role and any
-permission of its `GITHUB_TOKEN`, though not for the `release` environment's secrets. So if it may have leaked, delete
-the deploy key first, then do steps 2 to 4 above and make a new pair. Never add another deploy key with write access:
-the creation ruleset lets them all make tags.
+change workflow files: such a branch runs a workflow of its own, which can ask for the AWS test role, the B2 key and
+any permission of its `GITHUB_TOKEN`, though not for the `release` environment's secrets. So if it may have leaked,
+delete the deploy key first, then do steps 2 to 4 above and make a new pair. Never add another deploy key with write
+access: the creation ruleset lets them all make tags.
 
 ## Licence of contributions
 

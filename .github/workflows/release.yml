@@ -369,13 +369,15 @@ jobs:
           # mapping, a quoted key), or an escape in a double-quoted string, which could spell one, is refused.
           urls=$(sed -n 's/^[ -]*InstallerUrl: *//p' "$inst" | tr -d "\"'")
           [ -n "$urls" ] || fail "$inst names no installer"
-          if [ "$(grep -oi InstallerUrl "$inst" | wc -l)" -ne "$(wc -l <<<"$urls")" ] || grep -q '"[^"]*\\' "$inst"; then
+          if [ "$(grep -oi InstallerUrl "$inst" | wc -l)" -ne "$(wc -l <<<"$urls")" ] ||
+              grep -q '"[^"]*\\' "$inst"; then
             fail "$inst has an InstallerUrl this check can't read"
           fi
           downloads=https://github.com/sethkor/s3kor/releases/download/$TAG/
           while read -r url; do
             # One file name after the prefix: no / or %, and no .. either.
-            if [[ $url != "$downloads"* ]] || [[ ! ${url#"$downloads"} =~ ^[A-Za-z0-9._-]+\.zip$ ]] || [[ $url == *..* ]]; then
+            if [[ $url != "$downloads"* ]] || [[ $url == *..* ]] ||
+                [[ ! ${url#"$downloads"} =~ ^[A-Za-z0-9._-]+\.zip$ ]]; then
               fail "$inst has an installer that isn't one of $TAG's downloads"
             fi
           done <<<"$urls"
