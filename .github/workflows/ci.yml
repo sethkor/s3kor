@@ -55,19 +55,6 @@ jobs:
         run: go vet -tags awsintegration ./...
       - if: needs.changes.outputs.code == 'true'
         run: go test -race -count=1 ./...
-      # TEMPORARY, removed before this branch's last push: the listing tests over and over, then beside a busy CPU.
-      - if: needs.changes.outputs.code == 'true'
-        shell: bash
-        run: |
-          repeat() {
-            go test -race -count=50 -run '^(TestListSpans|TestListSpansStores)$' . &&
-            go test -race -count=50 -run '^TestListObjectsParallel$/^a_flat_listing' . &&
-            go test -race -count=5 -run '^TestNoParallelListing$' .
-          }
-          repeat
-          trap 'kill $(jobs -p)' EXIT
-          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do (while :; do :; done) & done
-          repeat
 
   lint:
     needs: changes
