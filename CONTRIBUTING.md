@@ -121,7 +121,7 @@ Each run removes everything it made, every version, when the tests end; the work
 any `sethkor-s3kor-mb-*` bucket more than a day old but the second provider's (below), which only a run that died can have left (no run's job lasts more than 100 minutes),
 and only once the staging check has passed, so only in the test account; a run on your own machine never does.
 Failing to remove one is only a warning in the log, so a stuck leftover never turns a run, or a release, red.
-`S3KOR_AWS_RUN`, when set, mustn't end in `-all`. The build tag `awsintegration` keeps the tests out of
+`S3KOR_AWS_RUN`, when set, mustn't end in `-all` or be `two-providers`. The build tag `awsintegration` keeps the tests out of
 `go test ./...`; CI's test job only compiles them (`go vet -tags awsintegration`). To run them yourself, with
 credentials for the test account in the environment and the aws CLI:
 

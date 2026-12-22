@@ -109,9 +109,11 @@ func runAWS(m *testing.M) (code int, err error) {
 		_, _ = rand.Read(suffix)
 		awsRun = "local-" + hex.EncodeToString(suffix)
 	}
-	if !awsRunPattern.MatchString(awsRun) || strings.HasSuffix(awsRun, "-all") {
-		// Not ending in -all: run X's whole-bucket bucket, mb-X-all, would be run X-all's mb bucket.
-		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens, not ending in -all",
+	if !awsRunPattern.MatchString(awsRun) || strings.HasSuffix(awsRun, "-all") ||
+		awsMbPrefix+awsRun == awsTwoName {
+		// Not ending in -all: run X's whole-bucket bucket, mb-X-all, would be run X-all's mb bucket. Nor two-providers:
+		// its mb bucket would be awsTwoName, which every run shares.
+		return 0, fmt.Errorf("S3KOR_AWS_RUN %q: want 2 to 30 lowercase letters, digits and hyphens, not ending in -all, nor two-providers",
 			awsRun)
 	}
 	account, err := awsOut(nil, "sts", "get-caller-identity", "--query", "Account", "--output", "text")
