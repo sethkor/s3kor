@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -257,37 +258,70 @@ func (s *spans) unsplit(why error) {
 	}
 }
 
-// joined checks the join between span l, done, and next, the span after it: the key l stopped at (end, or "" for the
-// listing's end) must be the first after next's start, which next's listing began with. In a store that lists in some
-// other order than its keys' bytes, l could stop at a key that sorts after next's start but is listed before it, and
-// the keys listed between the two would be missed without a word, though neither listing had one out of order.
-//
-// In a bucket that is being written to, or whose keys are being deleted as they are listed (rm, mv), the two can
-// differ too, so only then is the start listed again: if its first key is still next's, and l's end is still what
-// follows l's last key, the store's order is at fault, and that is an error.
-//
-// If one of those requests fails, after its retries, the listing fails too, though it may have been complete: a join
-// that can't be checked may be one where keys were missed, and a listing short of keys passed off as whole would have
-// sync --delete delete files whose source is there, or rm and mv leave objects behind and exit 0.
+// joined checks the join between span l, done, and next, the span after it (rangesMeet). end is the key l stopped at.
 func (s *spans) joined(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, l, next *span,
 	end string) error {
 	s.mu.Lock()
 	first, start, pos := next.first, next.start, l.pos
 	s.mu.Unlock()
+	err := rangesMeet(ctx, api, input, start, first, pos, end)
+	if errors.Is(err, errKeyOrder) {
+		err = fmt.Errorf("%w%s", err, serialHint)
+	}
+	return err
+}
+
+// rangesMeet checks where two ranges of input's keys, listed at once, meet: the key the one before stopped at (end, or
+// "" for the listing's end), after its last key (pos), must be the first after the start of the one after it, which that
+// one's listing began with (first, or "" for none). In a store that lists in some other order than its keys' bytes, a
+// listing could stop at a key that sorts after the next one's start but is listed before it, and the keys listed between
+// the two would be missed without a word, though neither listing had one out of order.
+//
+// In a bucket that is being written to, or whose keys are being deleted as they are listed (rm, mv), the two can
+// differ too, so only then is the start listed again: if its first key is still first, and end is still what follows
+// pos, the store's order is at fault, and that is an error.
+//
+// If one of those requests fails, after its retries, the listing fails too, though it may have been complete: a join
+// that can't be checked may be one where keys were missed, and a listing short of keys passed off as whole would have
+// sync --delete delete files whose source is there, or rm and mv leave objects behind and exit 0.
+func rangesMeet(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input, start, first, pos,
+	end string) error {
 	if end == first {
 		return nil
 	}
-	for _, side := range []struct{ after, was string }{{start, first}, {pos, end}} {
+	checks := []struct{ after, was string }{{start, first}, {pos, end}}
+	if first == "" { // nothing after start, though end is: listed again below without a start-after
+		checks = checks[:1]
+	}
+	for _, side := range checks {
 		now, err := firstAfter(ctx, api, input, side.after)
 		if err != nil {
-			return fmt.Errorf("checking where two key ranges listed at once meet, after %q: %w; --no-parallel-listing "+
-				"lists one page at a time, with nothing to check", side.after, err)
+			return uncheckedMeet(side.after, err)
 		}
 		if now != side.was {
 			return nil // changed since
 		}
 	}
-	return fmt.Errorf("%w: after %q comes %q, but after %q comes %q%s", errKeyOrder, pos, end, start, first, serialHint)
+	if first == "" {
+		// A store may answer a start-after with nothing at all, and would then answer pos's with nothing too, as if end
+		// had gone. Its own prefix says whether it has.
+		in := input
+		in.Prefix, in.MaxKeys = aws.String(end), aws.Int32(1)
+		page, err := api.ListObjectsV2(ctx, &in)
+		if err != nil {
+			return uncheckedMeet(start, err)
+		}
+		if len(page.Contents) == 0 || aws.ToString(page.Contents[0].Key) != end {
+			return nil // deleted since
+		}
+	}
+	return fmt.Errorf("%w: after %q comes %q, but after %q comes %q", errKeyOrder, pos, end, start, first)
+}
+
+// uncheckedMeet is the failure of a request that checks where two ranges meet, after key after.
+func uncheckedMeet(after string, err error) error {
+	return fmt.Errorf("checking where two key ranges listed at once meet, after %q: %w; --no-parallel-listing "+
+		"lists one page at a time, with nothing to check", after, err)
 }
 
 // firstAfter is the first key of input's prefix after after, or "" if there is none.

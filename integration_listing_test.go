@@ -162,7 +162,7 @@ func TestIntegrationParallelListing(t *testing.T) {
 
 // TestIntegrationFlatListing: a flat key space listed by key range (https://github.com/sethkor/s3kor/issues/188) on
 // this server's key order: 3,300 keys in one level, in names of several shapes, some not ASCII (oddKeys), so its first two
-// pages are full and more follow. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
+// pages are full and more follow. du, cp -r, compare and rm -r must each see every key once; ls, listing serially, in key order.
 func TestIntegrationFlatListing(t *testing.T) {
 	t.Parallel()
 	needServer(t)
@@ -208,6 +208,16 @@ func TestIntegrationFlatListing(t *testing.T) {
 	s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/", dst)
 	if got := localKeys(t, dst); !slices.Equal(got, want) {
 		t.Errorf("copied %d files, want the bucket's %d keys", len(got), len(want))
+	}
+	// The join by key range: with a flat local folder on either side, and a bucket on both.
+	same := fmt.Sprintf(": %d the same", len(want))
+	for _, sides := range [][2]string{{src, "s3://" + bucket + "/"}, {"s3://" + bucket + "/", dst},
+		{"s3://" + bucket + "/", "s3://" + bucket + "/"}} {
+		res := s3kor(t, "compare", sides[0], sides[1])
+		if !strings.Contains(res.stdout, same) {
+			t.Errorf("compare %s %s:\n%s\nwant every key once: %q", sides[0], sides[1], res.stdout, same)
+		}
+		t.Logf("compare %s %s: %d requests from a start-after", sides[0], sides[1], ranges(res))
 	}
 	s3kor(t, "rm", "-r", "-q", "s3://"+bucket+"/")
 	if left := keys(t, bucket, ""); len(left) != 0 {

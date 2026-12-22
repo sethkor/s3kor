@@ -1079,6 +1079,7 @@ type bucketsStub struct {
 	noFolders map[string]string
 	refused   []string // bucket/prefix of each listing refused by noFolders
 	lists     int      // listing requests answered
+	ranged    int      // of those, the ones that begin at a start-after
 	prefixes  []string // bucket/prefix of each listing answered
 	mu        sync.Mutex
 	copied    []string // bucket/key written
@@ -1110,6 +1111,9 @@ func (s *bucketsStub) client() httpClientFunc {
 		case r.URL.Query().Get("list-type") == "2":
 			s.mu.Lock()
 			s.lists++
+			if r.URL.Query().Get("start-after") != "" {
+				s.ranged++
+			}
 			s.prefixes = append(s.prefixes, bucket+"/"+r.URL.Query().Get("prefix"))
 			s.mu.Unlock()
 			return okResponse(s.listing(bucket, r.URL.Query())), nil

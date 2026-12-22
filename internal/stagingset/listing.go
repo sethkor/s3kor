@@ -24,7 +24,7 @@ type Layout struct {
 	// a layout the parallel listing must speed up, so that a level judged mostly small too early, and listed
 	// serially, fails the run instead of passing as no slower than master.
 	Faster float64
-	// DuOnly says the Faster bound is du's alone: compare lists the layout serially.
+	// DuOnly says the Faster bound is du's alone: compare's time isn't held to it.
 	DuOnly  bool
 	Folders []Folder
 	Flat    int // keys directly under the layout's prefix, after its folders
@@ -49,9 +49,9 @@ func Layouts() []Layout {
 	return []Layout{
 		// The first page is all in one folder, so du lists the 16 folders at once.
 		{Name: "big", Expect: "du several times faster than ls", Faster: 0.5, Folders: folders("f", 16, 6250)},
-		// No folders to fan out to, so du lists it by several key ranges at once. compare's join still lists it serially
-		// (https://github.com/sethkor/s3kor/issues/188).
-		{Name: "flat", Expect: "du faster: key ranges at once; compare the same: serial", Faster: 0.7, DuOnly: true,
+		// No folders to fan out to, so du lists it by several key ranges at once. compare joins its two sides by key range
+		// too (joinranges.go); the bound becomes compare's as well once a few runs have timed it.
+		{Name: "flat", Expect: "du faster: key ranges at once; compare too", Faster: 0.7, DuOnly: true,
 			Flat: 20000},
 		// The first page is all in the big folder, so du lists folders alongside its serial listing, until they
 		// turn out small.

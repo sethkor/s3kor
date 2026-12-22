@@ -36,7 +36,7 @@ func TestSyncJoinMatchesMapPath(t *testing.T) {
 	wantDeleted := []string{"dst/mirror/a/c/e", "dst/mirror/b", "dst/mirror/only-dst/k", "dst/mirror/only-dst/l/m"}
 	// In one page, each side's first page is the whole listing, so the join goes serially; in pages of 2, the source's
 	// first page (p/a, p/a-c/x) is truncated with its keys in one folder, so it goes folder by folder; in pages of 1,
-	// both first pages are a loose key, so it goes serially from the pages the decision listed, then page by page.
+	// both first pages are a loose key, so it goes by key range from the pages the decision listed (one key a page gives no split points: one range).
 	for _, tc := range []struct {
 		name     string
 		noJoin   bool
