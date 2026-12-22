@@ -15,7 +15,8 @@ const ListingPrefix = "listing/"
 // ListingContent is every listing object's one byte.
 const ListingContent = "x"
 
-// Layout is one listing layout: a prefix under ListingPrefix, its folders in order, then its keys outside any folder.
+// Layout is one listing layout: a prefix under ListingPrefix, its loose keys, then its folders in order, then its flat
+// keys. Loose and flat keys are both outside any folder.
 type Layout struct {
 	Name   string // the prefix under ListingPrefix, without its /
 	Expect string // what the parallel listing should do with it, for the benchmark's summary
@@ -27,6 +28,7 @@ type Layout struct {
 	// Above, when set, is what listing the layout by its prefix without the / should do: the benchmark times that too,
 	// over the same objects, and holds it to Faster.
 	Above   string
+	Loose   int // keys directly under the layout's prefix, before its folders
 	Folders []Folder
 	Flat    int // keys directly under the layout's prefix, after its folders
 }
@@ -70,6 +72,12 @@ func Layouts() []Layout {
 		// smallFolderKeys: not small, so they are listed alongside, 16 at a time.
 		{Name: "medium", Expect: "faster: folders of 150 listed alongside", Faster: 0.6,
 			Folders: append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 200, 150)...)},
+		// Over a page of keys in no folder, then 16 folders of 2,500 (named to sort after the keys). The first page has no
+		// folder, so du and compare go by key range, from above too, where the one folder is gone down into first (list.go,
+		// feedLevel): the folders after the loose keys are never listed each on its own. No Faster yet: this layout is to
+		// show whether that is slower than listing them at once (https://github.com/sethkor/s3kor/issues/188).
+		{Name: "loosefirst", Expect: "faster: key ranges at once",
+			Above: "faster: key ranges at once, once the one folder is found", Loose: 1500, Folders: folders("m", 16, 2500)},
 	}
 }
 
@@ -79,6 +87,9 @@ func (l Layout) Prefix() string { return ListingPrefix + l.Name + "/" }
 // Keys is the layout's keys, in S3's key order.
 func (l Layout) Keys() []string {
 	var out []string
+	for i := range l.Loose {
+		out = append(out, fmt.Sprintf("%sk%05d", l.Prefix(), i))
+	}
 	for _, f := range l.Folders {
 		for i := range f.Count {
 			out = append(out, fmt.Sprintf("%s%s/k%04d", l.Prefix(), f.Name, i))

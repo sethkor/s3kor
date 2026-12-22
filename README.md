@@ -1660,9 +1660,10 @@ workers. A worker with nothing to do takes the far part of a range being joined,
 ([Concurrency](#concurrency)), so every key is in exactly one range whatever the guesses, and no range waits for
 another. It takes a few more listing requests on each side than one page at a time. A key range's listing that fails
 fails the command, and so does a store that turns out not to list in byte order where two ranges meet. If the store
-ignores `start-after`, no more ranges are begun, and those that have joined nothing yet go to the range before where they can. It isn't used
-with `--start-after` or `--stop-at`, or where a local side holds a folder beside those files: both sides are then listed
-serially, or, inside the one folder, that level's keys a page at a time and its folders each on their own.
+ignores `start-after`, no more ranges are begun, and those that have joined nothing yet go to the range before where
+they can. It isn't used with `--start-after` or `--stop-at`, or where a local side holds a folder beside those files:
+both sides are then listed serially, or, inside the one folder, that level's keys a page at a time and its folders each
+on their own.
 
 Some memory still grows:
 
@@ -1800,8 +1801,10 @@ Before you start:
   again ([Supports different AWS account
   credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so run it close to
   the data.
-- Check the source provider's egress pricing, and any free allowance or cap, first. Backblaze B2 refuses every download
-  and HeadObject (403) once an account's daily request limit is reached, which can stop a move part way. On 2026-12-22,
+- Check the source provider's egress pricing, and any free allowance or cap, first. Backblaze B2's egress is free up to
+  3 times the average data stored that month, then US$0.01 per GB ([its pricing
+  page](https://www.backblaze.com/cloud-storage/pricing), read 2026-12-22). B2 refuses every download and HeadObject
+  (403) once an account's daily request limit is reached, which can stop a move part way. On 2026-12-22,
   an account with no payment card was limited to 2,500 Class B requests (and 1 GB of downloads) a day. An object up to 5
   MiB takes one to copy, a larger one takes one per 5 MiB (plus one when copying to another bucket), and each
   `--checksum` pass (step 4 has two) takes at least one per object compared. Adding a card removed the request limit

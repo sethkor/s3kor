@@ -243,7 +243,7 @@ func median(xs []float64) float64 {
 // request's round trip to ap-southeast-2.
 func benchOps(t *testing.T) []benchOp {
 	p := awsRun + "/TestAWSBench/"
-	big := manifest(t)[stagingset.BigKey]
+	big := manifest(t)[stagingset.BenchBigKey]
 
 	// The 128 MiB file: big enough that the time is mostly s3kor's parts in flight.
 	upBigFile := filepath.Join(t.TempDir(), "up128.bin")
@@ -295,7 +295,7 @@ func benchOps(t *testing.T) []benchOp {
 		{
 			name: "copy-5.5GiB-server-side", bytes: big.Size, objects: 1, throughput: true, n: 3,
 			prepare: func(*testing.T, int) []string {
-				return []string{"cp", "--part-size", "512MiB", s3uri(awsStaging, stagingset.BigKey), s3uri(awsMain, p+"big.bin")}
+				return []string{"cp", "--part-size", "512MiB", s3uri(awsStaging, stagingset.BenchBigKey), s3uri(awsMain, p+"big.bin")}
 			},
 			after: empty(awsMain, awsRegion, func(int) string { return p + "big.bin" }),
 		},
