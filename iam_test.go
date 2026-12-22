@@ -76,9 +76,9 @@ var waiterOperations = map[string]string{"BucketExists": "HeadBucket", "BucketNo
 
 // calledOperations is the S3 and Price List operations s3kor's own (non-test) Go files name, by method
 // (svc.HeadObject(…), or svc.HeadObject passed as a value) or through a paginator (s3.NewListObjectsV2Paginator) or a
-// waiter (s3.NewObjectExistsWaiter), with the files that name each. The main package and internal/'s; not tools/, which
-// are maintainer tools, whose permissions aren't s3kor's. Presigning (s3.PresignClient's Presign…) is left out on
-// purpose: making a URL needs no permission.
+// waiter (s3.NewObjectExistsWaiter), with the files that name each. The main package and internal/'s; not
+// internal/stagingset or tools/, which are for the tests and the maintainer: their permissions aren't s3kor's.
+// Presigning (s3.PresignClient's Presign…) is left out on purpose: making a URL needs no permission.
 func calledOperations(t *testing.T, ops map[string]bool) map[string][]string {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -89,7 +89,9 @@ func calledOperations(t *testing.T, ops map[string]bool) map[string][]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files = append(files, internal...)
+	files = append(files, slices.DeleteFunc(internal, func(f string) bool {
+		return filepath.Base(filepath.Dir(f)) == "stagingset"
+	})...)
 	paginator := regexp.MustCompile(`^New(\w+)Paginator$`)
 	waiter := regexp.MustCompile(`^New(\w+)Waiter$`)
 	called := map[string][]string{}
