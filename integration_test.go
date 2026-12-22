@@ -1594,7 +1594,8 @@ func TestIntegrationSyncDeleteS3ToS3(t *testing.T) {
 }
 
 // sync --delete within one bucket that has two names, under unrelated public domains, is refused before anything is
-// copied: only what the two sides list says they are one. The recording proxy, as an HTTP proxy, answers for both names.
+// copied: only what the two sides list says they are one. The recording proxy, as an HTTP proxy, answers for both names,
+// which start with localhost because moto takes the first part of any other name as the bucket.
 func TestIntegrationSyncDeleteOneBucketTwoNames(t *testing.T) {
 	t.Parallel()
 	needServer(t)
@@ -1603,7 +1604,7 @@ func TestIntegrationSyncDeleteOneBucketTwoNames(t *testing.T) {
 	putObject(t, bucket, "old.txt", []byte("old"))
 	config := filepath.Join(t.TempDir(), "config")
 	var profiles strings.Builder
-	for name, host := range map[string]string{"one": "s3.store.com", "two": "s3.front.net"} {
+	for name, host := range map[string]string{"one": "localhost.store.com", "two": "localhost.front.net"} {
 		fmt.Fprintf(&profiles, "[profile %s]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\n"+
 			"endpoint_url = http://%s\n", name, os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, host)
 	}

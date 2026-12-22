@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 func TestSyncDeleteLimit(t *testing.T) {
@@ -313,6 +314,8 @@ func TestCheckDeleteOneBucketTwoNames(t *testing.T) {
 		{"an empty destination", "s3://b/", "s3://b/", []stubObject{{"a", day1}}, nil, "", ""},
 		{"the same key outside the overlap", "s3://b/new/", "s3://b/",
 			[]stubObject{{"new/a", day1}, {"old", day1}}, []stubObject{{"old", day1}}, "", ""},
+		{"the same key outside the overlap, the other way", "s3://b/", "s3://b/new/",
+			[]stubObject{{"new/a", day1}, {"old", day1}}, []stubObject{{"old", day1}}, "", ""},
 		{"the source can't be listed", "s3://b/", "s3://b/", nil, nil, "source", "listing the source"},
 		{"the destination can't be listed", "s3://b/", "s3://b/", []stubObject{{"a", day1}}, nil, "destination",
 			"listing the destination"},
@@ -334,6 +337,29 @@ func TestCheckDeleteOneBucketTwoNames(t *testing.T) {
 				t.Errorf("checkDelete = %v, want an error saying %q (none if empty)", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestSameListed(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 123e6, time.UTC)
+	object := func(etag string, size int64, modified time.Time) types.Object {
+		return types.Object{Key: aws.String("k"), ETag: aws.String(etag), Size: aws.Int64(size), LastModified: aws.Time(modified)}
+	}
+	base := object(`"e"`, 1, at)
+	for _, tt := range []struct {
+		name  string
+		other types.Object
+		want  bool
+	}{
+		{"the same", object(`"e"`, 1, at), true},
+		{"no quotes, no fraction of a second", object("e", 1, at.Truncate(time.Second)), true},
+		{"another ETag", object(`"f"`, 1, at), false},
+		{"another size", object(`"e"`, 2, at), false},
+		{"a second later", object(`"e"`, 1, at.Add(time.Second)), false},
+	} {
+		if got := sameListed(base, tt.other); got != tt.want {
+			t.Errorf("%s: sameListed = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
 

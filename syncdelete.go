@@ -227,11 +227,11 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 
 // checkNotOneBucket refuses a --delete whose source and destination, of one name, turn out to be one bucket: it lists
 // the first page (up to 1,000 keys) under overlap, the part of the bucket that is in both the source and the deletes'
-// scope, through each side's client. In one bucket the two pages hold the same objects, so one key with the same ETag,
-// size and modified time on both sides is enough to refuse; a copy in another bucket has a modified time of its own.
-// Two buckets written by one program in the same second can be refused too, the safe way round, and so is a listing
-// that fails. No source object under overlap means the deletes can't take one. It needs only s3:ListBucket, as the
-// sync does.
+// scope, through each side's client. In one bucket the two pages hold the same objects, so one that is the same on
+// both sides (sameListed) is enough to refuse; a copy in another bucket normally has a modified time of its own. Two
+// buckets are refused too, the safe way round, if they were written in the same second or by a replication that keeps
+// modified times, or if a listing fails. No source object under overlap means the deletes can't take one. It needs
+// s3:ListBucket on both sides, as the sync does, but on overlap itself, which a policy of exact prefixes must allow.
 func (sy *BucketSyncer) checkNotOneBucket(overlap string) error {
 	page := func(svc *s3.Client, side string) ([]types.Object, error) {
 		out, err := svc.ListObjectsV2(context.Background(),
@@ -255,9 +255,7 @@ func (sy *BucketSyncer) checkNotOneBucket(overlap string) error {
 		dest[aws.ToString(o.Key)] = o
 	}
 	for _, s := range atSource {
-		d, ok := dest[aws.ToString(s.Key)]
-		if ok && aws.ToString(s.ETag) == aws.ToString(d.ETag) && aws.ToInt64(s.Size) == aws.ToInt64(d.Size) &&
-			aws.ToTime(s.LastModified).Equal(aws.ToTime(d.LastModified)) {
+		if d, ok := dest[aws.ToString(s.Key)]; ok && sameListed(s, d) {
 			return fmt.Errorf("--delete: the source and destination look like one bucket, s3://%s, reached through two "+
 				"endpoints (%s and %s): %q has the same ETag and modified time on both sides, so the deletes could "+
 				"include the source", sy.source.Host, endpointName(sy.svc.Options().BaseEndpoint),
@@ -265,6 +263,14 @@ func (sy *BucketSyncer) checkNotOneBucket(overlap string) error {
 		}
 	}
 	return nil
+}
+
+// sameListed reports whether two listings' entries for one key are the same object: its ETag, size and modified time. A
+// gateway may drop the ETag's quotes or the time's fraction of a second, so neither counts.
+func sameListed(a, b types.Object) bool {
+	etag := func(o types.Object) string { return strings.Trim(aws.ToString(o.ETag), `"`) }
+	return etag(a) == etag(b) && aws.ToInt64(a.Size) == aws.ToInt64(b.Size) &&
+		aws.ToTime(a.LastModified).Unix() == aws.ToTime(b.LastModified).Unix()
 }
 
 // endpointDomain is the last two labels of an endpoint's host name, or awsDomain for any of AWS's; "" if the name

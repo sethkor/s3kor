@@ -326,7 +326,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Command or flag | IAM actions |
 |---|---|
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
-| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
@@ -1540,8 +1540,9 @@ The safety rules:
   `nas.lan`), or one under no public top-level domain (`.internal`, `.local`, `.svc`). As one bucket can also be
   reached through two public domains (your own domain in front of a provider, say), s3kor then lists up to 1,000 keys
   of the part that overlaps through both sides, and refuses if any has the same ETag, size and modified time on both,
-  or if either listing fails. Two real buckets are refused too if one program wrote the same file to both in the same
-  second.
+  or if either listing fails. Two real buckets are refused too if a program wrote the same file to both in the same
+  second, or if replication between them keeps modified times. The check lists the overlapping prefix itself, which a
+  policy that allows exact prefixes only must name.
 - Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
@@ -1670,8 +1671,9 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    ```
 
    Both buckets can have the same name, as long as the two endpoints are clearly different, such as two providers'
-   public host names. If they aren't (one is an IP address or a private name, or both are under one domain), `sync
-   --delete` is refused (exit `2`), since the two could be one bucket ([the safety rules](#deleting-with---delete)).
+   public host names. If they aren't (one is an IP address or a private name, or both are under one domain), or a file
+   has the same modified time on both sides, `sync --delete` is refused (exit `2`), since the two could be one bucket
+   ([the safety rules](#deleting-with---delete)).
    If you are sure they are two, run the sync without `--delete`, then `compare` (step 4), which has no such check:
    each `only in destination: s3://bucket/key` line is a key the old bucket lacks. Delete each one with `s3kor
    --profile new rm --raw 's3://bucket/key'` ([Remove](#remove---rm)). The `--raw` and the quotes matter: without them
