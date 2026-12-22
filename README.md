@@ -717,8 +717,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower):
 - Only the first page decides: flat keys that come after a folder, or beside many small ones, aren't split. Nor are
   those seen through the one folder that holds them (`s3://bucket`, or `s3://bucket/logs`, with every key right under
   `logs/`): give the folder itself, `s3://bucket/logs/`.
-- `sync` and `compare` don't list by key range where they join the two sides as they list them, as most do
-  ([Memory and key order](#memory-and-key-order---no-merge-join)): a flat side is listed one page at a time.
+- `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in
+  their own way ([Memory and key order](#memory-and-key-order---no-merge-join)).
 
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
@@ -1636,13 +1636,21 @@ part of the keys and they fall in a few folders, the first level below the sourc
 on each side, then each folder either side has is joined by one of up to 16 workers (fewer if `-c` is lower), each
 listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
 prefix, from the side's own), until at least 32 folders have been joined and 3 in 4 of them prove small (under 100
-keys), when the rest of the level is listed serially; otherwise (small folders, few keys, `-c 1` or
+keys), when the rest of the level is listed serially. When the first page holds part of the keys and they fall in no
+folder, the two sides are joined by key range (below). Otherwise (small folders, few keys, `-c 1` or
 `--no-parallel-listing`) both sides are listed serially, a page at a time each. A local side walked serially has its
 next folders read ahead, up to 8 at once (fewer if `-c` is lower, none with `-c 1`).
 Memory is then a few pages per worker, whatever the size of the destination, and for a local side walked serially, the
 names and sizes of at most about 50,000 files and folders read ahead: at a million destination objects, S3 to S3, about
 12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
 holds a few more pages.
+
+**By key range:** thousands of keys in one level are cut into ranges, each joined on both sides by one of the same
+workers. A worker with nothing to do takes the far part of a range being joined, at a guess made from its keys
+([Concurrency](#concurrency)), so every key is in exactly one range whatever the guesses, and no range waits for
+another. It takes a few more listing requests on each side than one page at a time. A key range's listing that fails
+fails the command, and so does a store that turns out not to list in byte order where two ranges meet. It isn't used
+with `--start-after` or `--stop-at`, or where a local side holds a folder: both sides are then listed serially.
 
 Some memory still grows:
 
@@ -1670,7 +1678,7 @@ a listing that stops early (at the end of a folder, or at `--stop-at`) can't che
 `--no-merge-join` for such a store rather than rely on the check, and `--no-parallel-listing` with it, as
 `--no-merge-join` alone lists each side in parallel, which needs key order as well ([Concurrency](#concurrency)).
 Neither flag implies the other: `--no-parallel-listing` alone still joins the two sides, as one listing each rather than folder by
-folder.
+folder or by key range.
 
 ### Moving between providers
 

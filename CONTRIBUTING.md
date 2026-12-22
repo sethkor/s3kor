@@ -428,8 +428,9 @@ What `du` should do with each, in a build with the parallel listing ([PR
 | `listing/smallfirst/` | 1 folder of 2,000, 12 folders of 1, then 24 of 1,000 | list the folders of 1,000 alongside: faster, though the first folders listed are small (`Faster`: 0.6) |
 | `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
 
-`compare` should be about as fast as on `master` on big (folder by folder), flat and tiny (serially: their first pages
-say so; `sync`'s and `compare`'s merge-join doesn't list by key range). mixed goes folder by folder until 32 folders are
+`compare` should be about as fast as on `master` on big (folder by folder) and tiny (serially: its first page
+says so), and faster than a build without the join by key range (joinranges.go) on flat, which isn't held to a bound yet.
+mixed goes folder by folder until 32 folders are
 joined and its one-key folders prove small, then serially: about 60 ms more than `ls`. On smallfirst and medium,
 `compare` lists the big folders folder by folder, as `du` does, within their `Faster` bounds; it judges on as many
 folders as `du` (`minFoldersToJudge`), since smallfirst's first 13 folders are mixed's, and its one-key folders finish

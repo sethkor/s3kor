@@ -128,6 +128,13 @@ func TestAWSFlatListing(t *testing.T) {
 	if got := awsFiles(t, downloaded(dst, p)); !slices.Equal(got, want) { // under the key's whole path
 		t.Errorf("copied %d files, want the prefix's %d keys", len(got), len(want))
 	}
+	// The join by key range: a flat local folder against the prefix, and the prefix on both sides.
+	same := fmt.Sprintf(": %d the same", len(want))
+	for _, from := range []string{src, s3uri(awsMain, p)} {
+		if res := s3korAWS(t, "compare", from, s3uri(awsMain, p)); !strings.Contains(res.stdout, same) {
+			t.Errorf("compare from %s:\n%s\nwant every key once: %q", from, res.stdout, same)
+		}
+	}
 	s3korAWS(t, "rm", "-r", "-q", s3uri(awsMain, p))
 	if left := listKeys(t, awsMain, p); len(left) != 0 {
 		t.Errorf("rm -r left %d keys: %q", len(left), left[:min(len(left), 5)])
