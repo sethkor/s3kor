@@ -3,18 +3,19 @@
 # OIDC token for the aws-integration environment. The one stored key is Backblaze B2's, for one test bucket there (the
 # Tests step).
 #
-# On a push to any branch (not Dependabot's, which gets no token), nightly on master, by hand, and called by
-# release.yml before it tags anything. Never on pull_request or pull_request_target: the role trusts any job that
-# names aws-integration, and a fork's pull request must never get one. A pull_request_target or workflow_run job
-# naming aws-integration, or calling this workflow, would run in this repo's context and get the role, so none may be
-# added.
+# On a push to master or to an itest/ branch, nightly on master, by hand, and called by release.yml before it tags
+# anything. A pull request's commit is pushed to itest/<its branch> once its review has passed (CONTRIBUTING.md), so
+# each costs one run, not one a push; the run shows on the pull request, whose head is the same commit. Never on
+# pull_request or pull_request_target: the role trusts any job that names aws-integration, and a fork's pull request
+# must never get one. A pull_request_target or workflow_run job naming aws-integration, or calling this workflow,
+# would run in this repo's context and get the role, so none may be added.
 #
 # Every run works only in its own prefixes and buckets (awsintegration_test.go), so runs don't depend on one another.
 name: Integration (AWS)
 
 on:
   push:
-    branches-ignore: ["dependabot/**"]
+    branches: [master, "itest/**"]
     paths-ignore: ["**.md"]
   schedule:
     - cron: "17 16 * * *" # 16:17 UTC
@@ -72,20 +73,20 @@ jobs:
   integration-aws:
     runs-on: ubuntu-latest
     environment: aws-integration
-    # A cost limit only: one run at a time per group (the benchmarks job has one group of its own, below). GitHub
-    # keeps one run waiting per group and a newer one cancels it, so a release's run has a group of its own
-    # (release.yml lets one release run at a time), and so do nightly and by-hand runs, and pushes to master: no
-    # branch push can cancel them (one cancelled
-    # the first by-hand baseline on master, run 50697159879, and master's push run for PR 242's merge, run
-    # 50698433716). Pushes to other branches share integration-aws. Runs may overlap (awsintegration_test.go's
-    # header). At job level, which a called workflow keeps reliably; in a called workflow github.event_name and
-    # github.ref are the caller's, so release comes first.
+    # A cost limit only: one run at a time per group (the benchmarks job has one group of its own, below). queue: max
+    # keeps up to 100 waiting rather than cancelling all but the newest: each itest/ run was asked for, so another
+    # branch's mustn't cancel it. A release's run has a group of its own (release.yml lets one release run at a time),
+    # and so do nightly and by-hand runs, and pushes to master, so none of them waits for a branch's. Pushes to itest/
+    # branches share integration-aws. Runs may overlap (awsintegration_test.go's header). At job level, which a called
+    # workflow keeps reliably; in a called workflow github.event_name and github.ref are the caller's, so release
+    # comes first.
     concurrency:
       group: >-
         integration-aws${{ inputs.release && '-release'
         || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '-bench')
         || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && '-master')
         || '' }}
+      queue: max
       cancel-in-progress: false
     permissions:
       actions: read # earlier runs' test-timings artifacts
@@ -164,7 +165,7 @@ jobs:
           fi
           go test -tags awsintegration -count=1 -parallel 8 -timeout 23m -v -run '^TestAWS' -skip '^TestAWSBench$' . 2>&1 |
             tee bench/tests.txt
-      # An early, approximate sign that a change made something slower, on every run (pushes to any branch too): each
+      # An early, approximate sign that a change made something slower, on every run (itest/ pushes too): each
       # passing test's seconds, compared with its median in the last 5 successful master runs. A warning only, never
       # a failure (tools/benchgate/timings.go; CONTRIBUTING.md, "Test timings").
       - name: Test timings
@@ -216,7 +217,7 @@ jobs:
           overwrite: true
 
   # The benchmarks (awsbench_test.go; CONTRIBUTING.md, "Benchmarks"): nightly and by hand (on any branch), never on a
-  # push (the maintainer, 2026-12-21): they take about 35 minutes, too long for every push. A release runs them only
+  # push (the maintainer, 2026-12-21): they take about 35 minutes, too long for a push's run. A release runs them only
   # when it is asked to (release.yml's benchmark input; a called run has its caller's event, workflow_dispatch).
   # After the tests pass, in a job of their own.
   #

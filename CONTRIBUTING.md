@@ -88,16 +88,28 @@ removes the skip.
 The emulators above can't show some of what real S3 does (composite checksums on multipart objects, a conditional
 CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions, the key order a parallel listing relies on),
 so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command against real S3 buckets in a test
-account. CI runs it in [integration-aws.yml](.github/workflows/integration-aws.yml) on every push to a branch
-(Markdown-only pushes and Dependabot's excepted), nightly on `master`, by hand, and in every release (below), never on
-a pull request: it assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use
-only the test buckets. The environment's `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds
-the account ID, which only secrets are masked for in the public logs). Each run works only in its own prefix of each
-shared bucket and in buckets of its own, so runs, a laptop's included, never get in each other's way; the workflow's
-`concurrency` group only limits cost, one run at a time per group: pushes to branches other than `master` share one;
-pushes to `master`, nightly and by-hand runs, and a release's run each have their own, so no branch push can cancel
-`master`'s runs or a release. The benchmarks are a job of their own with one group for every workflow (below). A run
-first checks that staging holds the golden set.
+account. CI runs it in [integration-aws.yml](.github/workflows/integration-aws.yml) on a push to `master` or an
+`itest/` branch (below; Markdown-only pushes excepted), nightly on `master`, by hand, and in every release (below),
+never on a pull request: it assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that
+may use only the test buckets. The environment's `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because
+it holds the account ID, which only secrets are masked for in the public logs). Each run works only in its own prefix
+of each shared bucket and in buckets of its own, so runs, a laptop's included, never get in each other's way; the
+workflow's `concurrency` group only limits cost, one run at a time per group, the rest waiting their turn: pushes to
+`itest/` branches share one; pushes to `master`, nightly and by-hand runs, and a release's run each have their own, so
+none of those waits for a branch's. The benchmarks are a job of their own with one group for every workflow (below). A
+run first checks that staging holds the golden set.
+
+**On a pull request, run it once, last.** A push to the pull request's own branch doesn't start it. Once the review has
+passed, its findings are fixed and the branch is up to date with `master`, push that commit to `itest/<branch>`:
+
+```sh
+git push origin HEAD:refs/heads/itest/my-branch
+```
+
+The run's result shows on the pull request, whose head is the same commit. It isn't a required check, so look for it
+before merging. A later commit that changes more than `*.md` files needs a new run. Delete the `itest/` branch once the
+pull request has merged. Only someone with write access can push one: for a fork's pull request, a maintainer reads the
+code first, since the run gives it the test role.
 
 Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
@@ -131,9 +143,10 @@ S3KOR_AWS_TEST=1 go test -tags awsintegration -count=1 -parallel 8 -timeout 40m 
 --strict` both ways between AWS S3 and Backblaze B2, where the two buckets have the same name,
 `sethkor-s3kor-mb-two-providers`, and checks that one bucket reached two ways is refused. It runs on every run but a
 release's, and only where `S3KOR_B2_KEY_ID` and `S3KOR_B2_KEY` are set: in CI, secrets of the `aws-integration`
-environment. Any branch's run gets them, so they must be a B2 application key limited to that one bucket (read and
-write, with "allow list all bucket names"), in an account with a spending cap. The B2 bucket is made by hand: private,
-in `us-west-004`, with a lifecycle rule that deletes files after a day or so, for a run that dies before it cleans up.
+environment. Any `itest/` or by-hand run gets them, so they must be a B2 application key limited to that one bucket
+(read and write, with "allow list all bucket names"), in an account with a spending cap. The B2 bucket is made by
+hand: private, in `us-west-004`, with a lifecycle rule that deletes files after a day or so, for a run that dies
+before it cleans up.
 The AWS one is made by the first run and stays, holding nothing between runs. Once the secrets are set, set the
 environment's variable `S3KOR_B2_READY` to `1`: a missing key then fails the test rather than skipping it. B2 being
 down, or refusing requests past a daily cap, fails the run too, and a nightly run then skips its benchmarks.
@@ -222,7 +235,7 @@ After changing the set: `go run ./tools/stagingset manifest > internal/stagingse
 
 ### Test timings
 
-An early, approximate sign that a change made something slower, on every real-S3 run, pushes to any branch included.
+An early, approximate sign that a change made something slower, on every real-S3 run, `itest/` pushes included.
 The job keeps each passing test's seconds (top-level tests and subtests, from the `-v` output) as its `test-timings`
 artifact (90 days; only a run that succeeded, below), and compares them with each test's median in the last 5
 successful `master` runs' artifacts. A test more than 2× **and** more than 10 seconds slower than its median gets a
@@ -235,7 +248,7 @@ from a shared runner, so their timings are noisy. With no earlier `master` run's
 `TestAWSBench` (`awsbench_test.go`) times s3kor's own commands against real S3, to catch a release that makes s3kor
 slower: **nightly** on `master`, **by hand** (**Actions → Integration (AWS) → Run workflow**, on any branch), and in
 a **release that asks for them** (`benchmark`, below). Not on a push (the maintainer, 2026-12-21, departing from
-issue 198's "every run"): they take about 35 minutes, too long for every push. They run in the `benchmarks` job, after
+issue 198's "every run"): they take about 35 minutes, too long for a push's run. They run in the `benchmarks` job, after
 the tests pass, timing the s3kor command alone, without the setup or the aws CLI's checks.
 
 **An A/B, not absolute times.** Timed on GitHub's runners against the buckets in ap-southeast-2, the same build's
@@ -375,10 +388,10 @@ the project's role (below; the integration role then only starts the build and r
 lists. To measure what a change already on `master` did, run it on a branch at the commit before the change with
 **`baseline`** ticked: the ref is then the old code, so being slower than `master`, or over a `Faster` bound (below),
 is marked in the table but doesn't fail the run, and the summary says which side is the old code. The base is always
-today's `master`, so the run measures everything merged since that commit, not that change alone. A push that changes
-the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh), [run-bench.sh or
-codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the benchmarks'
-concurrency group, so it never runs beside a benchmark.
+today's `master`, so the run measures everything merged since that commit, not that change alone. A push to `master`
+or an `itest/` branch that changes the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh),
+[run-bench.sh or codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the
+benchmarks' concurrency group, so it never runs beside a benchmark.
 
 Where it runs follows the repository variable `S3KOR_BENCH_WHERE`, as the benchmarks do ("Benchmarks on CodeBuild"
 above): `github` (the default) on GitHub's runner, where the WAN to ap-southeast-2 is in the times, or `codebuild` in
@@ -489,9 +502,10 @@ the winget token, `WINGET_GITHUB_TOKEN`: a classic token with only `public_repo`
 maintainer's machine account, which owns the fork (the maintainer's decision, 2026-12-22). That account has Write here
 and on other public repositories, so a leaked token, until someone revokes it, could:
 
-- push branches to any of them; one pushed here runs its code in `integration-aws.yml` (and in `bench-listing.yml`, if
-  it changes the listing benchmark) with the AWS test role and the B2 key ("A second provider" above). It has no
-  `workflow` scope, so GitHub refuses it a push that adds or changes a workflow file;
+- push branches to any of them; one pushed here (an `itest/` one, or one built on an older commit) can run its code in
+  `integration-aws.yml` (and in `bench-listing.yml`, if it changes the listing benchmark) with the AWS test role and
+  the B2 key ("A second provider" above). It has no `workflow` scope, so GitHub refuses it a push that adds or changes
+  a workflow file;
 - publish a release outside this workflow, here only on a tag that already exists. Such a release has no attestation
   from this workflow on `master`, so README.md's "Verifying a download" fails it.
 
