@@ -1593,6 +1593,52 @@ func TestIntegrationSyncDeleteS3ToS3(t *testing.T) {
 	})
 }
 
+// sync --delete within one bucket that has two names, under unrelated public domains, is refused before anything is
+// copied: only what the two sides list says they are one. The recording proxy, as an HTTP proxy, answers for both names,
+// which start with localhost because moto takes the first part of any other name as the bucket.
+func TestIntegrationSyncDeleteOneBucketTwoNames(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	bucket := newBucket(t, false)
+	putObject(t, bucket, "new/a.txt", []byte("a"))
+	putObject(t, bucket, "old.txt", []byte("old"))
+	config := filepath.Join(t.TempDir(), "config")
+	var profiles strings.Builder
+	for name, host := range map[string]string{"one": "localhost.store.com", "two": "localhost.front.net"} {
+		fmt.Fprintf(&profiles, "[profile %s]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = %s\n"+
+			"endpoint_url = http://%s\n", name, os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), itRegion, host)
+	}
+	if err := os.WriteFile(config, []byte(profiles.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := itProxy(t)
+	for _, dryRun := range []bool{true, false} {
+		args := []string{"--profile", "one", "sync", "--delete", "s3://" + bucket + "/new/", "s3://" + bucket + "/",
+			"--dest-profile", "two"}
+		if dryRun {
+			args = append([]string{"--dry-run"}, args...)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), itTimeout)
+		cmd := exec.CommandContext(ctx, itBinary, args...)
+		cmd.Env = isolatedEnv(t, "AWS_CONFIG_FILE="+config, "HTTP_PROXY="+p.url)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		p.log.take()
+		err := cmd.Run()
+		cancel()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || !strings.Contains(stderr.String(), "look like one bucket") {
+			t.Errorf("dry run %v: %v, want exit 2 as one bucket\nstderr: %s", dryRun, err, stderr.String())
+		}
+		if w := writes(p.log.take()); len(w) != 0 {
+			t.Errorf("dry run %v: wrote %v", dryRun, w)
+		}
+	}
+	if got, want := keys(t, bucket, ""), []string{"new/a.txt", "old.txt"}; !slices.Equal(got, want) {
+		t.Errorf("the bucket has %q, want %q", got, want)
+	}
+}
+
 // --dry-run copies and deletes nothing, for cp and rm too.
 func TestIntegrationDryRun(t *testing.T) {
 	t.Parallel()

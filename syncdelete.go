@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,7 +14,9 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"golang.org/x/net/publicsuffix"
 )
 
 // sync --delete: once every copy has ended without a failure, sync deletes what the destination has under the part
@@ -179,6 +183,17 @@ func (sy *BucketSyncer) checkDelete() error {
 	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" && sy.source.Host == sy.dest.Host {
 		src, scope := sy.sourcePrefix(), sy.deleteScope()
 		if strings.HasPrefix(src, scope) || strings.HasPrefix(scope, src) {
+			// Two buckets of one name, on providers that are clearly not the same, can't overlap: by the endpoints'
+			// names, then, as one store can have two names, by what is in them.
+			from, to := sy.svc.Options().BaseEndpoint, sy.destSvc.Options().BaseEndpoint
+			switch {
+			case clearlyDifferentEndpoints(from, to):
+				return sy.checkNotOneBucket(max(src, scope)) // one is a prefix of the other, so max is the longer
+			case aws.ToString(from) != aws.ToString(to):
+				return fmt.Errorf("--delete: the source and destination are both s3://%s, and their endpoints (%s and %s) "+
+					"could be the same storage, so the deletes could include the source",
+					sy.source.Host, endpointName(from), endpointName(to))
+			}
 			return fmt.Errorf("--delete: the source and destination overlap in s3://%s, so the deletes could include the source", sy.source.Host)
 		}
 	}
@@ -195,6 +210,116 @@ func (sy *BucketSyncer) checkDelete() error {
 		}
 	}
 	return nil
+}
+
+// awsDomain stands for all of AWS's own endpoints in endpointDomain.
+const awsDomain = "amazonaws.com"
+
+// clearlyDifferentEndpoints reports whether two clients' endpoints (nil: AWS's own) are clearly different storage, so
+// that a bucket name both have is two buckets: both are public DNS names, under different domains. Anything else could
+// be one server under two names, and isn't clear: the same domain (a provider's regions), an IP address (a VPC
+// endpoint, say, is AWS), a private name, or an endpoint that can't be read. It goes by the names alone, so one store
+// with names under two public domains (a proxy's, or a provider's second domain) passes: checkNotOneBucket is for that.
+func clearlyDifferentEndpoints(a, b *string) bool {
+	da, db := endpointDomain(a), endpointDomain(b)
+	return da != "" && db != "" && da != db
+}
+
+// checkNotOneBucket refuses a --delete whose source and destination, of one name, turn out to be one bucket: it lists
+// the first page (up to 1,000 keys) under overlap, the part of the bucket that is in both the source and the deletes'
+// scope, through each side's client. In one bucket the two pages hold the same objects, so one that is the same on
+// both sides (sameListed) is enough to refuse; a copy in another bucket normally has a modified time of its own. Two
+// buckets are refused too, the safe way round, if they were written in the same second or by a replication that keeps
+// modified times, or if a listing fails. No source object under overlap means the deletes can't take one. It needs
+// s3:ListBucket on both sides, as the sync does, but on overlap itself, which a policy of exact prefixes must allow.
+func (sy *BucketSyncer) checkNotOneBucket(overlap string) error {
+	page := func(svc *s3.Client, side string) ([]types.Object, error) {
+		out, err := svc.ListObjectsV2(context.Background(),
+			&s3.ListObjectsV2Input{Bucket: aws.String(sy.source.Host), Prefix: aws.String(overlap)})
+		if err != nil {
+			return nil, fmt.Errorf("--delete: checking that the source and destination, both s3://%s, aren't one bucket: "+
+				"listing the %s: %w", sy.source.Host, side, err)
+		}
+		return out.Contents, nil
+	}
+	atSource, err := page(sy.svc, "source")
+	if err != nil || len(atSource) == 0 {
+		return err
+	}
+	atDest, err := page(sy.destSvc, "destination")
+	if err != nil {
+		return err
+	}
+	dest := make(map[string]types.Object, len(atDest))
+	for _, o := range atDest {
+		dest[aws.ToString(o.Key)] = o
+	}
+	for _, s := range atSource {
+		if d, ok := dest[aws.ToString(s.Key)]; ok && sameListed(s, d) {
+			return fmt.Errorf("--delete: the source and destination look like one bucket, s3://%s, reached through two "+
+				"endpoints (%s and %s): %q has the same ETag and modified time on both sides, so the deletes could "+
+				"include the source", sy.source.Host, endpointName(sy.svc.Options().BaseEndpoint),
+				endpointName(sy.destSvc.Options().BaseEndpoint), aws.ToString(s.Key))
+		}
+	}
+	return nil
+}
+
+// sameListed reports whether two listings' entries for one key are the same object: its ETag, size and modified time. A
+// gateway may drop the ETag's quotes or the time's fraction of a second, so neither counts.
+func sameListed(a, b types.Object) bool {
+	etag := func(o types.Object) string { return strings.Trim(aws.ToString(o.ETag), `"`) }
+	return etag(a) == etag(b) && aws.ToInt64(a.Size) == aws.ToInt64(b.Size) &&
+		aws.ToTime(a.LastModified).Unix() == aws.ToTime(b.LastModified).Unix()
+}
+
+// endpointDomain is the last two labels of an endpoint's host name, or awsDomain for any of AWS's; "" if the name
+// doesn't say whose server it is. Two labels are too few under a suffix such as com.au, where different providers then
+// look the same: the safe way round. A host of only one or two labels (localhost, nas.lan), or under a top-level domain
+// that isn't a public one (.internal, Kubernetes' .svc), is taken as private.
+func endpointDomain(endpoint *string) string {
+	if endpoint == nil {
+		return awsDomain
+	}
+	u, err := url.Parse(*endpoint)
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if _, err := netip.ParseAddr(host); err == nil {
+		return ""
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 3 || slices.Contains(labels, "") {
+		return ""
+	}
+	// home.arpa is for home networks. A number, in an IPv4 address's short form (127.0.1), isn't a public one either.
+	last := labels[len(labels)-1]
+	if _, icann := publicsuffix.PublicSuffix(last); !icann || last == "arpa" {
+		return ""
+	}
+	domain := strings.Join(labels[len(labels)-2:], ".")
+	switch domain {
+	case "api.aws", // the dual-stack endpoints
+		"ic.gov", "sgov.gov", "adc-e.uk": // the isolated partitions
+		return awsDomain
+	}
+	// amazonaws.com, and the other partitions' amazonaws.com.cn, amazonwebservices.com.cn and amazonaws.eu.
+	if slices.Contains(labels, "amazonaws") || slices.Contains(labels, "amazonwebservices") {
+		return awsDomain
+	}
+	return domain
+}
+
+// endpointName is an endpoint as an error message names it: its host, never any user info in the URL.
+func endpointName(endpoint *string) string {
+	if endpoint == nil {
+		return "AWS"
+	}
+	if u, err := url.Parse(*endpoint); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return "one that isn't a URL"
 }
 
 // deleteCandidates is what --delete would delete, sorted: what the destination has in deleteScope that the source

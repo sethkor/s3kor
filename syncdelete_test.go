@@ -16,6 +16,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 func TestSyncDeleteLimit(t *testing.T) {
@@ -43,7 +48,7 @@ func TestSyncDeleteLimit(t *testing.T) {
 }
 
 // syncerFor is a syncer from source to dest with --delete, holding destMap's keys and what the source has (seen),
-// without any client: for the parts of --delete that are only about keys.
+// with clients for AWS that nothing is sent through: for the parts of --delete that are only about keys.
 func syncerFor(t *testing.T, source, dest string, destKeys, seen []string) *BucketSyncer {
 	t.Helper()
 	src, err := parseLocation(source)
@@ -54,7 +59,9 @@ func syncerFor(t *testing.T, source, dest string, destKeys, seen []string) *Buck
 	if err != nil {
 		t.Fatal(err)
 	}
-	sy := &BucketSyncer{BucketCopier: &BucketCopier{source: *src, dest: *dst}, destMap: map[string]objDateSize{}}
+	svc := s3.New(s3.Options{})
+	sy := &BucketSyncer{BucketCopier: &BucketCopier{source: *src, dest: *dst, svc: svc, destSvc: svc},
+		destMap: map[string]objDateSize{}}
 	sy.withDelete(-1)
 	for _, k := range destKeys {
 		sy.destMap[k] = objDateSize{}
@@ -207,6 +214,183 @@ func TestCheckDelete(t *testing.T) {
 	sy.deleteExtra = false
 	if err := sy.checkDelete(); err != nil {
 		t.Errorf("without --delete: checkDelete = %v, want nil", err)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/214: with --dest-profile, two buckets of one name overlap only if their
+// endpoints could be the same storage. "" is AWS, no custom endpoint.
+func TestCheckDeleteSameNameEndpoints(t *testing.T) {
+	const one, two = "https://s3.us-west-004.backblazeb2.com", "https://s3.wasabisys.com"
+	tests := []struct {
+		name, from, to string
+		wantErr        bool
+	}{
+		{"two providers", one, two, false},
+		{"a provider to AWS", one, "", false},
+		{"AWS to a provider", "", two, false},
+		{"a provider to AWS by its URL", one, "https://s3.us-east-1.amazonaws.com", false},
+		{"AWS twice", "", "", true},
+		{"one endpoint", one, one, true},
+		{"one endpoint, written differently", one, "HTTPS://S3.US-WEST-004.BACKBLAZEB2.COM.:443/", true},
+		{"one provider's regions", one, "https://s3.eu-central-003.backblazeb2.com", true},
+		{"a domain under a two-label suffix", "https://s3.one.com.au", "https://s3.two.com.au", true},
+		{"AWS and its own URL", "", "https://s3.us-east-1.amazonaws.com", true},
+		{"AWS and a VPC endpoint", "", "https://bucket.vpce-1a2b.s3.us-east-1.vpce.amazonaws.com", true},
+		{"AWS and its dual-stack URL", "", "https://s3.us-east-1.api.aws", true},
+		{"AWS and its China partition", "", "https://s3.cn-north-1.amazonaws.com.cn", true},
+		{"an IPv4 address", one, "http://127.0.0.1:8333", true},
+		{"a short IPv4 address", one, "http://127.0.1:8333", true},
+		{"an IPv6 address", one, "http://[::1]:8333", true},
+		{"two ports of one host", "http://localhost:8333", "http://localhost:5000", true},
+		{"a single-label host", one, "http://nas:9000", true},
+		{"two private names", "http://nas.lan:9000", "http://s3.lan:9000", true},
+		{"a private suffix", one, "http://s3.nas.internal:9000", true},
+		{"a Kubernetes service", one, "http://minio.storage.svc:9000", true},
+		{"a home network's name", one, "http://s3.nas.home.arpa:9000", true},
+		{"a name under no public top-level domain", one, "https://s3.provider.example", true},
+		{"AWS and an isolated partition", "", "https://s3.us-iso-east-1.c2s.ic.gov", true},
+		{"no scheme", one, "s3.wasabisys.com", true},
+		{"not a URL", one, "https://s3.wasabisys.com:port", true},
+	}
+	client := func(endpoint, modified string) *s3.Client {
+		o := listedOptions(stubObject{"k", modified})
+		if endpoint != "" {
+			o.BaseEndpoint = aws.String(endpoint)
+		}
+		return s3.New(o)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, ends := range [][2]string{{tt.from, tt.to}, {tt.to, tt.from}} {
+				sy := syncerFor(t, "s3://b/", "s3://b/", nil, nil)
+				sy.svc, sy.destSvc = client(ends[0], "2026-01-01T00:00:00.000Z"), client(ends[1], "2026-01-02T00:00:00.000Z")
+				if err := sy.checkDelete(); (err != nil) != tt.wantErr {
+					t.Errorf("from %q to %q: checkDelete = %v, want an error %v", ends[0], ends[1], err, tt.wantErr)
+				}
+			}
+		})
+	}
+}
+
+// listedOptions are the options of a client whose every request is a listing of the bucket b, holding objs.
+func listedOptions(objs ...stubObject) s3.Options {
+	stub := &bucketsStub{buckets: map[string][]stubObject{"b": objs}}
+	return s3.Options{
+		Region:       "us-east-1",
+		Credentials:  credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""),
+		UsePathStyle: true,
+		HTTPClient: httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet || r.URL.Query().Get("list-type") != "2" {
+				return nil, fmt.Errorf("unexpected %s %s", r.Method, r.URL)
+			}
+			return okResponse(stub.listing("b", r.URL.Query())), nil
+		}),
+	}
+}
+
+// One bucket behind two public domains, which clearlyDifferentEndpoints can't tell from two, is refused by what the
+// two sides list; so is a side that can't be listed.
+func TestCheckDeleteOneBucketTwoNames(t *testing.T) {
+	const day1, day2 = "2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z"
+	refuse := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		body := s3Error("AccessDenied")
+		return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: r}, nil
+	})
+	tests := []struct {
+		name, source, dest string
+		from, to           []stubObject
+		denied             string // the side whose listing is refused
+		want               string // in the error; "" for none
+	}{
+		{"the source inside the destination", "s3://b/new/", "s3://b/",
+			[]stubObject{{"new/a", day1}, {"old", day1}}, []stubObject{{"new/a", day1}, {"old", day1}}, "", `"new/a"`},
+		{"the destination inside the source", "s3://b/", "s3://b/new/",
+			[]stubObject{{"new/a", day1}, {"old", day1}}, []stubObject{{"new/a", day1}, {"old", day1}}, "", `"new/a"`},
+		{"one bucket, a key overwritten between the listings", "s3://b/", "s3://b/",
+			[]stubObject{{"a", day1}, {"c", day1}}, []stubObject{{"a", day2}, {"c", day1}}, "", `"c"`},
+		{"two buckets, copied later", "s3://b/", "s3://b/", []stubObject{{"a", day1}}, []stubObject{{"a", day2}}, "", ""},
+		{"two buckets, no key in both", "s3://b/", "s3://b/", []stubObject{{"a", day1}}, []stubObject{{"c", day1}}, "", ""},
+		{"an empty destination", "s3://b/", "s3://b/", []stubObject{{"a", day1}}, nil, "", ""},
+		{"the same key outside the overlap", "s3://b/new/", "s3://b/",
+			[]stubObject{{"new/a", day1}, {"old", day1}}, []stubObject{{"old", day1}}, "", ""},
+		{"the same key outside the overlap, the other way", "s3://b/", "s3://b/new/",
+			[]stubObject{{"new/a", day1}, {"old", day1}}, []stubObject{{"old", day1}}, "", ""},
+		{"the source can't be listed", "s3://b/", "s3://b/", nil, nil, "source", "listing the source"},
+		{"the destination can't be listed", "s3://b/", "s3://b/", []stubObject{{"a", day1}}, nil, "destination",
+			"listing the destination"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			from, to := listedOptions(tt.from...), listedOptions(tt.to...)
+			from.BaseEndpoint, to.BaseEndpoint = aws.String("https://s3.wasabisys.com"), aws.String("https://s3.front.com")
+			switch tt.denied {
+			case "source":
+				from.HTTPClient = refuse
+			case "destination":
+				to.HTTPClient = refuse
+			}
+			sy := syncerFor(t, tt.source, tt.dest, nil, nil)
+			sy.svc, sy.destSvc = s3.New(from), s3.New(to)
+			err := sy.checkDelete()
+			if (err != nil) != (tt.want != "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("checkDelete = %v, want an error saying %q (none if empty)", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestSameListed(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 123e6, time.UTC)
+	object := func(etag string, size int64, modified time.Time) types.Object {
+		return types.Object{Key: aws.String("k"), ETag: aws.String(etag), Size: aws.Int64(size), LastModified: aws.Time(modified)}
+	}
+	base := object(`"e"`, 1, at)
+	for _, tt := range []struct {
+		name  string
+		other types.Object
+		want  bool
+	}{
+		{"the same", object(`"e"`, 1, at), true},
+		{"no quotes, no fraction of a second", object("e", 1, at.Truncate(time.Second)), true},
+		{"another ETag", object(`"f"`, 1, at), false},
+		{"another size", object(`"e"`, 2, at), false},
+		{"a second later", object(`"e"`, 1, at.Add(time.Second)), false},
+	} {
+		if got := sameListed(base, tt.other); got != tt.want {
+			t.Errorf("%s: sameListed = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// The endpoints checkDelete compares are the ones a real --dest-profile gives: the profile's endpoint_url on the
+// destination (its own, or its services section's), or AWS_ENDPOINT_URL_S3 over it, here the same as the source's.
+func TestCheckDeleteDestProfileEndpoint(t *testing.T) {
+	const one, two = "https://s3.us-west-004.backblazeb2.com", "https://s3.wasabisys.com"
+	check := func(t *testing.T, src *awsSession) error {
+		t.Helper()
+		dest, err := destinationSession(src, "other", false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sy := syncerFor(t, "s3://b/", "s3://b/", nil, nil)
+		dest.cfg.HTTPClient = listedOptions(stubObject{"k", "2026-01-02T00:00:00.000Z"}).HTTPClient
+		sy.svc, sy.destSvc = src.s3Client(), dest.s3Client()
+		return sy.checkDelete()
+	}
+	src := offlineSessionWith(t, listedOptions(stubObject{"k", "2026-01-01T00:00:00.000Z"}).HTTPClient)
+	src.endpoint = aws.String(one)
+	destProfileEnvWith(t, "region = us-east-1\nservices = s\n\n[services s]\ns3 =\n  endpoint_url = "+one+"\n")
+	if err := check(t, src); err == nil {
+		t.Error("the source's endpoint in a services section: checkDelete = nil, want refused")
+	}
+	destProfileEnvWith(t, "region = us-east-1\nendpoint_url = "+two+"\n")
+	if err := check(t, src); err != nil {
+		t.Errorf("the profile's own endpoint: checkDelete = %v, want nil", err)
+	}
+	t.Setenv("AWS_ENDPOINT_URL_S3", one)
+	if err := check(t, src); err == nil {
+		t.Error("AWS_ENDPOINT_URL_S3, the source's endpoint: checkDelete = nil, want refused")
 	}
 }
 
