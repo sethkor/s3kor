@@ -570,10 +570,10 @@ func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefi
 // also goes on serially from its first page, never waiting for anything else, while up to workers listings go on
 // alongside it, ahead of it. If the first page's keys are in folders, those list a folder each, in full: the serial
 // listing drops the keys of folders already taken that way, and jumps past a run of them once they are listed
-// (listWithFolders). If they are in none, those list a range of keys each, and each listing stops where the next range
-// began (listWithSpans). So it is meant never to be slower than the serial listing, only faster where the listings
-// ahead of it save it pages. Pages then arrive in no particular order, and emit is called from several goroutines at
-// once.
+// (listWithFolders). If they are in none, or in one folder that holds everything and has no folder of its own to start
+// with, those list a range of keys each, and each listing stops where the next range began (listWithSpans). So it is
+// meant never to be slower than the serial listing, only faster where the listings ahead of it save it pages. Pages then
+// arrive in no particular order, and emit is called from several goroutines at once.
 //
 // On the first failure the rest of the listing is cancelled. A cancel of ctx ends the listing with ctx's error.
 func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, workers int,
@@ -592,7 +592,7 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 	case fewBigFolders(first, prefix):
 		return listWithFolders(ctx, api, input, first, workers, emit)
 	case firstLevelFolders(first.Contents, prefix, 1) == 0:
-		return listWithSpans(ctx, api, input, first, workers, splitGuesses, emit)
+		return listWithSpans(ctx, api, input, first, 0, workers, splitGuesses, emit)
 	}
 	return listSerially(ctx, api, input, first, emit)
 }
@@ -772,8 +772,9 @@ type race struct {
 	// gave them ("" if a key or the level's end comes next). It is set only once the whole level has been read, in
 	// order (feedLevel): until then the serial listing jumps past one folder at a time.
 	next   map[string]string
-	listed int // folders taken and listed
-	small  int // of those, the ones of one page of under smallFolderKeys keys
+	flat   bool // no level is, or will be, chosen: the one gone down into starts with a page of keys in no folder
+	listed int  // folders taken and listed
+	small  int  // of those, the ones of one page of under smallFolderKeys keys
 }
 
 // taken is a folder listed on its own: done once listed, last its greatest key ("" if it had none). owned once its
@@ -902,6 +903,20 @@ func (r *race) end() {
 	r.over = true
 }
 
+// flatten notes that the level gone down into starts with a page of keys in no folder: there are none to take.
+func (r *race) flatten() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flat = true
+}
+
+// isFlat says whether the level gone down into was flat (flatten). No folder was, or will be, taken then.
+func (r *race) isFlat() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.flat
+}
+
 // sift is one serial page's keys: the ones to give (those in no folder taken), and where to go on from (StartAfter),
 // if the page ends in a folder taken and listed, past it and the folders taken and listed right after it ("" to go on
 // with the page's continuation token). Keys must come in ascending order, as S3 lists them: a key at or before one
@@ -972,16 +987,22 @@ var errKeyOrder = errors.New("the listing's keys aren't in ascending order")
 // keys in no folder taken to emit, and going on past a run of folders taken and listed with StartAfter instead of
 // the continuation token. It never waits for the folders: one taken but not yet listed is paged through, its keys
 // dropped once the folder's listing has its first page, and given if not (sift revokes the folder).
+//
+// If there turn out to be no folders to take (isFlat), it stops at the page it has just listed, unless that is the last,
+// and returns it, its keys not given, with how many pages it has given before it: listWithSpans goes on from there.
 func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
-	first *s3.ListObjectsV2Output, emit func([]types.Object)) error {
+	first *s3.ListObjectsV2Output, emit func([]types.Object)) (rest *s3.ListObjectsV2Output, given int, err error) {
 	page := first
 	var pages *pager
-	for {
+	for ; ; given++ {
 		after := ""
 		if page != first {
 			give, a, err := r.sift(page.Contents)
 			if err != nil {
-				return err
+				return nil, given, err
+			}
+			if aws.ToBool(page.IsTruncated) && r.isFlat() {
+				return page, given, nil
 			}
 			if len(give) > 0 {
 				emit(give)
@@ -989,7 +1010,7 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 			after = a
 		}
 		if !aws.ToBool(page.IsTruncated) {
-			return nil
+			return nil, given, nil
 		}
 		switch {
 		case after != "":
@@ -998,7 +1019,7 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 			pages = newPager(api, in)
 		case pages == nil:
 			if aws.ToString(first.NextContinuationToken) == "" {
-				return fmt.Errorf("%w (prefix %q)", errNoContinuation, aws.ToString(input.Prefix))
+				return nil, given, fmt.Errorf("%w (prefix %q)", errNoContinuation, aws.ToString(input.Prefix))
 			}
 			in := input
 			in.ContinuationToken = first.NextContinuationToken
@@ -1006,7 +1027,7 @@ func (r *race) serial(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 		}
 		next, err := pages.next(ctx)
 		if err != nil {
-			return err
+			return nil, given, err
 		}
 		page = next
 	}
@@ -1069,6 +1090,9 @@ func accessDenied(err error) bool {
 // listWithFolders lists input's prefix serially from first (race.serial), and alongside it lists with up to workers
 // at once the folders of a level of it that the serial listing hasn't reached (race.feed). It returns the first
 // failure, after cancelling the rest; once the serial listing is done it waits only for the folders already taken.
+//
+// A prefix whose keys are all in one folder with no folders of its own to start with has none to list alongside: the
+// serial listing then stops, and listWithSpans lists the rest by key range.
 func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, workers int, emit func([]types.Object)) error {
 	side := sidePool(api) // the requests alongside the serial listing: not on its connection
@@ -1097,6 +1121,10 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 	feedCtx, stopFeed := context.WithCancel(ctx) // ends the delimited listing once the serial listing is done
 	defer stopFeed()
 	folders := make(chan string)
+	var (
+		rest  *s3.ListObjectsV2Output // the serial listing's page to go on from by key range; nil: it listed them all
+		given int                     // the pages it gave before that
+	)
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
@@ -1110,7 +1138,8 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 		})
 	}
 	wg.Go(func() {
-		err := r.serial(ctx, api, input, first, emit)
+		var err error
+		rest, given, err = r.serial(ctx, api, input, first, emit)
 		r.end()
 		stopFeed()
 		if err != nil {
@@ -1133,10 +1162,13 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 	close(folders)
 	wg.Wait()
 
-	if firstErr == nil {
-		return ctx.Err() // the caller's cancel; nil when the listing finished
+	switch {
+	case firstErr != nil:
+		return firstErr
+	case rest != nil && ctx.Err() == nil:
+		return listWithSpans(ctx, api, input, rest, given, workers, splitGuesses, emit)
 	}
-	return firstErr
+	return ctx.Err() // the caller's cancel; nil when the listing finished
 }
 
 // feed lists input's prefix with Delimiter "/" and sends its folders that the serial listing hasn't reached, in key
@@ -1144,11 +1176,15 @@ func listWithFolders(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 // gone down into, up to maxDescend levels, so that there are folders to list on their own; the level whose folders are
 // sent is chosen (race.level) before the first is sent. A folder that isn't one level below the level (S3 gives none)
 // is an error: taken, the serial listing wouldn't know its keys for its own, and they would be given twice.
+//
+// If the level gone down into starts with a full page of keys in no folder, none are sent, and the listing goes on by
+// key range (race.flatten), as one that starts so at its top does: to look for folders after them would be to list the
+// level twice, a page at a time.
 func (r *race) feed(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	folders chan<- string) error {
 	prefix := aws.ToString(input.Prefix)
 	for depth := 0; ; depth++ {
-		only, err := r.feedLevel(ctx, api, input, prefix, depth < maxDescend, folders)
+		only, err := r.feedLevel(ctx, api, input, prefix, depth < maxDescend, depth > 0, folders)
 		if err != nil || only == "" {
 			return err
 		}
@@ -1158,9 +1194,10 @@ func (r *race) feed(ctx context.Context, api s3.ListObjectsV2APIClient, input s3
 
 // feedLevel lists prefix with Delimiter "/" and sends its folders, noting for each the folder right after it, if the
 // level has no key between them (race.next), once the whole level has been read. With descend, a level of a single
-// folder sends none and returns that folder, for feed to go down into.
+// folder sends none and returns that folder, for feed to go down into. With below, the level is one gone down into: if
+// its first page has no folder and isn't the last, it is flat (race.flatten), and is read no further.
 func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
-	prefix string, descend bool, folders chan<- string) (only string, err error) {
+	prefix string, descend, below bool, folders chan<- string) (only string, err error) {
 	level := input
 	level.Prefix = aws.String(prefix)
 	level.Delimiter = aws.String("/")
@@ -1217,6 +1254,10 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 		page, err := pages.next(ctx)
 		if err != nil {
 			return "", errFeedListing{err}
+		}
+		if below && latest == "" && len(page.Contents) > 0 && len(page.CommonPrefixes) == 0 && pages.more() {
+			r.flatten()
+			return "", nil
 		}
 		entries := levelEntries(page)
 		// Out of order across pages, or repeated on one (sorted, each page's own order can't be wrong): no links, and

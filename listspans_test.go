@@ -294,7 +294,7 @@ func TestListSpansAnySplit(t *testing.T) {
 			continue
 		}
 		workers := 1 + rng.IntN(16)
-		err = listWithSpans(t.Context(), b, input, first, workers, guess, func(objects []types.Object) {
+		err = listWithSpans(t.Context(), b, input, first, 0, workers, guess, func(objects []types.Object) {
 			mu.Lock()
 			defer mu.Unlock()
 			for _, o := range objects {

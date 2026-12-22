@@ -16,7 +16,8 @@ import (
 )
 
 // Listing a flat key space by several key ranges at once (https://github.com/sethkor/s3kor/issues/188, step 2): many
-// keys in one level have no folders to share out, so listWithSpans shares out ranges of keys instead.
+// keys in one level (the prefix's own, or the one folder's that holds them all) have no folders to share out, so
+// listWithSpans shares out ranges of keys instead.
 //
 // The invariant: the owned spans cut the listing into half-open ranges. A span is the keys after its start (exclusive),
 // up to and including the next owned span's start, or to the listing's end; the first span starts before every key.
@@ -95,8 +96,9 @@ type spans struct {
 // listWithSpans lists input's prefix, whose keys are in no folder, serially from first, and alongside it lists with up
 // to workers at once the rest of its key space, a range of keys each, split where guess says (splitGuesses; tests give
 // others). It returns the first failure, after cancelling the rest. emit is called from several goroutines at once.
+// before is how many full pages were listed, and given, before first, which then has only keys after theirs.
 func listWithSpans(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
-	first *s3.ListObjectsV2Output, workers int, guess guesser, emit func([]types.Object)) error {
+	first *s3.ListObjectsV2Output, before, workers int, guess guesser, emit func([]types.Object)) error {
 	if aws.ToString(first.NextContinuationToken) == "" {
 		return listSerially(ctx, api, input, first, emit) // its first page, and the failure
 	}
@@ -115,7 +117,8 @@ func listWithSpans(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.
 	}
 
 	serial := &span{owned: true}
-	s := &spans{ctx: ctx, guess: guess, all: []*span{serial}, full: len(first.Contents), owned: 1, active: 1}
+	s := &spans{ctx: ctx, guess: guess, all: []*span{serial}, full: len(first.Contents), owned: 1, active: 1,
+		useful: before}
 	s.cond = sync.NewCond(&s.mu)
 	defer context.AfterFunc(ctx, func() { // idle workers wait on cond, not on ctx
 		s.mu.Lock()
