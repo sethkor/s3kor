@@ -125,18 +125,24 @@ Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 | `xregion` | us-east-1 | `--detect-region`, and copies, `sync` and `mv` across Regions |
 | `restore` | ap-southeast-2 | unversioned, objects expire after 14 days: real restores (below); the only bucket the role may restore in |
 
+And one S3 Express One Zone directory bucket, `sethkor-s3kor-test-express--apse2-az1--x-s3` in ap-southeast-2, for
+`--start-after` and `--stop-at` where keys aren't listed in order (`awsexpress_test.go`). Its objects expire after a day.
+The test skips itself while the bucket, or the role's `s3express:CreateSession` on it, is missing. Once both are there,
+set the `aws-integration` environment's variable `S3KOR_AWS_EXPRESS_READY` to `1`: a missing one then fails the test.
+
 Each run also makes, and removes, two buckets of its own: `sethkor-s3kor-mb-RUN` in us-east-1 (`mb` and `rb`), and
 `sethkor-s3kor-mb-RUN-all` in ap-southeast-2, where `TestAWSScratch` runs `rm -r --all-versions --multi-part` on the
 whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
-(`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes any
-`sethkor-s3kor-mb-*` bucket more than a day old but the second provider's (below), which only a run that died can have
-left (no run's job lasts more than 100 minutes), and only once the staging check has passed, so only in the test
-account; a run on your own machine never does. Failing to remove one is only a warning in the log, so a stuck leftover
-never turns a run, or a release, red. `S3KOR_AWS_RUN`, when set, mustn't end in `-all` or be `two-providers`. The
-build tag `awsintegration` keeps the tests out of `go test ./...`; CI's test job only compiles them (`go vet -tags
-awsintegration`). To run them yourself, with credentials for the test account in the environment and the aws CLI:
+(`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first, except in the directory bucket, where a dead run's objects wait for
+its one-day expiry. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes any `sethkor-s3kor-mb-*` bucket more
+than a day old but the second provider's (below), which only a run that died can have left (no run's job lasts more than
+100 minutes), and only once the staging check has passed, so only in the test account; a run on your own machine never
+does. Failing to remove one is only a warning in the log, so a stuck leftover never turns a run, or a release, red.
+`S3KOR_AWS_RUN`, when set, mustn't end in `-all` or be `two-providers`. The build tag `awsintegration` keeps the tests
+out of `go test ./...`; CI's test job only compiles them (`go vet -tags awsintegration`). To run them yourself, with
+credentials for the test account in the environment and the aws CLI:
 
 ```
 S3KOR_AWS_TEST=1 go test -tags awsintegration -count=1 -parallel 8 -timeout 40m -v -run '^TestAWS' .
