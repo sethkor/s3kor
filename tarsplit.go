@@ -30,8 +30,9 @@ const (
 	// tarIndexContentType is the index's Content-Type, and tarIndexVersion its format.
 	tarIndexContentType = "application/json"
 	tarIndexVersion     = 1
-	// tarIndexMost is more than any index: tarSplitMaxPieces entries, each with two keys of up to 1,024 bytes, escaped.
-	tarIndexMost = 1 << 30
+	// tarIndexMost is more than any index: tarSplitMaxPieces entries, each with two keys of up to 1,024 bytes, every one
+	// of which JSON may escape as six, make about 1.2 GB.
+	tarIndexMost = 2 << 30
 )
 
 // tarSplitMin is the least --tar-split takes, so that a slip (1MB for 1TB) doesn't make millions of archives.
