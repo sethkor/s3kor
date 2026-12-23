@@ -797,6 +797,7 @@ type tarArchive struct {
 	spool    *os.File
 	manifest *bufio.Writer
 	sidecar  sidecarFile // --tar-manifest, or nil
+	sidePath string      // its path
 	err      error       // the first failure to write the archive or the manifest: nothing more is written
 	failed   atomic.Bool // err is set, or an upload's run was stopped; read without mu by broken
 	entries  int64       // the manifest's lines: the objects archived
@@ -861,7 +862,7 @@ func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dirs []strin
 		manifest: bufio.NewWriter(spool),
 	}
 	if sidecar != nil { // a nil *os.File in the interface wouldn't be nil
-		a.sidecar = sidecar
+		a.sidecar, a.sidePath = sidecar, sidecar.Name()
 	}
 	return a, nil
 }
@@ -1098,6 +1099,10 @@ func (a *tarArchive) closeFiles() error {
 	_ = a.spool.Close()
 	if a.sidecar != nil {
 		if err := a.sidecar.Close(); err != nil {
+			// Closed all the same, so emptied by its path: what the server lost could pass for a whole manifest.
+			if info, statErr := os.Stat(a.sidePath); statErr == nil && info.Mode().IsRegular() {
+				_ = os.Truncate(a.sidePath, 0)
+			}
 			errs = append(errs, fmt.Errorf("writing --tar-manifest: %w", err))
 		}
 	}

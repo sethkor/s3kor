@@ -802,6 +802,37 @@ func (f *fullFile) Write(p []byte) (int, error) {
 	return f.sidecarFile.Write(p)
 }
 
+// closeFails is a file whose last writes the server refuses, which shows only as it is closed (NFS).
+type closeFails struct{ sidecarFile }
+
+func (f closeFails) Close() error {
+	_ = f.sidecarFile.Close()
+	return errors.New("quota exceeded")
+}
+
+// A --tar-manifest file that fails as it is closed is reported, and emptied: it may lack its end.
+func TestTarSidecarCloseFails(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "m.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := newTarArchive(io.Discard, nil, f, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.sidecar = closeFails{f}
+	if _, err := a.manifest.WriteString(`{"name":"a"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.finish(); err == nil || !strings.Contains(err.Error(), "quota exceeded") {
+		t.Errorf("finish: %v, want the close's error", err)
+	}
+	if b, err := os.ReadFile(f.Name()); err != nil || len(b) != 0 {
+		t.Errorf("manifest %q (%v), want it empty", b, err)
+	}
+}
+
 // A disk that fills while --tar-manifest's file is written never leaves one that could pass for complete: where the
 // archive was cut off it has the line that says so, alone, and where the archive is whole it is empty.
 func TestTarSidecarDiskFull(t *testing.T) {

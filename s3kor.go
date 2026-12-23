@@ -292,6 +292,11 @@ func getAwsSession(rep reporter) (*awsSession, error) {
 	if err != nil {
 		return nil, err
 	}
+	flag := ""
+	if *pProfile != "" {
+		flag = "--profile"
+	}
+	trackCredentials(&cfg, flag, *pProfile)
 	sess := &awsSession{cfg: cfg, requestPayer: *pRequestPayer != "", insecure: *pNoVerifySSL}
 	withCustomEndpoint(sess)
 	withEndpointRegion(sess)

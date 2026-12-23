@@ -192,7 +192,7 @@ func reportError(w io.Writer, err error, canSkipArchived bool) int {
 	if errors.As(err, new(differencesFound)) {
 		return exitFailed
 	}
-	for _, line := range strings.Split(strings.TrimRight(err.Error(), "\n"), "\n") {
+	for _, line := range errorLines(err) {
 		_, _ = fmt.Fprintln(w, "s3kor: error:", line)
 	}
 	if n := failureCount(err); n > 0 {
@@ -211,6 +211,9 @@ func reportError(w io.Writer, err error, canSkipArchived bool) int {
 		_, _ = fmt.Fprintf(w, "s3kor: %s archived %s and "+
 			"can't be read until restored: restore %s first (s3kor restore; it takes hours), then run this "+
 			"again%s\n", what, archivedSummary(classes), it, skip)
+	}
+	for _, note := range expiredNotes(err) {
+		_, _ = fmt.Fprintln(w, "s3kor:", note)
 	}
 	if isTooManyOpenFiles(err) {
 		_, _ = fmt.Fprintln(w, "s3kor: hit the open files limit: lower --concurrent, or raise the hard limit (ulimit -Hn on Linux; kern.maxfilesperproc on macOS)")

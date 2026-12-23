@@ -345,7 +345,7 @@ func (cp *BucketCopier) copyStdinToS3() {
 		// Created since keepObject looked: the condition kept it, and the parts were aborted.
 		cp.rep.done(objectEvent{op: opKept, src: stdio, dst: dst})
 	default:
-		cp.errors <- copyError{error: fmt.Errorf("%s: %w", dst, cp.streamError(ctx, err, sizes, body.n))}
+		cp.errors <- copyError{error: fmt.Errorf("%s: %w", dst, cp.withLeftover(key, cp.streamError(ctx, err, sizes, body.n)))}
 	}
 }
 
@@ -374,16 +374,20 @@ func (cp *BucketCopier) uploadStream(ctx context.Context, key string, body io.Re
 // part limit (more read than fits), or an endpoint that can't keep --no-clobber's condition. stdin is read once, so
 // unlike a file's upload (writeOnce) it can't be sent again without the condition.
 func (cp *BucketCopier) streamError(ctx context.Context, err error, sizes transferSizes, read int64) error {
+	aborted := "aborted"
+	if _, left := uploadLeft(err); left {
+		aborted = "given up" // withLeftover says how to abort it
+	}
 	switch {
 	case ctx.Err() != nil:
-		return fmt.Errorf("interrupted, so the upload was aborted: %w", err)
+		return fmt.Errorf("interrupted, so the upload was %s: %w", aborted, err)
 	case read > sizes.largestStream():
 		hint := "give its size with --expected-size, or a larger --part-size"
 		if cp.expectedSize > 0 {
 			hint = "it outgrew --expected-size " + formatSize(cp.expectedSize) + ": give a larger one"
 		}
-		return fmt.Errorf("stdin is over %s, %d parts of %s: %s (the upload was aborted): %w",
-			formatSize(sizes.largestStream()), uploadPartLimit, formatSize(sizes.partSize()), hint, err)
+		return fmt.Errorf("stdin is over %s, %d parts of %s: %s (the upload was %s): %w",
+			formatSize(sizes.largestStream()), uploadPartLimit, formatSize(sizes.partSize()), hint, aborted, err)
 	case cp.overwrite.noClobber && conditionalUnsupported(err):
 		return fmt.Errorf("the endpoint doesn't support the conditional write --no-clobber needs, and stdin can't "+
 			"be read again to write without it: %w", err)
