@@ -779,8 +779,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower), a
   out small.
 - `sync` and `compare`, where they join the two sides as they list them, as most do, join a flat side by key range in
   their own way ([Memory and key order](#memory-and-key-order---no-merge-join)), through the one folder that holds
-  everything too. A key beside that folder stops that, such as a folder marker `a/` where everything else is in
-  `a/logs/`: give them the folder, `s3://bucket/a/logs/`.
+  everything too. With a key beside that folder, such as a folder marker `a/` where everything else is in `a/logs/`,
+  they go folder by folder, and share out a huge folder's keys as they do for one of several.
 
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
@@ -1842,10 +1842,11 @@ side's first page decides how, as the parallel listing decides for `cp` ([Perfor
 part of the keys and they fall in a few folders, the first level below the source and the destination is listed once
 on each side, then each folder either side has is joined by one of up to 16 workers (fewer if `-c` is lower), each
 listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
-prefix, from the side's own), until at least 32 folders have been joined and 3 in 4 of them prove small (under 100
-keys), when the rest of the level is listed serially. When the first page holds part of the keys and they fall in no
-folder, the two sides are joined by key range (below), as they are when everything on both sides is in one folder and
-those keys fall in no folder inside it. Otherwise (small folders, few keys, `-c 1` or
+prefix, from the side's own). A worker with no folder left to take helps with one still being joined, by key range
+(below), so a few huge folders keep all of them busy. That goes on until at least 32 folders have been joined and 3 in
+4 of them prove small (under 100 keys), when the rest of the level is listed serially. When the first page holds part
+of the keys and they fall in no folder, the two sides are joined by key range (below), as they are when everything on
+both sides is in one folder and those keys fall in no folder inside it. Otherwise (small folders, few keys, `-c 1` or
 `--no-parallel-listing`) both sides are listed serially, a page at a time each. A local side walked serially has its
 next folders read ahead, up to 8 at once (fewer if `-c` is lower, none with `-c 1`).
 Memory is then a few pages per worker, whatever the size of the destination, and for a local side walked serially, the
@@ -1862,6 +1863,11 @@ byte order where two ranges meet. If the store ignores `start-after`, no more ra
 joined nothing yet go to the range before where they can. It isn't used with `--start-after` or `--stop-at`, or where a
 local side holds a folder beside those files: both sides are then listed serially, or, inside the one folder, that
 level's keys a page at a time and its folders each on their own.
+
+A huge folder among several is split into ranges the same way, once it has given two pages and only while no other
+folder waits for a worker. It is left to its one worker with `--start-after` or `--stop-at`, where a local side's folder
+holds a folder of its own, or once a policy has refused a folder's own prefix. It is split at guesses made from its keys,
+not at the folders inside it.
 
 Some memory still grows:
 

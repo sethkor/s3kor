@@ -54,6 +54,7 @@ type joinRanges struct {
 
 	mu     sync.Mutex
 	cond   *sync.Cond   // signalled when a range may be split, or the join end
+	notify func()       // told of the same, where set, with mu held (folderPool)
 	all    []*joinRange // in order: each one's end is the next one's after
 	active int          // ranges not done
 	full   int          // the keys of a full page
@@ -67,6 +68,14 @@ func newJoinRanges(ctx context.Context, full int) *joinRanges {
 	rs := &joinRanges{ctx: ctx, all: []*joinRange{{}}, active: 1, full: max(1, full)}
 	rs.cond = sync.NewCond(&rs.mu)
 	return rs
+}
+
+// changed tells the workers with nothing to do that a range may now be split. rs.mu is held.
+func (rs *joinRanges) changed() {
+	rs.cond.Broadcast()
+	if rs.notify != nil {
+		rs.notify()
+	}
 }
 
 // rangeStep is what a range's merge does with the two sides' next entries.
@@ -178,7 +187,7 @@ func (rs *joinRanges) take(l *joinRange, names [2]*string) (string, bool) {
 				rs.tried(l, true)
 			}
 			if l.taken[i]%rs.full == 0 {
-				rs.cond.Broadcast() // a page more may be what a split waits for
+				rs.changed() // a page more may be what a split waits for
 			}
 		}
 	}
@@ -192,7 +201,7 @@ func (rs *joinRanges) listed(l *joinRange, side int, last string, guesses []stri
 	defer rs.mu.Unlock()
 	if !l.done {
 		l.guesses[side] = guesses
-		rs.cond.Broadcast()
+		rs.changed()
 	}
 	past := l.end != "" && last > l.end
 	l.stopped = l.stopped || past
@@ -211,7 +220,7 @@ func (rs *joinRanges) tried(l *joinRange, big bool) {
 	for i := range rs.folders {
 		rs.folders[i].result(l.after, big)
 	}
-	rs.cond.Broadcast()
+	rs.changed()
 }
 
 // found takes the folders side has after a name asked about.
@@ -219,7 +228,7 @@ func (rs *joinRanges) found(side int, names []string, err error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	rs.folders[side].add(names, err)
-	rs.cond.Broadcast()
+	rs.changed()
 }
 
 // claim waits for a range to join, the first or one split off another, and returns nil once every range is done or the
@@ -238,6 +247,27 @@ func (rs *joinRanges) claim() *joinRange {
 		rs.cond.Wait()
 	}
 	return nil
+}
+
+// workers is how many workers are joining the ranges.
+func (rs *joinRanges) workers() int {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.active
+}
+
+// splitOff is split, for a worker that doesn't wait for a range (claim).
+func (rs *joinRanges) splitOff() *joinRange {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return rs.split()
+}
+
+// stopSplitting ends the splitting: a side can't be listed by key range after all.
+func (rs *joinRanges) stopSplitting() {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.off = true
 }
 
 // split splits a new range off the one with the most split points left, at the middle of them; nil if none is worth it.
@@ -310,8 +340,8 @@ func middleOf(points [2][]string, pos, upper string) (middle string, most int) {
 	return middle, most
 }
 
-// finish marks l done.
-func (rs *joinRanges) finish(l *joinRange) {
+// finish marks l done, and reports whether it was the last range not done.
+func (rs *joinRanges) finish(l *joinRange) (last bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	l.done, l.guesses = true, [2][]string{}
@@ -320,7 +350,8 @@ func (rs *joinRanges) finish(l *joinRange) {
 	if l.after != "" && l.first == [2]string{} && (rs.limit == "" || l.after < rs.limit) {
 		rs.limit = l.after
 	}
-	rs.cond.Broadcast()
+	rs.changed()
+	return rs.active == 0
 }
 
 // flat reports whether the join is to go by key range, all that either side holds being in folder sub ("": the root, not
@@ -373,6 +404,7 @@ func (j *syncJoin) joinByRange(sub string, pair func(src, dst *joinEntry)) {
 	var wg sync.WaitGroup
 	lookCtx, stopLooking := context.WithCancel(j.ctx) // no lookup goes on once the ranges are joined
 	defer stopLooking()
+	sides := [2]joinSide{j.src, j.dst}
 	look := func(side int, of joinSide, after string) {
 		// run waits for it: the producer calling look has a place in streams, so the wait isn't over.
 		j.streams.Go(func() {
@@ -386,40 +418,40 @@ func (j *syncJoin) joinByRange(sub string, pair func(src, dst *joinEntry)) {
 	for range j.workers {
 		wg.Go(func() {
 			for l := rs.claim(); l != nil; l = rs.claim() {
-				j.joinRange(rs, sub, l, look, pair)
+				j.joinRange(rs, sub, sides, l, look, pair, nil)
 				rs.finish(l)
 			}
 		})
 	}
 	wg.Wait()
-	j.checkMeets(rs)
+	j.checkMeets(rs, sides)
 }
 
-// joinRange joins range l on both sides, all they hold being in folder sub. look looks for a side's folders after a
-// name.
-func (j *syncJoin) joinRange(rs *joinRanges, sub string, l *joinRange, look func(side int, of joinSide, after string),
-	pair func(src, dst *joinEntry)) {
+// joinRange joins range l on both sides, all they hold being in folder sub. look, where set, looks for a side's folders
+// after a name, to split ranges at. counted, where set, counts the entries.
+func (j *syncJoin) joinRange(rs *joinRanges, sub string, sides [2]joinSide, l *joinRange,
+	look func(side int, of joinSide, after string), pair func(src, dst *joinEntry), counted *int64) {
 	ctx, cancel := context.WithCancel(j.ctx)
 	defer cancel() // a side's listing may be a page past the range's end, or the range given back
 	open := func(side int, of joinSide) *joinStream {
 		return j.openIn(ctx, of.within(sub, l.after, func(last string, guesses []string, intoFolder bool) bool {
 			past := rs.listed(l, side, last, guesses)
-			if intoFolder && !past && rs.ask(side, last) {
+			if look != nil && intoFolder && !past && rs.ask(side, last) {
 				look(side, of, last)
 			}
 			return past
 		}))
 	}
-	in := &rangeMerge{rs: rs, l: l, picks: [2]func(e *joinEntry) bool{j.src.pick, j.dst.pick}}
-	j.merge(open(0, j.src), open(1, j.dst), nil, pair, nil, nil, in)
+	in := &rangeMerge{rs: rs, l: l, picks: [2]func(e *joinEntry) bool{sides[0].pick, sides[1].pick}}
+	j.merge(open(0, sides[0]), open(1, sides[1]), nil, pair, counted, nil, in)
 }
 
 // checkMeets checks, once every range is joined, that on each S3 side each range stopped at the key the next one began
 // with (s3Side.meets).
-func (j *syncJoin) checkMeets(rs *joinRanges) {
+func (j *syncJoin) checkMeets(rs *joinRanges, sides [2]joinSide) {
 	for i := 1; i < len(rs.all); i++ {
 		l, n := rs.all[i-1], rs.all[i]
-		for k, side := range []joinSide{j.src, j.dst} {
+		for k, side := range sides {
 			if j.ctx.Err() != nil {
 				return
 			}
@@ -466,6 +498,9 @@ func (s s3Side) within(sub, after string, page pageHook) joinProducer {
 		for begun := false; out != nil || (err == nil && pages.more()); begun = true {
 			if out == nil {
 				if out, err = pages.next(ctx); err != nil {
+					if after == "" && !begun && s.parent != nil && accessDenied(err) {
+						return s.refusedFolder(ctx, emit, err)
+					}
 					if after != "" && !begun {
 						err = fmt.Errorf("listing a key range from a start-after: %w; --no-parallel-listing lists one page at a "+
 							"time, with none", err)
@@ -501,6 +536,36 @@ func (s s3Side) within(sub, after string, page pageHook) joinProducer {
 		}
 		return err
 	}
+}
+
+// pageKeys is how many keys a page of the side's listing holds, by its first page: 0 where that is the whole listing.
+func (s s3Side) pageKeys() int {
+	if s.first == nil || s.first.page == nil || !aws.ToBool(s.first.page.IsTruncated) {
+		return 0
+	}
+	return len(s.first.page.Contents)
+}
+
+// inFolder is the side listing folder (below root) alone, by its own prefix, for a join of it by key range. false once
+// a folder's own prefix has been refused. If this one's is, noSplit is called before any of its keys are given.
+func (s s3Side) inFolder(folder string, noSplit func()) (joinSide, func(), bool) {
+	if s.ownRefused == nil || s.ownRefused.Load() {
+		return joinSide{}, nil, false
+	}
+	parent := s
+	s.parent, s.noSplit, s.q, s.first = &parent, noSplit, folder, nil
+	return joinSide{within: s.within, pick: s.pick, meets: s.meets}, nil, true
+}
+
+// refusedFolder gives the keys of inFolder's folder from the listing it is part of, as span does, its own prefix having
+// been refused (why). It gives all of them, so the join of it isn't to be split.
+func (s s3Side) refusedFolder(ctx context.Context, emit func([]joinEntry) bool, why error) error {
+	zap.S().Debugf("listing %q: refused, folders listed from %q instead: %v", s.root+s.q, s.root+s.parent.q, why)
+	s.ownRefused.Store(true)
+	s.noSplit()
+	whole := *s.parent
+	whole.unpicked = true
+	return whole.list([]string{s.q}, "")(ctx, emit)
 }
 
 // levelOf is the prefix of the level in folder sub ("": the root's, of the names the side was asked for).
@@ -549,6 +614,26 @@ func (s s3Side) meets(ctx context.Context, after, first, last, end string) error
 // errors reported, once for each range that runs into it.
 func (l localSide) ranges(sub string) bool {
 	return !slices.ContainsFunc(l.top(sub), localEntry.isFolder)
+}
+
+// inFolder is the side in folder alone, for a join of it by key range: false if it holds a folder (ranges). Its level is
+// read here, not under first's lock, so that workers read their folders at once, and kept until release, or until a walk of
+// it takes it (readKept).
+func (l localSide) inFolder(folder string, _ func()) (side joinSide, release func(), ok bool) {
+	if l.first == nil {
+		return joinSide{}, nil, false
+	}
+	var entries []localEntry
+	if l.reached(folder) {
+		entries = l.readKept(folder)
+	}
+	l.first.mu.Lock()
+	l.first.levels[folder] = entries
+	l.first.mu.Unlock()
+	if slices.ContainsFunc(entries, localEntry.isFolder) {
+		return joinSide{}, nil, false
+	}
+	return joinSide{within: l.within, pick: l.pick}, func() { l.takeTop(folder) }, true
 }
 
 // within gives the files after name after ("" for all), as s3Side.within does its keys: symbolic links and files not
