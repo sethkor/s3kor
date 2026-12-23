@@ -418,6 +418,7 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	err := <-uploaded
 
 	dst := s3URI(cp.dest.Host, up.key)
+	failed := err != nil
 	switch {
 	case err == nil:
 		cp.rep.note(fmt.Sprintf("uploaded %s: %s, %s", dst, humanBytes(body.n), cp.template.StorageClass))
@@ -429,7 +430,8 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	case archiveErr != nil && errors.Is(context.Cause(ctx), archiveErr):
 		// The upload's own error can be only that it was cancelled, so give the cause, a full TMPDIR say.
 		cp.addFailure(cp.dest.Host, up.key, notUploaded(fmt.Sprintf("the archive couldn't be made (%v)", archiveErr), err))
-	case cp.overwrite.noClobber && isPreconditionFailed(err):
+	case cp.keptMeanwhile(err):
+		failed = false
 		// Created since keepObject looked: the condition kept it. It can be this run's own, if S3's answer to a first try
 		// was lost, so say that a manifest asked for isn't there.
 		cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, strings.TrimPrefix(cp.source.Path, "/")), dst: dst})
@@ -440,8 +442,8 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	default:
 		cp.addFailure(cp.dest.Host, up.key, notUploaded(cp.uploadFailure(err, sizes, body.n), err))
 	}
-	if where := up.manifestURI(); err != nil && where != "" && !cp.keptMeanwhile(err) {
-		cp.rep.note(fmt.Sprintf("no manifest was written: one already at %s is an older archive's", where))
+	if where := up.manifestURI(); failed && where != "" {
+		cp.rep.note(fmt.Sprintf("no manifest was written: any already at %s is an older archive's", where))
 	}
 }
 
@@ -469,7 +471,7 @@ func notUploaded(why string, err error) error {
 	switch {
 	case maybeWritten(err):
 		return fmt.Errorf("may have been written: %s after all of the archive was read and before S3 confirmed it, so "+
-			"check whether it is there (if not, S3 may hold its parts until they are aborted); no manifest was written: %w",
+			"check whether it is there (if not, S3 may hold its parts until they are aborted): %w",
 			why, err)
 	case abortFailed:
 		return fmt.Errorf("not written: %s, so the upload was given up, but aborting it failed, so S3 may still hold its "+
@@ -646,7 +648,7 @@ func (cp *BucketCopier) writeTarManifest(ctx context.Context, dst string) {
 }
 
 // writeManifestFile writes the manifest to path, over what is there unless noClobber. A file it made and couldn't
-// finish is removed.
+// finish is removed, and one that was there is emptied: cut off between two lines, it would pass for a complete one.
 func writeManifestFile(path string, manifest io.Reader, noClobber bool) error {
 	_, statErr := os.Lstat(path)
 	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
@@ -657,12 +659,17 @@ func writeManifestFile(path string, manifest io.Reader, noClobber bool) error {
 	if err != nil {
 		return err
 	}
+	info, infoErr := f.Stat()
 	_, err = io.Copy(f, manifest)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil && errors.Is(statErr, fs.ErrNotExist) {
+	switch {
+	case err == nil:
+	case errors.Is(statErr, fs.ErrNotExist):
 		_ = os.Remove(path)
+	case infoErr == nil && info.Mode().IsRegular():
+		_ = os.Truncate(path, 0)
 	}
 	return err
 }

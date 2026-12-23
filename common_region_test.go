@@ -38,6 +38,10 @@ func TestCheckBucketRegion(t *testing.T) {
 						if r.Header.Get("Authorization") != "" {
 							t.Error("HeadBucket was signed")
 						}
+						// To AWS, even with a custom endpoint.
+						if want := "my-bucket.s3." + asked + ".amazonaws.com"; r.URL.Host != want {
+							t.Errorf("HeadBucket went to %s, want %s", r.URL.Host, want)
+						}
 						return c.headStatus, c.headHeader, ""
 					case c.location == "":
 						return 403, nil, s3Error("AccessDenied")
@@ -76,4 +80,39 @@ func TestCheckBucketRegion(t *testing.T) {
 			t.Errorf("Region %q, error %v, requests %q; want us-east-1 and no request", svc.Options().Region, err, fake.calls)
 		}
 	})
+}
+
+// With no Region set, an access key that us-east-1 doesn't know, as one of GovCloud or China is, ends the lookup: a
+// bucket of that name there would be somebody else's. With a Region set and --detect-region, HeadBucket is still asked.
+func TestCheckBucketUnknownKey(t *testing.T) {
+	for _, c := range []struct {
+		region, code string
+		wantErr      bool
+	}{
+		{"", "InvalidAccessKeyId", true},
+		{"", "InvalidToken", true}, // of temporary credentials
+		{"", "AccessDenied", false},
+		{"eu-west-1", "InvalidAccessKeyId", false},
+	} {
+		t.Run(c.code+", Region "+c.region, func(t *testing.T) {
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				if r.Method == http.MethodHead {
+					return 403, http.Header{"X-Amz-Bucket-Region": {"ap-southeast-2"}}, ""
+				}
+				return 403, nil, s3Error(c.code)
+			}}
+			sess := offlineSessionWith(t, fake)
+			sess.cfg.Region = c.region
+			// The SDK retries InvalidToken, which would take minutes here.
+			sess.cfg.RetryMaxAttempts = 0
+			sess.cfg.Retryer = func() aws.Retryer { return aws.NopRetryer{} }
+			_, err := checkBucket(sess, c.region != "", "my-bucket")
+			if c.wantErr && (err == nil || !strings.Contains(err.Error(), "--region") || len(fake.calls) != 1) {
+				t.Errorf("error %v, requests %q; want one naming --region, and no HeadBucket", err, fake.calls)
+			}
+			if !c.wantErr && err != nil {
+				t.Error(err)
+			}
+		})
+	}
 }

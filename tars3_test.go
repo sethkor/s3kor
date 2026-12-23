@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -305,7 +307,7 @@ func TestTarToS3UploadFails(t *testing.T) {
 		})
 		rec := &recordingReporter{}
 		err := tarToS3{source: source, dest: client, manifest: "s3://dest/m.jsonl", rep: rec}.run(t)
-		if !strings.Contains(strings.Join(rec.notes, "\n"), "no manifest was written: one already at s3://dest/m.jsonl") {
+		if !strings.Contains(strings.Join(rec.notes, "\n"), "no manifest was written: any already at s3://dest/m.jsonl") {
 			t.Errorf("notes %q, want one that no manifest was written", rec.notes)
 		}
 		var list copyErrorList
@@ -526,6 +528,12 @@ func TestTarPartSize(t *testing.T) {
 			t.Errorf("tarPartSize(%d) = %d, want %d", most, got, want)
 		}
 	}
+	// Whatever the size, up to the largest archive taken, it and a tenth more fit in S3's 10,000 parts.
+	for _, most := range []int64{0, 1, 1 << 20, 45 << 30, 46 << 30, 100<<30 + 1, 1 << 40, 5<<40 - 1, 5 << 40} {
+		if size := tarPartSize(most); size < minPartSize || size*10000 < most+most/10 {
+			t.Errorf("tarPartSize(%d) = %d: %d bytes don't fit in 10,000 parts", most, size, most+most/10)
+		}
+	}
 }
 
 // An archive that can't be ended (a full TMPDIR, say) is reported by that cause, not only as a cancelled upload.
@@ -706,5 +714,28 @@ func TestTarToS3MemoryBounded(t *testing.T) {
 	}
 	if n := uploaded.Load(); n < objects*size {
 		t.Errorf("uploaded %d bytes, want over %d", n, objects*size)
+	}
+}
+
+// A manifest file that can't be written to its end is never left cut off: a new one is removed, an old one emptied.
+func TestWriteManifestFileFails(t *testing.T) {
+	cut := func() io.Reader {
+		return io.MultiReader(strings.NewReader(`{"name":"a"}`+"\n"), iotest.ErrReader(errors.New("disk full")))
+	}
+	path := filepath.Join(t.TempDir(), "m.jsonl")
+	if err := writeManifestFile(path, cut(), false); err == nil {
+		t.Error("a new file: no error")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a new file: %v, want it removed", err)
+	}
+	if err := os.WriteFile(path, []byte("an older archive's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManifestFile(path, cut(), false); err == nil {
+		t.Error("an old file: no error")
+	}
+	if b, err := os.ReadFile(path); err != nil || len(b) != 0 {
+		t.Errorf("an old file: %q (%v), want it empty", b, err)
 	}
 }

@@ -796,13 +796,21 @@ type tarArchive struct {
 	tw       *tar.Writer
 	spool    *os.File
 	manifest *bufio.Writer
-	sidecar  *os.File    // --tar-manifest, or nil
+	sidecar  sidecarFile // --tar-manifest, or nil
 	err      error       // the first failure to write the archive or the manifest: nothing more is written
 	failed   atomic.Bool // err is set, or an upload's run was stopped; read without mu by broken
 	entries  int64       // the manifest's lines: the objects archived
 	bytes    int64       // those objects' sizes
 	ended    bool        // the archive is complete, its manifest and end included
 	whole    bool        // --tar to S3: an object that fails part way fails the archive, rather than ending in zeros
+}
+
+// sidecarFile is what --tar-manifest's file is used for: an *os.File, or a test's that runs out of room.
+type sidecarFile interface {
+	io.WriteSeeker
+	io.Closer
+	Stat() (fs.FileInfo, error)
+	Truncate(size int64) error
 }
 
 // spoolDirs are where the manifest may be spooled while the archive is written, in the order tried: beside the
@@ -845,14 +853,17 @@ func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dirs []strin
 		_ = os.Remove(spool.Name())
 	}
 	out := bufio.NewWriterSize(w, 1<<20)
-	return &tarArchive{
+	a := &tarArchive{
 		out:      out,
 		closer:   closer,
 		tw:       tar.NewWriter(out),
 		spool:    spool,
 		manifest: bufio.NewWriter(spool),
-		sidecar:  sidecar,
-	}, nil
+	}
+	if sidecar != nil { // a nil *os.File in the interface wouldn't be nil
+		a.sidecar = sidecar
+	}
+	return a, nil
 }
 
 // broken reports whether writing the archive has failed, so a download needn't start.
@@ -998,7 +1009,8 @@ func (a *tarArchive) discard() {
 
 // finish appends the manifest as the archive's last entry, ends the archive, copies the manifest to the sidecar, and
 // closes the files. It returns the first failure to write any of them. An archive that couldn't be written to its end
-// is reported as incomplete, and the sidecar then lists what was in it (endSidecar).
+// is reported as incomplete, and the sidecar then lists what was in it (endSidecar). A sidecar that can't take all of a
+// whole archive's manifest is emptied.
 func (a *tarArchive) finish() error {
 	defer func() { _ = os.Remove(a.spool.Name()) }()
 	err := a.locked(func(a *tarArchive) error {
@@ -1006,11 +1018,9 @@ func (a *tarArchive) finish() error {
 			return err
 		}
 		if a.sidecar != nil {
-			if _, err := a.spool.Seek(0, io.SeekStart); err != nil {
-				return a.fail(fmt.Errorf("reading the manifest: %w", err))
-			}
-			if _, err := io.Copy(a.sidecar, a.spool); err != nil {
-				return a.fail(fmt.Errorf("writing --tar-manifest: %w", err))
+			if err := a.copySpool(); err != nil {
+				a.emptySidecar() // cut off between two lines, it would pass for a complete one
+				return a.fail(err)
 			}
 		}
 		return nil
@@ -1041,31 +1051,46 @@ type manifestEnd struct {
 
 // endSidecar writes the manifest so far to the sidecar, if there is one, and the line that says it is incomplete, and
 // why. The last objects listed may not be in the archive: up to 1 MiB of it was still in a.out, and a pipe holds some
-// more. Where the lines can't all be written (a full disk, often the archive's own), the sidecar is emptied, so it can't
-// pass for a complete one, and only the last line is tried; that is so too of a spool that couldn't be written, which
-// may end part way through a line.
+// more. Where they can't all be written, that line included (a full disk, often the archive's own), the sidecar is
+// emptied, so it can't pass for a complete one, and only the last line is tried; that is so too of a spool that couldn't
+// be written, which may end part way through a line.
 func (a *tarArchive) endSidecar(why error) error {
 	if a.sidecar == nil {
 		return nil
-	}
-	if a.manifest.Flush() == nil {
-		_, err := a.spool.Seek(0, io.SeekStart)
-		if err == nil {
-			_, err = io.Copy(a.sidecar, a.spool)
-		}
-		if err != nil {
-			if info, statErr := a.sidecar.Stat(); statErr == nil && info.Mode().IsRegular() {
-				_ = a.sidecar.Truncate(0)
-				_, _ = a.sidecar.Seek(0, io.SeekStart)
-			}
-		}
 	}
 	line, err := json.Marshal(manifestEnd{Incomplete: true, Error: why.Error()})
 	if err != nil {
 		return err
 	}
-	_, err = a.sidecar.Write(append(line, '\n'))
+	line = append(line, '\n')
+	if a.manifest.Flush() == nil && a.copySpool() == nil {
+		if _, err := a.sidecar.Write(line); err == nil {
+			return nil
+		}
+	}
+	a.emptySidecar()
+	_, err = a.sidecar.Write(line)
 	return err
+}
+
+// copySpool copies the spooled manifest to the sidecar.
+func (a *tarArchive) copySpool() error {
+	if _, err := a.spool.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("reading the manifest: %w", err)
+	}
+	if _, err := io.Copy(a.sidecar, a.spool); err != nil {
+		return fmt.Errorf("writing --tar-manifest: %w", err)
+	}
+	return nil
+}
+
+// emptySidecar drops what a failed write left in the sidecar, if it is a regular file: what went to a pipe is gone.
+func (a *tarArchive) emptySidecar() {
+	if info, err := a.sidecar.Stat(); err == nil && info.Mode().IsRegular() {
+		if a.sidecar.Truncate(0) == nil {
+			_, _ = a.sidecar.Seek(0, io.SeekStart)
+		}
+	}
 }
 
 func (a *tarArchive) closeFiles() error {

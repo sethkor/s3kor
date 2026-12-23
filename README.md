@@ -988,7 +988,7 @@ The archive is the same as one written to a file, but for failures:
   finish it, so the error says it may have been written (exit `1`, no manifest): check the key.
 - **The manifest comes last,** after the archive's upload has completed. If it can't be written, s3kor says so and
   exits `1`; the archive stays, and has the same manifest as its last entry. A manifest already there is then an older
-  archive's, or for a file may be cut short.
+  archive's, or empty, for a file whose writing failed part way.
 - **Size:** the source is listed twice: once to size the archive (headers, padding and manifest included, and 4 KiB an
   object for metadata that a listing doesn't give), then to archive it. The first costs a request per 1,000 objects and
   keeps nothing in memory. It sets the size of the parts, with a tenth to spare, so there is no `--expected-size`, and
