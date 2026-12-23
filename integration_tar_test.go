@@ -5,7 +5,11 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,5 +197,87 @@ func TestIntegrationCpTarToS3(t *testing.T) {
 	if res := runS3kor(t, nil, "cp", "-r", "s3://"+source, "--tar", "s3://"+source+"/in.tar"); res.code != exitUsage ||
 		!strings.Contains(res.stderr, "inside the source") {
 		t.Errorf("an archive inside its source: exit %d, stderr %q; want exit %d", res.code, res.stderr, exitUsage)
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/304: --tar-split at its least size, 1 GiB, makes two archives of a source of
+// 1.2 GiB, that together hold every object, and the index of them.
+func TestIntegrationCpTarSplit(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	skipOn(t, "moto", "it keeps objects in memory, and this is over 2 GiB of them")
+	source, dest := newBucket(t, false), newBucket(t, false)
+	body := bytes.Repeat(bigBody(), 400<<20/len(bigBody())+1)
+	for _, key := range []string{"a", "b", "c"} {
+		putObject(t, source, key, body)
+	}
+	putObject(t, source, "d", []byte("small"))
+	res := s3kor(t, "cp", "-r", "s3://"+source, "--tar", "s3://"+dest+"/arc.tar", "--tar-split", "1GiB",
+		"--tar-manifest", "s3://"+dest+"/arc.jsonl")
+	if !strings.Contains(res.stderr, "into about 2 archives") {
+		t.Errorf("stderr %q, want the plan", res.stderr)
+	}
+	want := []string{"arc-00001.jsonl", "arc-00001.tar", "arc-00002.jsonl", "arc-00002.tar", "arc-index.json"}
+	if got := keys(t, dest, ""); !slices.Equal(got, want) {
+		t.Fatalf("the destination holds %q, want %q", got, want)
+	}
+	var index tarIndex
+	if err := json.Unmarshal(getObject(t, dest, "arc-index.json"), &index); err != nil || !index.Complete ||
+		len(index.Archives) != 2 || index.Archives[0].LastKey != "b" || index.Archives[1].FirstKey != "c" ||
+		index.Archives[0].ETag == "" {
+		t.Fatalf("index %+v (%v), want a complete one, of a to b and c to d", index, err)
+	}
+	objects := map[string]string{}
+	for _, a := range index.Archives {
+		data := getObject(t, dest, a.Name)
+		if int64(len(data)) != a.Size || a.Size > 1<<30 {
+			t.Errorf("%s: %d bytes, want the index's %d, at most 1 GiB", a.Name, len(data), a.Size)
+		}
+		tr := tar.NewReader(bytes.NewReader(data))
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", a.Name, err)
+			}
+			h := sha256.New()
+			if _, err := io.Copy(h, tr); err != nil {
+				t.Fatal(err)
+			}
+			if hdr.Name != tarManifestName {
+				objects[hdr.Name] = hex.EncodeToString(h.Sum(nil))
+			}
+		}
+	}
+	big := sha(body)
+	if want := map[string]string{"a": big, "b": big, "c": big, "d": sha([]byte("small"))}; !maps.Equal(objects, want) {
+		t.Errorf("the archives hold %v, want %v", objects, want)
+	}
+}
+
+// A set of one archive, run again over a longer earlier set: the index is right, and what is left is named and kept.
+func TestIntegrationCpTarSplitAgain(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	source, dest := newBucket(t, false), newBucket(t, false)
+	putFixture(t, source, "arc/files/")
+	putObject(t, dest, "arc-00002.tar", []byte("old"))
+	args := []string{"cp", "-r", "s3://" + source, "--tar", "s3://" + dest + "/arc.tar", "--tar-split", "1GiB"}
+	for range 2 { // the second replaces the first's index
+		if res := s3kor(t, args...); !strings.Contains(res.stderr, "arc-00002.tar, left by an earlier run") {
+			t.Errorf("stderr %q, want arc-00002.tar named", res.stderr)
+		}
+	}
+	if string(getObject(t, dest, "arc-00002.tar")) != "old" {
+		t.Error("arc-00002.tar was changed")
+	}
+	if res := s3kor(t, append(args, "--no-clobber")...); !strings.Contains(res.stdout, "1 not overwritten") {
+		t.Errorf("--no-clobber over a complete set: stdout %q, want it kept", res.stdout)
+	}
+	if res := runS3kor(t, nil, append(args[:len(args)-1:len(args)-1], "500")...); res.code != exitUsage ||
+		!strings.Contains(res.stderr, "has no unit") {
+		t.Errorf("--tar-split 500: exit %d, stderr %q; want exit %d", res.code, res.stderr, exitUsage)
 	}
 }

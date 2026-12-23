@@ -28,6 +28,9 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   endpoint.
 - **Server-side copy of objects over 5 GiB** between buckets with the same credentials, in 5 GiB parts, 5 at once;
   nothing passes through your machine (with `--dest-profile`, every object does).
+- **Archives of any size:** `cp -r --tar s3://...` streams a bucket into a tar archive in S3 with no disk, and
+  `--tar-split` makes a numbered, indexed set of a source over 5 TiB, in memory that doesn't grow with it
+  ([guide](docs/large-archives.md)).
 - **Consistent copies:** an S3 to S3 copy, or a tar archive, takes each object from the version that was listed: one
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags, or
   sets them from flags (`--metadata-directive REPLACE`, `--tags`). `cp --no-clobber`, `--if-size-differ` and
@@ -340,6 +343,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
 | Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
 | Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
+| `--tar-split` | `s3:GetObject` and `s3:ListBucket` on the destination too, to look for an earlier run's index and archives. Without `s3:ListBucket` the set is still written (with `--no-clobber` it isn't), and a note says that archives left behind weren't looked for |
 | S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
 | `mv` | Those of `cp`, plus `s3:DeleteObject` on the source and `s3:GetObject` on an S3 destination (each copy is checked before its source goes) |
 | `rm`, `sync --delete` | `s3:DeleteObject`; `rm` of one key with a size or date filter, `s3:GetObject` too |
@@ -859,6 +863,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout, or s3://bucket/key to upload it) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE (or s3://bucket/key with an S3 --tar, once the archive is uploaded).
+      --tar-split=SIZE          With --tar s3://bucket/name.tar: write name-00001.tar, name-00002.tar and on, each a whole archive of up to SIZE, then name-index.json. For a source over 5 TiB, the most for one archive. SIZE needs its unit, from 1GiB to 5TiB: 1TiB is a good start.
       --version-id=ID           Copy this version of the source object rather than its current one: an S3 source naming one object, without -r or --tar
       --expected-size=SIZE      With - as the source: stdin's size, or more, e.g. 200GiB. Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, 64MiB for stdin by default: 625 GiB). The S3KOR_OPT_* storage classes choose by this size.
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
@@ -1024,11 +1029,25 @@ s3kor cp -r s3://src-bucket/ --profile src --dest-profile dest --storage-class S
   --tar s3://dest-bucket/src-bucket.tar --tar-manifest s3://dest-bucket/src-bucket.tar.manifest
 ```
 
-**The archive can be at most 5 TiB.** S3 takes objects up to 48.8 TiB, but in at most 10,000 parts, which s3kor holds in
-memory, so larger archives would need several times the memory ([issue 304](https://github.com/sethkor/s3kor/issues/304)). A source that
-could make a bigger one, by its size when the run starts, is refused before anything is uploaded (exit `2`): archive it
-in pieces, by prefix or with `--start-after` and `--stop-at`. One that grows during the run can take the archive to
-about 5.5 TiB (**Size**, below).
+**One archive can be at most 5 TiB; `--tar-split` writes several.** S3 takes objects up to 48.8 TiB, but in at most
+10,000 parts, which s3kor holds in memory, so a larger archive would need several times the memory. A source that could
+make a bigger one, by its size when the run starts, is refused before anything is uploaded (exit `2`). One that grows
+during the run can take the archive to about 5.5 TiB (**Size**, below). For a larger source, split it:
+
+```
+s3kor cp -r s3://src-bucket/ --tar s3://dest-bucket/src.tar --tar-split 1TiB
+```
+
+This writes `src-00001.tar`, `src-00002.tar` and on, each a whole archive of up to 1 TiB, and last `src-index.json`, which
+lists them and says that the set is complete. The size needs its unit and has no default: `1TiB` is a good start, for
+about 820 MiB of memory whatever the source's size. **[Archiving very large sources](docs/large-archives.md) is the guide:**
+choosing the size, how much memory and time it takes, going on after a failure, and getting the data back. What follows
+is true of each archive of a set, except that:
+
+- `--skip-archived`: `GLACIER` and `DEEP_ARCHIVE` objects do count towards an archive's size, so if they are skipped it is
+  smaller than the split size.
+- `--no-clobber`: a set whose index says it is complete is kept (exit `0`). Part of a set is an error (exit `1`).
+- An `S3KOR_OPT_*` class goes by the split size (or the whole source's, if smaller), for every archive of the set.
 
 The archive is the same as one written to a file, but for failures:
 
@@ -1056,7 +1075,7 @@ The archive is the same as one written to a file, but for failures:
   count towards the size of the parts, in case they are, so the upload can take more memory (below) than the archive's
   size suggests; if so many are restored that the archive outgrows the parts, it is aborted and the error says so. An
   object replaced after it was listed fails, as with a file.
-- **Memory:** the archive's own, above, plus the upload's: about 110 MiB, or about four parts where that is more, for an
+- **Memory:** the archive's own, above (up to 356 MiB), plus the upload's: about 110 MiB, or about four parts where that is more, for an
   archive over about 230 GiB (an archive of 1 TiB, about 460 MiB; of 5 TiB, 2.3 GiB).
 - **Where:** a key that the source itself would take is refused (exit `2`), for the manifest too, since the next run
   would archive this one's archive: write it outside the source's prefix, or `--exclude` it. Buckets are compared by
@@ -2398,8 +2417,10 @@ contain `*` or `?` needs `--raw`. A pattern that matches nothing is not an error
 - Character classes (`[0-9]`) in wildcards and filters: `[` is a plain character in a source key, and refused in
   `--include` and `--exclude` ([Wildcards and filters](#wildcards-and-filters)).
 - Wildcards in a local source (the shell expands those) or in a destination.
-- Archives to S3 (`--tar s3://bucket/key`) and streams from stdin with an `--expected-size` over 5 TiB
-  ([issue 304](https://github.com/sethkor/s3kor/issues/304)).
+- Streams from stdin with an `--expected-size` over 5 TiB. (An archive of a source over that is split, with
+  [`--tar-split`](docs/large-archives.md).)
+- Going on by itself with a `--tar-split` set that stopped part way: [the guide](docs/large-archives.md#if-a-run-stops)
+  has how to do it by hand.
 - `--accelerate` with a custom endpoint, for downloads, or for S3 to S3 copies with the same credentials (they run server-side).
 
 Please raise an issue for anything you'd like added.

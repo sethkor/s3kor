@@ -1168,6 +1168,18 @@ func TestAWSFilters(t *testing.T) {
 			t.Errorf("the manifest uploaded (%d bytes) isn't the archive's", len(m))
 		}
 	})
+	// Small, so a set of one: more would cost over 1 GiB of transfer out of AWS a run (--tar-split's least size).
+	t.Run("tar to S3, split", func(t *testing.T) {
+		args := []string{"cp", "-r", "--tar", s3uri(awsMain, p+"split.tar"), "--tar-split", "1GiB", s3uri(awsMain, golden(tree))}
+		for range 2 { // the second marks the first's index incomplete, then replaces it
+			s3korAWS(t, args...)
+		}
+		checkTar(t, s3korAWS(t, "cat", s3uri(awsMain, p+"split-00001.tar")).stdout)
+		index := s3korAWS(t, "cat", s3uri(awsMain, p+"split-index.json")).stdout
+		if !strings.Contains(index, `"complete": true`) || !strings.Contains(index, `"name": "split-00001.tar"`) {
+			t.Errorf("index %s, want a complete one of split-00001.tar", index)
+		}
+	})
 	t.Run("stdin and stdout", func(t *testing.T) {
 		body := make([]byte, awsMultiple)
 		_, _ = rand.Read(body)
