@@ -726,6 +726,11 @@ already finish in none. How s3kor decides:
   taken, so nothing is missed or listed twice. A folder taken whose first page hasn't come back by the time the listing
   one page at a time reaches it is given back: that listing gives its keys, and the folder's own request is
   cancelled, so the listing never waits for the first page of a folder it has already passed.
+- Once every folder has been given out, a listing with none left to take helps with one of more than a page still being
+  listed, by key range (below), so a few huge folders are shared out too. The listing one page at a time then jumps past
+  such folders without waiting for them. If it is inside a huge folder itself, it asks for the rest by the folder's own
+  prefix, from the last key it gave (`start-after`), hands that to a listing with nothing to do, and jumps past the
+  folder. If that request fails, or the store ignores `start-after`, it keeps the folder and goes on.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
   gone down into, up to 4 levels, to find folders to list alongside. If that folder starts with a page of 1,000 keys in
   no folder, and more follow, the listing goes on by key range instead (below).
@@ -771,7 +776,8 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower), a
   the command fails too: a join that couldn't be checked may be one where keys were missed.
 - It works the same through the one folder that holds every key (`s3://bucket`, or `s3://bucket/logs`, with everything
   right under `logs/`), if that folder starts with a full page of keys in no folder of its own, and more follow.
-- Only the first page of keys decides. Flat keys that come after a folder, or beside many small ones, aren't split.
+- Only the first page of keys decides, but for a huge folder being shared out (above), which is split by the same rules.
+  Flat keys that come after a folder, or beside many small ones, aren't split.
   Folders that come after a page of flat keys are listed by key range too: once a page runs into one, the ranges are
   split where the folders after it begin. That takes one more request, with `/` as the delimiter (up to 3, if a later
   folder is reached first; `sync` and `compare` make them on each side). The ranges are split at guesses instead if

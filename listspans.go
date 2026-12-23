@@ -85,8 +85,9 @@ type spans struct {
 	// folders is where the level's folders begin, split points used before the guesses; look starts a lookup for those
 	// after a key.
 	folders folderPoints
-	look    func(after string)
-	all     []*span // the spans owned and the guesses in flight, by start
+	look    func(after string) // nil: none is made
+	notify  func()             // where set, told of each change that cond is; it must not take mu
+	all     []*span            // the spans owned and the guesses in flight, by start
 
 	limit   string // the least start with no key after it ("" for none known): no use guessing from there on
 	off     bool   // no more guesses: one failed, or the store doesn't list as S3 does
@@ -208,7 +209,7 @@ func (s *spans) list(ctx context.Context, api s3.ListObjectsV2APIClient, input s
 // lookAfter looks for the folders after key, unless that has been done or the splitting is over.
 func (s *spans) lookAfter(key string) {
 	s.mu.Lock()
-	ask := !s.off && s.folders.ask(key)
+	ask := s.look != nil && !s.off && s.folders.ask(key)
 	s.mu.Unlock()
 	if ask {
 		s.look(key)
@@ -225,7 +226,7 @@ func (s *spans) pass(l *span, keys []types.Object, more bool, guesses []string) 
 	end string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.cond.Broadcast()
+	defer s.changed()
 	s.full = max(s.full, len(keys)) // the page the listing by spans began at may have been a short one
 	at := slices.Index(s.all, l)
 	give = keys
@@ -378,20 +379,58 @@ func (s *spans) next() *span {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for s.active > 0 && s.ctx.Err() == nil {
-		if start := s.split(); start != "" {
-			g := &span{start: start, pos: start}
-			g.ctx, g.stop = context.WithCancel(s.ctx)
-			at, _ := slices.BinarySearchFunc(s.all, start, func(l *span, k string) int {
-				return strings.Compare(l.start, k)
-			})
-			s.all = slices.Insert(s.all, at, g)
-			s.probing++
-			s.folders.begin(start)
+		if g := s.begin(); g != nil {
 			return g
 		}
 		s.cond.Wait()
 	}
 	return nil
+}
+
+// claim is next without the wait: nil if there is no guess worth making now.
+func (s *spans) claim() *span {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active == 0 || s.ctx.Err() != nil {
+		return nil
+	}
+	return s.begin()
+}
+
+// begin claims the guess most worth making, if any is. s.mu is held.
+func (s *spans) begin() *span {
+	start := s.split()
+	if start == "" {
+		return nil
+	}
+	g := &span{start: start, pos: start}
+	g.ctx, g.stop = context.WithCancel(s.ctx)
+	at, _ := slices.BinarySearchFunc(s.all, start, func(l *span, k string) int {
+		return strings.Compare(l.start, k)
+	})
+	s.all = slices.Insert(s.all, at, g)
+	s.probing++
+	s.folders.begin(start)
+	return g
+}
+
+// changed wakes what waits for a guess to make. s.mu is held.
+func (s *spans) changed() {
+	s.cond.Broadcast()
+	if s.notify != nil {
+		s.notify()
+	}
+}
+
+// last is the greatest key given, once every span is done.
+func (s *spans) last() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last := ""
+	for _, l := range s.all {
+		last = max(last, l.pos)
+	}
+	return last
 }
 
 // split is the best start for a new span, or "": the middle of the longest run of split points that no guess in flight
@@ -473,7 +512,7 @@ func (s *spans) probe(ctx context.Context, api s3.ListObjectsV2APIClient, input 
 func (s *spans) own(g *span, page *s3.ListObjectsV2Output, err error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.cond.Broadcast()
+	defer s.changed()
 	if g.revoked {
 		return false
 	}
