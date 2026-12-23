@@ -936,6 +936,10 @@ Flags:
       --[no-]all-versions        Count every version of each object, not only
                                  the current one (delete markers have no size
                                  and aren't counted)
+      --[no-]multi-part          Count the multipart uploads in progress under
+                                 the prefix too: how many, and the size of their
+                                 parts so far, which are billed, on lines of
+                                 their own after the totals
       --[no-]parallel-listing    List a large prefix by several folders or key
                                  ranges at once; --no-parallel-listing lists
                                  one page at a time instead, for a store that

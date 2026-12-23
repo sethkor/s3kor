@@ -448,7 +448,7 @@ func TestCountObjects(t *testing.T) {
 	t.Run("a failed listing prints nothing", func(t *testing.T) {
 		fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 404, nil, s3Error("NoSuchBucket") }}
 		var out bytes.Buffer
-		err := diskUsage(offlineSessionWith(t, fake), false, "s3://b", false, false, false, true, &out, nil)
+		err := diskUsage(offlineSessionWith(t, fake), false, "s3://b", false, false, false, false, true, &out, nil)
 		if err == nil || exitCode(err) != exitFailed || out.Len() != 0 {
 			t.Errorf("error %v, printed %q; want exit 1 and nothing printed", err, out.String())
 		}
