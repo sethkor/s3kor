@@ -21,8 +21,8 @@ const maxLargeUploads = maxDownloadParts / uploadPartBuffers
 // -c 256 over files close to 5 MiB held about 1.3 GB.
 const smallUploadSlot = 64 << 10
 
-// smallUploadSlotsTotal is cp.smallUploads' size: 512 MiB of whole-file buffers, what -c 100 allowed before.
-// It binds only on larger small files: 102 of 5 MiB at once, but every file of up to 2 MiB at -c 256, and 8,192 of up
+// smallUploadSlotsTotal is cp.smallUploads' size, and remoteCopy.smallCopies' (dest.go): 512 MiB of whole-file buffers,
+// what -c 100 allowed before. For uploads it binds only on larger small files: 102 of 5 MiB at once, but every file of up to 2 MiB at -c 256, and 8,192 of up
 // to 64 KiB.
 const smallUploadSlotsTotal = (512 << 20) / smallUploadSlot
 

@@ -706,8 +706,13 @@ files close to 5 MiB do. A file over 5 MiB uploads in 5 MiB parts, up to 5 at on
 MiB) for as long as it uploads, whatever its size; at most 28 such files upload at once (fewer if `-c` is lower), 196
 part buffers, under 1 GB. So uploads hold about 1.5 GB at most, whatever `-c` is. A file waiting for room takes none of
 the `-c` places, and a large one waiting doesn't hold up smaller ones. A file that has grown past what it was given room
-for since the folder was walked waits for room for its new size. `sync` to S3 uploads the same way. An S3 to S3 copy
-with `--dest-profile` moves at most 5 parts through s3kor at once, whatever `-c` is.
+for since the folder was walked waits for room for its new size. `sync` to S3 uploads the same way.
+
+An S3 to S3 copy with `--dest-profile` goes through s3kor, with a limit for each size. An object of up to 5 MiB is
+copied whole and is in memory twice while it uploads (briefly about three times, as the upload starts), so these share
+a budget of 512 MiB by twice their size: every object of up to 1 MiB copies at the default 256 at once, but only about
+50 close to 5 MiB do. Objects over 5 MiB go in parts, at most 5 parts at once across the whole copy, whatever `-c` is.
+An object waiting for room keeps its `-c` place.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp`, `mv` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
@@ -1180,7 +1185,7 @@ the flag has no effect, s3kor says so on stderr (unless the output is silent).
 
 ### Supports different AWS account credentials for source and destination buckets
 
-If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory. An object up to the multipart threshold is copied whole instead, also up to 5 at once, and held in memory twice over while it uploads: with a high `--multipart-threshold`, up to about 10 times the threshold.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
+If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory. An object up to the multipart threshold is copied whole instead, up to `--concurrent` at once, and held in memory twice over while it uploads, so these share a budget of 512 MiB ([Concurrency](#concurrency)); with a `--multipart-threshold` over 256 MiB, an object larger than that is copied with no other of these beside it, and holds twice its size, briefly about three times.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
 
 ### Progress Bar Behaviour
 `cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
@@ -1990,6 +1995,8 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    ```
 
 2. Copy while the old bucket is still in use, as often as you like: each run copies only what is new or changed.
+   With many small objects, a higher `-c` can make it faster ([Concurrency](#concurrency)), as far as both providers'
+   request limits allow.
 
    ```
    s3kor --profile old sync s3://old-bucket/ s3://new-bucket/ --dest-profile new
