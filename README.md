@@ -1042,7 +1042,12 @@ This writes `src-00001.tar`, `src-00002.tar` and on, each a whole archive of up 
 lists them and says that the set is complete. The size needs its unit and has no default: `1TiB` is a good start, for
 about 820 MiB of memory whatever the source's size. **[Archiving very large sources](docs/large-archives.md) is the guide:**
 choosing the size, how much memory and time it takes, going on after a failure, and getting the data back. What follows
-is true of each archive of a set.
+is true of each archive of a set, except that:
+
+- `--skip-archived`: `GLACIER` and `DEEP_ARCHIVE` objects do count towards an archive's size, so if they are skipped it is
+  smaller than the split size.
+- `--no-clobber`: a set whose index says it is complete is kept (exit `0`). Part of a set is an error (exit `1`).
+- An `S3KOR_OPT_*` class goes by the split size (or the whole source's, if smaller), for every archive of the set.
 
 The archive is the same as one written to a file, but for failures:
 

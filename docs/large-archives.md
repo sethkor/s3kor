@@ -25,7 +25,8 @@ on only if that doesn't suit.
 - **The index says whether the set is complete.** `"complete": true` is written only once every archive is uploaded. No
   index, or `"complete": false` (a run over an earlier set that hasn't finished), means it isn't.
 - **An object is never cut across two archives.** One that is over the split size gets an archive to itself, larger than
-  the rest, of up to 5 TiB. An object over 5 TiB can't be archived: leave it out with `--exclude`, and copy it by itself.
+  the rest, of up to 5 TiB. An object over 5 TiB can't be archived: leave it out with `--exclude`, and copy it by itself
+  (even one that `--skip-archived` would skip).
 - **Each archive is one range of keys.** The source is archived in key order, so the index can say which archive a key
   is in, and an unchanged source is split in the same places each time. (Within an archive, entries are in the order
   their downloads finished.)
@@ -170,9 +171,10 @@ s3kor says which are there, and exits `1`. There are two ways on:
 s3kor doesn't skip finished archives by itself: the source may have changed since, and it would have to prove that it
 hadn't.
 
-**Running again over an earlier set** overwrites it. If there was an index it is marked `"complete": false` first, so it
-never vouches for a mix of two runs. If the new set is shorter, the old one's last archives are left behind: s3kor warns,
-naming them, and doesn't delete them. The index lists only the archives that belong. With `--no-clobber`, a complete set
+**Running again over an earlier set** overwrites it. An index there is marked `"complete": false` just before the
+first archive is replaced, so it never vouches for a mix of two runs; a run that stops before then leaves the earlier
+set as it was. If the new set is shorter, the old one's last archives (and manifests) are left
+behind: s3kor warns, naming the first and counting the rest, and doesn't delete them. The index lists only the archives that belong. With `--no-clobber`, a complete set
 is kept (exit `0`), and part of one is an error (exit `1`).
 
 Add a lifecycle rule that aborts incomplete multipart uploads to the destination bucket: if s3kor is killed outright, it
@@ -189,10 +191,14 @@ s3kor cat s3://dest-bucket/src-index.json | jq '{complete, archives: (.archives 
 Extract everything, an archive at a time, without storing the archives themselves:
 
 ```
+set -o pipefail
 s3kor cat s3://dest-bucket/src-index.json | jq -r '.archives[].name' | while read -r name; do
-  s3kor cat "s3://dest-bucket/$name" < /dev/null | tar --exclude s3kor-manifest.jsonl -xf - -C /restore
-done
+  s3kor cat "s3://dest-bucket/$name" < /dev/null | tar -xf - -C /restore || { echo "stopped at $name" >&2; exit 1; }
+done && echo "all extracted"
 ```
+
+It has all worked only if it ends with `all extracted`. Each archive's own `s3kor-manifest.jsonl` lands at the top of
+the folder, over the one before: delete the last. (That is bash or zsh.)
 
 Find the archive that a key is in, then extract that object alone:
 
@@ -220,7 +226,7 @@ That names the archive the key would be in; its manifest says whether the key re
     {
       "name": "src-00001.tar",
       "size": 1099001110528,
-      "etag": "\"0f343b0931126a20f133d67c2b018a3b-9530\"",
+      "etag": "\"0f343b0931126a20f133d67c2b018a3b-9087\"",
       "objects": 208333,
       "bytes": 1098574970880,
       "first_key": "data/000001.bin",

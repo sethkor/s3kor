@@ -489,6 +489,9 @@ func (cp *BucketCopier) uploadArchive(ctx, interrupted context.Context, sizes tr
 		archiveErr = errors.New("no object was left to archive")
 	default:
 		archiveErr = archive.end()
+		if archiveErr == nil && up.split != nil {
+			archiveErr = cp.voidTarIndex(ctx) // this archive may be about to replace one that it lists
+		}
 		if archiveErr == nil {
 			_ = pw.Close() // the archive is whole: the upload may complete
 		}

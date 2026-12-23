@@ -344,7 +344,7 @@ func (cp *BucketCopier) listedObjects() func() (types.Object, bool) {
 }
 
 // archiveObjects writes every object next gives to the archive, in the order the downloads finish, and returns once they
-// all have, holding every thread. Objects of up to one part each take a --concurrent thread and their size of the
+// all have. Objects of up to one part each take a --concurrent thread and their size of the
 // memory cap (tarBufferBytes), are downloaded whole into memory, and are written as soon as the archive is free. Larger
 // ones queue, as downloads' do (largeQueueSize), and one goroutine streams them into the archive one at a time, which
 // holds the archive meanwhile: a tar entry's data can't be interleaved. Nothing holding the archive waits for a thread
@@ -373,7 +373,8 @@ func (cp *BucketCopier) archiveObjects(next func() (types.Object, bool)) {
 	}
 	close(large)
 	<-streamed
-	cp.threads.acquire(cap(cp.threads))
+	cp.threads.acquire(cap(cp.threads)) // every download has ended
+	cp.threads.release(cap(cp.threads)) // for the next archive (--tar-split)
 }
 
 // reportObject sends a failure to archive key, unless it is errArchiveFailed, which finish reports once, or the run has

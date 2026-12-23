@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -27,7 +28,7 @@ func TestTarSplitSize(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{"500": "has no unit", "1.5": "has no unit", "1099511627776": "has no unit",
-		"1023MiB": "out of range", "1MB": "out of range", "6TiB": "out of range", "0TiB": "out of range",
+		"1023MiB": "out of range", "1MB": "out of range", "6TiB": "out of range", "99999999999TiB": "out of range", "0TiB": "out of range",
 		"1.5TiB": "whole number", "big": "not a size", "-1TiB": "not a size", "": "not a size"} {
 		var v splitSizeValue
 		if err := v.Set(in); err == nil || !strings.Contains(err.Error(), want) {
@@ -140,6 +141,7 @@ func TestTarSplit(t *testing.T) {
 		dest := newStreamStub()
 		dest.objects["arc-00001.tar"] = []byte("an earlier run's")
 		dest.objects["arc-00009.tar"] = []byte("a longer one's")
+		dest.objects["m-00008.jsonl"] = []byte("a longer one's")
 		dest.objects["arc-00009.tar.bak"] = []byte("not one of a set")
 		rec := &recordingReporter{}
 		template := uploadTemplate()
@@ -220,6 +222,9 @@ func TestTarSplit(t *testing.T) {
 				t.Errorf("notes %q, want %q", rec.notes, want)
 			}
 		}
+		if older := "s3://dest/m-00008.jsonl, left by an earlier run"; strings.Contains(notes, older) != isS3URI(manifest) {
+			t.Errorf("notes %q; want %q only with the manifests in S3", rec.notes, older)
+		}
 		if string(dest.objects["arc-00009.tar"]) != "a longer one's" {
 			t.Error("the earlier run's archive was changed")
 		}
@@ -243,7 +248,7 @@ func TestTarSplitFails(t *testing.T) {
 			t.Fatalf("error %v, want exit %d", err, exitFailed)
 		}
 		for _, want := range []string{"k5", "arc-00004.tar not written", "arc-index.json not written as complete",
-			"s3://dest/arc-00001.tar to s3://dest/arc-00003.tar were uploaded and stay", `--start-after "k3-large"`} {
+			"s3://dest/arc-00001.tar to s3://dest/arc-00003.tar were uploaded and stay", `--start-after k3-large `} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q, want %q", err, want)
 			}
@@ -261,7 +266,68 @@ func TestTarSplitFails(t *testing.T) {
 	}
 }
 
-// A listing that fails part way ends the set, though the archives before it were whole.
+// A run that fails before its first archive is uploaded leaves an earlier set's index as it was.
+func TestTarSplitFailsFirst(t *testing.T) {
+	denied := splitObjects()
+	denied["k0"] = tarObject{body: pattern(1 << 20), denyGet: true}
+	dest := newStreamStub()
+	const old = `{"complete":true}`
+	dest.objects["arc-index.json"] = []byte(old)
+	err := tarToS3{source: tarStub(denied, 0), dest: listedStub{dest}, opts: []copierOption{withTarSplit(testSplit)}}.run(t)
+	if err == nil || !strings.Contains(err.Error(), "no archive was uploaded") {
+		t.Errorf("error %v, want no archive uploaded", err)
+	}
+	if got := string(dest.objects["arc-index.json"]); got != old || len(dest.objects) != 1 {
+		t.Errorf("the index is %q of %d objects, want it alone, as it was", got, len(dest.objects))
+	}
+}
+
+// A listing that fails after the first archive is whole ends the set there.
+func TestTarSplitListingFailsLater(t *testing.T) {
+	objects := splitObjects()
+	stub := tarStub(objects, 0)
+	dest := newStreamStub()
+	var lists atomic.Int64
+	source := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		if q.Get("list-type") != "2" || (!q.Has("continuation-token") && lists.Add(1) == 1) { // the sizing listing is whole
+			return stub(r)
+		}
+		if q.Has("continuation-token") { // the second page, once the first archive is there
+			for r.Context().Err() == nil {
+				dest.mu.Lock()
+				_, there := dest.objects["arc-00001.tar"]
+				dest.mu.Unlock()
+				if there {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader("<Error><Code>AccessDenied</Code></Error>"))}, nil
+		}
+		var b strings.Builder
+		b.WriteString(`<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>2</NextContinuationToken>`)
+		for _, k := range []string{"k0", "k1", "k2"} {
+			fmt.Fprintf(&b, `<Contents><Key>%s</Key><ETag>"etag-%d"</ETag><Size>%d</Size></Contents>`, k,
+				len(objects[k].body), len(objects[k].body))
+		}
+		b.WriteString("</ListBucketResult>")
+		return okResponse(b.String()), nil
+	})
+	err := tarToS3{source: source, dest: listedStub{dest},
+		opts: []copierOption{withParallelListing(false), withTarSplit(testSplit)}}.run(t)
+	if err == nil || !strings.Contains(err.Error(), "AccessDenied") ||
+		!strings.Contains(err.Error(), "s3://dest/arc-00001.tar was uploaded and stays") ||
+		!strings.Contains(err.Error(), "--start-after k1 ") {
+		t.Errorf("error %v, want the listing's, and the first archive kept", err)
+	}
+	if got := slices.Sorted(maps.Keys(dest.objects)); !slices.Equal(got, []string{"arc-00001.tar"}) {
+		t.Errorf("objects %q, want the first archive alone", got)
+	}
+}
+
+// A listing that fails at once, after the sizing one, ends the run with nothing written.
 func TestTarSplitListingFails(t *testing.T) {
 	stub := tarStub(splitObjects(), 0)
 	var lists atomic.Int64
@@ -411,19 +477,23 @@ func TestTarPacker(t *testing.T) {
 	}
 }
 
-// The memory a split says it uses is what an upload in large parts does use, at most.
+// The memory a split says it uses is what uploads in large parts do use, at most, over several archives.
 func TestTarSplitMemory(t *testing.T) {
 	saved := uploadPartLimit
 	defer func() { uploadPartLimit = saved }()
 	uploadPartLimit = 10 // parts of about 60 MiB, as a split of 550 GiB has
-	const objects, size = 50, 2*transferPartSize + 1<<20
+	const objects, size, split = 100, 2*transferPartSize + 1<<20, 550 << 20
 	source := headWithoutBody(largeListingStub(objects, size))
+	var archives atomic.Int64
 	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.HasPrefix(r.URL.Host, "bucket.") {
 			return source(r)
 		}
 		if r.Method == http.MethodHead {
 			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil
+		}
+		if r.Method == http.MethodPost && r.URL.Query().Has("uploads") {
+			archives.Add(1)
 		}
 		if r.Body != nil {
 			if _, err := io.Copy(io.Discard, r.Body); err != nil {
@@ -435,7 +505,7 @@ func TestTarSplitMemory(t *testing.T) {
 		return resp, nil
 	})
 	cp, err := NewTarUploader(false, "s3://bucket/", "s3://dest/arc.tar", "", 4, nil, offlineSessionWith(t, client),
-		uploadTemplate(), "", false, withTarSplit(1<<40))
+		uploadTemplate(), "", false, withTarSplit(split))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,9 +514,12 @@ func TestTarSplitMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sizes := transferSizes{part: tarPartSize(objects * size)}
+	sizes := transferSizes{part: tarPartSize(split)}
 	said := tarMemory(sizes, 4)
 	t.Logf("live heap peaked at %d MiB in parts of %d MiB; %d MiB said", heap>>20, sizes.part>>20, said>>20)
+	if archives.Load() != 3 {
+		t.Errorf("%d archives, want 3", archives.Load())
+	}
 	if int64(heap) > said {
 		t.Errorf("live heap peaked at %d MiB, over the %d MiB said", heap>>20, said>>20)
 	}

@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,8 @@ const (
 	// tarIndexContentType is the index's Content-Type, and tarIndexVersion its format.
 	tarIndexContentType = "application/json"
 	tarIndexVersion     = 1
+	// tarIndexMost is more than any index: tarSplitMaxPieces entries, each with two keys of up to 1,024 bytes, escaped.
+	tarIndexMost = 1 << 30
 )
 
 // tarSplitMin is the least --tar-split takes, so that a slip (1MB for 1TB) doesn't make millions of archives.
@@ -42,10 +45,10 @@ func (v *splitSizeValue) Set(s string) error {
 		return fmt.Errorf("--tar-split %s has no unit: give one, e.g. 500GiB or 1TiB", s)
 	}
 	n, err := parseSize(s)
-	if err != nil {
+	if err != nil && !strings.Contains(err.Error(), "too large") {
 		return fmt.Errorf("--tar-split %q is not a size: give a whole number and its unit, e.g. 500GiB or 1TiB", s)
 	}
-	if n < tarSplitMin || n > maxObjectSize {
+	if err != nil || n < tarSplitMin || n > maxObjectSize {
 		return fmt.Errorf("--tar-split %s is out of range: give from %s to %s, e.g. 1TiB", s, humanBytes(tarSplitMin),
 			humanBytes(maxObjectSize))
 	}
@@ -114,6 +117,7 @@ type tarSplit struct {
 	// manifests are the names of the pieces' manifests: keys or, with manifestFile, paths.
 	manifests numberedNames
 	index     *BucketCopier // uploads the index: its dest is where
+	voided    bool          // voidTarIndex has run
 }
 
 // tarIndex is the index of a split archive. It is written last, so with Complete it names every archive of the set. A
@@ -286,6 +290,10 @@ func (cp *BucketCopier) tarSetKept(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("checking for the index %s: %w", where, err)
 	}
 	if head != nil {
+		if aws.ToInt64(head.ContentLength) > tarIndexMost {
+			return false, fmt.Errorf("%s exists and is too large to be an index, and --no-clobber keeps it: write to another name",
+				where)
+		}
 		var data bytes.Buffer
 		if _, _, err := getWhole(destinationRead(ctx), cp.destSvc, cp.dest.Host, key, head.ETag, &data, func() error {
 			data.Reset()
@@ -305,7 +313,7 @@ func (cp *BucketCopier) tarSetKept(ctx context.Context) (bool, error) {
 		there, err = numberedKeys(ctx, up.manifest, split.manifests, 0)
 	}
 	if err == nil && len(there) == 0 && up.manifestFile != "" {
-		there, err = numberedFiles(split.manifests)
+		there, err = numberedFiles(split.manifests, 0)
 	}
 	if err != nil {
 		return false, fmt.Errorf("looking for an earlier run's archives and manifests: %w", err)
@@ -337,8 +345,8 @@ func numberedKeys(ctx context.Context, to *BucketCopier, names numberedNames, af
 	return found, nil
 }
 
-// numberedFiles lists the files of names, local manifests.
-func numberedFiles(names numberedNames) ([]string, error) {
+// numberedFiles lists the files of names, local manifests, that are after piece number after.
+func numberedFiles(names numberedNames, after int64) ([]string, error) {
 	dir := filepath.Dir(names.piece(1))
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -350,7 +358,7 @@ func numberedFiles(names numberedNames) ([]string, error) {
 	base := numberedNames{strings.TrimSuffix(filepath.Base(names.piece(1)), "-00001"+names.ext), names.ext}
 	var found []string
 	for _, e := range entries {
-		if base.is(e.Name()) {
+		if base.is(e.Name()) && e.Name() > base.piece(after) {
 			found = append(found, filepath.Join(dir, e.Name()))
 		}
 	}
@@ -375,11 +383,6 @@ func (cp *BucketCopier) copySplitTar(ctx, interrupted context.Context) {
 		close(cp.errors)
 		return
 	}
-	if err := cp.voidTarIndex(ctx); err != nil {
-		cp.errors <- copyError{error: err}
-		close(cp.errors)
-		return
-	}
 
 	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
 	// In key order, one request at a time: each archive is then one range of keys, and another run of the same source
@@ -393,6 +396,10 @@ func (cp *BucketCopier) copySplitTar(ctx, interrupted context.Context) {
 	pieces.first, pieces.more = pieces.next()
 	part := tarPartSize(min(plan.total, split.size))
 	ok := true
+	if !pieces.more { // no first object: the listing failed, or was stopped, or the source is empty now
+		close(cp.errors)
+		cp.ewg.Wait()
+	}
 	for attempt := 0; ok && pieces.more; attempt++ {
 		n := int64(len(index.Archives)) + 1
 		if attempt > 0 { // the first has what NewTarUploader and copy made; uploadArchive ends both
@@ -487,12 +494,14 @@ func (s *tarSplit) use(cp *BucketCopier, n int64) tarIndexEntry {
 	return entry
 }
 
-// voidTarIndex replaces an earlier run's index with one that isn't complete, before its archives are overwritten: if
-// this run then fails, the old index would describe archives that are partly this run's.
+// voidTarIndex replaces an earlier run's index with one that isn't complete, just before the first of its archives is
+// overwritten: if this run then fails, the old index would describe archives that are partly this run's. A run that ends
+// before that leaves the earlier set, and its index, as they were.
 func (cp *BucketCopier) voidTarIndex(ctx context.Context) error {
-	if cp.overwrite.noClobber { // tarSetKept found none
+	if cp.overwrite.noClobber || cp.tar.upload.split.voided { // with --no-clobber, tarSetKept found none
 		return nil
 	}
+	cp.tar.upload.split.voided = true
 	key := cp.tar.upload.split.archives.index()
 	head, err := cp.headDest(key)
 	if err == nil && head == nil {
@@ -537,7 +546,8 @@ func (cp *BucketCopier) endTarSplit(ctx context.Context, index tarIndex, whole b
 	if !whole {
 		goOn := ""
 		if n > 0 {
-			goOn = fmt.Sprintf(", or go on from there with --start-after %q and another --tar name", index.Archives[n-1].LastKey)
+			goOn = fmt.Sprintf(", or go on from there with%s and another --tar name",
+				printedFlag(runtime.GOOS, "--start-after", index.Archives[n-1].LastKey))
 		}
 		cp.addFailure(cp.dest.Host, key, fmt.Errorf("not written as complete, since the set isn't: %s. Run it again to start "+
 			"from the first archive%s", stay, goOn))
@@ -555,13 +565,23 @@ func (cp *BucketCopier) endTarSplit(ctx context.Context, index tarIndex, whole b
 	}
 	cp.rep.note(fmt.Sprintf("uploaded the index %s: %d archives, %d objects, %s", s3URI(cp.dest.Host, key), n,
 		index.Objects, humanBytes(index.Bytes)))
-	older, err := numberedKeys(ctx, cp, split.archives, n)
+	cp.noteOlder(numberedKeys(ctx, cp, split.archives, n))
+	switch up := cp.tar.upload; {
+	case up.manifest != nil:
+		cp.noteOlder(numberedKeys(ctx, up.manifest, split.manifests, n))
+	case up.manifestFile != "":
+		cp.noteOlder(numberedFiles(split.manifests, n))
+	}
+}
+
+// noteOlder warns of the archives or manifests, older, that an earlier, longer run left after this set's last.
+func (cp *BucketCopier) noteOlder(older []string, err error) {
 	switch {
 	case err != nil:
-		cp.rep.note(fmt.Sprintf("couldn't look for archives that an earlier, longer run left after %s (%v): any there aren't "+
-			"part of this set", split.archives.piece(n), err))
+		cp.rep.note(fmt.Sprintf("couldn't look for what an earlier, longer run left (%v): only what the index names is part "+
+			"of this set", err))
 	case len(older) > 0:
-		cp.rep.note(fmt.Sprintf("warning: %s, left by an earlier run, isn't part of this set, whose archives the index "+
-			"names. s3kor doesn't delete it", someOf(older)))
+		cp.rep.note(fmt.Sprintf("warning: %s, left by an earlier run, isn't part of this set: the index names what is. s3kor "+
+			"doesn't delete it", someOf(older)))
 	}
 }
