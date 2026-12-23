@@ -1423,8 +1423,9 @@ Unfinished Uploads: 1
         Parts Size: 1.6 TiB
 ```
 
-What the prefix holds is the two sizes together. With `--group-by-storage-class` the uploads have a line per class too
-(`DEEP_ARCHIVE: Uploads: 1, Size: 1759218604442`), before their totals. It lists each upload's parts (one request per
+For all that a versioned bucket stores, add `--all-versions`. With `--group-by-storage-class` the uploads have a line
+per class too (`DEEP_ARCHIVE: Uploads: 1, Size: 1759218604442`), before their totals: it's the class the object will
+have, and until then `GLACIER` and `DEEP_ARCHIVE` parts are billed at `STANDARD`'s rate. It lists each upload's parts (one request per
 1,000 parts, 16 uploads at once, or one with `--no-parallel-listing`), and where it can't, `du` prints no totals and
 exits `1`. `--min-size` and `--max-size` are refused with it, and the date filters compare when an upload started. An
 upload that completes while `du` runs may be counted as an object as well.

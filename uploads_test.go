@@ -194,6 +194,13 @@ func TestDuUploads(t *testing.T) {
 	if out, err, _ := du(200, false, false, size); err != nil || out != objects {
 		t.Errorf("--min-size without --multi-part: error %v, printed %q", err, out)
 	}
+	b := &selectFlags{}
+	if err := (ruleFlag{sf: b}).Set("*a.bin"); err != nil { // --exclude
+		t.Fatal(err)
+	}
+	if out, err, _ := du(200, true, false, b); err != nil || out != objects+"Unfinished Uploads: 2\n        Parts Size: 0\n" {
+		t.Errorf("--exclude '*a.bin': error %v, printed %q, want b.bin's and d.bin's uploads", err, out)
+	}
 	old := &selectFlags{attrs: attrFilter{older: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}
 	want := "Total Objects: 0\n   Total Size: 0\nUnfinished Uploads: 0\n        Parts Size: 0\n"
 	if out, err, _ := du(200, true, false, old); err != nil || out != want {

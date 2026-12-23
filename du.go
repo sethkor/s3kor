@@ -55,7 +55,7 @@ type duTotals struct {
 	byClass map[string]duCount
 }
 
-// add counts one object (or object version) of the storage class. S3 may leave the class out for STANDARD.
+// add counts one object (or object version, or upload) of the storage class. S3 may leave the class out for STANDARD.
 func (t *duTotals) add(size int64, class string) {
 	if class == "" {
 		class = string(types.StorageClassStandard)
