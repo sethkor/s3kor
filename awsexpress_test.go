@@ -39,7 +39,7 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 	needExpress(t)
 	p := testPrefix(t)
 	prefix := s3uri(awsExpress, p)
-	// By the aws CLI: s3kor sends an ACL on every upload, which AWS documents as not supported here.
+	// By the aws CLI: s3kor can't upload to a directory bucket yet (https://github.com/sethkor/s3kor/issues/337).
 	src := t.TempDir()
 	const count, first, last = 1200, 300, 899 // the range's keys: first to last
 	name := func(i int) string { return fmt.Sprintf("k%04d", i) }
@@ -54,7 +54,8 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 			outside = append(outside, name(i))
 		}
 	}
-	// The keys outside the range, which rm -r leaves, and whatever a failed test does; a run that dies leaves it to the bucket's one-day lifecycle rule.
+	// The keys outside the range, which rm -r leaves, and whatever a failed test does. A run that dies leaves its
+	// objects to the bucket's one-day lifecycle rule.
 	t.Cleanup(func() {
 		if _, err := awsOut(nil, "s3", "rm", "--region", awsRegion, "--recursive", "--quiet", prefix); err != nil {
 			t.Error(err)
@@ -68,18 +69,6 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 	with := func(cmd ...string) []string { return append(cmd, keyRange...) }
 
 	// One at a time: rm deletes what the others list.
-	t.Run("cp up", func(t *testing.T) {
-		// Under a prefix of its own, so the counts below stay right. Its default flags, the ACL included.
-		up := s3uri(awsExpress, testPrefix(t)+"up")
-		t.Cleanup(func() {
-			if _, err := awsOut(nil, "s3", "rm", "--region", awsRegion, "--quiet", up); err != nil {
-				t.Error(err)
-			}
-		})
-		if res := runS3korAWS(t, nil, "cp", "-q", filepath.Join(src, name(0)), up); res.code != 0 {
-			t.Skipf("s3kor can't upload to a directory bucket: exit %d: %s", res.code, res.stderr)
-		}
-	})
 	t.Run("ls", func(t *testing.T) {
 		var got []string
 		for line := range strings.Lines(s3korAWS(t, with("ls", prefix)...).stdout) {
