@@ -109,6 +109,9 @@ func TestSplitAtFolders(t *testing.T) {
 // Small folders after big ones cost at most a few rounds of requests more than where no folder is looked up: they don't
 // use up the ranges that may give little, nor keep the big ones from being split at their keys. The small ones are tried
 // first in one layout, and once a big one has been in the other.
+//
+// Listings whose requests end at the same instant go on in any order, which decides the ranges begun next, so the time
+// varies by some rounds from run to run. Each run with folders must be split well; the two ways are compared by their medians.
 func TestSplitAtFoldersSmall(t *testing.T) {
 	oneBig := append(numbered("k", 150), folderKeys("", []string{"m"}, 5000)...)
 	for i := range 90 {
@@ -129,8 +132,12 @@ func TestSplitAtFoldersSmall(t *testing.T) {
 			if some {
 				keys = someBig
 			}
-			var took [2]time.Duration
-			for i := range took {
+			const runs = 9
+			serial := time.Duration(len(keys)/100) * 5 * time.Millisecond
+			var all [2][]time.Duration
+			for n := range 2 * runs {
+				i := n % 2
+				var took time.Duration
 				synctest.Test(t, func(t *testing.T) {
 					src := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
 					dst := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
@@ -141,27 +148,31 @@ func TestSplitAtFoldersSmall(t *testing.T) {
 					start := time.Now()
 					if how == "list" {
 						got, err := listed(t.Context(), src, "", 16)
-						took[i] = time.Since(start)
+						took = time.Since(start)
 						if err != nil || !slices.Equal(got, keys) {
 							t.Fatalf("error %v, listed %d keys, want %d, each once", err, len(got), len(keys))
 						}
 					} else {
 						r := newRangeJoin(t.Context(), src, dst, 16, nil, silentReporter{})
 						r.run()
-						took[i] = time.Since(start)
+						took = time.Since(start)
 						r.check(t, keys, keys)
 					}
 					if lookups(src)+lookups(dst) == 0 {
 						t.Error("no lookup of folders")
 					}
 				})
+				if i == 1 && took > serial/2 {
+					t.Errorf("took %s, want at most half of the %s one page at a time takes", took, serial)
+				}
+				all[i] = append(all[i], took)
 			}
-			t.Logf("%s without folders, %s with", took[0], took[1])
-			if serial := time.Duration(len(keys)/100) * 5 * time.Millisecond; took[1] > serial/2 {
-				t.Errorf("took %s, want at most half of the %s one page at a time takes", took[1], serial)
+			for _, times := range all {
+				slices.Sort(times)
 			}
-			if took[1] > took[0]+6*5*time.Millisecond {
-				t.Errorf("took %s, want at most 6 requests' time more than the %s without folders", took[1], took[0])
+			t.Logf("%s without folders, %s with", all[0], all[1])
+			if without, with := all[0][runs/2], all[1][runs/2]; with > without+6*5*time.Millisecond {
+				t.Errorf("a median of %s, want at most 6 requests' time more than the %s without folders", with, without)
 			}
 		})
 	}
