@@ -418,6 +418,7 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	err := <-uploaded
 
 	dst := s3URI(cp.dest.Host, up.key)
+	failed := err != nil
 	switch {
 	case err == nil:
 		cp.rep.note(fmt.Sprintf("uploaded %s: %s, %s", dst, humanBytes(body.n), cp.template.StorageClass))
@@ -429,7 +430,8 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	case archiveErr != nil && errors.Is(context.Cause(ctx), archiveErr):
 		// The upload's own error can be only that it was cancelled, so give the cause, a full TMPDIR say.
 		cp.addFailure(cp.dest.Host, up.key, notUploaded(fmt.Sprintf("the archive couldn't be made (%v)", archiveErr), err))
-	case cp.overwrite.noClobber && isPreconditionFailed(err):
+	case cp.keptMeanwhile(err):
+		failed = false
 		// Created since keepObject looked: the condition kept it. It can be this run's own, if S3's answer to a first try
 		// was lost, so say that a manifest asked for isn't there.
 		cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, strings.TrimPrefix(cp.source.Path, "/")), dst: dst})
@@ -440,7 +442,7 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	default:
 		cp.addFailure(cp.dest.Host, up.key, notUploaded(cp.uploadFailure(err, sizes, body.n), err))
 	}
-	if where := up.manifestURI(); err != nil && where != "" && !cp.keptMeanwhile(err) {
+	if where := up.manifestURI(); failed && where != "" {
 		cp.rep.note(fmt.Sprintf("no manifest was written: any already at %s is an older archive's", where))
 	}
 }
