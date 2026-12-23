@@ -220,7 +220,7 @@ func (e *abortFailed) Unwrap() error { return e.err }
 func uploadLeft(err error) (id string, left bool) {
 	for _, oe := range operationErrors(err) {
 		var ae smithy.APIError
-		if oe.OperationName == "AbortMultipartUpload" && !(errors.As(oe.Err, &ae) && ae.ErrorCode() == "NoSuchUpload") {
+		if oe.OperationName == "AbortMultipartUpload" && (!errors.As(oe.Err, &ae) || ae.ErrorCode() != "NoSuchUpload") {
 			left = true
 		}
 	}

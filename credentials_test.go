@@ -348,6 +348,7 @@ func TestExpiredCredentialsLeftoverUpload(t *testing.T) {
 			t.Fatal(err)
 		}
 		cp.stdin = strings.NewReader(big)
+		cp.sizes.part = transferPartSize // two parts: stdin's own default would send it whole
 		waitOrFail(t, func() { err = cp.copy() })
 		check(t, server, err, "p/big")
 	})
