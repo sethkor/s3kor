@@ -486,6 +486,30 @@ each folder's key ranges shared out as `du` does.
 
 A run makes about 16,000 LIST requests, about US$0.09.
 
+### rm benchmark
+
+[tools/benchrm.sh](tools/benchrm.sh) times `aws s3 rm --recursive` against `s3kor rm -r` at two `-c` values. It is run **by hand
+only**, and no workflow should call it: every delete uses up a copy of the test objects, and each copy is paid for.
+
+It needs an unversioned bucket kept for it, holding nothing else, and a source in another bucket. The staging bucket's
+`listing/big/` (100,000 one-byte objects) will do. With credentials that may read the source and write to and delete from the
+test bucket:
+
+```
+export AWS_PROFILE=PROFILE AWS_REGION=ap-southeast-2
+tools/benchrm.sh copy s3://STAGING_BUCKET/listing/big/ TEST_BUCKET ./s3kor   # 9 copies, each compared with the source
+tools/benchrm.sh time TEST_BUCKET ./s3kor 100000                             # 3 rounds of 3 deletes, one copy each
+```
+
+- **`-c`:** 3 and 30 (the default) unless `S3KOR_BENCH_C` says otherwise, say `S3KOR_BENCH_C="3 100"`. Lower was much faster in
+  the runs of 2026-12-24 ([issue 342](https://github.com/sethkor/s3kor/issues/342)).
+- **Time:** about 5 minutes to copy, and up to 40 to delete, from 14.5 ms away (2026-12-24). Keep the machine
+  awake. The deletes are 30 s apart (`S3KOR_BENCH_PAUSE`); those runs had no such pause.
+- **Cost:** about US$5 a run: 900,000 copies at US$0.0055 per 1,000 (ap-southeast-2 list price, December 2026). Deletes are free.
+- **Afterwards** a complete run leaves the bucket empty, ready for the next. One that stopped leaves copies behind: check with
+  `s3kor du s3://TEST_BUCKET/`, then `s3kor rm -r s3://TEST_BUCKET/`.
+- Use a release binary, and note its version, the aws CLI's, the object count, total size and region with the results.
+
 ## Releases (maintainers)
 
 Versions follow [semver](https://semver.org/), where only a major version may break something from 1.0. For 0.x, where
