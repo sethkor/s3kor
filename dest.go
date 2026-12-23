@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -56,6 +57,12 @@ func (rp *remoteCopy) downloadChunks(object types.Object, part int64, chunks cha
 		downloadInput.Range = aws.String(fmt.Sprintf("bytes=%d-%d", first, last))
 
 		rp.chunkThreads.acquire(1)
+		if err := expiredFor(rp.destSvc); err != nil { // no part can be uploaded any more, so none is downloaded
+			rp.chunkThreads.release(1)
+			src := s3URI(rp.source.Host, aws.ToString(object.Key))
+			rp.errors <- copyError{error: fmt.Errorf("%s: not copied: %w", src, err), src: src}
+			return
+		}
 
 		// The downloader's client: the source's.
 		resp, err := rp.svc.GetObject(context.Background(), &downloadInput)
@@ -162,8 +169,11 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 		if err != nil || kept {
 			// A Complete that failed or was refused leaves the upload and its parts: abort it, or they're stored (and
 			// billed) for good.
-			_, _ = rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
+			_, abortErr := rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
 				Bucket: bucket, Key: key, UploadId: uploadID})
+			if err != nil && abortErr != nil {
+				err = errors.Join(err, &abortFailed{uploadID: aws.ToString(uploadID), err: abortErr})
+			}
 		}
 		if kept {
 			size := aws.ToInt64(object.Size)
@@ -178,10 +188,13 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 			Key:      key,
 			UploadId: uploadID,
 		})
+		if err != nil {
+			err = &abortFailed{uploadID: aws.ToString(uploadID), err: err}
+		}
 	}
 
 	if err != nil {
-		rp.errors <- copyError{error: err}
+		rp.errors <- copyError{error: rp.withLeftover(aws.ToString(key), err)}
 		return
 	}
 	if ok {
@@ -229,7 +242,7 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 		return err
 	})
 	if err != nil {
-		rp.errors <- copyError{error: err}
+		rp.errors <- copyError{error: rp.withLeftover(aws.ToString(input.Key), err)}
 		return
 	}
 	op := opCopy
@@ -254,6 +267,9 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 
 	defer rp.threads.release(1)
 
+	if rp.notStarted(s3URI(rp.source.Host, aws.ToString(object.Key))) {
+		return
+	}
 	destKey := rp.s3DestKey(aws.ToString(object.Key))
 	kept, err := rp.keepObject(destKey, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
 	if err != nil {

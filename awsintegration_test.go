@@ -497,7 +497,7 @@ func runBinAWS(t *testing.T, bin string, stdin []byte, args ...string) awsResult
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(os.Environ(), "AWS_PAGER=")
 	if i := slices.Index(args, "--region"); i+1 < len(args) && args[i+1] == "" {
-		// Here, since the tests are parallel, so no t.Setenv.
+		// Set here: the tests are parallel, so t.Setenv can't be used.
 		cmd.Env = append(cmd.Env, "AWS_REGION=", "AWS_DEFAULT_REGION=", "AWS_CONFIG_FILE="+os.DevNull)
 	}
 	if stdin != nil {

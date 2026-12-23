@@ -419,17 +419,20 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 
 	dst := s3URI(cp.dest.Host, up.key)
 	failed := err != nil
+	fail := func(why string) {
+		cp.addFailure(cp.dest.Host, up.key, cp.withLeftover(up.key, notUploaded(why, err)))
+	}
 	switch {
 	case err == nil:
 		cp.rep.note(fmt.Sprintf("uploaded %s: %s, %s", dst, humanBytes(body.n), cp.template.StorageClass))
 		cp.writeTarManifest(ctx, dst)
 	case interrupted.Err() != nil:
-		cp.addFailure(cp.dest.Host, up.key, notUploaded("interrupted", err))
+		fail("interrupted")
 	case errors.Is(context.Cause(ctx), errTarStopped):
-		cp.addFailure(cp.dest.Host, up.key, notUploaded("the archive would be incomplete (see the other errors)", err))
+		fail("the archive would be incomplete (see the other errors)")
 	case archiveErr != nil && errors.Is(context.Cause(ctx), archiveErr):
 		// The upload's own error can be only that it was cancelled, so give the cause, a full TMPDIR say.
-		cp.addFailure(cp.dest.Host, up.key, notUploaded(fmt.Sprintf("the archive couldn't be made (%v)", archiveErr), err))
+		fail(fmt.Sprintf("the archive couldn't be made (%v)", archiveErr))
 	case cp.keptMeanwhile(err):
 		failed = false
 		// Created since keepObject looked: the condition kept it. It can be this run's own, if S3's answer to a first try
@@ -440,7 +443,7 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 				dst, tarManifestName))
 		}
 	default:
-		cp.addFailure(cp.dest.Host, up.key, notUploaded(cp.uploadFailure(err, sizes, body.n), err))
+		fail(cp.uploadFailure(err, sizes, body.n))
 	}
 	if where := up.manifestURI(); failed && where != "" {
 		cp.rep.note(fmt.Sprintf("no manifest was written: any already at %s is an older archive's", where))
@@ -463,19 +466,15 @@ func (cp *BucketCopier) keptMeanwhile(err error) bool {
 // notUploaded is the archive's failure: why it isn't at its key, and err, the upload's error. It says so if the archive
 // may be there all the same, and if the abort failed too.
 func notUploaded(why string, err error) error {
-	abortFailed := false
-	for _, oe := range operationErrors(err) {
-		abortFailed = abortFailed || oe.OperationName == "AbortMultipartUpload"
-	}
+	_, left := uploadLeft(err)
 	var multipart transfermanager.MultipartUploadError
 	switch {
 	case maybeWritten(err):
 		return fmt.Errorf("may have been written: %s after all of the archive was read and before S3 confirmed it, so "+
 			"check whether it is there (if not, S3 may hold its parts until they are aborted): %w",
 			why, err)
-	case abortFailed:
-		return fmt.Errorf("not written: %s, so the upload was given up, but aborting it failed, so S3 may still hold its "+
-			"parts, and bill for them, until it is aborted: %w", why, err)
+	case left: // withLeftover says how to abort it
+		return fmt.Errorf("not written: %s, so the upload was given up, but aborting it failed: %w", why, err)
 	case errors.As(err, &multipart):
 		return fmt.Errorf("not written: %s, so the upload was aborted: %w", why, err)
 	}

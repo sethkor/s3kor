@@ -76,6 +76,7 @@ type BucketCopier struct {
 	downloadManager *transfermanager.Client
 	svc             *s3.Client
 	destSvc         *s3.Client
+	destFlags       string // the flags that make another s3kor command reach the destination (withLeftover)
 	// serverSide: an S3 to S3 copy with one set of credentials (no --dest-profile), which runs inside S3
 	// (CopyObject, UploadPartCopy) through destSvc, whichever Region each bucket is in. Otherwise each object is
 	// downloaded through svc and uploaded through destSvc (remoteCopy).
@@ -393,6 +394,9 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 	var logger = zap.S()
 
 	local, key := cp.uploadPaths(file)
+	if cp.notStarted(local) {
+		return
+	}
 	kept, err := cp.keepObject(key, file.info.Size(), file.info.ModTime())
 	if err != nil {
 		cp.errors <- copyError{error: fmt.Errorf("%s: %w", s3URI(cp.dest.Host, key), err)}
@@ -444,7 +448,7 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 			cp.rep.done(objectEvent{op: opKept, src: local, dst: s3URI(cp.dest.Host, key), bytes: file.info.Size()})
 		case err != nil:
 			cp.errors <- copyError{
-				error:  err,
+				error:  cp.withLeftover(key, err),
 				upload: &input,
 			}
 		case closeErr != nil:
@@ -507,6 +511,9 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		large := cp.sizes.isLargeDownload(object.Size)
 		if large {
 			defer cp.downloadParts.release(cp.sizes.downloadPartSlots(aws.ToInt64(object.Size)))
+		}
+		if cp.notStarted(s3URI(cp.source.Host, aws.ToString(object.Key))) {
+			return
 		}
 		theFilePath, err := cp.localDest(aws.ToString(object.Key))
 		if err != nil {
@@ -961,6 +968,9 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		copyInput := copyTemplate
 		key := aws.ToString(object.Key)
 		size := aws.ToInt64(object.Size)
+		if cp.notStarted(s3URI(cp.source.Host, key)) {
+			return
+		}
 
 		copyInput.CopySource = aws.String(copySource(cp.source.Host, key))
 		copyInput.CopySourceIfMatch = object.ETag // the listed version, whose size chose CopyObject or multipart
@@ -1041,7 +1051,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 
 			if err != nil {
 				cp.errors <- copyError{
-					error: err,
+					error: cp.withLeftover(aws.ToString(copyInput.Key), err),
 					multi: &cmi,
 				}
 				return
@@ -1265,6 +1275,7 @@ func destinationSession(sess *awsSession, destProfile string, accelerate bool, s
 		if err != nil {
 			return nil, err
 		}
+		trackCredentials(&cfg, "--dest-profile", destProfile)
 		destSess := &awsSession{cfg: cfg, accelerate: accelerate, requestPayer: sess.requestPayer, insecure: sess.insecure}
 		withEndpointRegion(destSess)
 		return destSess, checkAccelerate(destSess)
@@ -1397,6 +1408,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	// Each bucket is checked in its own goroutine, so each gets its own error: a shared one is a data race and can
 	// lose the error of the bucket that failed.
 	var destSvc *s3.Client
+	var destSess *awsSession
 	var srcErr, destErr error
 	var wg sync.WaitGroup
 	if sourceURL.Scheme == "s3" {
@@ -1418,7 +1430,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	}
 
 	if destURL.Scheme == "s3" {
-		destSess, err := destinationSession(sess, destProfile, accelerate, fromS3)
+		destSess, err = destinationSession(sess, destProfile, accelerate, fromS3)
 		if err != nil {
 			wg.Wait() // let the source bucket check finish before returning
 			return nil, fmt.Errorf("--dest-profile %s: %w", destProfile, err)
@@ -1448,6 +1460,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	if cp.dest.Scheme == "s3" {
 		cp.uploadManager = newTransferManager(destSvc, cp.sizes, cp.putOptions)
 		cp.destSvc = destSvc
+		cp.destFlags = destSess.rerunFlags(destSvc)
 		cp.serverSide = cp.source.Scheme == "s3" && destProfile == ""
 	}
 

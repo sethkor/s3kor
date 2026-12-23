@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -655,6 +656,7 @@ func (u *multicopyer) fail() {
 	_, err := u.cfg.S3.AbortMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
 	if err != nil {
 		zap.S().Debugf("failed to abort multipart copy, %v", err)
+		u.seterr(errors.Join(u.geterr(), &abortFailed{uploadID: u.uploadID, err: err}))
 	}
 }
 

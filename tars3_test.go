@@ -314,7 +314,9 @@ func TestTarToS3UploadFails(t *testing.T) {
 		if !errors.As(err, &list) || len(list.errorList) != 1 || !strings.Contains(err.Error(), "the upload failed") {
 			t.Errorf("error %v, want the upload's failure once", err)
 		}
-		if got := strings.Contains(fmt.Sprint(err), "still hold its parts"); got != abortFails {
+		// The abort's command, for the parts left.
+		if got := strings.Contains(fmt.Sprint(err), "may still hold its parts") &&
+			strings.Contains(fmt.Sprint(err), ": s3kor rm --multi-part-only --upload-id "); got != abortFails {
 			t.Errorf("abort refused: %v; error %v", abortFails, err)
 		}
 		if len(dest.objects) != 0 || (!abortFails && dest.aborted != 1) {

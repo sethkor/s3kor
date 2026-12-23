@@ -40,7 +40,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   that: a network outage longer than about half a minute fails the files in flight (run the sync again).
 - **The whole AWS SDK for Go v2 configuration:** every credential source it knows (SSO, assume-role and
   `credential_process` profiles, web identity, container credentials including EKS Pod Identity, instance roles),
-  refreshed as they expire on long runs, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
+  renewed as they expire on [long runs](#long-runs-and-expiring-credentials) where they can be, plus a profile's `endpoint_url` and `AWS_ENDPOINT_URL_S3`.
 - **S3-compatible storage, not just AWS:** point s3kor at any S3 API with `--custom-endpoint-url`, a profile's
   `endpoint_url` or `AWS_ENDPOINT_URL_S3`, addressed path-style; `--no-verify-ssl` accepts a self-signed certificate.
   CI runs every command end to end against [SeaweedFS](https://github.com/seaweedfs/seaweedfs) and
@@ -407,6 +407,48 @@ The tests keep this section true to the code: `iam_test.go` lists every AWS API 
 it can need, fails when the code makes a call that list lacks, and fails when this section leaves out an action from the
 list or names one that isn't in it. A pull request that changes only Markdown skips the tests, so a change to this
 section alone is checked by the next run that tests code (a code pull request, or the push to `master`).
+
+### Long runs and expiring credentials
+
+A run that outlasts its credentials needs new ones part way. The AWS SDK gets them where it can, which depends on where
+they come from:
+
+| Credentials | On a long run |
+|---|---|
+| Access key of an IAM user | Don't expire |
+| Role of an EC2 instance, ECS task or EKS pod | Renewed |
+| Profile that assumes a role | Renewed for as long as the source profile's own credentials work |
+| `credential_process` | Renewed by running it again, if it gives an `Expiration` and can answer with nobody there |
+| SSO (IAM Identity Center) | Renewed until the sign-in session ends. A new `aws sso login` during the run isn't picked up |
+| Temporary keys in the environment (`AWS_SESSION_TOKEN`) or pasted into a profile | **Never renewed** |
+
+With `--dest-profile`, each side has its own, and either can run out first. An S3 Express One Zone (directory) bucket
+doesn't get the early stop below: each request there still has its 10 attempts.
+
+When they expire and there are no new ones, s3kor stops: what is left isn't tried, and counts as failed (exit `1`). It
+says whose credentials they were and what to do:
+
+```
+s3kor: error: d/f020.bin operation error S3: PutObject, get identity: get credentials: the credentials of --profile work have expired (ExpiredToken), and there are no new ones
+s3kor: error: 179 more failed as the credentials of --profile work have expired
+s3kor: 180 failed
+s3kor: the credentials of --profile work have expired: sign in again with aws sso login --profile work, then run this again
+```
+
+(`--output=json` still has a record for each object.) A multipart upload under way can't be aborted without credentials,
+so S3 keeps its parts, and bills for them. The error then ends with the `s3kor rm --multi-part-only --upload-id` command
+that aborts it, to run once you've signed in again.
+
+For a run that may take hours, above all [`--tar` to S3](#archiving-to-s3---tar-s3bucketkey), which starts again from the
+beginning if it fails:
+
+- Use credentials that are renewed, such as an instance's role, or make the session longer than the run: an SSO sign-in
+  session's length is set in IAM Identity Center. Sign in again just before you start.
+- Split the work, by prefix or with `--start-after` and `--stop-at`. For a copy, use `sync`: run again, it copies only
+  what is left.
+- Give the destination bucket a
+  [lifecycle rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)
+  that aborts incomplete multipart uploads after a few days, so that parts left behind don't stay for good.
 
 ### Errors and exit codes
 
@@ -942,7 +984,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   reports once that the archive is incomplete, and how much went into it (exit 1). The `--tar-manifest` file then lists
   the objects written until then and ends with a line that no complete one has: `{"incomplete":true,"error":"..."}`.
   The last objects it lists may be missing from the archive: up to about 1 MiB of it was still in memory, and a pipe
-  holds some more. If the manifest's own disk is full, it may have that line alone, or be empty. A manifest without that line is
+  holds some more. If the manifest's own disk is full, it may have that line alone, or be empty; a whole archive's is emptied
+  too if it can't all be written (exit 1). A manifest without that line is
   a whole archive's only if s3kor exited `0`: objects left out (above) are reported, not marked in it. An interrupted run (Ctrl-C) can't resume, and leaves the
   `--tar-manifest` file empty: run it again.
 - **Size:** expect about 2 KB per object on top of the data: tar's 512-byte header and padding, a PAX header for the
@@ -983,7 +1026,8 @@ The archive is the same as one written to a file, but for failures:
   So it reports the first failure (and any in flight with it), not every one the source has. Objects `--skip-archived`
   skips aren't failures. The lines and counts of objects archived before the failure are of what was sent, not of
   anything kept. If the abort itself fails, or s3kor is killed (a second Ctrl-C), S3 keeps the parts, and bills for
-  them, until they're aborted: a lifecycle rule for incomplete multipart uploads does that. There is one moment when
+  them, until they're aborted: the error gives the command for it where the abort failed, and a lifecycle rule for
+  incomplete multipart uploads does it too. There is one moment when
   s3kor can't tell: interrupted, or cut off, after the whole archive was read and before S3 confirmed it. S3 may then
   finish it, so the error says it may have been written (exit `1`, no manifest): check the key.
 - **The manifest comes last,** after the archive's upload has completed. If it can't be written, s3kor says so and
