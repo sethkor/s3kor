@@ -12,6 +12,10 @@ import (
 // destinationHelp is cp's and mv's help on where a single source goes (https://github.com/sethkor/s3kor/issues/143).
 const destinationHelp = "Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder."
 
+// cpGiven is which of cp's upload flags were given. It's declared before the flags that set it: Go initialises
+// package variables in order, and a flag waiting for this one would move to the end of --help.
+var cpGiven uploadFlagsGiven
+
 // cp's flags and arguments, in the order --help lists them; cp itself is made in the command table (commands.go).
 var (
 	cpSource      = cp.Arg("source", "file or s3 location, or - for stdin").Required().String()
@@ -62,9 +66,6 @@ var (
 		"64MiB for stdin by default: 625 GiB). The S3KOR_OPT_* storage classes choose by this size.")
 	cpSelect = selectFlagsFor(cp)
 )
-
-// cpGiven is which of cp's upload flags were given.
-var cpGiven uploadFlagsGiven
 
 func init() {
 	addCommand(cp, command{run: runCp, quiet: cpQuiet})

@@ -7,6 +7,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+// mvGiven is which of mv's upload flags were given. It's declared before the flags that set it: Go initialises
+// package variables in order, and a flag waiting for this one would move to the end of --help.
+var mvGiven uploadFlagsGiven
+
 // mv's flags and arguments (https://github.com/sethkor/s3kor/issues/119); mv itself is made in the command table
 // (commands.go).
 var (
@@ -58,9 +62,6 @@ var errMvVersionID = errors.New("mv has no --version-id: a move of one version w
 func refuseMvVersionID(*kingpin.ParseContext) error {
 	return errMvVersionID
 }
-
-// mvGiven is which of mv's upload flags were given.
-var mvGiven uploadFlagsGiven
 
 func init() {
 	addCommand(mvCmd, command{run: runMv, quiet: mvQuiet})

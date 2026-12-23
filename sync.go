@@ -4,6 +4,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+// syncGiven is which of sync's upload flags were given. It's declared before the flags that set it: Go initialises
+// package variables in order, and a flag waiting for this one would move to the end of --help.
+var syncGiven uploadFlagsGiven
+
 // sync's flags and arguments; sync itself is made in the command table (commands.go).
 var (
 	syncSource          = syncOp.Arg("source", "file or s3 location").Required().String()
@@ -42,9 +46,6 @@ var (
 
 // syncMaxDeleteSet is whether --max-delete was given: 0 is a limit too.
 var syncMaxDeleteSet bool
-
-// syncGiven is which of sync's upload flags were given.
-var syncGiven uploadFlagsGiven
 
 func init() {
 	addCommand(syncOp, command{run: runSync, quiet: syncQuiet})
