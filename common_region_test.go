@@ -38,6 +38,10 @@ func TestCheckBucketRegion(t *testing.T) {
 						if r.Header.Get("Authorization") != "" {
 							t.Error("HeadBucket was signed")
 						}
+						// To AWS, even with a custom endpoint.
+						if want := "my-bucket.s3." + asked + ".amazonaws.com"; r.URL.Host != want {
+							t.Errorf("HeadBucket went to %s, want %s", r.URL.Host, want)
+						}
 						return c.headStatus, c.headHeader, ""
 					case c.location == "":
 						return 403, nil, s3Error("AccessDenied")
@@ -76,4 +80,28 @@ func TestCheckBucketRegion(t *testing.T) {
 			t.Errorf("Region %q, error %v, requests %q; want us-east-1 and no request", svc.Options().Region, err, fake.calls)
 		}
 	})
+}
+
+// With no Region set, an access key that us-east-1 doesn't know, as one of GovCloud or China is, ends the lookup: a
+// bucket of that name there would be somebody else's. With a Region set and --detect-region, HeadBucket is still asked.
+func TestCheckBucketUnknownKey(t *testing.T) {
+	for region, wantErr := range map[string]bool{"": true, "eu-west-1": false} {
+		t.Run("Region "+region, func(t *testing.T) {
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				if r.Method == http.MethodHead {
+					return 403, http.Header{"X-Amz-Bucket-Region": {"ap-southeast-2"}}, ""
+				}
+				return 403, nil, s3Error("InvalidAccessKeyId")
+			}}
+			sess := offlineSessionWith(t, fake)
+			sess.cfg.Region = region
+			_, err := checkBucket(sess, region != "", "my-bucket")
+			if wantErr && (err == nil || !strings.Contains(err.Error(), "--region") || len(fake.calls) != 1) {
+				t.Errorf("error %v, requests %q; want one naming --region, and no HeadBucket", err, fake.calls)
+			}
+			if !wantErr && err != nil {
+				t.Error(err)
+			}
+		})
+	}
 }

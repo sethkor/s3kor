@@ -305,7 +305,7 @@ func TestTarToS3UploadFails(t *testing.T) {
 		})
 		rec := &recordingReporter{}
 		err := tarToS3{source: source, dest: client, manifest: "s3://dest/m.jsonl", rep: rec}.run(t)
-		if !strings.Contains(strings.Join(rec.notes, "\n"), "no manifest was written: one already at s3://dest/m.jsonl") {
+		if !strings.Contains(strings.Join(rec.notes, "\n"), "no manifest was written: any already at s3://dest/m.jsonl") {
 			t.Errorf("notes %q, want one that no manifest was written", rec.notes)
 		}
 		var list copyErrorList
@@ -524,6 +524,12 @@ func TestTarPartSize(t *testing.T) {
 	} {
 		if got := tarPartSize(most); got != want {
 			t.Errorf("tarPartSize(%d) = %d, want %d", most, got, want)
+		}
+	}
+	// Whatever the size, up to the largest archive taken, it and a tenth more fit in S3's 10,000 parts.
+	for _, most := range []int64{0, 1, 1 << 20, 45 << 30, 46 << 30, 100<<30 + 1, 1 << 40, 5<<40 - 1, 5 << 40} {
+		if size := tarPartSize(most); size < minPartSize || size*10000 < most+most/10 {
+			t.Errorf("tarPartSize(%d) = %d: %d bytes don't fit in 10,000 parts", most, size, most+most/10)
 		}
 	}
 }

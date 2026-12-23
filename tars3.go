@@ -441,7 +441,7 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 		cp.addFailure(cp.dest.Host, up.key, notUploaded(cp.uploadFailure(err, sizes, body.n), err))
 	}
 	if where := up.manifestURI(); err != nil && where != "" && !cp.keptMeanwhile(err) {
-		cp.rep.note(fmt.Sprintf("no manifest was written: one already at %s is an older archive's", where))
+		cp.rep.note(fmt.Sprintf("no manifest was written: any already at %s is an older archive's", where))
 	}
 }
 
@@ -469,7 +469,7 @@ func notUploaded(why string, err error) error {
 	switch {
 	case maybeWritten(err):
 		return fmt.Errorf("may have been written: %s after all of the archive was read and before S3 confirmed it, so "+
-			"check whether it is there (if not, S3 may hold its parts until they are aborted); no manifest was written: %w",
+			"check whether it is there (if not, S3 may hold its parts until they are aborted): %w",
 			why, err)
 	case abortFailed:
 		return fmt.Errorf("not written: %s, so the upload was given up, but aborting it failed, so S3 may still hold its "+

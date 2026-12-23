@@ -479,7 +479,8 @@ type awsResult struct {
 }
 
 // runS3korAWS runs the binary with stdin (none if nil), with --region ap-southeast-2 unless args name a Region
-// (--detect-region, when given, overrides it). --region "" runs it with no Region set, in the environment either.
+// (--detect-region, when given, overrides it). --region "" runs it with no Region set, in the environment or
+// the config file either, so its credentials then come from the environment or the credentials file.
 func runS3korAWS(t *testing.T, stdin []byte, args ...string) awsResult {
 	t.Helper()
 	return runBinAWS(t, awsBinary, stdin, args...)
@@ -496,7 +497,8 @@ func runBinAWS(t *testing.T, bin string, stdin []byte, args ...string) awsResult
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(os.Environ(), "AWS_PAGER=")
 	if i := slices.Index(args, "--region"); i+1 < len(args) && args[i+1] == "" {
-		cmd.Env = append(cmd.Env, "AWS_REGION=", "AWS_DEFAULT_REGION=") // here: the tests are parallel, so no t.Setenv
+		// Here, since the tests are parallel, so no t.Setenv.
+		cmd.Env = append(cmd.Env, "AWS_REGION=", "AWS_DEFAULT_REGION=", "AWS_CONFIG_FILE="+os.DevNull)
 	}
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)

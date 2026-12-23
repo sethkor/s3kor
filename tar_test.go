@@ -783,6 +783,73 @@ func TestEndSidecarSpoolFails(t *testing.T) {
 	}
 }
 
+// fullFile is a file on a disk with room for room bytes in it: a write past that is cut short. It wraps the interface,
+// not the *os.File, whose ReadFrom io.Copy would use in place of Write.
+type fullFile struct {
+	sidecarFile
+	room int64
+}
+
+func (f *fullFile) Write(p []byte) (int, error) {
+	at, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, err
+	}
+	if fits := max(f.room-at, 0); int64(len(p)) > fits {
+		n, _ := f.sidecarFile.Write(p[:fits])
+		return n, errors.New("no space left on device")
+	}
+	return f.sidecarFile.Write(p)
+}
+
+// A disk that fills while --tar-manifest's file is written never leaves one that could pass for complete: where the
+// archive was cut off it has the line that says so, alone, and where the archive is whole it is empty.
+func TestTarSidecarDiskFull(t *testing.T) {
+	const end = `{"incomplete":true,"error":"disk full"}` + "\n"
+	listed := strings.Repeat(`{"name":"a"}`+"\n", 20)
+	for name, c := range map[string]struct {
+		room  int
+		whole bool // the archive could be ended
+		want  string
+	}{
+		"room for all of it":                 {room: len(listed + end), want: listed + end},
+		"none for the last line":             {room: len(listed), want: end},
+		"none for all of the last line":      {room: len(listed+end) - 1, want: end},
+		"none for all of the list":           {room: len(listed) / 2, want: end},
+		"a whole archive, room for half":     {room: len(listed) / 2, whole: true},
+		"a whole archive, room for the list": {room: len(listed), whole: true, want: listed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			f, err := os.Create(filepath.Join(dir, "m.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := newTarArchive(io.Discard, nil, f, []string{dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.sidecar = &fullFile{sidecarFile: f, room: int64(c.room)}
+			if _, err := a.manifest.WriteString(listed); err != nil {
+				t.Fatal(err)
+			}
+			if c.whole {
+				if err := a.finish(); (err == nil) != (c.want != "") {
+					t.Errorf("finish: %v", err)
+				}
+			} else {
+				if err := a.endSidecar(errors.New("disk full")); err != nil {
+					t.Error(err)
+				}
+				a.discard()
+			}
+			if b, err := os.ReadFile(f.Name()); err != nil || string(b) != c.want {
+				t.Errorf("manifest %q (%v), want %q", b, err, c.want)
+			}
+		})
+	}
+}
+
 // tarPipeEnv names the manifest for the process that TestTarStdoutClosed starts.
 const tarPipeEnv = "S3KOR_TEST_TAR_PIPE"
 

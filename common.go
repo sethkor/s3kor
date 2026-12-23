@@ -46,10 +46,16 @@ func refusedBucketRegion(err error) string {
 	return ""
 }
 
+// unknownAccessKey reports whether err is S3 not knowing the access key: a wrong one, or another partition's.
+func unknownAccessKey(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "InvalidAccessKeyId"
+}
+
 // checkBucket gives a client for the bucket's region: the session's own, unless detectRegion or it has none. The
 // region is then what GetBucketLocation says, or, where that fails, the header of the response to an unsigned
 // HeadBucket, which S3 sends even with its refusal. With no region set, both are asked in bucketListRegion, since the
-// SDK sends nothing without one.
+// SDK sends nothing without one; an access key unknown there, as one of GovCloud or China is, ends it.
 func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Client, err error) {
 	svc = sess.s3Client()
 	if !detectRegion && sess.cfg.Region != "" {
@@ -73,6 +79,12 @@ func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Cl
 
 	if msg, ok := noSuchBucket(err); ok {
 		return svc, fmt.Errorf("%s: %s", msg, bucket)
+	}
+
+	// Its credentials won't work in any region S3 would name then: the name may be another account's bucket's.
+	if sess.cfg.Region == "" && !sess.hasCustomEndpoint() && unknownAccessKey(err) {
+		return svc, fmt.Errorf("finding the region of bucket %s: %s doesn't know these credentials; AWS GovCloud (US) and "+
+			"China accounts need one of their own regions set, with --region: %w", bucket, region, err)
 	}
 
 	// Try getting the region via head-bucket, unsigned. Like aws-sdk-go v1's anonymous session, this client has the
