@@ -85,21 +85,29 @@ func TestCheckBucketRegion(t *testing.T) {
 // With no Region set, an access key that us-east-1 doesn't know, as one of GovCloud or China is, ends the lookup: a
 // bucket of that name there would be somebody else's. With a Region set and --detect-region, HeadBucket is still asked.
 func TestCheckBucketUnknownKey(t *testing.T) {
-	for region, wantErr := range map[string]bool{"": true, "eu-west-1": false} {
-		t.Run("Region "+region, func(t *testing.T) {
+	for _, c := range []struct {
+		region, code string
+		wantErr      bool
+	}{
+		{"", "InvalidAccessKeyId", true},
+		{"", "InvalidToken", true}, // of temporary credentials
+		{"", "AccessDenied", false},
+		{"eu-west-1", "InvalidAccessKeyId", false},
+	} {
+		t.Run(c.code+", Region "+c.region, func(t *testing.T) {
 			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
 				if r.Method == http.MethodHead {
 					return 403, http.Header{"X-Amz-Bucket-Region": {"ap-southeast-2"}}, ""
 				}
-				return 403, nil, s3Error("InvalidAccessKeyId")
+				return 403, nil, s3Error(c.code)
 			}}
 			sess := offlineSessionWith(t, fake)
-			sess.cfg.Region = region
-			_, err := checkBucket(sess, region != "", "my-bucket")
-			if wantErr && (err == nil || !strings.Contains(err.Error(), "--region") || len(fake.calls) != 1) {
+			sess.cfg.Region = c.region
+			_, err := checkBucket(sess, c.region != "", "my-bucket")
+			if c.wantErr && (err == nil || !strings.Contains(err.Error(), "--region") || len(fake.calls) != 1) {
 				t.Errorf("error %v, requests %q; want one naming --region, and no HeadBucket", err, fake.calls)
 			}
-			if !wantErr && err != nil {
+			if !c.wantErr && err != nil {
 				t.Error(err)
 			}
 		})

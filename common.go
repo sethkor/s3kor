@@ -46,10 +46,11 @@ func refusedBucketRegion(err error) string {
 	return ""
 }
 
-// unknownAccessKey reports whether err is S3 not knowing the access key: a wrong one, or another partition's.
+// unknownAccessKey reports whether err is S3 not knowing the access key, or its session token: a wrong one, or another
+// partition's.
 func unknownAccessKey(err error) bool {
 	var apiErr smithy.APIError
-	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "InvalidAccessKeyId"
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "InvalidAccessKeyId" || apiErr.ErrorCode() == "InvalidToken")
 }
 
 // checkBucket gives a client for the bucket's region: the session's own, unless detectRegion or it has none. The

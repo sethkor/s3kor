@@ -646,7 +646,7 @@ func (cp *BucketCopier) writeTarManifest(ctx context.Context, dst string) {
 }
 
 // writeManifestFile writes the manifest to path, over what is there unless noClobber. A file it made and couldn't
-// finish is removed.
+// finish is removed, and one that was there is emptied: cut off between two lines, it would pass for a complete one.
 func writeManifestFile(path string, manifest io.Reader, noClobber bool) error {
 	_, statErr := os.Lstat(path)
 	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
@@ -657,12 +657,17 @@ func writeManifestFile(path string, manifest io.Reader, noClobber bool) error {
 	if err != nil {
 		return err
 	}
+	info, infoErr := f.Stat()
 	_, err = io.Copy(f, manifest)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil && errors.Is(statErr, fs.ErrNotExist) {
+	switch {
+	case err == nil:
+	case errors.Is(statErr, fs.ErrNotExist):
 		_ = os.Remove(path)
+	case infoErr == nil && info.Mode().IsRegular():
+		_ = os.Truncate(path, 0)
 	}
 	return err
 }

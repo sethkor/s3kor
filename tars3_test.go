@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -712,5 +714,28 @@ func TestTarToS3MemoryBounded(t *testing.T) {
 	}
 	if n := uploaded.Load(); n < objects*size {
 		t.Errorf("uploaded %d bytes, want over %d", n, objects*size)
+	}
+}
+
+// A manifest file that can't be written to its end is never left cut off: a new one is removed, an old one emptied.
+func TestWriteManifestFileFails(t *testing.T) {
+	cut := func() io.Reader {
+		return io.MultiReader(strings.NewReader(`{"name":"a"}`+"\n"), iotest.ErrReader(errors.New("disk full")))
+	}
+	path := filepath.Join(t.TempDir(), "m.jsonl")
+	if err := writeManifestFile(path, cut(), false); err == nil {
+		t.Error("a new file: no error")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a new file: %v, want it removed", err)
+	}
+	if err := os.WriteFile(path, []byte("an older archive's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManifestFile(path, cut(), false); err == nil {
+		t.Error("an old file: no error")
+	}
+	if b, err := os.ReadFile(path); err != nil || len(b) != 0 {
+		t.Errorf("an old file: %q (%v), want it empty", b, err)
 	}
 }

@@ -1087,8 +1087,9 @@ func (a *tarArchive) copySpool() error {
 // emptySidecar drops what a failed write left in the sidecar, if it is a regular file: what went to a pipe is gone.
 func (a *tarArchive) emptySidecar() {
 	if info, err := a.sidecar.Stat(); err == nil && info.Mode().IsRegular() {
-		_ = a.sidecar.Truncate(0)
-		_, _ = a.sidecar.Seek(0, io.SeekStart)
+		if a.sidecar.Truncate(0) == nil {
+			_, _ = a.sidecar.Seek(0, io.SeekStart)
+		}
 	}
 }
 
