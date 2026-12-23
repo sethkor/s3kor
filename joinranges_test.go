@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/url"
 	"os"
@@ -626,18 +627,19 @@ func TestJoinRangesOneFolder(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		src, dst []string
-		ranges   bool // all of it by key range, from the prefix given
+		folders  []string // joined folder by folder: these; nil: all of it by key range, from the prefix given
 	}{
-		{"the same keys", keys, keys, true},
-		{"half the keys gone from the source", some(keys, func(i int) bool { return i%2 == 0 }), keys, true},
-		{"an empty destination", keys, nil, true},
-		{"an empty source", nil, keys, true},
-		{"a folder marker", append([]string{"logs/"}, keys...), keys, true},
-		{"two levels down", deep, deep, true},
-		{"folders after a flat start", append(slices.Clone(keys), folderKeys("logs/", []string{"x", "y"}, 300)...), keys, true},
-		{"another folder", append(slices.Clone(keys), folderKeys("", []string{"z"}, 300)...), keys, false},
-		{"a key beside it", append(slices.Clone(keys), "z"), keys, false},
-		{"the destination's in folders inside it", keys, folderKeys("logs/", []string{"a", "b", "c"}, 300), false},
+		{"the same keys", keys, keys, nil},
+		{"half the keys gone from the source", some(keys, func(i int) bool { return i%2 == 0 }), keys, nil},
+		{"an empty destination", keys, nil, nil},
+		{"an empty source", nil, keys, nil},
+		{"a folder marker", append([]string{"logs/"}, keys...), keys, nil},
+		{"two levels down", deep, deep, nil},
+		{"folders after a flat start", append(slices.Clone(keys), folderKeys("logs/", []string{"x", "y"}, 300)...), keys, nil},
+		{"another folder", append(slices.Clone(keys), folderKeys("", []string{"z"}, 300)...), keys, []string{"logs/", "z/"}},
+		{"a key beside it", append(slices.Clone(keys), "z"), keys, []string{"logs/"}},
+		{"the destination's in folders inside it", keys, folderKeys("logs/", []string{"a", "b", "c"}, 300),
+			[]string{"logs/a/", "logs/b/", "logs/c/"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if !slices.IsSorted(c.src) || !slices.IsSorted(c.dst) {
@@ -655,11 +657,13 @@ func TestJoinRangesOneFolder(t *testing.T) {
 				if rep.objects != int64(len(c.src)) {
 					t.Errorf("%d objects counted as found, want each of the %d once", rep.objects, len(c.src))
 				}
-				_, _, srcBegun := src.counts()
-				_, _, dstBegun := dst.counts()
-				if !c.ranges {
+				if c.folders != nil {
+					checkByFolder(t, "source", src, c.folders)
+					checkByFolder(t, "destination", dst, c.folders)
 					return
 				}
+				_, _, srcBegun := src.counts()
+				_, _, dstBegun := dst.counts()
 				if srcBegun+dstBegun == 0 {
 					t.Error("no ranges begun")
 				}
@@ -677,6 +681,28 @@ func TestJoinRangesOneFolder(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// checkByFolder checks that a side was joined folder by folder: each folder's keys were listed by its own prefix, and none
+// from the prefix given, "", but for the first page, which the choice is made from. Ranges may be begun in a folder.
+func checkByFolder(t *testing.T, side string, b *flatBucket, folders []string) {
+	t.Helper()
+	listed := map[string]bool{}
+	for _, in := range b.reqs {
+		if aws.ToString(in.Delimiter) != "" {
+			continue
+		}
+		prefix := aws.ToString(in.Prefix)
+		if prefix != "" {
+			listed[prefix] = true
+		} else if in.StartAfter != nil || in.ContinuationToken != nil {
+			t.Errorf("%s: listed from the prefix given after %q, want only its first page", side,
+				max(aws.ToString(in.StartAfter), aws.ToString(in.ContinuationToken)))
+		}
+	}
+	if got := slices.Sorted(maps.Keys(listed)); !slices.Equal(got, folders) {
+		t.Errorf("%s: folders %q listed by their own prefix, want %q", side, got, folders)
 	}
 }
 
