@@ -418,7 +418,7 @@ they come from:
 | Access key of an IAM user | Don't expire |
 | Role of an EC2 instance, ECS task or EKS pod | Renewed |
 | Profile that assumes a role | Renewed for as long as the source profile's own credentials work |
-| `credential_process` | Renewed by running it again, if it gives an `Expiration` and can answer with nobody there |
+| `credential_process` | Renewed by running it again, if it gives an `Expiration` and can answer with nobody there. Objects whose turn comes while it fails, even briefly, count as failed |
 | SSO (IAM Identity Center) | Renewed until the sign-in session ends. A new `aws sso login` during the run isn't picked up |
 | Temporary keys in the environment (`AWS_SESSION_TOKEN`) or pasted into a profile | **Never renewed** |
 
@@ -437,7 +437,7 @@ s3kor: the credentials of --profile work have expired: sign in again with aws ss
 
 (`--output=json` still has a record for each object.) A multipart upload under way can't be aborted without credentials,
 so S3 keeps its parts, and bills for them. The error then ends with the `s3kor rm --multi-part-only --upload-id` command
-that aborts it, to run once you've signed in again.
+that aborts it, to run once you've signed in again. It's quoted for a Unix shell, or for PowerShell on Windows.
 
 For a run that may take hours, above all [`--tar` to S3](#archiving-to-s3---tar-s3bucketkey), which starts again from the
 beginning if it fails:
