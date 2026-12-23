@@ -396,8 +396,10 @@ func (cp *BucketCopier) copySplitTar(ctx, interrupted context.Context) {
 	part := tarPartSize(min(plan.total, split.size))
 	// A source smaller than the split size has parts to match. If it has grown since it was sized, an archive of the whole
 	// split size may not fit in them, so it ends at what does and the rest goes in another: larger parts would take more
-	// memory than was said. Such an archive has no tenth to spare, only tarEstimate's allowance for metadata.
-	limit := min(split.size, transferSizes{part: part}.largestStream())
+	// memory than was said. A twentieth of what they hold stays spare, for metadata over tarEstimate's allowance. That is
+	// half of tarPartSize's tenth, so a source that hasn't grown is never cut short by it.
+	holds := transferSizes{part: part}.largestStream()
+	limit := min(split.size, holds-holds/20)
 	pieces := tarPieces{next: cp.listedObjects(), packer: tarPacker{limit: limit},
 		unordered: isDirectoryBucket(cp.source.Host)}
 	pieces.first, pieces.more = pieces.object()

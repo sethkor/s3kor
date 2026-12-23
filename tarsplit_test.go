@@ -328,7 +328,7 @@ func TestTarSplitListingFailsLater(t *testing.T) {
 }
 
 // A source that grows between the listing that sizes the archives and the one that is archived goes into more archives,
-// each of what the parts sized for the smaller source can hold. A new object too large for those has parts of its own.
+// each within what the parts sized for the smaller source can hold. A new object too large for those has parts of its own.
 func TestTarSplitSourceGrows(t *testing.T) {
 	saved := uploadPartLimit
 	defer func() { uploadPartLimit = saved }()
@@ -353,14 +353,14 @@ func TestTarSplitSourceGrows(t *testing.T) {
 		t.Fatal(err)
 	}
 	index := readIndex(t, dest)
-	// k00 to k08, k09 to k17, k18 and k19, large: ten of 1 MiB and their headers are over 10 MiB.
+	// k00 to k08, k09 to k17, k18 and k19, large: ten of 1 MiB are over 9.5 MiB, the 10 MiB less a twentieth.
 	if len(index.Archives) != 4 || !index.Complete || index.Objects != int64(len(grown)) {
 		t.Fatalf("index %+v, want a complete one of 4 archives and %d objects", index, len(grown))
 	}
 	var all []string
 	for _, a := range index.Archives {
-		if (a.Size > uploadPartLimit*minPartSize) != (a.FirstKey == "large") {
-			t.Errorf("%s: %d bytes, want at most %d but for the large object's", a.Name, a.Size, uploadPartLimit*minPartSize)
+		if most := uploadPartLimit * minPartSize * 19 / 20; (a.Size > most) != (a.FirstKey == "large") {
+			t.Errorf("%s: %d bytes, want at most %d but for the large object's", a.Name, a.Size, most)
 		}
 		entries := readTar(t, bytes.NewReader(dest.objects[a.Name]))
 		for _, e := range entries[:len(entries)-1] {
