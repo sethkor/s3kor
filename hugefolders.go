@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 
@@ -223,7 +224,14 @@ func (r *race) handOver(ctx context.Context, api s3.ListObjectsV2APIClient, inpu
 	if err == nil {
 		n = len(page.Contents)
 	}
-	if n == 0 || !ascending(page.Contents, seen) {
+	switch {
+	case err != nil:
+	case n == 0:
+		err = errNoKeys
+	case !ascending(page.Contents, seen):
+		err = errKeyOrder
+	}
+	if err != nil {
 		r.noJumps(err)
 		return ""
 	}
@@ -263,11 +271,17 @@ const maxKeyBytes = 1024
 // canJump reports whether the serial listing can jump past folder before it is listed: to its name and lastChar.
 func canJump(folder string) bool { return len(folder)+len(lastChar) <= maxKeyBytes }
 
+// Why there are no more jumps (noJumps), where the store answered: these, or errKeyOrder. They are only logged.
+var (
+	errNoKeys          = errors.New("no keys after the last one given in a huge folder")
+	errJumpedToNothing = errors.New("a start-after answered with nothing, where there is more")
+)
+
 // noJumps ends the jumps past folders, and the handing over, for the rest of the listing: a listing from a start-after
 // failed (why), or didn't answer as it should. Any failure counts, one that might have passed (throttling, after its
 // retries) too: that costs speed, never a key.
 func (r *race) noJumps(why error) {
-	zap.S().Debugf("listing: no more jumps past folders (error %v)", why)
+	zap.S().Debugf("listing: no more jumps past folders: %v", why)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stay = true
