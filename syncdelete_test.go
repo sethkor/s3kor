@@ -1356,3 +1356,25 @@ func TestSyncDeleteDownloadExcludedUncleanKey(t *testing.T) {
 		}
 	}
 }
+
+// A page can be empty with more to follow (listWholeFolders), so the check goes on to the first page with keys: an
+// empty one once let the deletes through.
+func TestCheckNotOneBucketEmptyFirstPage(t *testing.T) {
+	client := func() *s3.Client {
+		o := listedOptions()
+		o.HTTPClient = httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Query().Get("continuation-token") == "" {
+				return okResponse(`<ListBucketResult><IsTruncated>true</IsTruncated>` +
+					`<NextContinuationToken>t2</NextContinuationToken></ListBucketResult>`), nil
+			}
+			return okResponse(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>new/a</Key><Size>1</Size>` +
+				`<ETag>"e"</ETag><LastModified>2026-01-01T00:00:00Z</LastModified></Contents></ListBucketResult>`), nil
+		})
+		return s3.New(o)
+	}
+	sy := syncerFor(t, "s3://b/new", "s3://b/new", nil, nil)
+	sy.svc, sy.destSvc = client(), client()
+	if err := sy.checkNotOneBucket("new", "new"); err == nil || !strings.Contains(err.Error(), `"new/a"`) {
+		t.Errorf("checkNotOneBucket = %v, want a refusal naming new/a", err)
+	}
+}

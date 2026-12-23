@@ -1201,15 +1201,16 @@ Defaults to `STANDARD`
 ### Directory buckets (S3 Express One Zone)
 `cp`, `mv` and `sync` write to a directory bucket (`--x-s3`) as to any other, but for what S3 doesn't take there:
 
-- No storage class or ACL is sent, so an object gets the bucket's own class. Giving `--acl`, `--tags` or a
-  `--storage-class` other than `ONEZONE_IA` (the class of a directory bucket in a Local Zone) is refused before
-  anything is written.
+- No ACL is sent, and no storage class unless you give `--storage-class ONEZONE_IA` (the class of a directory bucket in
+  a Local Zone), so an object gets the bucket's own class. Giving `--acl`, `--tags` or any other `--storage-class` is
+  refused before anything is written.
 - No encryption is sent unless you give `--sse` or `--sse-kms-key-id`: the bucket's default encryption applies, and S3
   wants a request that names one to match it.
 - An S3 to S3 copy of an object that has tags fails, since the copy can't keep them. (Where s3kor can't see the tags,
   without `s3:GetObjectTagging` on the source, a `cp` or `sync` that uploads or copies in parts leaves them out.)
 - S3 lists a directory bucket only by whole folders. For a source or destination that doesn't end in `/`, one object's
-  key included, s3kor lists the folder it is in and picks out what matches, which takes longer in a large folder.
+  key included, s3kor lists everything in the folder it is in, subfolders too, and picks out what matches: for
+  `s3://bucket--x-s3/file.txt`, the whole bucket. That takes longer, and more list requests, the more there is.
 
 The credentials need `s3express:CreateSession` on the bucket ([IAM permissions](#iam-permissions)).
 

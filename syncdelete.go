@@ -229,7 +229,7 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 }
 
 // checkNotOneBucket refuses a --delete whose source and destination, of one name, turn out to be one bucket: it lists
-// the first page (up to 1,000 keys) under overlap, the part of the bucket that is in both the source and the deletes'
+// the first page with any keys (up to 1,000; a directory bucket's can be empty with more to follow, listWholeFolders) under overlap, the part of the bucket that is in both the source and the deletes'
 // scope, through each side's client. In one bucket the two pages hold the same objects, so one that is the same on
 // both sides (sameListed) is enough to refuse; a copy in another bucket normally has a modified time of its own. Two
 // buckets are refused too, the safe way round, if they were written in the same second or by a replication that keeps
@@ -239,13 +239,18 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 // then compared instead.
 func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
 	page := func(svc *s3.Client, side, prefix string) ([]types.Object, error) {
-		out, err := svc.ListObjectsV2(context.Background(),
-			&s3.ListObjectsV2Input{Bucket: aws.String(sy.source.Host), Prefix: aws.String(prefix)})
-		if err != nil {
-			return nil, fmt.Errorf("--delete: checking that the source and destination, both s3://%s, aren't one bucket: "+
-				"listing the %s: %w", sy.source.Host, side, err)
+		pages := newPager(svc, s3.ListObjectsV2Input{Bucket: aws.String(sy.source.Host), Prefix: aws.String(prefix)})
+		for pages.more() {
+			out, err := pages.next(context.Background())
+			if err != nil {
+				return nil, fmt.Errorf("--delete: checking that the source and destination, both s3://%s, aren't one bucket: "+
+					"listing the %s: %w", sy.source.Host, side, err)
+			}
+			if len(out.Contents) > 0 {
+				return out.Contents, nil
+			}
 		}
-		return out.Contents, nil
+		return nil, nil
 	}
 	overlap := max(src, scope) // one is a prefix of the other, so max is the longer
 	atSource, err := page(sy.svc, "source", overlap)
