@@ -125,6 +125,11 @@ Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 | `xregion` | us-east-1 | `--detect-region`, and copies, `sync` and `mv` across Regions |
 | `restore` | ap-southeast-2 | unversioned, objects expire after 14 days: real restores (below); the only bucket the role may restore in |
 
+And one S3 Express One Zone directory bucket, `sethkor-s3kor-test-express--apse2-az1--x-s3` in ap-southeast-2, for
+`--start-after` and `--stop-at` where keys aren't listed in order (`awsexpress_test.go`). Its objects expire after a day.
+The test skips itself while the bucket, or the role's `s3express:CreateSession` on it, is missing. Once both are there,
+set the `aws-integration` environment's variable `S3KOR_AWS_EXPRESS_READY` to `1`: a missing one then fails the test.
+
 Each run also makes, and removes, two buckets of its own: `sethkor-s3kor-mb-RUN` in us-east-1 (`mb` and `rb`), and
 `sethkor-s3kor-mb-RUN-all` in ap-southeast-2, where `TestAWSScratch` runs `rm -r --all-versions --multi-part` on the
 whole bucket, then `rb`.

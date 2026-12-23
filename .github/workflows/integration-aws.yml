@@ -112,6 +112,8 @@ jobs:
       # 1 once the restore bucket and the role's s3:RestoreObject on it exist (CONTRIBUTING.md): the restore tests'
       # skips for their absence then fail instead. An aws-integration environment variable, so it's set without a PR.
       S3KOR_AWS_RESTORE_READY: ${{ vars.S3KOR_AWS_RESTORE_READY }}
+      # The same, for the directory bucket and the role's s3express:CreateSession on it (awsexpress_test.go).
+      S3KOR_AWS_EXPRESS_READY: ${{ vars.S3KOR_AWS_EXPRESS_READY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
