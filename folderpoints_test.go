@@ -111,7 +111,7 @@ func TestSplitAtFolders(t *testing.T) {
 // first in one layout, and once a big one has been in the other.
 //
 // Listings whose requests end at the same instant go on in any order, which decides the ranges begun next, so the time
-// varies by some rounds from run to run. Each run must be split well; the two ways are compared by their medians.
+// varies by some rounds from run to run. Each run with folders must be split well; the two ways are compared by their medians.
 func TestSplitAtFoldersSmall(t *testing.T) {
 	oneBig := append(numbered("k", 150), folderKeys("", []string{"m"}, 5000)...)
 	for i := range 90 {

@@ -169,7 +169,7 @@ func (c *trackedCredentials) fix() string {
 	case c.from(aws.CredentialSourceProfileSourceProfile): // the profile only names a role: the sign-in is another's
 		return "sign in again with " + login + " --profile and the profile's source_profile"
 	case profile != "":
-		login += " --profile " + shellQuote(profile)
+		login += printedFlag(runtime.GOOS, "--profile", profile)
 	}
 	return "sign in again with " + login
 }
@@ -256,8 +256,8 @@ func (cp *BucketCopier) withLeftover(key string, err error) error {
 	if !left {
 		return err
 	}
-	return &leftoverUpload{err: err, command: "s3kor rm --multi-part-only --upload-id " + shellQuote(id) + cp.destFlags +
-		rawFlag(key) + " " + shellQuote(s3URI(cp.dest.Host, key))}
+	return &leftoverUpload{err: err, command: "s3kor rm --multi-part-only" + printedFlag(runtime.GOOS, "--upload-id", id) +
+		cp.destFlags + rawFlag(key) + " " + shellQuote(s3URI(cp.dest.Host, key))}
 }
 
 // rawFlag is --raw for a key that rm would otherwise read as a pattern.
@@ -272,13 +272,13 @@ func rawFlag(key string) string {
 func (s *awsSession) rerunFlags(svc *s3.Client) string {
 	flags := ""
 	if c, ok := s.cfg.Credentials.(*trackedCredentials); ok && c.profile != "" {
-		flags += " --profile " + shellQuote(c.profile)
+		flags += printedFlag(runtime.GOOS, "--profile", c.profile)
 	}
 	if region := svc.Options().Region; region != "" && region != customEndpointRegion {
-		flags += " --region " + shellQuote(region)
+		flags += printedFlag(runtime.GOOS, "--region", region)
 	}
 	if s.endpoint != nil {
-		flags += " --custom-endpoint-url " + shellQuote(*s.endpoint)
+		flags += printedFlag(runtime.GOOS, "--custom-endpoint-url", *s.endpoint)
 	}
 	if s.requestPayer {
 		flags += " --request-payer requester"
@@ -290,6 +290,15 @@ func (s *awsSession) rerunFlags(svc *s3.Client) string {
 		flags += " --no-verify-ssl"
 	}
 	return flags
+}
+
+// printedFlag is flag name with value, after a space, for a printed command on the platform goos. A value that starts with
+// - goes in one argument with its flag: in one of its own it is taken for another flag, however it is quoted.
+func printedFlag(goos, name, value string) string {
+	if strings.HasPrefix(value, "-") {
+		return " " + quoteFor(goos, name+"="+value)
+	}
+	return " " + name + " " + quoteFor(goos, value)
 }
 
 // shellQuote quotes s where it needs it, for the shell a printed command is most likely run in: PowerShell on Windows,
@@ -307,7 +316,7 @@ func quoteFor(goos, s string) string {
 	plain := func(r rune) bool {
 		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(symbols, r)
 	}
-	// PowerShell takes a bare --% as its own (what follows goes unparsed), and 5.1 splits a bare -a.b in two.
+	// PowerShell parses a bare word that starts with - as a parameter: 5.1 splits -a.b in two, for one.
 	dash := goos == "windows" && strings.HasPrefix(s, "-")
 	if s != "" && !dash && strings.IndexFunc(s, func(r rune) bool { return !plain(r) }) < 0 {
 		return s

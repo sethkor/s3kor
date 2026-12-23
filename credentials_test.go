@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/alecthomas/kingpin/v2"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/ssocreds"
@@ -422,6 +423,33 @@ func TestErrorLinesKeepsEveryError(t *testing.T) {
 	two := fmt.Errorf("both %w and %w", errors.New("a"), errors.New("b"))
 	if got := errorLines(two); !slices.Equal(got, []string{"both a and b"}) {
 		t.Errorf("lines %q, want the error's own text", got)
+	}
+}
+
+// A value that starts with - is printed so that the command's own parser takes it for the flag's value, not for a flag.
+func TestPrintedFlag(t *testing.T) {
+	for _, tt := range []struct{ value, posix, powershell string }{
+		{"work", " --profile work", " --profile work"},
+		{"my work", " --profile 'my work'", " --profile 'my work'"},
+		{"-a.b", " --profile=-a.b", " '--profile=-a.b'"},
+		{"-my work", " '--profile=-my work'", " '--profile=-my work'"},
+		{"--%", " --profile=--%", " '--profile=--%'"},
+	} {
+		if got := printedFlag("linux", "--profile", tt.value); got != tt.posix {
+			t.Errorf("printedFlag(linux, %q) = %s, want %s", tt.value, got, tt.posix)
+		}
+		if got := printedFlag("windows", "--profile", tt.value); got != tt.powershell {
+			t.Errorf("printedFlag(windows, %q) = %s, want %s", tt.value, got, tt.powershell)
+		}
+	}
+	// As the shell passes them on.
+	for args, want := range map[string]bool{"--profile=-a.b": true, "--profile\n-a.b": false} {
+		app := kingpin.New("test", "")
+		profile := app.Flag("profile", "").String()
+		_, err := app.Parse(strings.Split(args, "\n"))
+		if got := err == nil && *profile == "-a.b"; got != want {
+			t.Errorf("%q: profile %q, error %v; want it read as the value: %v", args, *profile, err, want)
+		}
 	}
 }
 
