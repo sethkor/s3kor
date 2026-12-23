@@ -427,6 +427,12 @@ Flags:
       --tar-manifest=FILE        With --tar: also write the archive's manifest
                                  to FILE (or s3://bucket/key with an S3 --tar,
                                  once the archive is uploaded).
+      --tar-split=SIZE           With --tar s3://bucket/name.tar: write
+                                 name-00001.tar, name-00002.tar and on,
+                                 each a whole archive of up to SIZE,
+                                 then name-index.json. For a source over 5 TiB,
+                                 the most for one archive. SIZE needs its unit,
+                                 from 1GiB to 5TiB: 1TiB is a good start.
       --version-id=ID            Copy this version of the source object rather
                                  than its current one: an S3 source naming one
                                  object, without -r or --tar

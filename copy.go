@@ -105,6 +105,8 @@ type BucketCopier struct {
 	tar           *tarCopier // --tar (tar.go), or nil
 	// tarUpload is set for --tar to S3 (withTarUpload, tars3.go): dest is the archive's, uploaded from here.
 	tarUpload bool
+	// tarSplitSize is --tar-split (withTarSplit, tarsplit.go), 0 without it.
+	tarSplitSize int64
 	// dryRun (--dry-run) reports each object as it would be copied, and copies nothing (wouldDo).
 	dryRun bool
 	// skipArchived (--skip-archived) skips a source S3 won't read because it's archived, rather than failing it

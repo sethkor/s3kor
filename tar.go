@@ -320,20 +320,36 @@ func (cp *BucketCopier) copyS3ToTar() {
 // archiveAllObjects writes every listed object to the archive (archiveObjects), then the manifest.
 func (cp *BucketCopier) archiveAllObjects() {
 	defer cp.wg.Done()
-	cp.archiveObjects()
+	cp.archiveObjects(cp.listedObjects())
 	if err := cp.tar.archive.finish(); err != nil {
 		cp.errors <- copyError{error: err}
 	}
 	close(cp.errors)
 }
 
-// archiveObjects writes every listed object to the archive, in the order the downloads finish, and returns once they
-// all have, holding every thread. Objects of up to one part each take a --concurrent thread and their size of the
+// listedObjects gives the source's objects one at a time, as they are listed, and false once there are no more.
+func (cp *BucketCopier) listedObjects() func() (types.Object, bool) {
+	var page []types.Object
+	return func() (types.Object, bool) {
+		for len(page) == 0 {
+			var ok bool
+			if page, ok = <-cp.srcObjects; !ok {
+				return types.Object{}, false
+			}
+		}
+		object := page[0]
+		page = page[1:]
+		return object, true
+	}
+}
+
+// archiveObjects writes every object next gives to the archive, in the order the downloads finish, and returns once they
+// all have. Objects of up to one part each take a --concurrent thread and their size of the
 // memory cap (tarBufferBytes), are downloaded whole into memory, and are written as soon as the archive is free. Larger
 // ones queue, as downloads' do (largeQueueSize), and one goroutine streams them into the archive one at a time, which
 // holds the archive meanwhile: a tar entry's data can't be interleaved. Nothing holding the archive waits for a thread
 // or for memory, so there is no deadlock; a small object holding a thread waits for the archive.
-func (cp *BucketCopier) archiveObjects() {
+func (cp *BucketCopier) archiveObjects(next func() (types.Object, bool)) {
 	t := cp.tar
 	large := make(chan types.Object, largeQueueSize)
 	streamed := make(chan struct{})
@@ -343,23 +359,22 @@ func (cp *BucketCopier) archiveObjects() {
 			t.addLarge(cp, object)
 		}
 	}()
-	for item := range cp.srcObjects {
+	for object, ok := next(); ok; object, ok = next() {
 		if t.archive.broken() {
 			cp.srcLister.stop() // nothing more can be archived: end the listing, and drain what it already sent
 			continue
 		}
-		for _, object := range item {
-			if !isFolderMarker(object) && cp.sizes.isLargeDownload(object.Size) { // --tar takes no --part-size: the default
-				large <- object
-				continue
-			}
-			cp.threads.acquire(1)
-			go t.addSmall(cp, object)
+		if !isFolderMarker(object) && cp.sizes.isLargeDownload(object.Size) { // --tar takes no --part-size: the default
+			large <- object
+			continue
 		}
+		cp.threads.acquire(1)
+		go t.addSmall(cp, object)
 	}
 	close(large)
 	<-streamed
-	cp.threads.acquire(cap(cp.threads))
+	cp.threads.acquire(cap(cp.threads)) // every download has ended
+	cp.threads.release(cap(cp.threads)) // for the next archive (--tar-split)
 }
 
 // reportObject sends a failure to archive object, unless it is errArchiveFailed, which finish reports once, or the run has

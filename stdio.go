@@ -337,7 +337,7 @@ func (cp *BucketCopier) copyStdinToS3() {
 	}
 	parts := &partProgress{rep: cp.rep}
 	sizes := transferSizes{part: stdinPartSize(cp.sizes.part, cp.expectedSize), threshold: cp.sizes.threshold}
-	err := cp.uploadStream(ctx, key, body, stdinContentType, sizes, parts.listen)
+	_, err := cp.uploadStream(ctx, key, body, stdinContentType, sizes, parts.listen)
 	switch {
 	case err == nil:
 		cp.rep.done(objectEvent{op: opUpload, src: stdio, dst: dst, bytes: body.n, reported: parts.reported.Load()})
@@ -351,9 +351,9 @@ func (cp *BucketCopier) copyStdinToS3() {
 
 // uploadStream uploads body, read once and in order, to the destination object key: stdin, or a tar archive and its
 // manifest (tars3.go). contentType is its Content-Type without --content-type or --no-guess-mime-type. An upload that
-// fails, or whose body does, or whose ctx is cancelled, is aborted.
+// fails, or whose body does, or whose ctx is cancelled, is aborted. It returns the object's ETag.
 func (cp *BucketCopier) uploadStream(ctx context.Context, key string, body io.Reader, contentType string,
-	sizes transferSizes, optFns ...func(*transfermanager.Options)) error {
+	sizes transferSizes, optFns ...func(*transfermanager.Options)) (etag string, err error) {
 	input := cp.template
 	input.Key = aws.String(key)
 	input.Body = body
@@ -361,13 +361,16 @@ func (cp *BucketCopier) uploadStream(ctx context.Context, key string, body io.Re
 		input.ContentType = aws.String(contentType)
 	}
 	input.IfNoneMatch = cp.ifNoneMatch() // on the PutObject, or the CompleteMultipartUpload
-	_, err := cp.uploadManager.UploadObject(ctx, &input, append(optFns, func(o *transfermanager.Options) {
+	out, err := cp.uploadManager.UploadObject(ctx, &input, append(optFns, func(o *transfermanager.Options) {
 		o.PartSizeBytes = sizes.partSize()
 		o.Concurrency = sizes.streamParts(cap(cp.threads))
 		o.FailTimeout = streamAbortTimeout
 		o.MaxUploadParts = uploadPartLimit
 	})...)
-	return err
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.ETag), nil
 }
 
 // streamError explains an upload from stdin's err, at sizes after read bytes of stdin: an interrupt, S3's 10,000
