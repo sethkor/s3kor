@@ -733,8 +733,9 @@ already finish in none. How s3kor decides:
   listed, by key range (below), so a few huge folders are shared out too. The listing one page at a time then jumps past
   such folders without waiting for them. If it is inside a huge folder itself, it asks for the rest by the folder's own
   prefix, from the last key it gave (`start-after`), hands that to a listing with nothing to do, and jumps past the
-  folder. If that request fails, or the store ignores `start-after`, it keeps the folder and goes on;
-  if the store refuses such a jump, it pages through the folder, dropping its keys.
+  folder. If that request fails or gives no keys, or the store ignores `start-after`, it keeps the folder and goes on;
+  if the store refuses such a jump, or answers it with nothing where the listing with `/` as the delimiter found more, it
+  pages through the folder, dropping its keys. Either way it makes no more jumps.
 - A level of a single folder (the prefix `data` without its `/`, or a bucket whose keys are all under one folder) is
   gone down into, up to 4 levels, to find folders to list alongside. If that folder starts with a page of 1,000 keys in
   no folder, and more follow, the listing goes on by key range instead (below).

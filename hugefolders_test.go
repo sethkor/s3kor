@@ -80,6 +80,9 @@ func TestListHugeFolderKept(t *testing.T) {
 			}
 			return out, nil
 		}},
+		{"answered with nothing", func(*flatBucket) (*s3.ListObjectsV2Output, error) {
+			return &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}, nil
+		}},
 		{"its last page, with a key given already", func(*flatBucket) (*s3.ListObjectsV2Output, error) {
 			return &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false), Contents: []types.Object{
 				{Key: aws.String("a/2999"), Size: aws.Int64(1)}, {Key: aws.String("a/0000"), Size: aws.Int64(1)}}}, nil
@@ -179,6 +182,38 @@ func TestListHugeFoldersRefused(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A store that answers a jump, or every start-after, with nothing at all: the keys after the folder are still given, as the
+// delimited listing says there are some.
+func TestListHugeFoldersAnsweredWithNothing(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		keys []string
+	}{
+		{"a key after them", append(folderKeys("", []string{"a", "b"}, 3000), "z")},
+		{"small folders after them", append(folderKeys("", []string{"a", "b"}, 3000), folderKeys("", []string{"c", "d"}, 2)...)},
+		{"a key beside the folder gone down into", append(folderKeys("logs/", []string{"a", "b"}, 3000), "z")},
+	} {
+		for _, only := range []string{lastChar, ""} {
+			t.Run(fmt.Sprintf("%s, start-after ending in %q", c.name, only), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := withDelimiter(&flatBucket{keys: c.keys, pageSize: 100, delay: 5 * time.Millisecond})
+					answer := b.before
+					b.before = func(ctx context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+						if in.StartAfter != nil && strings.HasSuffix(*in.StartAfter, only) {
+							return &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)}, nil
+						}
+						return answer(ctx, in)
+					}
+					got, err := listed(t.Context(), b, "", 16)
+					if err != nil || !slices.Equal(got, c.keys) {
+						t.Fatalf("error %v, listed %d keys, want %d, each once", err, len(got), len(c.keys))
+					}
+				})
+			})
+		}
 	}
 }
 

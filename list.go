@@ -781,9 +781,15 @@ type race struct {
 
 	// For the workers that help with folders still being listed (hugefolders.go):
 	shared *folderHelp
-	sent   bool // every folder of the level has been given out, and the store has refused no jump (noJumps)
+	sent   bool // every folder of the level has been given out
 	owns   int  // folders whose own listing has answered
-	keep   bool // the serial listing hands over no folder: one couldn't be
+	// stay is set once a listing from a start-after hasn't answered as it should: the serial listing then jumps past no
+	// folder, and hands none over (noJumps).
+	stay bool
+	// greatest is the last entry of the level, and beside whether a key comes after the folder gone down into, at a level
+	// above: what a jump should find (missing). Set only once each level has been read in full.
+	greatest string
+	beside   bool
 	// within is the folder all the keys of the serial listing's last pages were in ("" for none), pages of them.
 	within string
 	pages  int
@@ -1040,10 +1046,10 @@ func (r *race) serial(ctx context.Context, api, side s3.ListObjectsV2APIClient, 
 			pages = newPager(api, in)
 		}
 		next, err := pages.next(ctx)
-		if token := page.NextContinuationToken; err != nil && strings.HasSuffix(after, lastChar) && ctx.Err() == nil &&
-			aws.ToString(token) != "" {
-			// A jump past a folder still being listed, to a name no key has, which a store may refuse: page through it,
-			// whatever the failure was (noJumps).
+		if token := page.NextContinuationToken; after != "" && ctx.Err() == nil && aws.ToString(token) != "" &&
+			((err != nil && strings.HasSuffix(after, lastChar)) || (err == nil && r.missing(next, after))) {
+			// Either a jump past a folder still being listed failed, which goes to a name no key has, as a store may refuse;
+			// or a jump found nothing, where there is more. So page through the folder.
 			r.noJumps(err)
 			in := input
 			in.ContinuationToken = token
@@ -1339,6 +1345,7 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 			note(entry{}) // the level's end
 			r.mu.Lock()
 			maps.Copy(r.next, links)
+			r.greatest = latest
 			r.mu.Unlock()
 		}
 		for _, f := range queue {
@@ -1356,6 +1363,11 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 		}
 	}
 	if !chosen && first != "" {
+		if after != nil {
+			r.mu.Lock()
+			r.beside = true
+			r.mu.Unlock()
+		}
 		return first, nil // descend is set: first was held only then
 	}
 	return "", nil // the level's folders sent, or none

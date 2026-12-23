@@ -195,7 +195,7 @@ func (r *race) leave(f *hugeFolder) {
 func (r *race) toHandOver() (folder, seen string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.sent || r.keep || r.refused || r.owns == 0 || r.within == "" || r.pages < spanAfterPages ||
+	if !r.sent || r.stay || r.refused || r.owns == 0 || r.within == "" || r.pages < spanAfterPages ||
 		r.taken[r.within] != nil || !canJump(r.within) {
 		return "", ""
 	}
@@ -207,7 +207,8 @@ func (r *race) toHandOver() (folder, seen string) {
 //
 // The serial listing asks for the folder's next page itself, by the folder's own prefix from the last key it gave, in place
 // of its own next page. Only if that answers as it should is the folder handed over. If it fails, or gives a key out of
-// order, as a store that ignores start-after does, nothing has changed: the serial listing goes on, and hands nothing over again.
+// order, as a store that ignores start-after does, or none at all, which may be the folder's end or a store that answers
+// a start-after with nothing (rangesMeet), nothing has changed: the serial listing goes on, one page at a time (noJumps).
 func (r *race) handOver(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	emit func([]types.Object)) (after string) {
 	folder, seen := r.toHandOver()
@@ -218,25 +219,22 @@ func (r *race) handOver(ctx context.Context, api s3.ListObjectsV2APIClient, inpu
 	in.Prefix, in.StartAfter, in.ContinuationToken = aws.String(folder), aws.String(seen), nil
 	pages := newPager(api, in)
 	page, err := pages.next(ctx)
-	if err != nil || !ascending(page.Contents, seen) {
-		zap.S().Debugf("listing %q: not handed over, listed one page at a time (error %v)", folder, err)
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.keep = true
+	n := 0
+	if err == nil {
+		n = len(page.Contents)
+	}
+	if n == 0 || !ascending(page.Contents, seen) {
+		r.noJumps(err)
 		return ""
 	}
-	t := &taken{owned: true, more: pages.more(), done: !pages.more(), last: seen}
-	if n := len(page.Contents); n > 0 {
-		t.last = aws.ToString(page.Contents[n-1].Key)
-	}
+	t := &taken{owned: true, more: pages.more(), done: !pages.more(),
+		last: aws.ToString(page.Contents[n-1].Key)}
 	r.mu.Lock()
 	r.taken[folder] = t // only the serial listing gives this folder's keys, and it is here
 	after = r.past(folder)
 	r.mu.Unlock()
 	if !t.more {
-		if len(page.Contents) > 0 {
-			emit(page.Contents)
-		}
+		emit(page.Contents)
 		return after
 	}
 	in.StartAfter = nil // each range has its own
@@ -265,20 +263,35 @@ const maxKeyBytes = 1024
 // canJump reports whether the serial listing can jump past folder before it is listed: to its name and lastChar.
 func canJump(folder string) bool { return len(folder)+len(lastChar) <= maxKeyBytes }
 
-// noJumps ends the jumps past folders not listed yet, and the handing over, for the rest of the listing: one failed. Any
-// failure counts, one that might have passed (throttling, after its retries) too: that costs speed, never a key.
+// noJumps ends the jumps past folders, and the handing over, for the rest of the listing: a listing from a start-after
+// failed (why), or didn't answer as it should. Any failure counts, one that might have passed (throttling, after its
+// retries) too: that costs speed, never a key.
 func (r *race) noJumps(why error) {
-	zap.S().Debugf("listing: no more jumps past folders still being listed: %v", why)
+	zap.S().Debugf("listing: no more jumps past folders (error %v)", why)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.sent = false
+	r.stay = true
+}
+
+// missing reports whether page, the answer to a jump to after, ends the listing though there is more after it: a store may
+// answer a start-after with nothing at all (rangesMeet). Keys deleted since are taken for that too, which costs requests only.
+func (r *race) missing(page *s3.ListObjectsV2Output, after string) bool {
+	if len(page.Contents) > 0 || aws.ToBool(page.IsTruncated) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.beside || r.greatest > after
 }
 
 // past is where the serial listing goes on from after folder, one taken: past it and the folders taken right after it, each
 // if it is listed, or, once every folder has been given out, if it has more than a page. Those are listed in full by their
 // own listings, or the whole listing fails, so paging through them would only drop their keys. "" if that is no further
-// than it has got. r.mu is held.
+// than it has got, or there are to be no jumps. r.mu is held.
 func (r *race) past(folder string) (after string) {
+	if r.stay {
+		return ""
+	}
 	for f := folder; f != ""; f = r.next[f] {
 		t := r.taken[f]
 		if t == nil {
