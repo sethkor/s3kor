@@ -32,6 +32,9 @@ on only if that doesn't suit.
   their downloads finished.) This isn't so for a **directory bucket** (S3 Express One Zone, a name ending in `--x-s3`),
   which doesn't list in key order: its archives' ranges overlap, and another run may split it differently.
 - An archive can be a little smaller than the split size: s3kor allows for metadata that a listing doesn't show.
+- A source that was smaller than the split size when s3kor sized it, and has grown a lot by the time it is archived, goes
+  into more and smaller archives, in the memory s3kor said it would use. (A new object too large for those still gets an
+  archive to itself, which can take more.)
 
 ## Choosing the size
 
@@ -196,14 +199,17 @@ s3kor cat s3://dest-bucket/src-index.json | jq '{complete, archives: (.archives 
 Extract everything, an archive at a time, without storing the archives themselves:
 
 ```
-set -o pipefail
-s3kor cat s3://dest-bucket/src-index.json | jq -r '.archives[].name' | while read -r name; do
-  s3kor cat "s3://dest-bucket/$name" < /dev/null | tar -xf - -C /restore || { echo "stopped at $name" >&2; exit 1; }
-done && echo "all extracted"
+(
+  set -o pipefail
+  s3kor cat s3://dest-bucket/src-index.json | jq -r '.archives[].name' | while read -r name; do
+    s3kor cat "s3://dest-bucket/$name" < /dev/null | tar -xf - -C /restore || { echo "stopped at $name" >&2; exit 1; }
+  done && echo "all extracted"
+)
 ```
 
 It has all worked only if it ends with `all extracted`. Each archive's own `s3kor-manifest.jsonl` lands at the top of
-the folder, over the one before: delete the last. (That is bash or zsh.)
+the folder, over the one before: delete the last. (That is bash or zsh. The outer brackets keep `exit` and `pipefail`
+out of your own shell.)
 
 Find the archive that a key is in, then extract that object alone:
 

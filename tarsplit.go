@@ -172,10 +172,10 @@ func (cp *BucketCopier) newTarSplit(detectRegion bool, up *tarUpload, manifestPa
 	return split, nil
 }
 
-// tarPacker decides where each piece ends: it takes objects while the archive can't pass the split size, metadata
-// included. An object too large for that is a piece by itself.
+// tarPacker decides where each piece ends: it takes objects while the archive can't pass limit, metadata included. An
+// object too large for that is a piece by itself.
 type tarPacker struct {
-	split int64
+	limit int64
 	cur   tarEstimate
 }
 
@@ -184,7 +184,7 @@ type tarPacker struct {
 func (p *tarPacker) add(object types.Object) bool {
 	next := p.cur
 	next.add(object)
-	if next.most() > p.split && p.cur.objects > 0 {
+	if next.most() > p.limit && p.cur.objects > 0 {
 		return false
 	}
 	p.cur = next
@@ -210,7 +210,7 @@ type tarSplitPlan struct {
 
 // planTarSplit lists the source once, to size the archives.
 func (cp *BucketCopier) planTarSplit(ctx context.Context) (tarSplitPlan, tarEstimate, error) {
-	packer := tarPacker{split: cp.tarSplitSize}
+	packer := tarPacker{limit: cp.tarSplitSize}
 	var plan tarSplitPlan
 	est, err := cp.estimateTar(ctx, func(object types.Object) {
 		if plan.pieces == 0 || !packer.add(object) {
@@ -393,10 +393,14 @@ func (cp *BucketCopier) copySplitTar(ctx, interrupted context.Context) {
 	go listObjectsReported(cp.srcLister, true, "source")
 
 	index := tarIndex{Version: tarIndexVersion, Source: cp.sourceURI(), SplitSize: split.size, Archives: []tarIndexEntry{}}
-	pieces := tarPieces{next: cp.listedObjects(), packer: tarPacker{split: split.size},
+	part := tarPartSize(min(plan.total, split.size))
+	// A source smaller than the split size has parts to match. If it has grown since it was sized, an archive of the whole
+	// split size may not fit in them, so it ends at what does and the rest goes in another: larger parts would take more
+	// memory than was said. Such an archive has no tenth to spare, only tarEstimate's allowance for metadata.
+	limit := min(split.size, transferSizes{part: part}.largestStream())
+	pieces := tarPieces{next: cp.listedObjects(), packer: tarPacker{limit: limit},
 		unordered: isDirectoryBucket(cp.source.Host)}
 	pieces.first, pieces.more = pieces.object()
-	part := tarPartSize(min(plan.total, split.size))
 	ok := true
 	if !pieces.more { // no first object: the listing failed, or was stopped, or the source is empty now
 		close(cp.errors)
@@ -419,7 +423,7 @@ func (cp *BucketCopier) copySplitTar(ctx, interrupted context.Context) {
 		entry := split.use(cp, n)
 		objects := pieces.piece(&entry)
 		sizes := transferSizes{part: part}
-		if alone := pieces.packer.cur.most(); alone > split.size {
+		if alone := pieces.packer.cur.most(); alone > limit {
 			sizes.part = max(part, tarPartSize(alone))
 		}
 		uploaded, result := cp.uploadArchive(ctx, interrupted, sizes, objects)
