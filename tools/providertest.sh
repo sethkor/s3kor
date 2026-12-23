@@ -53,26 +53,26 @@ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 
 work=$(mktemp -d)
 
-# descendants PID: every process under PID, parents first.
-descendants() {
-	ps -A -o pid= -o ppid= | awk -v root="$1" '
-		{ kids[$2] = kids[$2] " " $1 }
-		function under(p, list, n, i) { n = split(kids[p], list, " "); for (i = 1; i <= n; i++) { print list[i]; under(list[i]) } }
-		END { under(root) }'
+# start CMD...: runs a group of checks in the background, in a process group of its own (set -m), which everything the
+# group runs is in too, so that stop_jobs can end it all at once. Ctrl-C then reaches only this shell, whose trap calls
+# stop_jobs. With set -m, a background job keeps the terminal as its stdin, hence /dev/null.
+start() {
+	set -m
+	"$@" </dev/null &
+	pids+=($!)
+	set +m
 }
 
-# stop_jobs ends what the groups are running, the s3kor processes under them too, and waits until it's gone: one still
-# writing would leave objects behind after the deletes. It looks again until a look finds nothing, for one just started.
+# stop_jobs ends the groups still running, the s3kor processes under them too, and waits until they're gone: one still
+# writing would leave objects behind after the deletes. A group that has ended waited for what it ran. It kills again
+# until ps finds nothing alive in the process group, for one started as the kill went out.
 stop_jobs() {
-	local p found
-	while :; do
-		found=
-		# The groups themselves first, so that none starts its next command. Those of this look itself are gone by then.
-		for p in $(descendants $$); do
-			if kill -9 "$p" 2>/dev/null; then found=1; fi
+	local p
+	for p in $(jobs -rp); do
+		while kill -9 -- "-$p" 2>/dev/null && ps -A -o pgid= -o stat= |
+			awk -v p="$p" '$1 == p && $2 !~ /^Z/ { found = 1 } END { exit !found }'; do
+			sleep 0.1
 		done
-		[ -n "$found" ] || break
-		sleep 0.2
 	done
 	wait 2>/dev/null || true
 }
@@ -96,7 +96,7 @@ cleanup() {
 	local code=$?
 	trap - EXIT
 	trap '' INT TERM HUP # the deletes run to their end
-	stop_jobs 2>/dev/null # without the shell's "Killed" lines
+	stop_jobs 2>/dev/null # without this shell's "Killed" lines (a group's own shell can still print one)
 	if [ "${KEEP:-}" = 1 ]; then
 		echo "kept: $src*/ ${dst:+$dst*/ }$work"
 		exit "$code"
@@ -275,11 +275,11 @@ uploads() { # uploads GROUP PROFILE URI
 }
 
 pids=()
-the_move & pids+=($!)
-listing & pids+=($!)
-uploads source "$seed_profile" "$src-uploads" & pids+=($!)
+start the_move
+start listing
+start uploads source "$seed_profile" "$src-uploads"
 if [ -n "$dst" ]; then
-	uploads destination "$dst_profile" "$dst-uploads" & pids+=($!)
+	start uploads destination "$dst_profile" "$dst-uploads"
 fi
 for p in "${pids[@]}"; do wait "$p" || touch "$work/failed"; done
 [ ! -e "$work/failed" ]

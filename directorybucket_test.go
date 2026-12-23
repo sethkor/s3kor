@@ -285,3 +285,47 @@ func TestListWholeFolders(t *testing.T) {
 		})
 	}
 }
+
+// The same for a listing of unfinished multipart uploads.
+func TestListWholeFoldersUploads(t *testing.T) {
+	for _, tt := range []struct{ bucket, prefix, asked, want string }{
+		{testDirectoryBucket, "d/ab", "d/", "d/ab d/abc"},
+		{testDirectoryBucket, "d/", "d/", "d/a d/ab d/abc"},
+		{testDirectoryBucket, "d", "", "d/a d/ab d/abc"},
+		{"general", "d/ab", "d/ab", "d/a d/ab d/abc"}, // as S3 answered: nothing is filtered
+	} {
+		t.Run(tt.bucket+" "+tt.prefix, func(t *testing.T) {
+			asked := "none"
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				q := r.URL.Query()
+				if q.Has("session") {
+					return 200, nil, `<CreateSessionResult><Credentials><SessionToken>t</SessionToken>` +
+						`<SecretAccessKey>s</SecretAccessKey><AccessKeyId>a</AccessKeyId>` +
+						`<Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></CreateSessionResult>`
+				}
+				if !q.Has("uploads") {
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+				}
+				asked = q.Get("prefix")
+				return 200, nil, `<ListMultipartUploadsResult><Upload><Key>d/a</Key><UploadId>1</UploadId></Upload>` +
+					`<Upload><Key>d/ab</Key><UploadId>2</UploadId></Upload>` +
+					`<Upload><Key>d/abc</Key><UploadId>3</UploadId></Upload></ListMultipartUploadsResult>`
+			}}
+			in := &s3.ListMultipartUploadsInput{Bucket: aws.String(tt.bucket), Prefix: aws.String(tt.prefix)}
+			out, err := offlineSessionWith(t, fake).s3Client().ListMultipartUploads(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, u := range out.Uploads {
+				got = append(got, aws.ToString(u.Key))
+			}
+			if asked != tt.asked || strings.Join(got, " ") != tt.want {
+				t.Errorf("asked for %q and got %q, want %q and %q", asked, got, tt.asked, tt.want)
+			}
+			if aws.ToString(in.Prefix) != tt.prefix {
+				t.Errorf("the caller's input was changed to %q", aws.ToString(in.Prefix))
+			}
+		})
+	}
+}

@@ -518,7 +518,7 @@ func (p *prettyReporter) done(ev objectEvent) {
 	p.count.IncrInt64(1)
 	// A skipped or kept object moved no bytes. An archived one's are counted all the same: they are in the bar's total,
 	// which it would otherwise stop short of (https://github.com/sethkor/s3kor/issues/225). The summary leaves them out.
-	moved := ev.op != opSkip && ev.op != opKept || ev.reason == reasonArchived
+	moved := (ev.op != opSkip && ev.op != opKept) || ev.reason == reasonArchived
 	if p.size != nil && moved && ev.bytes > ev.reported {
 		p.size.IncrInt64(ev.bytes - ev.reported)
 	}
