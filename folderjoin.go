@@ -181,6 +181,7 @@ func (j *syncJoin) startFolder(p *folderPool, folders []string, full int) *folde
 		if !ok {
 			return nil
 		}
+		in.fail = side.fail // for checkMeets
 		f.sides[i] = in
 		if release != nil {
 			f.release = append(f.release, release)

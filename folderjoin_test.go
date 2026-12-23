@@ -227,28 +227,59 @@ func TestJoinHugeFoldersRefused(t *testing.T) {
 	}
 }
 
-// A range of a folder that fails fails the join, on its side.
+// A split folder fails the join, on the side at fault, where a range's listing fails, where a key is missing between two
+// ranges, and where the request that checks for one fails.
 func TestJoinHugeFoldersFail(t *testing.T) {
 	keys := append(numbered("a/k", 3000), numbered("b/k", 3000)...)
-	synctest.Test(t, func(t *testing.T) {
-		src := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
-		dst := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
-		boom, delimited := errors.New("boom"), dst.before
-		dst.before = func(ctx context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
-			if in.StartAfter != nil && aws.ToString(in.Delimiter) == "" {
+	boom := errors.New("boom")
+	begins := func(in *s3.ListObjectsV2Input) bool {
+		return in.StartAfter != nil && in.ContinuationToken == nil && aws.ToString(in.Delimiter) == ""
+	}
+	nothing := func() *s3.ListObjectsV2Output { return &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false)} }
+	for _, c := range []struct {
+		name  string
+		after func(in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) // the answer from a start-after
+		want  error
+	}{
+		{"a range's listing", func(*s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) { return nil, boom }, boom},
+		{"a key missing where two ranges meet", func(*s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+			return nothing(), nil
+		}, errKeyOrder},
+		{"the check of where two ranges meet", func(in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+			if aws.ToInt32(in.MaxKeys) == 1 { // the check's (firstAfter)
 				return nil, boom
 			}
-			return delimited(ctx, in)
+			return nothing(), nil
+		}, boom},
+	} {
+		for _, bad := range []string{"source", "destination"} {
+			t.Run(c.name+", "+bad, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					src := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+					dst := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+					r := newRangeJoin(t.Context(), src, dst, 8, nil, silentReporter{})
+					store, lister, other := src, r.srcLister, r.dstLister
+					if bad == "destination" {
+						store, lister, other = dst, r.dstLister, r.srcLister
+					}
+					delimited := store.before
+					store.before = func(ctx context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+						if begins(in) {
+							return c.after(in)
+						}
+						return delimited(ctx, in)
+					}
+					r.run()
+					if err := lister.listError(); !errors.Is(err, c.want) {
+						t.Errorf("the %s's error is %v, want %v", bad, err, c.want)
+					}
+					if err := other.listError(); err != nil {
+						t.Errorf("the other side's error is %v, want none", err)
+					}
+				})
+			})
 		}
-		r := newRangeJoin(t.Context(), src, dst, 8, nil, silentReporter{})
-		r.run()
-		if err := r.dstLister.listError(); !errors.Is(err, boom) {
-			t.Errorf("the destination's error is %v, want %v", err, boom)
-		}
-		if err := r.srcLister.listError(); err != nil {
-			t.Errorf("the source's error is %v, want none", err)
-		}
-	})
+	}
 }
 
 // A local side's folder is split too, unless it holds a folder.
