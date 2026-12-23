@@ -81,7 +81,7 @@ func Layouts() []Layout {
 			Above:  "faster: key ranges at once, split at the folders, once the one folder is found",
 			Faster: 0.6, Loose: 1500, Folders: folders("m", 16, 2500)},
 		// Two huge folders: far fewer than there are workers, so each is shared out among them by key range (hugefolders.go
-		// for du, folderjoin.go for compare). With one worker to a folder, du takes at least half of ls's time.
+		// for du, folderjoin.go for compare). With one worker to a folder, du takes about half of ls's time.
 		{Name: "twohuge", Expect: "faster: each folder's key ranges at once", Faster: 0.45, Folders: folders("f", 2, 20000)},
 	}
 }

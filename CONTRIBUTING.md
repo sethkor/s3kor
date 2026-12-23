@@ -452,7 +452,7 @@ What `du` should do with each, in a build with the parallel listing ([PR
 | `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
 | `listing/loosefirst/` | 1,500 in no folder, then 16 folders of 2,500 | list several key ranges at once, since the first page is in no folder, split where its folders begin: faster (`Faster`: 0.6) |
 | `listing/loosefirst` | the same objects, its prefix given without the `/` | find the one folder, then the same: faster (`Faster`: 0.6) |
-| `listing/twohuge/` | 2 folders of 20,000 | list several key ranges of each folder at once: faster (`Faster`: 0.45; one folder to a worker takes at least 0.5) |
+| `listing/twohuge/` | 2 folders of 20,000 | list several key ranges of each folder at once: faster (`Faster`: 0.45; one folder to a worker takes about half) |
 
 `compare` should be about as fast as on `master` on big (folder by folder) and tiny (serially: its first page
 says so), and within flat's `Faster` bound, as it joins that by key range (joinranges.go). It does the same from above
@@ -463,7 +463,7 @@ folders as `du` (`minFoldersToJudge`), since smallfirst's first 13 folders are m
 first. It joins loosefirst by key range, as flat, from above its folder too, and goes folder by folder on twohuge, with
 each folder's key ranges shared out as `du` does.
 
-A run makes about 15,000 LIST requests, about US$0.08.
+A run makes about 16,000 LIST requests, about US$0.09.
 
 ## Releases (maintainers)
 
