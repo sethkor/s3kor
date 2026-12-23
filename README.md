@@ -437,7 +437,9 @@ s3kor: the credentials of --profile work have expired: sign in again with aws ss
 
 (`--output=json` still has a record for each object.) A multipart upload under way can't be aborted without credentials,
 so S3 keeps its parts, and bills for them. The error then ends with the `s3kor rm --multi-part-only --upload-id` command
-that aborts it, to run once you've signed in again. It's quoted for a Unix shell, or for PowerShell on Windows.
+that aborts it, to run once you've signed in again. It's quoted for a Unix shell, or for PowerShell on Windows. If the
+key has a `"` in it, use PowerShell 7.3 or later: an older one, Windows PowerShell 5.1 included, passes s3kor another
+key, so nothing is aborted and the parts stay.
 
 For a run that may take hours, above all [`--tar` to S3](#archiving-to-s3---tar-s3bucketkey), which starts again from the
 beginning if it fails:

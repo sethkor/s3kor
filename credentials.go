@@ -296,7 +296,9 @@ func (s *awsSession) rerunFlags(svc *s3.Client) string {
 // a POSIX shell elsewhere.
 func shellQuote(s string) string { return quoteFor(runtime.GOOS, s) }
 
-// quoteFor is shellQuote for the platform goos.
+// quoteFor is shellQuote for the platform goos. A " can't be quoted for every PowerShell: before 7.3 it passes one inside
+// an argument to a program unescaped, and escaping it here would break it from 7.3 on (README, Long runs and
+// expiring credentials).
 func quoteFor(goos, s string) string {
 	symbols, quote := "-_./:@%+=,", `'\''`
 	if goos == "windows" {
@@ -305,7 +307,9 @@ func quoteFor(goos, s string) string {
 	plain := func(r rune) bool {
 		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(symbols, r)
 	}
-	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !plain(r) }) < 0 {
+	// PowerShell takes a bare --% as its own (what follows goes unparsed), and 5.1 splits a bare -a.b in two.
+	dash := goos == "windows" && strings.HasPrefix(s, "-")
+	if s != "" && !dash && strings.IndexFunc(s, func(r rune) bool { return !plain(r) }) < 0 {
 		return s
 	}
 	if goos == "windows" { // PowerShell also ends a quoted string at a curly quote, unless that is doubled

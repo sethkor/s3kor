@@ -437,6 +437,12 @@ func TestShellQuote(t *testing.T) {
 		{"~x", "'~x'", "'~x'"},
 		{"a,b", "a,b", "'a,b'"},
 		{"@x", "@x", "'@x'"},
+		{"‘x", "'‘x'", "'‘‘x'"},
+		{"x‚y", "'x‚y'", "'x‚‚y'"},
+		{"x‛", "'x‛'", "'x‛‛'"},
+		{"--%", "--%", "'--%'"},
+		{"-a.b", "-a.b", "'-a.b'"},
+		{"a-b", "a-b", "a-b"},
 	} {
 		if got := quoteFor("linux", tt.in); got != tt.posix {
 			t.Errorf("quoteFor(linux, %q) = %s, want %s", tt.in, got, tt.posix)
