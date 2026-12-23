@@ -8,7 +8,7 @@ import (
 )
 
 func init() {
-	wantFlags["cp"] = slices.Concat([]string{"recursive r False", "tar  ", "tar-manifest  ", "version-id  ", "expected-size  ", "parallel-listing  true"}, uploadFlags,
+	wantFlags["cp"] = slices.Concat([]string{"recursive r False", "tar  ", "tar-manifest  ", "tar-split  ", "version-id  ", "expected-size  ", "parallel-listing  true"}, uploadFlags,
 		transferSizeFlagNames, objectPropsFlagNames, overwriteFlagNames, []string{"skip-archived  "}, selectFlagNames)
 }
 
