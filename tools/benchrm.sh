@@ -10,7 +10,8 @@
 #
 # RUNS is 3 unless given, and must be the same for both; an odd number, for the median. BUCKET is one kept for this,
 # unversioned (so that a delete is a delete, not a delete marker), and holds nothing else. It is the only bucket
-# written to or deleted from, and SOURCE can't be in it. The tools take turns, each going first in turn. Before each
+# written to or deleted from, and SOURCE can't be in it; copy refuses one that isn't empty. The tools take turns, each
+# going first in turn, S3KOR_BENCH_PAUSE seconds apart (30 unless set) so one delete's throttling fades before the next. Before each
 # delete the copy must hold KEYS objects, and after it none: anything else stops the run, leaving the copies not yet
 # deleted. S3KOR_BENCH_C, "3 30" unless set, is the two -c values: over 1,000 x the lower one in KEYS, or both have
 # every batch in flight at once and time the same.
@@ -24,11 +25,12 @@ usage() {
 	exit 2
 }
 
-# count URI: how many objects are under it.
-count() { "$s3kor" du "$1" | sed -n 's/^Total Objects: *//p'; }
+# count URI: how many objects are under it, old versions included: in a versioned bucket a delete leaves those, and the
+# run stops.
+count() { "$s3kor" du --all-versions "$1" | sed -n 's/^Total Objects: *//p'; }
 
 copy() {
-	local source=$1 bucket=$2 n
+	local source=$1 bucket=$2 n got
 	case $source in
 	"s3://$bucket" | "s3://$bucket/"*)
 		echo "$0: SOURCE is in $bucket, which this benchmark deletes from" >&2
@@ -37,6 +39,8 @@ copy() {
 	s3://*/) ;;
 	*) usage ;;
 	esac
+	got=$(count "s3://$bucket/")
+	[ "$got" = 0 ] || { echo "$0: $bucket isn't empty: it holds $got objects, old versions included" >&2 && exit 1; }
 	for ((n = 1; n <= 3 * runs; n++)); do
 		"$s3kor" cp -r -q --acl bucket-owner-full-control "$source" "s3://$bucket/copy$n/"
 		"$s3kor" compare "$source" "s3://$bucket/copy$n/"
@@ -55,11 +59,17 @@ timed() {
 	local bucket=$1 keys=$2 n=0 round turn tool uri got secs
 	local -a tools
 	read -r -a tools <<<"aws ${S3KOR_BENCH_C:-3 30}"
-	[ "${#tools[@]}" -eq 3 ] || usage
+	if [ "${#tools[@]}" -ne 3 ] || ! [[ ${tools[1]} =~ ^[1-9][0-9]*$ && ${tools[2]} =~ ^[1-9][0-9]*$ ]] ||
+		[ "${tools[1]}" = "${tools[2]}" ]; then
+		echo "$0: S3KOR_BENCH_C must be two different numbers, as in \"3 30\"" >&2
+		exit 2
+	fi
+	[[ $keys =~ ^[1-9][0-9]*$ ]] || usage
 	for ((round = 0; round < runs; round++)); do
 		for ((turn = 0; turn < 3; turn++)); do
 			tool=${tools[(round + turn) % 3]}
 			n=$((n + 1))
+			[ "$n" -eq 1 ] || sleep "${S3KOR_BENCH_PAUSE:-30}"
 			uri=s3://$bucket/copy$n/
 			got=$(count "$uri")
 			[ "$got" = "$keys" ] || { echo "$0: copy$n/ holds $got objects, want $keys" >&2 && exit 1; }
@@ -81,7 +91,10 @@ timed() {
 
 [ $# -ge 4 ] && [ $# -le 5 ] || usage
 runs=${5:-3}
-[[ $runs =~ ^[0-9]*[13579]$ ]] || usage
+[[ $runs =~ ^([1-9][0-9]*)?[13579]$ ]] || usage
+bucket=$2
+[ "$1" != copy ] || bucket=$3
+[[ $bucket =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "$0: BUCKET is a bucket's name alone, not \"$bucket\"" >&2 && exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 case $1 in

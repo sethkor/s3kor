@@ -503,7 +503,8 @@ tools/benchrm.sh time TEST_BUCKET ./s3kor 100000                             # 3
 
 - **`-c`:** 3 and 30 (the default) unless `S3KOR_BENCH_C` says otherwise, say `S3KOR_BENCH_C="3 100"`. Lower was much faster in
   the runs of 2026-12-24 ([issue 342](https://github.com/sethkor/s3kor/issues/342)).
-- **Time:** about 5 minutes to copy, and up to 40 to delete, from 14.5 ms away (2026-12-24). Keep the machine awake.
+- **Time:** about 5 minutes to copy, and up to 40 to delete, from 14.5 ms away (2026-12-24). Keep the machine
+  awake. The deletes are 30 s apart (`S3KOR_BENCH_PAUSE`); those runs had no such pause.
 - **Cost:** about US$5 a run: 900,000 copies at US$0.0055 per 1,000 (ap-southeast-2 list price, December 2026). Deletes are free.
 - **Afterwards** a complete run leaves the bucket empty, ready for the next. One that stopped leaves copies behind: check with
   `s3kor du s3://TEST_BUCKET/`, then `s3kor rm -r s3://TEST_BUCKET/`.
