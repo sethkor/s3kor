@@ -533,6 +533,26 @@ func TestPrettyReporter(t *testing.T) {
 	}
 }
 
+// An archived skip's size counts on the size bar, which is then full without finish, and not in the summary; a skip of an
+// object up to date counts nothing (https://github.com/sethkor/s3kor/issues/225).
+func TestPrettyArchivedSkipFillsSizeBar(t *testing.T) {
+	var out bytes.Buffer
+	p := newReporter(outputPretty, &out, io.Discard, false).(*prettyReporter)
+	p.start(layoutCountAndBytes)
+	p.found(2, 30)
+	p.done(objectEvent{op: opDownload, bytes: 10})
+	p.done(objectEvent{op: opSkip, reason: reasonArchived, bytes: 20})
+	p.done(objectEvent{op: opSkip, bytes: 5})
+	if got := p.size.Current(); got != 30 {
+		t.Errorf("Size bar %d, want 30", got)
+	}
+	p.finish()
+	if got := out.String(); !strings.Contains(got, "Done: 1 object, 10 B in ") ||
+		!strings.Contains(got, ", 1 skipped (archived)") {
+		t.Errorf("summary %q, want 1 object of 10 B and 1 skipped (archived)", got)
+	}
+}
+
 // restore's not-archived count reaches the pretty summary without an event each (restoreMarker).
 func TestPrettyRestoreNotArchived(t *testing.T) {
 	var out bytes.Buffer

@@ -53,7 +53,7 @@ type objectEvent struct {
 	op    op
 	src   string // a local path or s3://bucket/key: what was copied, deleted or skipped
 	dst   string // where it went; empty for a delete or a skip
-	bytes int64  // the object's size
+	bytes int64  // the object's size; an archived skip's too, for the size bar alone
 	// reported is how much of bytes was already reported through progress, part by part, so it isn't counted twice.
 	reported int64
 	// dryRun marks what --dry-run would have done: nothing was changed.
@@ -516,8 +516,10 @@ func (p *prettyReporter) progress(bytes int64) {
 func (p *prettyReporter) done(ev objectEvent) {
 	p.t.add(ev)
 	p.count.IncrInt64(1)
-	// A skipped or kept object moved no bytes.
-	if p.size != nil && ev.op != opSkip && ev.op != opKept && ev.bytes > ev.reported {
+	// A skipped or kept object moved no bytes. An archived one's are counted all the same: they are in the bar's total,
+	// which it would otherwise stop short of (https://github.com/sethkor/s3kor/issues/225). The summary leaves them out.
+	moved := ev.op != opSkip && ev.op != opKept || ev.reason == reasonArchived
+	if p.size != nil && moved && ev.bytes > ev.reported {
 		p.size.IncrInt64(ev.bytes - ev.reported)
 	}
 }
@@ -682,8 +684,8 @@ func (j *jsonReporter) done(ev objectEvent) {
 	if ev.counted {
 		rec.Parts = &ev.parts
 	}
-	// A delete doesn't know the size (a kept object's is the source's), nor does an archived skip: it comes from the
-	// error. An abort knows it only with its parts.
+	// A delete doesn't know the size (a kept object's is the source's), and an archived skip's is
+	// for the size bar only. An abort knows it only with its parts.
 	if ev.op != opDelete && ev.reason != reasonArchived && (ev.op != opAbort || ev.counted) {
 		rec.Size = &ev.bytes
 	}
