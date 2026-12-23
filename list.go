@@ -1042,7 +1042,8 @@ func (r *race) serial(ctx context.Context, api, side s3.ListObjectsV2APIClient, 
 		next, err := pages.next(ctx)
 		if token := page.NextContinuationToken; err != nil && strings.HasSuffix(after, lastChar) && ctx.Err() == nil &&
 			aws.ToString(token) != "" {
-			// A jump past a folder still being listed, to a name no key has, which a store may refuse: page through it.
+			// A jump past a folder still being listed, to a name no key has, which a store may refuse: page through it,
+			// whatever the failure was (noJumps).
 			r.noJumps(err)
 			in := input
 			in.ContinuationToken = token

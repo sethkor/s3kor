@@ -206,8 +206,8 @@ func (r *race) toHandOver() (folder, seen string) {
 // the serial listing goes on from, past it ("" if nothing was handed over: from its page's token, as ever).
 //
 // The serial listing asks for the folder's next page itself, by the folder's own prefix from the last key it gave, in place
-// of its own next page. Only if that answers as it should is the folder handed over. If it fails, or the store
-// ignores start-after, nothing has changed: the serial listing goes on, and hands nothing over again.
+// of its own next page. Only if that answers as it should is the folder handed over. If it fails, or gives a key out of
+// order, as a store that ignores start-after does, nothing has changed: the serial listing goes on, and hands nothing over again.
 func (r *race) handOver(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	emit func([]types.Object)) (after string) {
 	folder, seen := r.toHandOver()
@@ -218,7 +218,7 @@ func (r *race) handOver(ctx context.Context, api s3.ListObjectsV2APIClient, inpu
 	in.Prefix, in.StartAfter, in.ContinuationToken = aws.String(folder), aws.String(seen), nil
 	pages := newPager(api, in)
 	page, err := pages.next(ctx)
-	if err != nil || (len(page.Contents) > 0 && aws.ToString(page.Contents[0].Key) <= seen) {
+	if err != nil || !ascending(page.Contents, seen) {
 		zap.S().Debugf("listing %q: not handed over, listed one page at a time (error %v)", folder, err)
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -244,6 +244,18 @@ func (r *race) handOver(ctx context.Context, api s3.ListObjectsV2APIClient, inpu
 	return after
 }
 
+// ascending reports whether keys come in ascending order, all after after.
+func ascending(keys []types.Object, after string) bool {
+	for _, o := range keys {
+		key := aws.ToString(o.Key)
+		if key <= after {
+			return false
+		}
+		after = key
+	}
+	return true
+}
+
 // lastChar is the greatest character there is: few keys of a folder, if any, sort after its name and this.
 const lastChar = "\U0010FFFF"
 
@@ -253,7 +265,8 @@ const maxKeyBytes = 1024
 // canJump reports whether the serial listing can jump past folder before it is listed: to its name and lastChar.
 func canJump(folder string) bool { return len(folder)+len(lastChar) <= maxKeyBytes }
 
-// noJumps ends the jumps past folders not listed yet, and the handing over: the store refused one.
+// noJumps ends the jumps past folders not listed yet, and the handing over, for the rest of the listing: one failed. Any
+// failure counts, one that might have passed (throttling, after its retries) too: that costs speed, never a key.
 func (r *race) noJumps(why error) {
 	zap.S().Debugf("listing: no more jumps past folders still being listed: %v", why)
 	r.mu.Lock()

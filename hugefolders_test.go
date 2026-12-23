@@ -80,6 +80,10 @@ func TestListHugeFolderKept(t *testing.T) {
 			}
 			return out, nil
 		}},
+		{"its last page, with a key given already", func(*flatBucket) (*s3.ListObjectsV2Output, error) {
+			return &s3.ListObjectsV2Output{IsTruncated: aws.Bool(false), Contents: []types.Object{
+				{Key: aws.String("a/2999"), Size: aws.Int64(1)}, {Key: aws.String("a/0000"), Size: aws.Int64(1)}}}, nil
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
