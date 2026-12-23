@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -390,6 +391,8 @@ func TestExpiredCredentialsWhoAndFix(t *testing.T) {
 			"the credentials of profile work (AWS_PROFILE)", "sign in again with aws sso login --profile work"},
 		{"", "", "work", []aws.CredentialSource{aws.CredentialSourceEnvVars},
 			"the credentials in the environment (AWS_ACCESS_KEY_ID, AWS_SESSION_TOKEN)", "set new ones"},
+		{"--profile", "role", "", []aws.CredentialSource{aws.CredentialSourceProfileSourceProfile, aws.CredentialSourceProfile},
+			"the credentials of --profile role", "check that the profile's source_profile still works"},
 		{"", "", "", []aws.CredentialSource{aws.CredentialSourceSSOLegacy}, "the default credentials", "sign in again with aws sso login"},
 		{"--profile", "p", "", []aws.CredentialSource{aws.CredentialSourceProfile}, "the credentials of --profile p", "put new ones in the profile"},
 	} {
@@ -402,6 +405,21 @@ func TestExpiredCredentialsWhoAndFix(t *testing.T) {
 		if got := c.fix(); got != tt.fix {
 			t.Errorf("%v: fix %q, want %q", tt, got, tt.fix)
 		}
+	}
+}
+
+// The error that comes with a list of failures is given too (rb --force), and so is all of an error that wraps several.
+func TestErrorLinesKeepsEveryError(t *testing.T) {
+	gone := &expiredCredentials{who: "W", refused: true}
+	list := deleteErrorList{errorList: []deleteError{{error: gone}, {error: gone}, {error: gone}, {error: errors.New("other")}}}
+	got := errorLines(errors.Join(list, errors.New("the bucket is left")))
+	want := []string{gone.Error(), "other", "the bucket is left", "2 more failed as W have expired"}
+	if !slices.Equal(got, want) {
+		t.Errorf("lines %q, want %q", got, want)
+	}
+	two := fmt.Errorf("both %w and %w", errors.New("a"), errors.New("b"))
+	if got := errorLines(two); !slices.Equal(got, []string{"both a and b"}) {
+		t.Errorf("lines %q, want the error's own text", got)
 	}
 }
 

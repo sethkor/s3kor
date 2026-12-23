@@ -490,11 +490,6 @@ func maybeWritten(err error) bool {
 		if oe.OperationName != "PutObject" && oe.OperationName != "CompleteMultipartUpload" {
 			continue
 		}
-		// The server refused an earlier attempt, and the next wasn't sent.
-		var ec *expiredCredentials
-		if errors.As(oe.Err, &ec) && ec.refused {
-			continue
-		}
 		var re *awshttp.ResponseError
 		if !errors.As(oe.Err, &re) {
 			return true

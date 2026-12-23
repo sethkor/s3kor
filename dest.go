@@ -59,7 +59,8 @@ func (rp *remoteCopy) downloadChunks(object types.Object, part int64, chunks cha
 		rp.chunkThreads.acquire(1)
 		if err := expiredFor(rp.destSvc); err != nil { // no part can be uploaded any more, so none is downloaded
 			rp.chunkThreads.release(1)
-			rp.errors <- copyError{error: err, src: s3URI(rp.source.Host, aws.ToString(object.Key))}
+			src := s3URI(rp.source.Host, aws.ToString(object.Key))
+			rp.errors <- copyError{error: fmt.Errorf("%s: not copied: %w", src, err), src: src}
 			return
 		}
 

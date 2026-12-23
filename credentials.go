@@ -58,6 +58,8 @@ func (e *expiredCredentials) Unwrap() error { return e.err }
 
 // Retrieve gives the SDK's credentials, or fails with expiredCredentials.
 func (c *trackedCredentials) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	// Loaded first: keys refused while the SDK is asked may be the ones it gives, with new ones to come next time.
+	r := c.rejected.Load()
 	creds, err := c.CredentialsProvider.Retrieve(ctx)
 	if err != nil {
 		if ctx.Err() != nil || !c.had.Load() && !signInEnded(err) {
@@ -66,7 +68,7 @@ func (c *trackedCredentials) Retrieve(ctx context.Context) (aws.Credentials, err
 		c.expired.Store(true)
 		return creds, &expiredCredentials{who: c.who(), fix: c.fix(), err: err}
 	}
-	if r := c.rejected.Load(); r != nil && r.AccessKeyID == creds.AccessKeyID && r.SessionToken == creds.SessionToken &&
+	if r != nil && r.AccessKeyID == creds.AccessKeyID && r.SessionToken == creds.SessionToken &&
 		!c.renewsItself(creds) {
 		c.expired.Store(true)
 		return aws.Credentials{}, &expiredCredentials{who: c.who(), fix: c.fix(), refused: true}
@@ -79,10 +81,10 @@ func (c *trackedCredentials) Retrieve(ctx context.Context) (aws.Credentials, err
 // InvalidateCredentials is how the SDK tells its cache that the server answered ExpiredToken to a request signed with
 // these. The cache then gets new ones, if it can, for the next attempt.
 func (c *trackedCredentials) InvalidateCredentials(rejected aws.Credentials) {
-	c.rejected.Store(&rejected)
 	if cache, ok := c.CredentialsProvider.(interface{ InvalidateCredentials(aws.Credentials) }); ok {
 		cache.InvalidateCredentials(rejected)
 	}
+	c.rejected.Store(&rejected) // after the cache knows, so Retrieve never blames it for keys it was yet to replace
 }
 
 // ProviderSources is where the credentials come from: the SDK puts it in the User-Agent.
@@ -155,6 +157,8 @@ func (c *trackedCredentials) fix() string {
 		return "check what the profile's credential_process needs"
 	case c.from(aws.CredentialSourceEnvVars):
 		return "set new ones"
+	case c.from(aws.CredentialSourceProfileSourceProfile): // its keys may be fine, and STS out of reach
+		return "check that the profile's source_profile still works"
 	case c.from(aws.CredentialSourceProfile):
 		return "put new ones in the profile"
 	default:
@@ -241,7 +245,7 @@ type leftoverUpload struct {
 }
 
 func (e *leftoverUpload) Error() string {
-	return e.err.Error() + "; S3 still holds the parts, and bills for them, until the upload is aborted: " + e.command
+	return e.err.Error() + "; S3 may still hold its parts, and bill for them, until the upload is aborted: " + e.command
 }
 func (e *leftoverUpload) Unwrap() error { return e.err }
 
@@ -278,6 +282,9 @@ func (s *awsSession) rerunFlags(svc *s3.Client) string {
 	if s.requestPayer {
 		flags += " --request-payer requester"
 	}
+	if aws.IsCredentialsProvider(s.cfg.Credentials, (*aws.AnonymousCredentials)(nil)) {
+		flags += " --no-sign-request"
+	}
 	if s.insecure {
 		flags += " --no-verify-ssl"
 	}
@@ -299,17 +306,7 @@ func shellQuote(s string) string {
 // only the first for each side is given, and then how many more there were; one that left an upload behind is always
 // given, for its command.
 func errorLines(err error) []string {
-	var failures []error
-	var cel copyErrorList
-	var del deleteErrorList
-	switch {
-	case errors.As(err, &cel):
-		failures = cel.Unwrap()
-	case errors.As(err, &del):
-		failures = del.Unwrap()
-	default:
-		failures = []error{err}
-	}
+	failures := eachFailure(err)
 	var lines, order []string
 	more := map[string]int{}
 	for _, f := range failures {
@@ -331,6 +328,25 @@ func errorLines(err error) []string {
 		}
 	}
 	return lines
+}
+
+// eachFailure is the errors that err lists one to a line: a list of objects' failures, or errors.Join's, such as rb
+// --force's list and its own error. Any other error is one, whatever it wraps, since its text is its own.
+func eachFailure(err error) []error {
+	multi, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	var failures []error
+	var texts []string
+	for _, e := range multi.Unwrap() {
+		failures = append(failures, eachFailure(e)...)
+		texts = append(texts, e.Error())
+	}
+	if strings.Join(texts, "\n") != err.Error() {
+		return []error{err}
+	}
+	return failures
 }
 
 // expiredNotes says, for each side whose credentials err says have expired, what to do.

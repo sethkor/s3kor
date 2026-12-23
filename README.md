@@ -422,7 +422,8 @@ they come from:
 | SSO (IAM Identity Center) | Renewed until the sign-in session ends. A new `aws sso login` during the run isn't picked up |
 | Temporary keys in the environment (`AWS_SESSION_TOKEN`) or pasted into a profile | **Never renewed** |
 
-With `--dest-profile`, each side has its own, and either can run out first.
+With `--dest-profile`, each side has its own, and either can run out first. An S3 Express One Zone (directory) bucket
+doesn't get the early stop below: each request there still has its 10 attempts.
 
 When they expire and there are no new ones, s3kor stops: what is left isn't tried, and counts as failed (exit `1`). It
 says whose credentials they were and what to do:
