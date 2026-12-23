@@ -52,6 +52,9 @@ var (
 	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE "+
 		"(or s3://bucket/key with an S3 --tar, once the archive is uploaded).").
 		PlaceHolder("FILE"))
+	cpTarSplit = tarSplitFlag(cp.Flag("tar-split", "With --tar s3://bucket/name.tar: write name-00001.tar, name-00002.tar "+
+		"and on, each a whole archive of up to SIZE, then name-index.json. For a source over 5 TiB, the most for one "+
+		"archive. SIZE needs its unit, from 1GiB to 5TiB: 1TiB is a good start."))
 	cpVersionID = versionIDFlag(cp.Flag("version-id", "Copy this version of the source object rather than its current one: "+
 		"an S3 source naming one object, without -r or --tar").PlaceHolder("ID"))
 	cpExpectedSize = sizeFlag(cp, "expected-size", "With - as the source: stdin's size, or more, e.g. 200GiB. "+
@@ -92,6 +95,9 @@ func init() {
 		if *cpTar != "" && (*cpPartSize != 0 || *cpThreshold != 0) {
 			return errors.New("--tar keeps its own 5 MiB parts: --part-size and --multipart-threshold don't apply to it")
 		}
+		if *cpTarSplit != 0 && !tarUpload {
+			return errors.New("--tar-split needs an archive in S3: --tar s3://bucket/key")
+		}
 		return validateCpArgs(*cpSource, *cpDestination, *cpTar, *cpTarManifest, *cpRecursive, *cpDestProfile)
 	})
 }
@@ -116,7 +122,8 @@ func runCp(sess *awsSession, rep reporter) error {
 	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && isS3URI(*cpTar) {
 		copier, err = NewTarUploader(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess,
 			inputTemplate, *cpDestProfile, *cpAccelerate, withSelection(cpSelect), withObjectProps(cpProps),
-			withOverwrite(cpOverwrite), withSkipArchived(*cpSkipArchived), withParallelListing(*cpParallelListing))
+			withOverwrite(cpOverwrite), withSkipArchived(*cpSkipArchived), withParallelListing(*cpParallelListing),
+			withTarSplit(*cpTarSplit))
 	} else if err == nil && *cpTar != "" {
 		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect),
 			withSkipArchived(*cpSkipArchived), withParallelListing(*cpParallelListing))

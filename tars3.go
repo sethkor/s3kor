@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -84,6 +85,21 @@ type tarUpload struct {
 	// or neither.
 	manifestFile string
 	manifest     *BucketCopier
+	// split is --tar-split's state, or nil: key, manifestFile and manifest's dest are then those of the piece being
+	// written.
+	split *tarSplit
+	// spoolDirs are where an archive's manifest may be spooled (newTarArchive).
+	spoolDirs []string
+}
+
+// newArchive makes an archive to upload: its writer goes nowhere until uploadArchive gives it the upload's pipe.
+func (u *tarUpload) newArchive() (*tarArchive, error) {
+	archive, err := newTarArchive(io.Discard, nil, nil, u.spoolDirs)
+	if err != nil {
+		return nil, err
+	}
+	archive.whole = true
+	return archive, nil
 }
 
 // withTarUpload marks a copier as --tar's to S3: what it uploads is the archive, not copies of the source's objects.
@@ -113,27 +129,38 @@ func NewTarUploader(detectRegion bool, source, tarPath, manifestPath string, thr
 	if err != nil {
 		return nil, err
 	}
-	if err := cp.outsideSource("tar", key, cp); err != nil {
-		return nil, err
-	}
 	up := &tarUpload{key: key, cancel: func(error) {}}
+	if cp.tarSplitSize == 0 { // with it, the pieces' keys are what is written, and newTarSplit checks them
+		if err := cp.outsideSource("tar", key, cp); err != nil {
+			return nil, err
+		}
+	}
 	spoolBeside := ""
 	switch {
 	case isS3URI(manifestPath):
-		if up.manifest, err = cp.newManifestCopier(detectRegion, manifestPath, sess, destProfile, accelerate); err != nil {
+		if up.manifest, err = cp.newManifestCopier("tar-manifest", detectRegion, manifestPath, sess, destProfile, accelerate); err != nil {
 			return nil, err
 		}
 	case manifestPath != "":
-		if err := checkWritable(manifestPath); err != nil {
+		first := manifestPath
+		if cp.tarSplitSize > 0 {
+			first = manifestNames(manifestPath).piece(1)
+		}
+		if err := checkWritable(first); err != nil {
 			return nil, fmt.Errorf("--tar-manifest: %w", err)
 		}
 		up.manifestFile, spoolBeside = manifestPath, manifestPath
 	}
-	archive, err := newTarArchive(io.Discard, nil, nil, spoolDirs(tarPath, false, spoolBeside))
+	if cp.tarSplitSize > 0 {
+		if up.split, err = cp.newTarSplit(detectRegion, up, manifestPath, sess, destProfile, accelerate); err != nil {
+			return nil, err
+		}
+	}
+	up.spoolDirs = spoolDirs(tarPath, false, spoolBeside)
+	archive, err := up.newArchive()
 	if err != nil {
 		return nil, err
 	}
-	archive.whole = true
 	cp.tar = &tarCopier{
 		path:    tarPath,
 		archive: archive,
@@ -144,10 +171,10 @@ func NewTarUploader(detectRegion bool, source, tarPath, manifestPath string, thr
 	return cp, nil
 }
 
-// newManifestCopier makes the copier that uploads the manifest to uri, with the archive's credentials and flags, but
-// always in STANDARD: it says what is in the archive, so reading it mustn't take a restore. The headers that describe the archive itself
+// newManifestCopier makes the copier that uploads the manifest, or --tar-split's index, to uri, --flag's, with the
+// archive's credentials and flags, but always in STANDARD: it says what is in the archive, so reading it mustn't take a restore. The headers that describe the archive itself
 // (--content-type, --content-encoding and the like) aren't the manifest's.
-func (cp *BucketCopier) newManifestCopier(detectRegion bool, uri string, sess *awsSession, destProfile string,
+func (cp *BucketCopier) newManifestCopier(flag string, detectRegion bool, uri string, sess *awsSession, destProfile string,
 	accelerate bool) (*BucketCopier, error) {
 	dest, err := parseLocation(uri)
 	if err != nil {
@@ -156,7 +183,7 @@ func (cp *BucketCopier) newManifestCopier(detectRegion bool, uri string, sess *a
 	if err := literalDest(dest, cp.selectFlags); err != nil {
 		return nil, err
 	}
-	_, key, err := tarObjectKey("tar-manifest", uri)
+	_, key, err := tarObjectKey(flag, uri)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +204,10 @@ func (cp *BucketCopier) newManifestCopier(detectRegion bool, uri string, sess *a
 	t.Bucket, t.StorageClass = aws.String(dest.Host), tmtypes.StorageClassStandard
 	t.ContentType, t.ContentEncoding, t.ContentDisposition, t.CacheControl, t.Expires = nil, nil, nil, nil, nil
 	m.uploadManager = newTransferManager(svc, m.sizes, m.putOptions)
-	return m, cp.outsideSource("tar-manifest", key, m)
+	if flag == "tar-manifest" && cp.tarSplitSize > 0 { // newTarSplit checks each piece's
+		return m, nil
+	}
+	return m, cp.outsideSource(flag, key, m)
 }
 
 // outsideSource refuses an object to be written, key in to's bucket, that the source being archived would take: this
@@ -289,6 +319,19 @@ func (e *tarEstimate) most() int64 {
 	return e.known() + e.objects*tarMetadataAllowance
 }
 
+// unusable is why nothing can be archived from the listing, or nil: a key that no archive can hold, or no object.
+func (e *tarEstimate) unusable() error {
+	if e.refused > 0 {
+		return fmt.Errorf("not written: %d of the source's keys can't be archived, so leave them out with --exclude "+
+			"(up to %d are named): %s", e.refused, tarRefusalsShown, strings.Join(e.refusals, "; "))
+	}
+	if e.objects == 0 && e.archived == 0 {
+		return asSetupError(errors.New("not written: the source has no object to archive, so check its bucket, prefix " +
+			"and filters"))
+	}
+	return nil
+}
+
 // tarPadded is n rounded up to whole tar blocks.
 func tarPadded(n int64) int64 {
 	return (n + tarBlock - 1) / tarBlock * tarBlock
@@ -318,8 +361,8 @@ func tarPartSize(most int64) int64 {
 }
 
 // estimateTar lists the source once to size the archive. It keeps only the totals, so a listing of any length costs no
-// memory, but it is a listing more: a request per 1,000 objects.
-func (cp *BucketCopier) estimateTar(ctx context.Context) (tarEstimate, error) {
+// memory, but it is a listing more: a request per 1,000 objects. also, if not nil, is given each object too.
+func (cp *BucketCopier) estimateTar(ctx context.Context, also func(types.Object)) (tarEstimate, error) {
 	lister := NewBucketListerWithSvc(cp.source, cp.sel, false, cp.srcLister.threads, cp.svc)
 	lister.serial = cp.serialListing
 	defer context.AfterFunc(ctx, lister.stop)()
@@ -328,6 +371,9 @@ func (cp *BucketCopier) estimateTar(ctx context.Context) (tarEstimate, error) {
 	for page := range lister.objects {
 		for _, object := range page {
 			est.add(object)
+			if also != nil {
+				also(object)
+			}
 		}
 	}
 	if ctx.Err() != nil { // a stopped listing gives no error of its own
@@ -349,15 +395,12 @@ func (cp *BucketCopier) addFailure(bucket, key string, err error) {
 	cp.rep.failed(ce)
 }
 
-// copyS3ToS3Tar is copyS3ToTar for an S3 --tar. The object at the key appears only when the upload completes, and that
-// takes the pipe's writing end being closed without an error, which happens in one place: once every object listed has
-// been archived (or skipped by --skip-archived), with no failure, no interrupt and the listing read to its end. Any
-// other way out closes it with an error, which aborts the upload. The manifest is written only after the upload has
-// succeeded.
+// copyS3ToS3Tar is copyS3ToTar for an S3 --tar: one archive (uploadArchive), or with --tar-split several, one after
+// another (tarsplit.go).
 func (cp *BucketCopier) copyS3ToS3Tar() {
 	defer cp.wg.Done() // copy() added one
 	t, up := cp.tar, cp.tar.upload
-	defer t.archive.discard()
+	defer func() { t.archive.discard() }() // the last one, with --tar-split
 
 	interrupted, stop := streamContext()
 	defer stop()
@@ -369,51 +412,89 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	defer cancel(nil)
 	t.ctx, up.cancel = ctx, cancel
 
+	if up.split != nil {
+		cp.copySplitTar(ctx, interrupted)
+		return
+	}
 	sizes, proceed := cp.prepareTarUpload(ctx)
 	if !proceed {
 		close(cp.errors)
 		return
 	}
+	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
+	go listObjectsReported(cp.srcLister, true, "source")
+	cp.uploadArchive(ctx, interrupted, sizes, cp.listedObjects())
+}
 
+// uploadedTar is an archive that uploadArchive wrote.
+type uploadedTar struct {
+	size    int64
+	etag    string
+	objects int64 // the entries, but for the manifest
+	bytes   int64 // the objects' sizes
+}
+
+// tarResult is how uploadArchive ended.
+type tarResult int
+
+const (
+	tarFailed   tarResult = iota // reported
+	tarUploaded                  // the archive is at its key, and its manifest written, or that failure reported
+	tarEmpty                     // --tar-split: every object of it was skipped, so there is no archive, and no failure
+)
+
+// uploadArchive uploads one archive, of the objects next gives, to up.key. The object at the key appears only when the
+// upload completes, and that takes the pipe's writing end being closed without an error, which happens in one place:
+// once every object has been archived (or skipped by --skip-archived), with no failure, no interrupt and no error of the
+// listing so far. Any other way out closes it with an error, which aborts the upload. The manifest is written only after
+// the upload has succeeded. It closes cp.errors, and every failure is in errorList when it returns.
+func (cp *BucketCopier) uploadArchive(ctx, interrupted context.Context, sizes transferSizes,
+	next func() (types.Object, bool)) (uploadedTar, tarResult) {
+	t, up := cp.tar, cp.tar.upload
+	archive, cancel := t.archive, up.cancel
 	pr, pw := io.Pipe()
-	t.archive.out.Reset(pw)
+	archive.out.Reset(pw)
 	defer context.AfterFunc(ctx, func() {
 		_ = pw.CloseWithError(context.Cause(ctx)) // no effect once it's closed, so a complete archive stays one
-		t.archive.failed.Store(true)              // no more downloads
+		archive.failed.Store(true)                // no more downloads
 		cp.srcLister.stop()
 	})()
 	body := &countingReader{r: pr}
+	var empty atomic.Bool // set before the pipe closes for that, which then isn't a failure of the run
+	var etag string       // read once uploaded has the upload's error
 	uploaded := make(chan error, 1)
 	go func() {
-		err := cp.uploadStream(ctx, up.key, body, tarContentType, sizes)
-		if err != nil {
+		var err error
+		etag, err = cp.uploadStream(ctx, up.key, body, tarContentType, sizes)
+		if err != nil && !empty.Load() {
 			cancel(err) // before the pipe closes, so this is the cause and not the write that then fails
 		}
 		_ = pr.CloseWithError(errTarStopped) // a write still waiting ends
 		uploaded <- err
 	}()
 
-	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
-	go listObjectsReported(cp.srcLister, true, "source")
-	cp.archiveObjects()
+	cp.archiveObjects(next)
 	close(cp.errors)
 	cp.ewg.Wait() // every failure is in errorList now, and no one else adds to it
 
 	var archiveErr error
 	// ctx.Err() first: once it is set, reportObject drops the failures the stop itself caused.
-	if ctx.Err() == nil && len(cp.errorList.errorList) == 0 && cp.srcLister.listError() == nil {
-		if t.archive.entries == 0 { // --skip-archived skipped them all, or they went since they were counted
-			archiveErr = errors.New("no object was left to archive")
-		} else {
-			archiveErr = t.archive.end()
-		}
+	switch {
+	case ctx.Err() != nil || len(cp.errorList.errorList) != 0 || cp.srcLister.listError() != nil:
+		up.stop()
+	case archive.entries == 0 && up.split != nil:
+		empty.Store(true)
+		_ = pw.CloseWithError(errTarStopped)
+	case archive.entries == 0: // --skip-archived skipped them all, or they went since they were counted
+		archiveErr = errors.New("no object was left to archive")
+	default:
+		archiveErr = archive.end()
 		if archiveErr == nil {
 			_ = pw.Close() // the archive is whole: the upload may complete
-		} else {
-			cancel(archiveErr)
 		}
-	} else {
-		up.stop()
+	}
+	if archiveErr != nil {
+		cancel(archiveErr)
 	}
 	err := <-uploaded
 
@@ -426,6 +507,9 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	case err == nil:
 		cp.rep.note(fmt.Sprintf("uploaded %s: %s, %s", dst, humanBytes(body.n), cp.template.StorageClass))
 		cp.writeTarManifest(ctx, dst)
+		return uploadedTar{size: body.n, etag: etag, objects: archive.entries, bytes: archive.bytes}, tarUploaded
+	case empty.Load() && ctx.Err() == nil:
+		return uploadedTar{}, tarEmpty
 	case interrupted.Err() != nil:
 		fail("interrupted")
 	case errors.Is(context.Cause(ctx), errTarStopped):
@@ -433,6 +517,8 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	case archiveErr != nil && errors.Is(context.Cause(ctx), archiveErr):
 		// The upload's own error can be only that it was cancelled, so give the cause, a full TMPDIR say.
 		fail(fmt.Sprintf("the archive couldn't be made (%v)", archiveErr))
+	case cp.keptMeanwhile(err) && up.split != nil:
+		fail("an object was made at its key during the run, and --no-clobber keeps it")
 	case cp.keptMeanwhile(err):
 		failed = false
 		// Created since keepObject looked: the condition kept it. It can be this run's own, if S3's answer to a first try
@@ -448,6 +534,7 @@ func (cp *BucketCopier) copyS3ToS3Tar() {
 	if where := up.manifestURI(); failed && where != "" {
 		cp.rep.note(fmt.Sprintf("no manifest was written: any already at %s is an older archive's", where))
 	}
+	return uploadedTar{}, tarFailed
 }
 
 // manifestURI is where --tar-manifest is to be written, or "" without one.
@@ -551,21 +638,16 @@ func (cp *BucketCopier) prepareTarUpload(ctx context.Context) (sizes transferSiz
 	} else if where != "" {
 		return fail(fmt.Errorf("not written: its manifest %s exists, and --no-clobber keeps it", where))
 	}
-	est, err := cp.estimateTar(ctx)
+	est, err := cp.estimateTar(ctx, nil)
 	if err != nil {
 		return fail(err)
 	}
-	if est.refused > 0 {
-		return fail(fmt.Errorf("not written: %d of the source's keys can't be archived, so leave them out with --exclude "+
-			"(up to %d are named): %s", est.refused, tarRefusalsShown, strings.Join(est.refusals, "; ")))
-	}
-	if est.objects == 0 && est.archived == 0 {
-		return fail(asSetupError(errors.New("not written: the source has no object to archive, so check its bucket, prefix " +
-			"and filters")))
+	if err := est.unusable(); err != nil {
+		return fail(err)
 	}
 	if est.most() > maxObjectSize {
 		return fail(asSetupError(fmt.Errorf("not written: the archive of %d objects would be up to %s, over the 5 TiB "+
-			"that s3kor uploads as one archive: archive the source in parts, by prefix or with --start-after and --stop-at",
+			"that s3kor uploads as one archive: split it into several with --tar-split, e.g. --tar-split 1TiB",
 			est.objects, humanBytes(est.most()))))
 	}
 	if cp.optimize != nil {
@@ -628,7 +710,7 @@ func (cp *BucketCopier) writeTarManifest(ctx context.Context, dst string) {
 	case up.manifest != nil:
 		m := up.manifest
 		bucket, key = m.dest.Host, strings.TrimPrefix(m.dest.Path, "/")
-		err = m.uploadStream(ctx, key, spool, tarManifestContentType, transferSizes{part: stdinPartSize(0, max(size, 1))})
+		_, err = m.uploadStream(ctx, key, spool, tarManifestContentType, transferSizes{part: stdinPartSize(0, max(size, 1))})
 	default:
 		err = writeManifestFile(up.manifestFile, spool, cp.overwrite.noClobber)
 	}
