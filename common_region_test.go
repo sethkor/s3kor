@@ -103,6 +103,9 @@ func TestCheckBucketUnknownKey(t *testing.T) {
 			}}
 			sess := offlineSessionWith(t, fake)
 			sess.cfg.Region = c.region
+			// The SDK retries InvalidToken, which would take minutes here.
+			sess.cfg.RetryMaxAttempts = 0
+			sess.cfg.Retryer = func() aws.Retryer { return aws.NopRetryer{} }
 			_, err := checkBucket(sess, c.region != "", "my-bucket")
 			if c.wantErr && (err == nil || !strings.Contains(err.Error(), "--region") || len(fake.calls) != 1) {
 				t.Errorf("error %v, requests %q; want one naming --region, and no HeadBucket", err, fake.calls)
