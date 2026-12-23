@@ -62,7 +62,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # the OIDC token the role trusts
-    # On GitHub's runner perhaps 40 minutes (234,512 keys in seven layouts, flat and loosefirst twice, over the WAN);
+    # On GitHub's runner perhaps 40 minutes (274,512 keys in eight layouts, flat and loosefirst twice, over the WAN);
     # in CodeBuild, codebuild.sh waits at most 52, then the cleanup.
     timeout-minutes: ${{ vars.S3KOR_BENCH_WHERE == 'codebuild' && 70 || 60 }}
     env:

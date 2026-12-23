@@ -204,7 +204,7 @@ without the objects ever being in the repo. Its test fails if the manifest and t
 | `big/` | one 5.5 GiB object | a server-side copy over 5 GiB, which must go in parts (UploadPartCopy) |
 | `archive/` | one 64-byte `DEEP_ARCHIVE` object | what s3kor does with an archived object ([issue 187](https://github.com/sethkor/s3kor/issues/187)); never copied |
 | `bench/` | one 5.5 GiB object, the same bytes as the one in `big/` | the benchmarks' server-side copy, so that a benchmark and `TestAWSBigCopy` never read the same object ([issue 246](https://github.com/sethkor/s3kor/issues/246)) |
-| `listing/` | 234,512 1-byte objects in seven layouts ([listing.go](internal/stagingset/listing.go)) | the listing benchmark (below); the tests never touch it |
+| `listing/` | 274,512 1-byte objects in eight layouts ([listing.go](internal/stagingset/listing.go)) | the listing benchmark (below); the tests never touch it |
 
 The listing set is made by a rule (folder and key names, and counts), so the manifest holds only its key count and a
 SHA-256 of its sorted keys, not an entry per object.
@@ -224,10 +224,10 @@ from the repo's root, with `ADMIN_PROFILE` replaced by your profile's name.
 `seed` uploads every object with `aws s3api`, over any object already there: about 145 MiB in all, since each 5.5 GiB
 object is joined in the bucket from 88 copies of a 64 MiB block, which it then deletes, even if that fails. `seed -key
 KEY` does one object, and `seed -listing` only the listing set. After the golden set, `seed` syncs the listing set
-with `aws s3 sync --size-only --delete` from a local folder of the 234,512 1-byte files: the first time that's 234,512
+with `aws s3 sync --size-only --delete` from a local folder of the 274,512 1-byte files: the first time that's 274,512
 PUTs (at US$0.0055 per 1,000 PUT or LIST requests in ap-southeast-2, AWS's price list of 2026-12-14, checked
-2026-12-19: about US$1.29, A$2.17 incl. GST, and 20 to 35 minutes), and after that only the keys missing or no longer
-in the set (`loosefirst`, added last, was 41,500 PUTs: about US$0.23). Storing the two 5.5 GiB objects costs about
+2026-12-19: about US$1.51, A$2.54 incl. GST, and 25 to 40 minutes), and after that only the keys missing or no longer
+in the set (`twohuge`, added last, is 40,000 PUTs: about US$0.22). Storing the two 5.5 GiB objects costs about
 US$0.28 a month (US$0.025 per GB-month). `verify` checks that the bucket holds the set and nothing else, each object's
 size, headers, metadata, tags, storage class, part count and whether it has a CRC32 checksum, and downloads every
 object up to 64 MiB to check its SHA-256; it says which key is wrong. Under `listing/` it checks the key count and
@@ -452,6 +452,7 @@ What `du` should do with each, in a build with the parallel listing ([PR
 | `listing/medium/` | 1 folder of 2,000, then 200 folders of 150 | list the folders alongside (each over 100 keys, so not small): faster (`Faster`: 0.6) |
 | `listing/loosefirst/` | 1,500 in no folder, then 16 folders of 2,500 | list several key ranges at once, since the first page is in no folder, split where its folders begin: faster (`Faster`: 0.6) |
 | `listing/loosefirst` | the same objects, its prefix given without the `/` | find the one folder, then the same: faster (`Faster`: 0.6) |
+| `listing/twohuge/` | 2 folders of 20,000 | list several key ranges of each folder at once: faster (`Faster`: 0.45; one folder to a worker takes at least 0.5) |
 
 `compare` should be about as fast as on `master` on big (folder by folder) and tiny (serially: its first page
 says so), and within flat's `Faster` bound, as it joins that by key range (joinranges.go). It does the same from above
@@ -459,9 +460,10 @@ flat's folder, once it has found that. mixed goes folder by folder until 32 fold
 joined and its one-key folders prove small, then serially: about 60 ms more than `ls`. On smallfirst and medium,
 `compare` lists the big folders folder by folder, as `du` does, within their `Faster` bounds; it judges on as many
 folders as `du` (`minFoldersToJudge`), since smallfirst's first 13 folders are mixed's, and its one-key folders finish
-first. It joins loosefirst by key range, as flat, from above its folder too.
+first. It joins loosefirst by key range, as flat, from above its folder too, and goes folder by folder on twohuge, with
+each folder's key ranges shared out as `du` does.
 
-A run makes about 14,000 LIST requests, about US$0.08.
+A run makes about 15,000 LIST requests, about US$0.08.
 
 ## Releases (maintainers)
 

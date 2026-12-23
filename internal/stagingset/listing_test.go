@@ -9,7 +9,7 @@ import (
 // The layouts are the ones the benchmark's expectations are written for (issue 199): a change to one means reseeding.
 func TestListingLayouts(t *testing.T) {
 	want := map[string]int{"big": 100000, "flat": 20000, "mixed": 5000, "tiny": 10000, "smallfirst": 26012,
-		"medium": 32000, "loosefirst": 41500}
+		"medium": 32000, "loosefirst": 41500, "twohuge": 40000}
 	all := map[string]bool{}
 	for _, l := range Layouts() {
 		keys := l.Keys()
@@ -44,7 +44,7 @@ func TestListingLayouts(t *testing.T) {
 // What the parallel listing decides from the first page (1,000 keys): the folders it falls in.
 func TestListingFirstPage(t *testing.T) {
 	want := map[string]int{"big": 1, "flat": 0, "mixed": 1, "tiny": 500, "smallfirst": 1, "medium": 1,
-		"loosefirst": 0}
+		"loosefirst": 0, "twohuge": 1}
 	for _, l := range Layouts() {
 		folders := map[string]bool{}
 		for _, k := range l.Keys()[:1000] {
