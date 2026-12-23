@@ -172,7 +172,7 @@ func NewTarUploader(detectRegion bool, source, tarPath, manifestPath string, thr
 }
 
 // newManifestCopier makes the copier that uploads the manifest, or --tar-split's index, to uri, --flag's, with the
-// archive's credentials and flags, but always in STANDARD: it says what is in the archive, so reading it mustn't take a restore. The headers that describe the archive itself
+// archive's credentials and flags, but always in STANDARD (in a directory bucket, its own class): it says what is in the archive, so reading it mustn't take a restore. The headers that describe the archive itself
 // (--content-type, --content-encoding and the like) aren't the manifest's.
 func (cp *BucketCopier) newManifestCopier(flag string, detectRegion bool, uri string, sess *awsSession, destProfile string,
 	accelerate bool) (*BucketCopier, error) {
@@ -197,12 +197,19 @@ func (cp *BucketCopier) newManifestCopier(flag string, detectRegion bool, uri st
 			return nil, err
 		}
 	}
-	m := &BucketCopier{dest: *dest, destSvc: svc, template: cp.template,
+	m := &BucketCopier{dest: *dest, destSvc: svc, template: cp.flagTemplate,
 		overwrite: cp.overwrite, noGuessMimeType: cp.noGuessMimeType, threads: cp.threads, rep: silentReporter{}}
 	m.dest.Path = "/" + key
 	t := &m.template
 	t.Bucket, t.StorageClass = aws.String(dest.Host), tmtypes.StorageClassStandard
 	t.ContentType, t.ContentEncoding, t.ContentDisposition, t.CacheControl, t.Expires = nil, nil, nil, nil, nil
+	if isDirectoryBucket(dest.Host) { // the archive's bucket may not be one, or the other way round
+		given := cp.given
+		given.storageClass = false // the archive's alone
+		if err := directoryBucketTemplate(t, dest.Host, given); err != nil {
+			return nil, err
+		}
+	}
 	m.uploadManager = newTransferManager(svc, m.sizes, m.putOptions)
 	if flag == "tar-manifest" && cp.tarSplitSize > 0 { // newTarSplit checks each piece's
 		return m, nil
@@ -508,7 +515,11 @@ func (cp *BucketCopier) uploadArchive(ctx, interrupted context.Context, sizes tr
 	}
 	switch {
 	case err == nil:
-		cp.rep.note(fmt.Sprintf("uploaded %s: %s, %s", dst, humanBytes(body.n), cp.template.StorageClass))
+		note := fmt.Sprintf("uploaded %s: %s", dst, humanBytes(body.n))
+		if class := cp.template.StorageClass; class != "" { // none sent to a directory bucket
+			note += ", " + string(class)
+		}
+		cp.rep.note(note)
 		cp.writeTarManifest(ctx, dst)
 		return uploadedTar{size: body.n, etag: etag, objects: archive.entries, bytes: archive.bytes}, tarUploaded
 	case empty.Load() && ctx.Err() == nil:

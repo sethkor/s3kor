@@ -222,7 +222,7 @@ s3kor cat s3://dest-bucket/src-00031.tar | tar -xf - 'logs/2026/08/31/host-7.gz'
 That names the archive the key would be in (from a directory bucket, perhaps several); its manifest says whether the key
 really is. For a set in `GLACIER` or
 `DEEP_ARCHIVE`, [restore](../README.md#restore-archived-objects---restore) that archive first. The index and the
-`--tar-manifest` manifests are always in `STANDARD`, so you can look without restoring anything.
+`--tar-manifest` manifests are always in `STANDARD` (in a directory bucket, its own class), so you can look without restoring anything.
 
 ## The index
 

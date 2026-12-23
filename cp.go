@@ -12,6 +12,10 @@ import (
 // destinationHelp is cp's and mv's help on where a single source goes (https://github.com/sethkor/s3kor/issues/143).
 const destinationHelp = "Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder."
 
+// cpGiven is which of cp's upload flags were given. It's declared before the flags that set it: Go initialises
+// package variables in order, and a flag waiting for this one would move to the end of --help.
+var cpGiven uploadFlagsGiven
+
 // cp's flags and arguments, in the order --help lists them; cp itself is made in the command table (commands.go).
 var (
 	cpSource      = cp.Arg("source", "file or s3 location, or - for stdin").Required().String()
@@ -21,16 +25,16 @@ var (
 	cpRecursive       = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent      = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
 	cpParallelListing = parallelListingFlag(cp)
-	cpSSE             = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
+	cpSSE             = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").IsSetByUser(&cpGiven.sse).Enum("AES256", "aws:kms")
 	cpSSEKMSKeyID     = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	cpACL             = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+	cpACL             = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).IsSetByUser(&cpGiven.acl).Enum(string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
 		string(types.ObjectCannedACLBucketOwnerRead),
 		string(types.ObjectCannedACLPrivate),
 		string(types.ObjectCannedACLPublicRead),
 		string(types.ObjectCannedACLPublicReadWrite))
-	cpStorageClass = cp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(string(types.StorageClassStandard),
+	cpStorageClass = cp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).IsSetByUser(&cpGiven.storageClass).Enum(string(types.StorageClassStandard),
 		string(types.StorageClassStandardIa),
 		string(types.StorageClassDeepArchive),
 		string(types.StorageClassGlacier),
@@ -121,7 +125,7 @@ func runCp(sess *awsSession, rep reporter) error {
 	}
 	if err = pinVersion(sess, *cpSource, *cpVersionID, *cpRecursive || *cpTar != "", cpSelect); err == nil && isS3URI(*cpTar) {
 		copier, err = NewTarUploader(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess,
-			inputTemplate, *cpDestProfile, *cpAccelerate, withSelection(cpSelect), withObjectProps(cpProps),
+			inputTemplate, *cpDestProfile, *cpAccelerate, withSelection(cpSelect), withObjectProps(cpProps), withUploadFlagsGiven(&cpGiven),
 			withOverwrite(cpOverwrite), withSkipArchived(*cpSkipArchived), withParallelListing(*cpParallelListing),
 			withTarSplit(*cpTarSplit))
 	} else if err == nil && *cpTar != "" {
@@ -131,6 +135,7 @@ func runCp(sess *awsSession, rep reporter) error {
 		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
 			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 			withObjectProps(cpProps),
+			withUploadFlagsGiven(&cpGiven),
 			withOverwrite(cpOverwrite),
 			withSkipArchived(*cpSkipArchived),
 			withParallelListing(*cpParallelListing),

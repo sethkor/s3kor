@@ -187,3 +187,12 @@ func TestRequiredSourceTagging(t *testing.T) {
 		}
 	})
 }
+
+// A directory bucket has no object tags, so mv's multipart copy from one doesn't ask for them.
+func TestRequiredSourceTaggingDirectoryBucket(t *testing.T) {
+	stub := &stubTagging{}
+	got, err := requiredSourceTagging(context.Background(), stub, testDirectoryBucket, "k", nil)
+	if got != nil || err != nil || stub.calls != 0 {
+		t.Errorf("got %v, %v after %d calls; want nil, nil, no call", got, err, stub.calls)
+	}
+}

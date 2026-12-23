@@ -98,6 +98,8 @@ type BucketCopier struct {
 	downloadParts *partSemaphore
 	template      transfermanager.UploadObjectInput
 	optimize      *string
+	flagTemplate  transfermanager.UploadObjectInput // template as the flags give it, before directoryBucketTemplate
+	given         uploadFlagsGiven                  // which upload flags were given, for a directory bucket (directoryBucketTemplate)
 	srcLister     *BucketLister
 	totals        sync.WaitGroup // the goroutines reporting the totals (reportTotals)
 	errors        chan copyError
@@ -1373,8 +1375,15 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 			"--start-after and --stop-at have no use with it")
 	}
 
+	cp.flagTemplate = cp.template
+	if cp.dest.Scheme == "s3" && isDirectoryBucket(cp.dest.Host) {
+		if err = directoryBucketTemplate(&cp.template, cp.dest.Host, cp.given); err != nil {
+			return nil, err
+		}
+	}
+
 	//check to see if we are using an s3kor optimization class, we need some special handling now and later
-	switch class := string(template.StorageClass); class {
+	switch class := string(cp.template.StorageClass); class {
 	case StorageClassOptimizeIA, StorageClassOptimizeGlacier, StorageClassOptimizeDeepArchive:
 		cp.optimize = &class
 		cp.template.StorageClass = tmtypes.StorageClassStandard

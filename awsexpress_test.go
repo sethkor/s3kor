@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,17 @@ func needExpress(t *testing.T) {
 	t.Fatal(err)
 }
 
+// emptyExpress deletes everything under prefix in the directory bucket when the test ends. A run that dies leaves its
+// objects to the bucket's one-day lifecycle rule.
+func emptyExpress(t *testing.T, prefix string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if _, err := awsOut(nil, "s3", "rm", "--region", awsRegion, "--recursive", "--quiet", s3uri(awsExpress, prefix)); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 // TestAWSDirectoryBucketKeyRange: a directory bucket doesn't list its keys in order and takes no StartAfter, so
 // --start-after and --stop-at there list the whole prefix and keep the range's keys
 // (https://github.com/sethkor/s3kor/issues/217). Over a page of keys: an early stop at the first page that ends past
@@ -39,7 +51,6 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 	needExpress(t)
 	p := testPrefix(t)
 	prefix := s3uri(awsExpress, p)
-	// By the aws CLI: s3kor can't upload to a directory bucket yet (https://github.com/sethkor/s3kor/issues/337).
 	src := t.TempDir()
 	const count, first, last = 1200, 300, 899 // the range's keys: first to last
 	name := func(i int) string { return fmt.Sprintf("k%04d", i) }
@@ -54,14 +65,8 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 			outside = append(outside, name(i))
 		}
 	}
-	// The keys outside the range, which rm -r leaves, and whatever a failed test does. A run that dies leaves its
-	// objects to the bucket's one-day lifecycle rule.
-	t.Cleanup(func() {
-		if _, err := awsOut(nil, "s3", "rm", "--region", awsRegion, "--recursive", "--quiet", prefix); err != nil {
-			t.Error(err)
-		}
-	})
-	awsCLI(t, "s3", "cp", "--recursive", "--quiet", src, prefix)
+	emptyExpress(t, p) // the keys outside the range, which rm -r leaves, and whatever a failed test does
+	s3korAWS(t, "cp", "-r", "-q", src, prefix)
 	if got := listKeys(t, awsExpress, p); len(got) != count {
 		t.Fatalf("uploaded %d keys, want %d", len(got), count)
 	}
@@ -100,5 +105,134 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 		if left := listKeys(t, awsExpress, p); !slices.Equal(left, outside) {
 			t.Errorf("rm -r left %d keys, want the %d outside the range", len(left), len(outside))
 		}
+	})
+}
+
+// TestAWSDirectoryBucketWrites writes to a directory bucket each way s3kor can, with no upload flags: it takes no ACL
+// and only its own storage class, so the flags' defaults once failed every one of them
+// (https://github.com/sethkor/s3kor/issues/337). Only a server-side copy over 5 GiB, in parts, isn't tried.
+func TestAWSDirectoryBucketWrites(t *testing.T) {
+	needExpress(t)
+	p := testPrefix(t)
+	emptyExpress(t, p)
+	src := t.TempDir()
+	small, large := filepath.Join(src, "small.txt"), filepath.Join(src, "large.bin")
+	for name, size := range map[string]int{small: 1000, large: 12 << 20} { // over 5 MiB: in parts
+		if err := os.WriteFile(name, bytes.Repeat([]byte("s3kor!"), size/6), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	both := []string{"large.bin", "small.txt"}
+	// check fails unless the keys under dir are want, and those that are src's files hold their contents.
+	check := func(t *testing.T, dir string, want []string) {
+		t.Helper()
+		if got := listKeys(t, awsExpress, p+dir); !slices.Equal(got, want) {
+			t.Fatalf("%s holds %v, want %v", dir, got, want)
+		}
+		if len(want) == 0 {
+			return
+		}
+		dst := t.TempDir()
+		s3korAWS(t, "cp", "-r", "-q", s3uri(awsExpress, p+dir), dst)
+		for _, name := range want {
+			if slices.Contains(both, name) &&
+				fileSum(t, filepath.Join(downloaded(dst, p+dir), name)) != fileSum(t, filepath.Join(src, name)) {
+				t.Errorf("%s%s came back different", dir, name)
+			}
+		}
+	}
+
+	t.Run("cp", func(t *testing.T) {
+		s3korAWS(t, "cp", small, s3uri(awsExpress, p+"cp/"))
+		s3korAWS(t, "cp", large, s3uri(awsExpress, p+"cp/"))
+		check(t, "cp/", both)
+		if h := awsHeadObject(t, awsExpress, p+"cp/small.txt"); h.StorageClass != "EXPRESS_ONEZONE" {
+			t.Errorf("storage class %s, want EXPRESS_ONEZONE", h.StorageClass)
+		}
+	})
+	t.Run("cp --sse", func(t *testing.T) {
+		s3korAWS(t, "cp", "--sse", "AES256", small, s3uri(awsExpress, p+"sse/"))
+		check(t, "sse/", []string{"small.txt"})
+	})
+	t.Run("cp --no-clobber", func(t *testing.T) {
+		for range 2 { // the second is kept
+			s3korAWS(t, "cp", "--no-clobber", small, s3uri(awsExpress, p+"kept/"))
+		}
+		check(t, "kept/", []string{"small.txt"})
+	})
+	t.Run("stdin", func(t *testing.T) {
+		if res := runS3korAWS(t, []byte("from stdin"), "cp", "-", s3uri(awsExpress, p+"stdin/x")); res.code != 0 {
+			t.Fatalf("exit %d: %s", res.code, res.stderr)
+		}
+		check(t, "stdin/", []string{"x"})
+	})
+	t.Run("sync", func(t *testing.T) {
+		s3korAWS(t, "sync", src, s3uri(awsExpress, p+"sync/"))
+		check(t, "sync/", both)
+		s3korAWS(t, "sync", src, s3uri(awsExpress, p+"noslash")) // S3 lists only prefixes ending in / there
+		check(t, "noslash/", both)
+	})
+	t.Run("one key back", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "back.txt")
+		s3korAWS(t, "cp", s3uri(awsExpress, p+"cp/small.txt"), dst)
+		if fileSum(t, dst) != fileSum(t, small) {
+			t.Error("cp/small.txt came back different")
+		}
+	})
+	t.Run("mv", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "small.txt")
+		b, err := os.ReadFile(small)
+		if err == nil {
+			err = os.WriteFile(file, b, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		s3korAWS(t, "mv", file, s3uri(awsExpress, p+"mv/"))
+		check(t, "mv/", []string{"small.txt"})
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Errorf("mv left its source: %v", err)
+		}
+	})
+	t.Run("S3 to S3", func(t *testing.T) { // from a general purpose bucket, then within the directory bucket
+		from := s3uri(awsMain, p+"s3/")
+		s3korAWS(t, "cp", "-r", "-q", src, from)
+		s3korAWS(t, "cp", "-r", "-q", from, s3uri(awsExpress, p+"s3cp/"))
+		check(t, "s3cp/", both)
+		s3korAWS(t, "sync", "-q", from, s3uri(awsExpress, p+"s3sync/"))
+		check(t, "s3sync/", both)
+		s3korAWS(t, "mv", "-r", "-q", s3uri(awsExpress, p+"s3cp/"), s3uri(awsExpress, p+"s3mv/"))
+		check(t, "s3mv/", both)
+		check(t, "s3cp/", nil)
+	})
+	t.Run("--dest-profile", func(t *testing.T) { // downloaded and uploaded
+		env := providersEnv(t, "unused", "unused")
+		from := s3uri(awsMain, p+"profile/")
+		s3korAWS(t, "cp", "-r", "-q", src, from)
+		res, err := runProviders(env, awsBinary, "--profile", profAWS, "cp", "-r", "-q", from,
+			s3uri(awsExpress, p+"profile/"), "--dest-profile", profAWS)
+		if err != nil || res.code != 0 {
+			t.Fatalf("exit %d (%v): %s", res.code, err, res.stderr)
+		}
+		check(t, "profile/", both)
+	})
+	t.Run("--tar", func(t *testing.T) {
+		s3korAWS(t, "cp", "-r", "--tar", s3uri(awsExpress, p+"tar/a.tar"), "--tar-manifest", s3uri(awsExpress, p+"tar/a.json"),
+			s3uri(awsMain, golden("golden/tree/")))
+		check(t, "tar/", []string{"a.json", "a.tar"})
+	})
+	t.Run("--tar-split", func(t *testing.T) { // --no-clobber looks for an earlier run's archives
+		s3korAWS(t, "cp", "-r", "--no-clobber", "--tar-split", "1GiB", "--tar", s3uri(awsExpress, p+"split/a.tar"),
+			s3uri(awsMain, golden("golden/tree/")))
+		check(t, "split/", []string{"a-00001.tar", "a-index.json"})
+	})
+	t.Run("refused before writing", func(t *testing.T) {
+		for _, flag := range [][]string{{"--storage-class", "STANDARD"}, {"--acl", "private"}, {"--tags", "a=b"}} {
+			res := runS3korAWS(t, nil, append([]string{"cp", small, s3uri(awsExpress, p+"refused/")}, flag...)...)
+			if res.code == 0 || !strings.Contains(res.stderr, "directory bucket") {
+				t.Errorf("%v: exit %d, stderr %q; want a refusal naming a directory bucket", flag, res.code, res.stderr)
+			}
+		}
+		check(t, "refused/", nil)
 	})
 }
