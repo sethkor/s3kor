@@ -327,6 +327,36 @@ func TestTarSplitListingFailsLater(t *testing.T) {
 	}
 }
 
+// From a store that doesn't list in key order, a set that stops has no key to go on from: --start-after would leave out
+// the objects not archived yet whose keys are before it.
+func TestTarSplitUnorderedListing(t *testing.T) {
+	objects := splitObjects()
+	stub := tarStub(objects, 0)
+	source := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("list-type") != "2" {
+			if r.Method == http.MethodGet && r.URL.Path == "/k0" {
+				return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{},
+					Body: io.NopCloser(strings.NewReader("<Error><Code>AccessDenied</Code></Error>"))}, nil
+			}
+			return stub(r)
+		}
+		var b strings.Builder
+		b.WriteString(`<ListBucketResult><IsTruncated>false</IsTruncated>`)
+		for _, k := range []string{"k5", "k6", "k0", "k1"} { // k0, in the second archive, can't be read
+			fmt.Fprintf(&b, `<Contents><Key>%s</Key><ETag>"etag-%d"</ETag><Size>%d</Size></Contents>`, k,
+				len(objects[k].body), len(objects[k].body))
+		}
+		b.WriteString("</ListBucketResult>")
+		return okResponse(b.String()), nil
+	})
+	dest := newStreamStub()
+	err := tarToS3{source: source, dest: listedStub{dest}, opts: []copierOption{withTarSplit(testSplit)}}.run(t)
+	if err == nil || !strings.Contains(err.Error(), "s3://dest/arc-00001.tar was uploaded and stays") ||
+		strings.Contains(err.Error(), "--start-after") {
+		t.Errorf("error %v, want the first archive kept, and no --start-after", err)
+	}
+}
+
 // A listing that fails at once, after the sizing one, ends the run with nothing written.
 func TestTarSplitListingFails(t *testing.T) {
 	stub := tarStub(splitObjects(), 0)

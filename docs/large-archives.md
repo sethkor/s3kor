@@ -29,7 +29,8 @@ on only if that doesn't suit.
   (even one that `--skip-archived` would skip).
 - **Each archive is one range of keys.** The source is archived in key order, so the index can say which archive a key
   is in, and an unchanged source is split in the same places each time. (Within an archive, entries are in the order
-  their downloads finished.)
+  their downloads finished.) This isn't so for a **directory bucket** (S3 Express One Zone, a name ending in `--x-s3`),
+  which doesn't list in key order: its archives' ranges overlap, and another run may split it differently.
 - An archive can be a little smaller than the split size: s3kor allows for metadata that a listing doesn't show.
 
 ## Choosing the size
@@ -168,6 +169,10 @@ s3kor says which are there, and exits `1`. There are two ways on:
   The second set gets an index. The first has none, so keep a note of which of its archives count. Objects added since
   with a key before that one aren't in either set.
 
+**From a directory bucket, only the first way works.** It doesn't list in key order, so `--start-after` would leave out
+objects that aren't archived yet, and nothing would say so. s3kor doesn't give a key for one, nor for any other store
+whose listing it has seen go out of order: if the error has no `--start-after`, start again.
+
 s3kor doesn't skip finished archives by itself: the source may have changed since, and it would have to prove that it
 hadn't.
 
@@ -208,7 +213,8 @@ s3kor cat s3://dest-bucket/src-index.json |
 s3kor cat s3://dest-bucket/src-00031.tar | tar -xf - 'logs/2026/08/31/host-7.gz'
 ```
 
-That names the archive the key would be in; its manifest says whether the key really is. For a set in `GLACIER` or
+That names the archive the key would be in (from a directory bucket, perhaps several); its manifest says whether the key
+really is. For a set in `GLACIER` or
 `DEEP_ARCHIVE`, [restore](../README.md#restore-archived-objects---restore) that archive first. The index and the
 `--tar-manifest` manifests are always in `STANDARD`, so you can look without restoring anything.
 

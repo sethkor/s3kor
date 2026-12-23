@@ -392,8 +392,9 @@ func (cp *BucketCopier) copySplitTar(ctx, interrupted context.Context) {
 	go listObjectsReported(cp.srcLister, true, "source")
 
 	index := tarIndex{Version: tarIndexVersion, Source: cp.sourceURI(), SplitSize: split.size, Archives: []tarIndexEntry{}}
-	pieces := tarPieces{next: cp.listedObjects(), packer: tarPacker{split: split.size}}
-	pieces.first, pieces.more = pieces.next()
+	pieces := tarPieces{next: cp.listedObjects(), packer: tarPacker{split: split.size},
+		unordered: isDirectoryBucket(cp.source.Host)}
+	pieces.first, pieces.more = pieces.object()
 	part := tarPartSize(min(plan.total, split.size))
 	ok := true
 	if !pieces.more { // no first object: the listing failed, or was stopped, or the source is empty now
@@ -440,7 +441,7 @@ func (cp *BucketCopier) copySplitTar(ctx, interrupted context.Context) {
 		for _, more := pieces.next(); more; _, more = pieces.next() {
 		}
 	}
-	cp.endTarSplit(ctx, index, ok && ctx.Err() == nil && cp.srcLister.listError() == nil)
+	cp.endTarSplit(ctx, index, ok && ctx.Err() == nil && cp.srcLister.listError() == nil, !pieces.unordered)
 }
 
 // tarPieces cuts the objects listed into pieces.
@@ -449,6 +450,21 @@ type tarPieces struct {
 	packer tarPacker
 	first  types.Object // the next piece's first object, if more
 	more   bool
+	// unordered is set once a key listed sorts before the one listed ahead of it, last: the store doesn't list in key
+	// order, so the keys after a piece's last aren't all the ones still to do.
+	unordered bool
+	last      string
+}
+
+// object is the next object listed.
+func (p *tarPieces) object() (types.Object, bool) {
+	object, more := p.next()
+	if more {
+		key := aws.ToString(object.Key)
+		p.unordered = p.unordered || key < p.last
+		p.last = key
+	}
+	return object, more
 }
 
 // piece starts a piece, and gives its objects one at a time, noting in entry the keys they are from and to.
@@ -461,7 +477,7 @@ func (p *tarPieces) piece(entry *tarIndexEntry) func() (types.Object, bool) {
 			started = true
 			return p.first, true
 		}
-		object, more := p.next()
+		object, more := p.object()
 		if !more {
 			p.more = false
 			return object, false
@@ -530,8 +546,8 @@ func (cp *BucketCopier) writeTarIndex(ctx context.Context, index tarIndex) error
 }
 
 // endTarSplit writes the index of a set that is whole, and names what an earlier, longer run left beside it. Otherwise
-// it says what is there.
-func (cp *BucketCopier) endTarSplit(ctx context.Context, index tarIndex, whole bool) {
+// it says what is there and, if the source was listed in key order (ordered), the key to go on from.
+func (cp *BucketCopier) endTarSplit(ctx context.Context, index tarIndex, whole, ordered bool) {
 	split := cp.tar.upload.split
 	key := split.archives.index()
 	n := int64(len(index.Archives))
@@ -545,7 +561,7 @@ func (cp *BucketCopier) endTarSplit(ctx context.Context, index tarIndex, whole b
 	}
 	if !whole {
 		goOn := ""
-		if n > 0 {
+		if n > 0 && ordered { // else the keys before that one aren't all archived
 			goOn = fmt.Sprintf(", or go on from there with%s and another --tar name",
 				printedFlag(runtime.GOOS, "--start-after", index.Archives[n-1].LastKey))
 		}
