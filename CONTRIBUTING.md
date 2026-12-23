@@ -149,7 +149,8 @@ S3KOR_AWS_TEST=1 go test -tags awsintegration -count=1 -parallel 8 -timeout 40m 
 
 **A second provider** (`awsproviders_test.go`): `TestAWSTwoProviders` runs `sync --delete` and `compare --checksum
 --strict` both ways between AWS S3 and Backblaze B2, where the two buckets have the same name,
-`sethkor-s3kor-mb-two-providers`, and checks that one bucket reached two ways is refused. It runs on every run but a
+`sethkor-s3kor-mb-two-providers`, and checks that one bucket reached two ways is refused. It also moves 200 small
+objects and one of 100 MiB from B2 to AWS S3 and checks them there, and lists 2,400 on B2. It runs on every run but a
 release's, and only where `S3KOR_B2_KEY_ID` and `S3KOR_B2_KEY` are set: in CI, secrets of the `aws-integration`
 environment. Any `itest/` or by-hand run gets them, so they must be a B2 application key limited to that one bucket
 (read and write, with "allow list all bucket names"), in an account with a spending cap. The B2 bucket is made by
@@ -158,6 +159,19 @@ before it cleans up.
 The AWS one is made by the first run and stays, holding nothing between runs. Once the secrets are set, set the
 environment's variable `S3KOR_B2_READY` to `1`: a missing key then fails the test rather than skipping it. B2 being
 down, or refusing requests past a daily cap, fails the run too, and a nightly run then skips its benchmarks.
+
+**Any two providers** (`tools/providertest.sh`): the same kind of move by hand, for a provider CI has no account with.
+It needs only an s3kor binary and a profile for each side (README, "Moving between providers"):
+
+```
+SEED_PROFILE=old-rw tools/providertest.sh s3kor old s3://OLD_BUCKET new s3://NEW_BUCKET
+```
+
+or, with the last two arguments left out, to a local folder. It uploads files of its own under a new prefix, moves them
+with `sync`, checks them against the originals, then deletes that prefix, every version, on both sides. With
+`SEED_PROFILE` (a profile that may write to the old bucket), `old` can be read-only. Its `info` lines show whether
+two `--no-clobber` uploads of one key at once can both write it. Use buckets that hold nothing you need, and add what
+passed to the README's table of moves tested.
 
 **Real restores** (`awsrestore_test.go`) cost money, so they run only where the workflow asks for them. Each run
 uploads its own objects of a few bytes straight into an archive class (a PutObject with the storage class archives at

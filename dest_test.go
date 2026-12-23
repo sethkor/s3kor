@@ -351,12 +351,12 @@ func TestDestProfileSkipsArchived(t *testing.T) {
 		var skipped bool
 		for _, ev := range rec.events {
 			if ev.op == opSkip && ev.reason == reasonArchived && ev.src == "s3://bucket/cold" &&
-				ev.storageClass == "DEEP_ARCHIVE" {
+				ev.storageClass == "DEEP_ARCHIVE" && ev.bytes == size {
 				skipped = true
 			}
 		}
 		if !skipped || len(rec.events) != 1 {
-			t.Errorf("%d bytes: events %+v, want only an archived skip of s3://bucket/cold", size, rec.events)
+			t.Errorf("%d bytes: events %+v, want only an archived skip of s3://bucket/cold, with its size", size, rec.events)
 		}
 		mu.Lock()
 		if size > transferPartSize && !aborted {

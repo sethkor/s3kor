@@ -362,14 +362,14 @@ func (cp *BucketCopier) archiveObjects() {
 	cp.threads.acquire(cap(cp.threads))
 }
 
-// reportObject sends a failure to archive key, unless it is errArchiveFailed, which finish reports once, or the run has
+// reportObject sends a failure to archive object, unless it is errArchiveFailed, which finish reports once, or the run has
 // been stopped (--tar to S3), which fails every download in flight and is reported itself.
-func (cp *BucketCopier) reportObject(key string, err error) {
+func (cp *BucketCopier) reportObject(object types.Object, err error) {
 	if errors.Is(err, errArchiveFailed) || (cp.tar != nil && cp.tar.ctx.Err() != nil) {
 		return
 	}
 	cp.errors <- copyError{error: err, download: &transfermanager.DownloadObjectInput{
-		Bucket: aws.String(cp.source.Host), Key: aws.String(key)}}
+		Bucket: aws.String(cp.source.Host), Key: object.Key}, size: aws.ToInt64(object.Size)}
 }
 
 // addSmall archives an object of up to one part, or a folder marker, and gives back its --concurrent thread.
@@ -378,7 +378,7 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 	key := aws.ToString(object.Key)
 	name, err := tarName(key, isFolderMarker(object))
 	if err != nil {
-		cp.reportObject(key, err)
+		cp.reportObject(object, err)
 		return
 	}
 	if t.archive.broken() {
@@ -391,7 +391,7 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 	if isFolderMarker(object) {
 		meta := objectMeta{}.withListing(object)
 		if err := t.archive.add(tarHeader(name, tar.TypeDir, 0, key, meta), nil, key, meta); err != nil {
-			cp.reportObject(key, err)
+			cp.reportObject(object, err)
 			return
 		}
 		t.done(cp, key, name, 0, 0)
@@ -410,13 +410,13 @@ func (t *tarCopier) addSmall(cp *BucketCopier, object types.Object) {
 		return nil
 	})
 	if err != nil {
-		cp.reportObject(key, err)
+		cp.reportObject(object, err)
 		return
 	}
 	meta := metaFromGet(out).withListing(object)
 	hdr := tarHeader(name, tar.TypeReg, n, key, meta)
 	if err := t.archive.add(hdr, bytes.NewReader(buf.Bytes()), key, meta); err != nil {
-		cp.reportObject(key, err)
+		cp.reportObject(object, err)
 		return
 	}
 	t.done(cp, key, name, n, 0)
@@ -451,7 +451,7 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	key := aws.ToString(object.Key)
 	name, err := tarName(key, false)
 	if err != nil {
-		cp.reportObject(key, err)
+		cp.reportObject(object, err)
 		return
 	}
 	if t.archive.broken() {
@@ -463,7 +463,7 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 		IfMatch: object.ETag,
 	})
 	if err != nil {
-		cp.reportObject(key, err)
+		cp.reportObject(object, err)
 		return
 	}
 	size := aws.ToInt64(head.ContentLength)
@@ -475,14 +475,14 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	defer body.close()
 	defer context.AfterFunc(t.ctx, body.close)()
 	if err := body.prime(); err != nil {
-		cp.reportObject(key, err)
+		cp.reportObject(object, err)
 		return
 	}
 	meta := metaFromHead(head).withListing(object)
 	// The size bar follows the stream part by part, as a folder download's does.
 	counted := &progressReader{r: body, rep: cp.rep}
 	if err := t.archive.add(tarHeader(name, tar.TypeReg, size, key, meta), counted, key, meta); err != nil {
-		cp.reportObject(key, err)
+		cp.reportObject(object, err)
 		return
 	}
 	t.done(cp, key, name, size, counted.n)
