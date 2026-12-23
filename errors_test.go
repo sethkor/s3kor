@@ -366,7 +366,8 @@ func checkSkippedArchivedAs(t *testing.T, name string, rec *recordingReporter, w
 		t.Errorf("%s: events %+v; want an archived skip of cold (%q) and a %s of a", name, rec.events, class, want)
 	}
 	// The skip has the object's size, so the size bar reaches its total (https://github.com/sethkor/s3kor/issues/225).
-	if bytes != rec.bytes {
+	// sync has no size bar, and from S3 finds no bytes.
+	if rec.layout == layoutCountAndBytes && bytes != rec.bytes {
 		t.Errorf("%s: the events add up to %d bytes, want the %d found", name, bytes, rec.bytes)
 	}
 	var noted bool
