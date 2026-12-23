@@ -2009,7 +2009,7 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    s3kor --profile old rm -r --all-versions s3://old-bucket/
    ```
 
-   Unfinished multipart uploads stay, and can be billed too: `--multi-part` aborts them as well (untested on B2).
+   Unfinished multipart uploads stay, and can be billed too: `--multi-part` aborts them as well.
 
 Before you start:
 
@@ -2017,6 +2017,9 @@ Before you start:
   again ([Supports different AWS account
   credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so run it close to
   the data.
+- At most 5 objects, or parts of large ones, are in flight at once, whatever `-c` is, so many small objects take a
+  while: 2,510 of them took 6 minutes between two folders on B2 (2026-12-23, from Australia to `us-west-004`), about 7
+  a second. Running several syncs at once, each on its own prefix, gives each its own 5.
 - Check the source provider's egress pricing, and any free allowance or cap, first. Backblaze B2's egress is free up to
   3 times the average data stored that month, then US$0.01 per GB ([its pricing
   page](https://www.backblaze.com/cloud-storage/pricing), read 2026-12-22). B2 refuses every download and HeadObject
@@ -2048,11 +2051,19 @@ Moves tested (https://github.com/sethkor/s3kor/issues/214):
 |---|---|---|---|---|
 | Backblaze B2 | AWS S3 | 0.15.0, 0.19.0 | 2026-12-22 | 480 objects, 79 MiB, the largest 30 MiB: `sync`, `sync --delete`, `compare --checksum` (one object, uploaded in other part sizes, by size alone; `--strict` not run) |
 | Backblaze B2 | A local folder | 0.15.0, 0.19.0 | 2026-12-22 | The same objects: `sync`, and every file compared with the original (a restic repository with `restic check --read-data`) |
+| Backblaze B2 | A local folder | 0.25.0 | 2026-12-23 | 210 objects, the largest 48 MiB: `sync`, `sync --delete`, and every file compared with the original; also a 256 MiB object with `cp` |
+| Backblaze B2 | Backblaze B2 | 0.25.0 | 2026-12-23 | 2,510 objects, the largest 48 MiB, with a read-only key for the source: `sync`, `sync --delete`, `compare --checksum --strict`, and every file compared with the original |
 
 On B2 itself, `cp` and `sync` uploads, `sync --delete`, `mv` and `rm -r --all-versions` of a prefix worked too, and
-`compare --checksum --strict` between two folders named the object uploaded in other part sizes (exit `2`). CI runs
-against AWS S3, SeaweedFS and moto, and has a small test of `sync --delete` and `compare` both ways between AWS S3 and
-B2. Any other provider is untested: an issue saying what worked helps others.
+`compare --checksum --strict` between two folders named the object uploaded in other part sizes (exit `2`). B2 lists
+keys in byte order, and `du` found all 20,000 objects of one folder both with and without `--parallel-listing`. Two
+`--no-clobber` uploads of one new key at the same moment can both write it on B2, unlike on AWS S3
+([Not overwriting](#not-overwriting---no-clobber---if-size-differ---if-source-newer)).
+
+CI runs against AWS S3, SeaweedFS and moto. It also tests `sync --delete` and `compare` both ways between AWS S3 and
+B2, and a move of 200 small objects and one of 100 MiB from B2 to AWS S3. Any other provider is untested: run
+[tools/providertest.sh](tools/providertest.sh) with a profile for each side
+([CONTRIBUTING.md](CONTRIBUTING.md#real-s3-integration-tests)), and an issue saying what worked helps others.
 
 ## Compare - compare
 
