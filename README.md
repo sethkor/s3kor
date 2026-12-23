@@ -341,7 +341,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
-| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
+| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL, except to a directory bucket: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
 | Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
 | `--tar-split` | `s3:GetObject` and `s3:ListBucket` on the destination too, to look for an earlier run's index and archives. Without `s3:ListBucket` the set is still written (with `--no-clobber` it isn't), and a note says that archives left behind weren't looked for |
 | S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
@@ -354,6 +354,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `restore` | `s3:ListBucket` (with `-r` or a wildcard), `s3:GetObject` (the plan's `HeadObject`s), `s3:RestoreObject`. `--estimate` adds `pricing:GetProducts` (on `*`) |
 | `presign` | None to make the URL, which works only if the identity that signed it has the action itself (`s3:GetObject`, or `s3:PutObject` for `--put`) |
 | SSE-KMS (a bucket whose default encryption is SSE-KMS, or `--sse-kms-key-id`) | On the KMS key: `kms:Decrypt` to read; `kms:GenerateDataKey` to write, and `kms:Decrypt` too for a multipart upload or copy |
+| A directory bucket (S3 Express One Zone), read or written | `s3express:CreateSession` on the bucket (`arn:aws:s3express:region:account:bucket/name`), instead of the `s3:` object and listing actions there |
 | `--dest-profile` | The source profile needs the reading actions above on the source, and the destination profile the writing ones on the destination, since s3kor downloads with one and uploads with the other (`compare` only reads, with both) |
 | Transfer Acceleration (`--accelerate`), `--request-payer` | None of their own |
 
@@ -1188,7 +1189,7 @@ If you ever need to copy objects to an account which you don't own and need a se
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
 
 ### ACL
-Sets the ACL for the object when the command is performed. Every upload and copy sends one, `private` unless this says otherwise, so the IAM policy needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
+Sets the ACL for the object when the command is performed. Every upload and copy sends one (except to a [directory bucket](#directory-buckets-s3-express-one-zone)), `private` unless this says otherwise, so the IAM policy needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
 
 Defaults to `private`
 
@@ -1196,6 +1197,18 @@ Defaults to `private`
 The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`, and for `cp` and `mv` the `S3KOR_OPT_*` classes [above](#copy---cp).
 
 Defaults to `STANDARD`
+
+### Directory buckets (S3 Express One Zone)
+`cp`, `mv` and `sync` write to a directory bucket (`--x-s3`) as to any other, but for what S3 doesn't take there:
+
+- No storage class or ACL is sent, so an object gets the bucket's own class. Giving `--acl`, `--tags` or a
+  `--storage-class` other than `ONEZONE_IA` (the class of a directory bucket in a Local Zone) is refused before
+  anything is written.
+- No encryption is sent unless you give `--sse` or `--sse-kms-key-id`: the bucket's default encryption applies, and S3
+  wants a request that names one to match it.
+- An S3 to S3 copy of an object that has tags fails, since the copy can't keep them.
+
+The credentials need `s3express:CreateSession` on the bucket ([IAM permissions](#iam-permissions)).
 
 ## Move - mv
 

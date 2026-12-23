@@ -1,0 +1,239 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
+)
+
+const testDirectoryBucket = "b--use1-az4--x-s3"
+
+// directoryStub answers for S3 with one object, p/a.txt, in every bucket, and keeps the headers of each request that
+// creates an object (PutObject, CopyObject, CreateMultipartUpload), by its URL's host and path.
+type directoryStub struct {
+	mu     sync.Mutex
+	writes map[string]http.Header
+}
+
+func newDirectoryStub() *directoryStub {
+	return &directoryStub{writes: map[string]http.Header{}}
+}
+
+func (s *directoryStub) Do(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			return nil, err
+		}
+	}
+	q := r.URL.Query()
+	if (r.Method == http.MethodPut && !q.Has("partNumber")) || q.Has("uploads") {
+		s.mu.Lock()
+		s.writes[r.URL.Host+r.URL.Path] = r.Header.Clone()
+		s.mu.Unlock()
+	}
+	var resp *http.Response
+	switch {
+	case q.Has("session"): // S3 Express's CreateSession
+		resp = okResponse(`<CreateSessionResult><Credentials><SessionToken>t</SessionToken>` +
+			`<SecretAccessKey>s</SecretAccessKey><AccessKeyId>a</AccessKeyId>` +
+			`<Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></CreateSessionResult>`)
+	case q.Has("uploads"):
+		resp = okResponse(`<InitiateMultipartUploadResult><UploadId>up</UploadId></InitiateMultipartUploadResult>`)
+	case q.Has("uploadId") && r.Method == http.MethodPost:
+		resp = okResponse(`<CompleteMultipartUploadResult><ETag>"e"</ETag></CompleteMultipartUploadResult>`)
+	case r.Header.Get("X-Amz-Copy-Source") != "":
+		resp = okResponse(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`)
+	case q.Has("list-type") && strings.HasPrefix(r.URL.Host, "src."):
+		resp = okResponse(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>p/a.txt</Key><Size>1</Size>` +
+			`<ETag>"e"</ETag><LastModified>2026-01-01T00:00:00Z</LastModified></Contents></ListBucketResult>`)
+	case q.Has("list-type"):
+		resp = okResponse(`<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`)
+	case r.Method == http.MethodGet:
+		resp = okResponse("x")
+	default:
+		resp = okResponse("")
+	}
+	resp.Header.Set("ETag", `"e"`)
+	return resp, nil
+}
+
+// checkWrite fails unless one object whose key ends in suffix was written, with exactly want of the headers that a
+// directory bucket is particular about.
+func (s *directoryStub) checkWrite(t *testing.T, suffix string, want map[string]string) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := 0
+	for name, h := range s.writes {
+		if !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		found++
+		for _, header := range []string{"X-Amz-Acl", "X-Amz-Storage-Class", "X-Amz-Server-Side-Encryption", "X-Amz-Tagging"} {
+			if got := h.Get(header); got != want[header] {
+				t.Errorf("%s: %s %q, want %q", name, header, got, want[header])
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("%d writes of %s, want 1: %v", found, suffix, s.writes)
+	}
+}
+
+// defaultWriteHeaders is what a general purpose bucket is sent for uploadTemplate with class.
+func defaultWriteHeaders(class string) map[string]string {
+	return map[string]string{"X-Amz-Acl": "private", "X-Amz-Storage-Class": class, "X-Amz-Server-Side-Encryption": "AES256"}
+}
+
+// https://github.com/sethkor/s3kor/issues/337: every write to a directory bucket once sent the defaults of --acl,
+// --storage-class and --sse, and S3 refused it. A general purpose bucket still gets them.
+func TestDirectoryBucketWrites(t *testing.T) {
+	src := t.TempDir()
+	sparseFiles(t, src, map[string]int64{"small.bin": 10, "large.bin": transferPartSize + 1})
+	run := func(t *testing.T, cmd, source, bucket string) *directoryStub {
+		t.Helper()
+		stub := newDirectoryStub()
+		sess, dest := offlineSessionWith(t, stub), "s3://"+bucket+"/d"
+		var err error
+		if cmd == "sync" {
+			var sy *BucketSyncer
+			if sy, err = NewSync(false, source, dest, 4, nil, sess, uploadTemplate(), "", false); err == nil {
+				waitOrFail(t, func() { err = sy.sync() })
+			}
+		} else {
+			var cp *BucketCopier
+			if cp, err = NewBucketCopier(false, source, dest, 4, nil, sess, uploadTemplate(), "", true, false); err == nil {
+				waitOrFail(t, func() { err = cp.copy() })
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stub
+	}
+	for bucket, want := range map[string]map[string]string{testDirectoryBucket: nil, "general": defaultWriteHeaders("STANDARD")} {
+		for _, cmd := range []string{"cp", "sync"} {
+			t.Run(cmd+" up to "+bucket, func(t *testing.T) {
+				stub := run(t, cmd, src, bucket)
+				stub.checkWrite(t, "small.bin", want) // PutObject
+				stub.checkWrite(t, "large.bin", want) // CreateMultipartUpload
+			})
+			t.Run(cmd+" S3 to S3 to "+bucket, func(t *testing.T) {
+				run(t, cmd, "s3://src/p/", bucket).checkWrite(t, "a.txt", want) // CopyObject
+			})
+		}
+	}
+}
+
+// The archive and its manifest can go to different buckets, so each is sent what its own bucket takes. --storage-class
+// is the archive's alone, so it doesn't stop a manifest going to a directory bucket.
+func TestDirectoryBucketTar(t *testing.T) {
+	for _, tt := range []struct {
+		name, tar, manifest       string
+		class                     tmtypes.StorageClass // --storage-class, if given
+		wantArchive, wantManifest map[string]string
+	}{
+		{"archive in a directory bucket", testDirectoryBucket, "general", "", nil, defaultWriteHeaders("STANDARD")},
+		{"manifest in a directory bucket", "general", testDirectoryBucket, tmtypes.StorageClassGlacier,
+			defaultWriteHeaders("GLACIER"), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := newDirectoryStub()
+			template, given := uploadTemplate(), uploadFlagsGiven{storageClass: tt.class != ""}
+			if tt.class != "" {
+				template.StorageClass = tt.class
+			}
+			cp, err := NewTarUploader(false, "s3://src/p/", "s3://"+tt.tar+"/arc.tar", "s3://"+tt.manifest+"/arc.json", 4, nil,
+				offlineSessionWith(t, stub), template, "", false, withUploadFlagsGiven(&given))
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitOrFail(t, func() { err = cp.copy() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			stub.checkWrite(t, "arc.tar", tt.wantArchive)
+			stub.checkWrite(t, "arc.json", tt.wantManifest)
+		})
+	}
+}
+
+// What a given flag does to a directory bucket: --sse is sent, and one that S3 would refuse for every object is an
+// error before any write.
+func TestDirectoryBucketFlags(t *testing.T) {
+	type input = transfermanager.UploadObjectInput
+	for _, tt := range []struct {
+		name    string
+		change  func(*input)
+		given   uploadFlagsGiven
+		want    string // ACL|class|encryption sent
+		wantErr string
+	}{
+		{name: "none given", want: "||"},
+		{name: "--sse", given: uploadFlagsGiven{sse: true}, want: "||AES256"},
+		{name: "--sse-kms-key-id", want: "||aws:kms",
+			change: func(in *input) { *in = flagsUploadTemplate("private", "STANDARD", "AES256", "key") }},
+		{name: "a Local Zone's class", given: uploadFlagsGiven{storageClass: true}, want: "|ONEZONE_IA|",
+			change: func(in *input) { in.StorageClass = tmtypes.StorageClassOnezoneIa }},
+		{name: "--storage-class STANDARD", given: uploadFlagsGiven{storageClass: true}, wantErr: "--storage-class STANDARD"},
+		{name: "--storage-class S3KOR_OPT_IA", given: uploadFlagsGiven{storageClass: true},
+			change: func(in *input) { in.StorageClass = StorageClassOptimizeIA }, wantErr: "--storage-class S3KOR_OPT_IA"},
+		{name: "--acl private", given: uploadFlagsGiven{acl: true}, wantErr: "--acl private"},
+		{name: "--tags", change: func(in *input) { in.Tagging = aws.String("a=b") }, wantErr: "--tags"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := uploadTemplate()
+			if tt.change != nil {
+				tt.change(&in)
+			}
+			stub := newDirectoryStub()
+			cp, err := NewBucketCopier(false, t.TempDir(), "s3://"+testDirectoryBucket+"/", 2, nil,
+				offlineSessionWith(t, stub), in, "", true, false, withUploadFlagsGiven(&tt.given))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), "directory bucket") {
+					t.Fatalf("error %v, want one about %s and a directory bucket", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprintf("%s|%s|%s", cp.template.ACL, cp.template.StorageClass, cp.template.ServerSideEncryption); got != tt.want {
+				t.Errorf("ACL|class|encryption %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A flag given with its default's value still counts as given.
+func TestUploadFlagsGiven(t *testing.T) {
+	for cmd, given := range map[string]*uploadFlagsGiven{"cp": &cpGiven, "mv": &mvGiven, "sync": &syncGiven} {
+		t.Run(cmd, func(t *testing.T) {
+			before := *given
+			t.Cleanup(func() { *given = before })
+			for _, tt := range []struct {
+				args []string
+				want uploadFlagsGiven
+			}{
+				{[]string{"--acl", "private", "--sse=AES256", "--storage-class", "STANDARD"},
+					uploadFlagsGiven{acl: true, sse: true, storageClass: true}},
+				{nil, uploadFlagsGiven{}},
+			} {
+				*given = uploadFlagsGiven{}
+				if _, err := app.Parse(append([]string{cmd, "a", "s3://b/"}, tt.args...)); err != nil {
+					t.Fatal(err)
+				}
+				if *given != tt.want {
+					t.Errorf("%v: given %+v, want %+v", tt.args, *given, tt.want)
+				}
+			}
+		})
+	}
+}

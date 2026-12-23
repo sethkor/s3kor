@@ -17,9 +17,9 @@ var (
 	mvConcurrent      = concurrentFlag(mvCmd, DefaultTransferConcurrent, transferConcurrentHelp)
 	mvParallelListing = parallelListingFlag(mvCmd)
 	mvSSE             = mvCmd.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").
-				Default("AES256").Enum("AES256", "aws:kms")
+				Default("AES256").IsSetByUser(&mvGiven.sse).Enum("AES256", "aws:kms")
 	mvSSEKMSKeyID = mvCmd.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	mvACL         = mvCmd.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(
+	mvACL         = mvCmd.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).IsSetByUser(&mvGiven.acl).Enum(
 		string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
@@ -27,7 +27,7 @@ var (
 		string(types.ObjectCannedACLPrivate),
 		string(types.ObjectCannedACLPublicRead),
 		string(types.ObjectCannedACLPublicReadWrite))
-	mvStorageClass = mvCmd.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(
+	mvStorageClass = mvCmd.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).IsSetByUser(&mvGiven.storageClass).Enum(
 		string(types.StorageClassStandard),
 		string(types.StorageClassStandardIa),
 		string(types.StorageClassDeepArchive),
@@ -59,6 +59,9 @@ func refuseMvVersionID(*kingpin.ParseContext) error {
 	return errMvVersionID
 }
 
+// mvGiven is which of mv's upload flags were given.
+var mvGiven uploadFlagsGiven
+
 func init() {
 	addCommand(mvCmd, command{run: runMv, quiet: mvQuiet})
 }
@@ -71,6 +74,7 @@ func runMv(sess *awsSession, rep reporter) error {
 		flagsUploadTemplate(*mvACL, *mvStorageClass, *mvSSE, *mvSSEKMSKeyID),
 		withTransferSizes(transferSizes{part: *mvPartSize, threshold: *mvThreshold}),
 		withObjectProps(mvProps),
+		withUploadFlagsGiven(&mvGiven),
 		withOverwrite(mvOverwrite),
 		withSkipArchived(*mvSkipArchived),
 		withParallelListing(*mvParallelListing),

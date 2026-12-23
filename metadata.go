@@ -128,7 +128,7 @@ func sourceTagging(ctx context.Context, client taggingAPI, bucket, key string, t
 // so the copy goes ahead. It costs one GetObjectTagging per multipart copy of an untagged object. (A copy in one
 // CopyObject copies the tags itself, server-side.)
 func requiredSourceTagging(ctx context.Context, client taggingAPI, bucket, key string, tagCount *int32, opts ...func(*s3.Options)) (*string, error) {
-	if tagCount != nil {
+	if tagCount != nil || isDirectoryBucket(bucket) { // a directory bucket's objects have no tags, nor a call to read them
 		return sourceTagging(ctx, client, bucket, key, tagCount, opts...)
 	}
 	tagging, err := sourceTagging(ctx, client, bucket, key, aws.Int32(1), opts...) // read them to find out

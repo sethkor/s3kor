@@ -11,16 +11,16 @@ var (
 	syncQuiet           = syncOp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	syncConcurrent      = concurrentFlag(syncOp, DefaultTransferConcurrent, transferConcurrentHelp)
 	syncParallelListing = parallelListingFlag(syncOp)
-	syncSSE             = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").Enum("AES256", "aws:kms")
+	syncSSE             = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").IsSetByUser(&syncGiven.sse).Enum("AES256", "aws:kms")
 	syncSSEKMSKeyID     = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	syncACL             = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+	syncACL             = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).IsSetByUser(&syncGiven.acl).Enum(string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
 		string(types.ObjectCannedACLBucketOwnerRead),
 		string(types.ObjectCannedACLPrivate),
 		string(types.ObjectCannedACLPublicRead),
 		string(types.ObjectCannedACLPublicReadWrite))
-	syncStorageClass = syncOp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).Enum(string(types.StorageClassStandard),
+	syncStorageClass = syncOp.Flag("storage-class", "Storage Class").Default(string(types.StorageClassStandard)).IsSetByUser(&syncGiven.storageClass).Enum(string(types.StorageClassStandard),
 		string(types.StorageClassStandardIa),
 		string(types.StorageClassDeepArchive),
 		string(types.StorageClassGlacier),
@@ -43,6 +43,9 @@ var (
 // syncMaxDeleteSet is whether --max-delete was given: 0 is a limit too.
 var syncMaxDeleteSet bool
 
+// syncGiven is which of sync's upload flags were given.
+var syncGiven uploadFlagsGiven
+
 func init() {
 	addCommand(syncOp, command{run: runSync, quiet: syncQuiet})
 }
@@ -64,6 +67,7 @@ func runSync(sess *awsSession, rep reporter) error {
 	syncer, err = NewSync(*pDetectRegion, *syncSource, *syncDestination, *syncConcurrent, rep, sess, inputTemplate, *syncDestProfile, *syncAccelerate,
 		withTransferSizes(transferSizes{part: *syncPartSize, threshold: *syncThreshold}),
 		withObjectProps(syncProps),
+		withUploadFlagsGiven(&syncGiven),
 		withSkipArchived(*syncSkipArchived),
 		withParallelListing(*syncParallelListing),
 		withSelection(syncSelect))
