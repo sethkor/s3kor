@@ -149,3 +149,54 @@ func TestUploadLineNoDate(t *testing.T) {
 		t.Errorf("line %q, want %q", got, want)
 	}
 }
+
+// du --multi-part prints the uploads after the objects' totals, which stay as they are, and nothing at all where an
+// upload's parts can't be listed.
+func TestDuUploads(t *testing.T) {
+	du := func(partsStatus int, multiPart, byClass bool, sf *selectFlags) (string, error, int) {
+		uploads := uploadPages(t, partsStatus)
+		fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+			if q := r.URL.Query(); q.Has("uploads") || q.Has("uploadId") {
+				return uploads.answer(r)
+			}
+			return 200, nil, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>logs/x</Key><Size>7</Size>` +
+				`<LastModified>2026-01-02T03:04:05Z</LastModified></Contents></ListBucketResult>`
+		}}
+		var out bytes.Buffer
+		err := diskUsage(offlineSessionWith(t, fake), false, "s3://bkt/logs/", false, byClass, false, multiPart, true, &out, sf)
+		return out.String(), err, len(fake.calls)
+	}
+	const objects = "Total Objects: 1\n   Total Size: 7\n"
+	for name, c := range map[string]struct {
+		multiPart, byClass bool
+		want               string
+	}{
+		"without the flag": {want: objects},
+		"totals":           {multiPart: true, want: objects + "Unfinished Uploads: 3\n        Parts Size: 2560\n"},
+		"by class": {multiPart: true, byClass: true, want: "STANDARD: Objects: 1, Size: 7\n" + objects +
+			"GLACIER_IR: Uploads: 1, Size: 2560\nSTANDARD: Uploads: 2, Size: 0\n" +
+			"Unfinished Uploads: 3\n        Parts Size: 2560\n"},
+	} {
+		if out, err, _ := du(200, c.multiPart, c.byClass, nil); err != nil || out != c.want {
+			t.Errorf("%s: error %v, printed:\n%swant:\n%s", name, err, out, c.want)
+		}
+	}
+
+	out, err, _ := du(403, true, false, nil)
+	if err == nil || exitCode(err) != exitFailed || !strings.Contains(err.Error(), "logs/d.bin") || out != "" {
+		t.Errorf("parts refused: error %v, printed %q; want exit 1, naming logs/d.bin, and nothing printed", err, out)
+	}
+
+	size := &selectFlags{attrs: attrFilter{hasMin: true, minSize: 1}}
+	if _, err, calls := du(200, true, false, size); exitCode(err) != exitUsage || calls != 0 {
+		t.Errorf("--min-size: error %v after %d requests, want a usage error before any", err, calls)
+	}
+	if out, err, _ := du(200, false, false, size); err != nil || out != objects {
+		t.Errorf("--min-size without --multi-part: error %v, printed %q", err, out)
+	}
+	old := &selectFlags{attrs: attrFilter{older: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}
+	want := "Total Objects: 0\n   Total Size: 0\nUnfinished Uploads: 0\n        Parts Size: 0\n"
+	if out, err, _ := du(200, true, false, old); err != nil || out != want {
+		t.Errorf("--older-than: error %v, printed %q, want %q", err, out, want)
+	}
+}
