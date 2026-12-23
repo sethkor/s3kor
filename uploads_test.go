@@ -153,7 +153,7 @@ func TestUploadLineNoDate(t *testing.T) {
 // du --multi-part prints the uploads after the objects' totals, which stay as they are, and nothing at all where an
 // upload's parts can't be listed.
 func TestDuUploads(t *testing.T) {
-	du := func(partsStatus int, multiPart, byClass bool, sf *selectFlags) (string, error, int) {
+	du := func(partsStatus int, multiPart, byClass bool, sf *selectFlags) (string, int, error) {
 		uploads := uploadPages(t, partsStatus)
 		fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
 			if q := r.URL.Query(); q.Has("uploads") || q.Has("uploadId") {
@@ -164,7 +164,7 @@ func TestDuUploads(t *testing.T) {
 		}}
 		var out bytes.Buffer
 		err := diskUsage(offlineSessionWith(t, fake), false, "s3://bkt/logs/", false, byClass, false, multiPart, true, &out, sf)
-		return out.String(), err, len(fake.calls)
+		return out.String(), len(fake.calls), err
 	}
 	const objects = "Total Objects: 1\n   Total Size: 7\n"
 	for name, c := range map[string]struct {
@@ -177,33 +177,33 @@ func TestDuUploads(t *testing.T) {
 			"GLACIER_IR: Uploads: 1, Size: 2560\nSTANDARD: Uploads: 2, Size: 0\n" +
 			"Unfinished Uploads: 3\n        Parts Size: 2560\n"},
 	} {
-		if out, err, _ := du(200, c.multiPart, c.byClass, nil); err != nil || out != c.want {
+		if out, _, err := du(200, c.multiPart, c.byClass, nil); err != nil || out != c.want {
 			t.Errorf("%s: error %v, printed:\n%swant:\n%s", name, err, out, c.want)
 		}
 	}
 
-	out, err, _ := du(403, true, false, nil)
+	out, _, err := du(403, true, false, nil)
 	if err == nil || exitCode(err) != exitFailed || !strings.Contains(err.Error(), "logs/d.bin") || out != "" {
 		t.Errorf("parts refused: error %v, printed %q; want exit 1, naming logs/d.bin, and nothing printed", err, out)
 	}
 
 	size := &selectFlags{attrs: attrFilter{hasMin: true, minSize: 1}}
-	if _, err, calls := du(200, true, false, size); exitCode(err) != exitUsage || calls != 0 {
+	if _, calls, err := du(200, true, false, size); exitCode(err) != exitUsage || calls != 0 {
 		t.Errorf("--min-size: error %v after %d requests, want a usage error before any", err, calls)
 	}
-	if out, err, _ := du(200, false, false, size); err != nil || out != objects {
+	if out, _, err := du(200, false, false, size); err != nil || out != objects {
 		t.Errorf("--min-size without --multi-part: error %v, printed %q", err, out)
 	}
 	b := &selectFlags{}
 	if err := (ruleFlag{sf: b}).Set("*a.bin"); err != nil { // --exclude
 		t.Fatal(err)
 	}
-	if out, err, _ := du(200, true, false, b); err != nil || out != objects+"Unfinished Uploads: 2\n        Parts Size: 0\n" {
+	if out, _, err := du(200, true, false, b); err != nil || out != objects+"Unfinished Uploads: 2\n        Parts Size: 0\n" {
 		t.Errorf("--exclude '*a.bin': error %v, printed %q, want b.bin's and d.bin's uploads", err, out)
 	}
 	old := &selectFlags{attrs: attrFilter{older: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}
 	want := "Total Objects: 0\n   Total Size: 0\nUnfinished Uploads: 0\n        Parts Size: 0\n"
-	if out, err, _ := du(200, true, false, old); err != nil || out != want {
+	if out, _, err := du(200, true, false, old); err != nil || out != want {
 		t.Errorf("--older-than: error %v, printed %q, want %q", err, out, want)
 	}
 }
