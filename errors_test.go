@@ -352,7 +352,9 @@ func checkSkippedArchivedAs(t *testing.T, name string, rec *recordingReporter, w
 		t.Errorf("%s: failures %v, want none", name, rec.failures)
 	}
 	var skipped, done bool
+	var bytes int64
 	for _, ev := range rec.events {
+		bytes += ev.bytes
 		switch {
 		case ev.op == opSkip && ev.reason == reasonArchived && ev.src == "s3://bucket/cold" && ev.storageClass == class:
 			skipped = true
@@ -362,6 +364,11 @@ func checkSkippedArchivedAs(t *testing.T, name string, rec *recordingReporter, w
 	}
 	if !skipped || !done {
 		t.Errorf("%s: events %+v; want an archived skip of cold (%q) and a %s of a", name, rec.events, class, want)
+	}
+	// The skip has the object's size, so the size bar reaches its total (https://github.com/sethkor/s3kor/issues/225).
+	// sync has no size bar, and from S3 finds no bytes.
+	if rec.layout == layoutCountAndBytes && bytes != rec.bytes {
+		t.Errorf("%s: the events add up to %d bytes, want the %d found", name, bytes, rec.bytes)
 	}
 	var noted bool
 	for _, n := range rec.notes {
