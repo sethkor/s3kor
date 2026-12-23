@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -291,15 +292,26 @@ func (s *awsSession) rerunFlags(svc *s3.Client) string {
 	return flags
 }
 
-// shellQuote quotes s for a POSIX shell where it needs it.
-func shellQuote(s string) string {
+// shellQuote quotes s where it needs it, for the shell a printed command is most likely run in: PowerShell on Windows,
+// a POSIX shell elsewhere.
+func shellQuote(s string) string { return quoteFor(runtime.GOOS, s) }
+
+// quoteFor is shellQuote for the platform goos.
+func quoteFor(goos, s string) string {
+	symbols, quote := "-_./:@%+=,", `'\''`
+	if goos == "windows" {
+		symbols, quote = "-_./:%+=", "''" // PowerShell gives @ and , meanings of their own
+	}
 	plain := func(r rune) bool {
-		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./:@%+=,", r)
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(symbols, r)
 	}
 	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !plain(r) }) < 0 {
 		return s
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	if goos == "windows" { // PowerShell also ends a quoted string at a curly quote, unless that is doubled
+		s = strings.NewReplacer("‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(s)
+	}
+	return "'" + strings.ReplaceAll(s, "'", quote) + "'"
 }
 
 // errorLines is err's text for stderr. In a list of objects' failures, those of expired credentials are all the same, so

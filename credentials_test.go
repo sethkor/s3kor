@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -425,11 +426,26 @@ func TestErrorLinesKeepsEveryError(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
-	for in, want := range map[string]string{
-		"s3://b/a-b_c.tar": "s3://b/a-b_c.tar", "": "''", "a b": "'a b'", "it's": `'it'\''s'`, "$(x)": "'$(x)'", "a*": "'a*'", "~x": "'~x'",
+	for _, tt := range []struct{ in, posix, powershell string }{
+		{"s3://b/a-b_c.tar", "s3://b/a-b_c.tar", "s3://b/a-b_c.tar"},
+		{"", "''", "''"},
+		{"a b", "'a b'", "'a b'"},
+		{"it's", `'it'\''s'`, "'it''s'"},
+		{"it’s", "'it’s'", "'it’’s'"},
+		{"$(x)", "'$(x)'", "'$(x)'"},
+		{"a*", "'a*'", "'a*'"},
+		{"~x", "'~x'", "'~x'"},
+		{"a,b", "a,b", "'a,b'"},
+		{"@x", "@x", "'@x'"},
 	} {
-		if got := shellQuote(in); got != want {
-			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
+		if got := quoteFor("linux", tt.in); got != tt.posix {
+			t.Errorf("quoteFor(linux, %q) = %s, want %s", tt.in, got, tt.posix)
+		}
+		if got := quoteFor("windows", tt.in); got != tt.powershell {
+			t.Errorf("quoteFor(windows, %q) = %s, want %s", tt.in, got, tt.powershell)
+		}
+		if got, want := shellQuote(tt.in), quoteFor(runtime.GOOS, tt.in); got != want {
+			t.Errorf("shellQuote(%q) = %s, want %s", tt.in, got, want)
 		}
 	}
 }
