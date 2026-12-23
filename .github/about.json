@@ -1,5 +1,5 @@
 {
-  "description": "Up to 13x faster than the aws CLI on buckets of many small objects, and lists large prefixes in parallel. Fast S3 tools in Go, a drop-in for aws s3 cp/sync/ls/rm, with S3 to S3 copies using separate destination credentials.",
+  "description": "Up to 13x faster than the aws CLI on buckets of many small objects, and lists large prefixes in parallel. Fast S3 tools in Go that follow the aws s3 cp, sync, ls and rm commands, with S3 to S3 copies using separate destination credentials.",
   "homepage": "https://github.com/sethkor/s3kor/releases/latest",
   "topics": [
     "amazon-s3",

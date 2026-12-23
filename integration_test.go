@@ -1767,6 +1767,10 @@ func TestIntegrationRm(t *testing.T) {
 		if f := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\t"); len(f) != 6 || f[2] != "0 parts" || f[5] != "pending.bin" {
 			t.Errorf("ls --multi-part printed %q, want pending.bin's upload, with 0 parts", res.stdout)
 		}
+		res = s3kor(t, "du", "--multi-part", "s3://"+bucket+"/")
+		if want := "\nUnfinished Uploads: 1\n        Parts Size: 0\n"; !strings.HasSuffix(res.stdout, want) {
+			t.Errorf("du --multi-part printed %q, want it to end %q", res.stdout, want)
+		}
 		s3kor(t, "rm", "-r", "--multi-part-only", "s3://"+bucket+"/")
 		if got := keys(t, bucket, ""); len(got) == 0 {
 			t.Error("rm --multi-part-only deleted the objects too")

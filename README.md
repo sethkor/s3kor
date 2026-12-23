@@ -334,7 +334,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
 | `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
-| `ls --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
+| `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
@@ -400,7 +400,7 @@ and `sync --delete`):
 ```
 
 Add the `*Version` actions for `--version-id` and `--all-versions`, `s3:ListMultipartUploadParts` on the objects (and,
-to the read-only policy, `s3:ListBucketMultipartUploads` on the bucket) for `ls --multi-part` and a `--dry-run` of `rm --multi-part`, `s3:RestoreObject`
+to the read-only policy, `s3:ListBucketMultipartUploads` on the bucket) for `ls --multi-part`, `du --multi-part` and a `--dry-run` of `rm --multi-part`, `s3:RestoreObject`
 for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
 
 The tests keep this section true to the code: `iam_test.go` lists every AWS API call s3kor makes with the IAM actions
@@ -1329,8 +1329,8 @@ Args:
 
 A multipart upload that never finished, because s3kor or another tool was killed or its credentials expired, leaves
 its parts in the bucket. They're billed as storage until the upload completes or is aborted (for `GLACIER` and
-`DEEP_ARCHIVE` at `STANDARD`'s rate, not the archive's), and no listing of objects shows them. `ls
---multi-part` does, one per line with tabs between: when it started, its storage class, its parts and their size so
+`DEEP_ARCHIVE` at `STANDARD`'s rate, not the archive's), and no listing of objects shows them. [`du
+--multi-part`](#disk-usage---du) adds them up, and `ls --multi-part` lists them, one per line with tabs between: when it started, its storage class, its parts and their size so
 far, its upload ID and its key:
 
 ```
@@ -1390,6 +1390,7 @@ page at a time.
       --[no-]group-by-storage-class
                             A line for each storage class, then the totals
       --[no-]all-versions   Count every version of each object, not only the current one (delete markers have no size and aren't counted)
+      --[no-]multi-part     Count the multipart uploads in progress under the prefix too: how many, and the size of their parts so far, which are billed, on lines of their own after the totals
       --[no-]parallel-listing
                             List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
@@ -1409,6 +1410,25 @@ Args:
 `--group-by-storage-class` prints a line per storage class, sorted by name, before the totals:
 `GLACIER: Objects: 1, Size: 2048`. With `--all-versions`, an object deleted in a versioned bucket (whose current
 version is a delete marker) still counts its old versions.
+
+`--multi-part` also counts the [unfinished multipart uploads](#unfinished-multipart-uploads---multi-part) under the
+prefix, whose parts are billed as storage though no listing of objects shows them. The object totals stay as they are,
+and two lines follow them:
+
+```
+$ s3kor du --multi-part --humanize s3://my-backups/
+Total Objects: 3
+   Total Size: 4.1 TiB
+Unfinished Uploads: 1
+        Parts Size: 1.6 TiB
+```
+
+For all that a versioned bucket stores, add `--all-versions`. With `--group-by-storage-class` the uploads have a line
+per class too (`DEEP_ARCHIVE: Uploads: 1, Size: 1759218604442`), before their totals: it's the class the object will
+have, and until then `GLACIER` and `DEEP_ARCHIVE` parts are billed at `STANDARD`'s rate. It lists each upload's parts (one request per
+1,000 parts, 16 uploads at once, or one with `--no-parallel-listing`), and where it can't, `du` prints no totals and
+exits `1`. `--min-size` and `--max-size` are refused with it, and the date filters compare when an upload started. An
+upload that completes while `du` runs may be counted as an object as well.
 
 ## Write an object to stdout - cat
 

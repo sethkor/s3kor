@@ -17,7 +17,8 @@ import (
 )
 
 // The multipart uploads in progress in a bucket: their parts are billed, and no object listing shows them.
-// ls --multi-part lists them (https://github.com/sethkor/s3kor/issues/309), and rm --multi-part aborts them (delete.go).
+// ls --multi-part lists them and du --multi-part adds them up (https://github.com/sethkor/s3kor/issues/309), and
+// rm --multi-part aborts them (delete.go).
 
 // eachUploadPage calls do with the uploads in progress that sel selects under source (a URL parseLocation and
 // resolveSelection have made), a page of the listing at a time, in S3's order: by key, then by start. The date filters
@@ -99,11 +100,39 @@ func checkLsUploads(uri *optionalValue, versions bool, sf *selectFlags) error {
 		return errors.New("--multi-part needs an S3 URL: ls without one lists your buckets")
 	case versions:
 		return errors.New("--multi-part lists uploads, which have no versions, so it can't take --all-versions")
-	case sf.attrs.hasSize():
+	}
+	return checkUploadFilters(sf)
+}
+
+// checkUploadFilters refuses the size filters for a listing of uploads, ls's or du's.
+func checkUploadFilters(sf *selectFlags) error {
+	if sf.attrs.hasSize() {
 		return errors.New("--multi-part: an upload in progress has no size yet, only its parts', so --min-size and " +
 			"--max-size can't select one; give --newer-than or --older-than, which compare when it started")
 	}
 	return nil
+}
+
+// countUploads adds up the uploads in progress that sel selects under source, and their parts, for du --multi-part,
+// with the parts of up to threads uploads listed at once. It fails if any upload's parts can't be listed: the total
+// would be short.
+func countUploads(ctx context.Context, svc *s3.Client, source url.URL, sel *selection, threads int) (*duTotals, error) {
+	t := &duTotals{}
+	err := eachUploadPage(ctx, svc, source, sel, func(uploads []types.MultipartUpload) error {
+		for i, n := range countAllParts(ctx, svc, source.Host, uploads, threads) {
+			if n.err != nil {
+				return fmt.Errorf("the parts of the upload of %s: %w", aws.ToString(uploads[i].Key), n.err)
+			}
+			if !n.gone {
+				t.add(n.bytes, uploadClass(uploads[i]))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing the multipart uploads in s3://%s: %w", source.Host, err)
+	}
+	return t, nil
 }
 
 // runLsUploads is ls --multi-part: the uploads in progress on stdout, or a record each with --output=json.
