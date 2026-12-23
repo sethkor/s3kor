@@ -112,6 +112,8 @@ jobs:
       # 1 once the restore bucket and the role's s3:RestoreObject on it exist (CONTRIBUTING.md): the restore tests'
       # skips for their absence then fail instead. An aws-integration environment variable, so it's set without a PR.
       S3KOR_AWS_RESTORE_READY: ${{ vars.S3KOR_AWS_RESTORE_READY }}
+      # The same, for the directory bucket and the role's s3express:CreateSession on it (awsexpress_test.go).
+      S3KOR_AWS_EXPRESS_READY: ${{ vars.S3KOR_AWS_EXPRESS_READY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,7 +142,7 @@ jobs:
           mask-aws-account-id: true
       - run: aws --version
       - name: Tests
-        # About 3.5 minutes on a push; the nightly, by-hand and release runs add TestAWSRestore's Expedited restore,
+        # About 5 minutes on a push; the nightly, by-hand and release runs add TestAWSRestore's Expedited restore,
         # usually 1 to 5 minutes, whose wait ends at 10, or a minute before -timeout. Go's -timeout stays well over
         # awsTimeout (10 minutes a command), so one slow command fails its own test rather than the whole binary. The
         # output is kept for the timings below, and pipefail keeps the tests' exit status through the tee (a run step's
