@@ -28,7 +28,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   endpoint.
 - **Server-side copy of objects over 5 GiB** between buckets with the same credentials, in 5 GiB parts, 5 at once;
   nothing passes through your machine (with `--dest-profile`, every object does).
-- **Archives of any size:** `cp -r --tar s3://...` streams a bucket into a tar archive in S3 with no disk, and
+- **Archives of sources over 5 TiB:** `cp -r --tar s3://...` streams a bucket into a tar archive in S3 with no disk, and
   `--tar-split` makes a numbered, indexed set of a source over 5 TiB, in memory that doesn't grow with it
   ([guide](docs/large-archives.md)).
 - **Consistent copies:** an S3 to S3 copy, or a tar archive, takes each object from the version that was listed: one

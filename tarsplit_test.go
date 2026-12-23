@@ -327,6 +327,55 @@ func TestTarSplitListingFailsLater(t *testing.T) {
 	}
 }
 
+// A source that grows between the listing that sizes the archives and the one that is archived goes into more archives,
+// each within what the parts sized for the smaller source can hold. A new object too large for those has parts of its own.
+func TestTarSplitSourceGrows(t *testing.T) {
+	saved := uploadPartLimit
+	defer func() { uploadPartLimit = saved }()
+	uploadPartLimit = 2 // so parts of 5 MiB, the least, hold 10 MiB
+	const split, large = 64 << 20, 12 << 20
+	small := map[string]tarObject{"k00": {body: pattern(1 << 20)}}
+	grown := map[string]tarObject{"k00": small["k00"], "large": {body: pattern(large)}}
+	for i := 1; i < 20; i++ {
+		grown[fmt.Sprintf("k%02d", i)] = tarObject{body: pattern(1<<20 + i)}
+	}
+	before, after := tarStub(small, 0), tarStub(grown, 0)
+	var lists atomic.Int64
+	source := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("list-type") == "2" && lists.Add(1) == 1 {
+			return before(r)
+		}
+		return after(r)
+	})
+	dest := newStreamStub()
+	if err := (tarToS3{source: source, dest: listedStub{dest},
+		opts: []copierOption{withParallelListing(false), withTarSplit(split)}}).run(t); err != nil {
+		t.Fatal(err)
+	}
+	index := readIndex(t, dest)
+	// k00 to k08, k09 to k17, k18 and k19, large: ten of 1 MiB are over 9.5 MiB, the 10 MiB less a twentieth.
+	if len(index.Archives) != 4 || !index.Complete || index.Objects != int64(len(grown)) {
+		t.Fatalf("index %+v, want a complete one of 4 archives and %d objects", index, len(grown))
+	}
+	var all []string
+	for _, a := range index.Archives {
+		if most := uploadPartLimit * minPartSize * 19 / 20; (a.Size > most) != (a.FirstKey == "large") {
+			t.Errorf("%s: %d bytes, want at most %d but for the large object's", a.Name, a.Size, most)
+		}
+		entries := readTar(t, bytes.NewReader(dest.objects[a.Name]))
+		for _, e := range entries[:len(entries)-1] {
+			all = append(all, e.hdr.Name)
+			if !bytes.Equal(e.data, grown[e.hdr.Name].body) {
+				t.Errorf("%s: %s isn't the object", a.Name, e.hdr.Name)
+			}
+		}
+	}
+	slices.Sort(all)
+	if want := slices.Sorted(maps.Keys(grown)); !slices.Equal(all, want) {
+		t.Errorf("the archives hold %q, want %q", all, want)
+	}
+}
+
 // From a store that doesn't list in key order, a set that stops has no key to go on from: --start-after would leave out
 // the objects not archived yet whose keys are before it.
 func TestTarSplitUnorderedListing(t *testing.T) {
@@ -487,19 +536,19 @@ func TestTarSplitInsideSource(t *testing.T) {
 	}
 }
 
-// The packer never lets an archive's most pass the split size, and an object over it is alone.
+// The packer never lets an archive's most pass its limit, and an object over it is alone.
 func TestTarPacker(t *testing.T) {
-	p := tarPacker{split: 1 << 20}
+	p := tarPacker{limit: 1 << 20}
 	object := func(size int64) types.Object { return types.Object{Key: aws.String("k"), Size: aws.Int64(size)} }
 	p.start(object(5 << 20))
 	if p.add(object(0)) {
-		t.Error("an object went in beside one over the split size")
+		t.Error("an object went in beside one over the limit")
 	}
 	p.start(object(100 << 10))
 	n := 1
 	for ; p.add(object(100 << 10)); n++ {
-		if p.cur.most() > p.split {
-			t.Fatalf("%d objects make up to %d bytes, over %d", n+1, p.cur.most(), p.split)
+		if p.cur.most() > p.limit {
+			t.Fatalf("%d objects make up to %d bytes, over %d", n+1, p.cur.most(), p.limit)
 		}
 	}
 	if n != 9 {
