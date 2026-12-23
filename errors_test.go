@@ -572,6 +572,46 @@ func TestCopyS3ToS3SkipsArchived(t *testing.T) {
 	checkSkippedArchived(t, "S3 to S3", rec, opCopy)
 }
 
+// The same for an archived source over CopyObject's 5 GiB, copied in parts: S3 refuses a part, the multipart upload is
+// aborted, and the skip has the object's size, which the size bar counts
+// (https://github.com/sethkor/s3kor/issues/225).
+func TestCopyS3ToS3SkipsArchivedInParts(t *testing.T) {
+	var mu sync.Mutex
+	var deleted []string
+	var parts, aborted int
+	stub := archivedStub(map[string]int64{"a": 100, "cold": MaxCopyPartSize + 1}, &deleted, &mu)
+	client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		mu.Lock()
+		switch {
+		case r.Method == http.MethodPut && q.Get("uploadId") == "u":
+			parts++
+		case r.Method == http.MethodDelete && q.Get("uploadId") == "u":
+			aborted++
+		}
+		mu.Unlock()
+		if r.Method == http.MethodPost && q.Has("uploads") {
+			return okResponse(`<InitiateMultipartUploadResult><Bucket>dest</Bucket><Key>cold</Key>` +
+				`<UploadId>u</UploadId></InitiateMultipartUploadResult>`), nil
+		}
+		return stub(r)
+	})
+	rec := &recordingReporter{}
+	cp, err := NewBucketCopier(false, "s3://bucket/", "s3://dest/", 2, rec, offlineSessionWith(t, client),
+		uploadTemplate(), "", true, false, withSkipArchived(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cp.copy(); err != nil {
+		t.Fatalf("cp: %v, want no error", err)
+	}
+	rec.check(t)
+	checkSkippedArchived(t, "S3 to S3 in parts", rec, opCopy)
+	if parts == 0 || aborted == 0 {
+		t.Errorf("%d parts asked for, %d aborts; want the copy tried in parts, and its upload aborted", parts, aborted)
+	}
+}
+
 // cp s3://... - --skip-archived doesn't skip: an empty stream with exit 0 would pass for an empty object.
 func TestCopyToStdoutDoesNotSkipArchived(t *testing.T) {
 	var mu sync.Mutex
