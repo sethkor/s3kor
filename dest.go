@@ -31,9 +31,24 @@ type chunk struct {
 	num    int32
 }
 
+// remoteCopyParts is how many parts of large objects a --dest-profile copy has in flight at once, over all of them.
+const remoteCopyParts = 5
+
+// remoteCopy copies through this machine, for --dest-profile. Its memory has two bounds, by the size of the object:
+// chunkThreads counts the parts in flight of objects over the multipart threshold, and smallCopies the bytes of the
+// objects copied whole (smallCopySlots), so that small ones run at the full --concurrent. Both are taken holding a
+// --concurrent thread, and nothing that holds either waits for a thread or for the other, so they can't deadlock.
 type remoteCopy struct {
 	*BucketCopier
 	chunkThreads semaphore
+	smallCopies  *partSemaphore
+}
+
+// smallCopySlots is how many of smallCopies' slots a copy of a size-byte object takes: those of an upload of twice its
+// size, since it's in memory twice while it uploads, as downloaded and in the transfer manager's own buffer. (While
+// the transfer manager fills that buffer it briefly takes more, about three times the size in all.)
+func (s transferSizes) smallCopySlots(size int64) int {
+	return s.smallUploadSlots(2 * size)
 }
 
 func (rp *remoteCopy) downloadChunks(object types.Object, part int64, chunks chan chunk) {
@@ -291,10 +306,10 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 	}
 
 	if aws.ToInt64(object.Size) <= rp.sizes.multipartThreshold() {
-		rp.chunkThreads.acquire(1)
+		slots := rp.sizes.smallCopySlots(aws.ToInt64(object.Size))
+		rp.smallCopies.acquire(slots)
+		defer rp.smallCopies.release(slots)
 		rp.copySingleOperationWithDestinationProfile(object)
-		rp.chunkThreads.release(1)
-
 		return
 	}
 
@@ -371,6 +386,7 @@ func (rp *remoteCopy) remoteCopy() {
 func newRemoteCopier(cp *BucketCopier) *remoteCopy {
 	return &remoteCopy{
 		BucketCopier: cp,
-		chunkThreads: make(semaphore, 5),
+		chunkThreads: make(semaphore, remoteCopyParts),
+		smallCopies:  newPartSemaphore(smallUploadSlotsTotal),
 	}
 }
