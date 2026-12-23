@@ -53,7 +53,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Size-optimised storage classes** (`S3KOR_OPT_IA`, `S3KOR_OPT_GLACIER`, `S3KOR_OPT_DEEPARCHIVE`): small objects
   stay in `STANDARD` where the cheaper class would cost more, with no lifecycle transitions to pay for.
 - **Versioned buckets and clean-up:** `rm --all-versions` deletes every version and delete marker, `rm --multi-part`
-  (with `-r` or `--all-versions`) aborts the unfinished multipart uploads under the prefix.
+  aborts the unfinished multipart uploads of what it deletes, and `rm --multi-part-only` aborts them and deletes nothing.
 - **Wildcards and filters** for `cp`, `mv`, `sync`, `rm`, `restore`, `ls`, `du` and `compare`: `*`, `**` and `?` in an S3 source, `aws s3`'s
   repeatable `--include`/`--exclude`, `--raw` for keys with `*` or `?` in them, `--min-size`, `--max-size`,
   `--newer-than` and `--older-than` by size and age, and `--start-after`/`--stop-at` to resume or split a job by key
@@ -343,7 +343,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
 | `mv` | Those of `cp`, plus `s3:DeleteObject` on the source and `s3:GetObject` on an S3 destination (each copy is checked before its source goes) |
 | `rm`, `sync --delete` | `s3:DeleteObject`; `rm` of one key with a size or date filter, `s3:GetObject` too |
-| `rm --multi-part` | `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload` |
+| `rm --multi-part`, `--multi-part-only` | `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload`; with `--dry-run`, `s3:ListMultipartUploadParts` for their size (without it, a note says so). `--multi-part` on one key also reads whether its object is there: `s3:GetObject`, and `s3:ListBucket`, without which it deletes as if it were |
 | `--version-id` | `s3:GetObjectVersion` (`cp`, `cat`, `head`, `restore`, and `rm`'s filters), `s3:GetObjectVersionTagging` (`head`, and `cp` of a version with tags), `s3:DeleteObjectVersion` (`rm`) |
 | `rm --all-versions` | `s3:ListBucketVersions` and `s3:DeleteObjectVersion` |
 | `mb`, `rb` | `s3:CreateBucket`, `s3:DeleteBucket`. `rb --force` empties the bucket first: those of `rm -r --multi-part`, plus `s3:GetBucketVersioning`, and `--all-versions`' unless the bucket has never had versioning; they're needed too when its versioning can't be read |
@@ -400,7 +400,7 @@ and `sync --delete`):
 ```
 
 Add the `*Version` actions for `--version-id` and `--all-versions`, `s3:ListMultipartUploadParts` on the objects (and,
-to the first, `s3:ListBucketMultipartUploads` on the bucket) for `ls --multi-part`, `s3:RestoreObject`
+to the read-only policy, `s3:ListBucketMultipartUploads` on the bucket) for `ls --multi-part` and a `--dry-run` of `rm --multi-part`, `s3:RestoreObject`
 for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
 
 The tests keep this section true to the code: `iam_test.go` lists every AWS API call s3kor makes with the IAM actions
@@ -511,7 +511,8 @@ Done: 1204 objects, 3.1 GiB in 42.17s (75.3 MiB/s), 3 deleted, 18 up to date, 2 
 `--dry-run` (before or after the command) makes `cp`, `sync`, `rm` and `restore` list, compare and report as usual, but copy,
 delete, abort, restore and create nothing: not even a missing local destination folder. Chatty lines start `(dryrun)`, as the
 aws CLI's do, the summary starts `Dry run` instead of `Done`, says `to delete` for `deleted` and gives no speed, and a note on stderr says nothing will
-be changed. `rm --multi-part` names each upload it would abort on stderr. A dry run still checks what it can without
+be changed. `rm --multi-part` counts the uploads it would abort apart from the objects, with their parts and
+size (`Dry run: 1 multipart upload to abort (3121 parts, 1.6 TiB) in 420ms`). A dry run still checks what it can without
 changing anything (a key that would land outside a local folder still fails), but not what only the write would find,
 such as a file that can't be read or a bucket that refuses the write. `mv`, `cp --tar`, `mb` and `rb` refuse `--dry-run` (exit `2`) rather than run for real.
 
@@ -533,7 +534,7 @@ failure with its own error, and exits `1`.
 #### JSON output
 
 `--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
-`sync`, `rm`, `restore` and `ls`: one per object (or, for `ls` with no argument, bucket, and for `ls --multi-part`, upload) listed, copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last; `restore` starts with a `plan` record, and `restore --status` gives a `status` record per archived object. Nothing
+`sync`, `rm`, `restore` and `ls`: one per object (or, for `ls` with no argument, bucket, and for `ls --multi-part`, upload) listed, aborted (`rm --multi-part`, `--multi-part-only`), copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last; `restore` starts with a `plan` record, and `restore --status` gives a `status` record per archived object. Nothing
 else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
 stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
 
@@ -552,14 +553,14 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | Field | In | What |
 |---|---|---|
 | `schema` | every object | The schema's version, `2` ([what changed from `1`](#upgrading-schema-2)). It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
-| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `bucket` (`ls` with no argument), `multipart_upload` (`ls --multi-part`), `error` or `summary` |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `abort` (`rm --multi-part` or `--multi-part-only`: a multipart upload), `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `bucket` (`ls` with no argument), `multipart_upload` (`ls --multi-part`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`, `s3://bucket/key:name` for one to S3). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's; with `reason` `link`, the destination's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
 | `key` | `list`, `multipart_upload` | The key, without the bucket |
 | `bucket`, `created`, `region` | `bucket` | The bucket's name, when it was created (RFC 3339 in UTC) and its Region; the last two left out where the server doesn't send them |
-| `upload_id`, `started`, `parts` | `multipart_upload` | The upload's ID, when it started (RFC 3339 in UTC) and how many parts it has so far; its `size` is their bytes. `parts` and `size` are left out where the parts couldn't be listed |
+| `upload_id`, `started`, `parts` | `multipart_upload`, `abort` | The upload's ID, when it started (RFC 3339 in UTC) and how many parts it has so far; its `size` is their bytes. An `abort` has no `started`, and `parts` and `size` only under `--dry-run`. `parts` and `size` are left out where the parts couldn't be listed |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
 | `etag` | `list` | The ETag, without the quotes S3 puts round it. Not an MD5 for an object uploaded in parts or encrypted with KMS |
 | `storage_class` | `list`, `multipart_upload`, `skip`, `restore`, `status` | `STANDARD`, `STANDARD_IA`, … as S3 gives it (on a `restore` or `status` record, or a `skip` with one of `restore`'s reasons, the object's, from its HeadObject); on an archived skip, the class from S3's error (without an Intelligent-Tiering access tier), left out where the error gives none |
@@ -568,13 +569,14 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `error` | `error` | The error, as stderr gives it (a refused `sync --max-delete` is one, with no `src`) |
 | `reason` | `skip`, `kept`, `status` | On a `kept` record, `link` (`sync --delete`: kept for a symbolic link in the local source). On a `skip`, why it was skipped when it wasn't up to date: `archived` (`--skip-archived`: S3 won't read it until it's restored; such a record has no `size`), or `restore`'s: `already_restored` (a restored copy is there to read), `expiry_extended` (restored between the plan and its `RestoreObject`, whose 200 means S3 moved that copy's expiry to `--days`), `in_progress` (a restore is under way) or `not_archived` (an object that left its archive tier after the plan, its `storage_class` then the one it has now; the plan's own not-archived objects get no record, only the count). On a `status` record, the archived object's state: `already_restored`, `in_progress` or `not_started` |
 | `archive_status`, `expiry` | `status` | `restore --status`: an Intelligent-Tiering object's archive tier (`ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`), and a restored copy's expiry, RFC 3339 in UTC; each left out where there is none |
-| `dry_run` | `upload`, `download`, `copy`, `delete`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
+| `dry_run` | `upload`, `download`, `copy`, `delete`, `abort`, `restore`, `plan`, `summary` | `true` under `--dry-run`: the object would be copied, deleted or restored, and nothing was changed. Never on a skip or kept record, which changes nothing either way; left out otherwise |
 | `objects`, `bytes` | `summary`, `plan` | Objects done (listed, for `ls`; restores requested, for `restore`; to restore, in a `plan`) and their bytes; skipped, kept and deleted ones not included |
 | `estimate` | `plan` | `--estimate`'s: `{"currency":"USD","region":...,"total":...,"complete":...,"items":[...]}`. Each item has `storage_class` (and `archive_status`), `part` (`retrieval`, `requests` or `restored copy`), `quantity` (GB, or requests), `usage_type` (the one priced, as listed, or the one looked for), and either its `unit`, `price_per_unit` and `cost`, or `no_estimate` and why. `complete` is false when a part has no price, so `total` is a lower bound. Without an estimate at all: `no_estimate` and why, and no `total`. No `estimate` field after a failed listing, or for a restore it refuses (without `--dry-run`) |
 | `tier`, `days`, `days_needed`, `classes` | `plan` | `restore`'s plan: the tier and `--days` it would use (`days` left out when not given), how many of the objects need `--days`, and the objects to restore by class: `[{"storage_class":"GLACIER","objects":2,"bytes":128}]`, Intelligent-Tiering's with its `archive_status` |
 | `buckets` | `summary` | Buckets listed (`ls` with no argument, whose `objects` and `bytes` are `0`); left out otherwise, and when that is refused before it lists |
 | `uploads` | `summary` | Uploads listed (`ls --multi-part`, whose `objects` is `0` and `bytes` their parts' size); left out otherwise, and when that is refused before it lists |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
+| `aborted` | `summary` | Multipart uploads aborted (`rm --multi-part` or `--multi-part-only`; to abort, with `dry_run`); left out when there were none |
 | `skipped`, `kept`, `failed` | `summary` (`failed` in a `plan` too) | Objects up to date (`sync`), objects not overwritten (`cp --no-clobber`, `--if-*`), and failures (in a `plan`, the objects its HeadObjects couldn't read; left out when none) |
 | `archived` | `summary` | Objects `--skip-archived` skipped; left out when there were none. Not in `skipped` or `failed` |
 | `linked` | `summary` | Keys `sync --delete` didn't delete because a symbolic link in the local source names them or a folder they're under; left out when there were none. Not in `kept` |
@@ -1223,6 +1225,9 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   -r, --[no-]recursive      Recurisvley delete
       --[no-]all-versions   Delete all versions and delete markers
       --[no-]multi-part     Also abort the in-progress multipart uploads of the keys rm selects
+      --[no-]multi-part-only
+                            Only abort the multipart uploads in progress that rm selects, and delete no object
+      --upload-id=ID        With --multi-part-only, abort the upload with this ID alone (ls --multi-part gives them)
   -c, --concurrent=30       Maximum number of objects to work on at once.
       --[no-]parallel-listing
                             List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
@@ -1248,9 +1253,23 @@ everything under the prefix. Wildcards, `--include`, `--exclude` and `--raw` nar
 and nothing below it. A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
 ([--dry-run](#--dry-run)).
 
-`--multi-part`, with `-r`, `--all-versions` or a wildcard, also aborts the in-progress multipart uploads of the keys
+`--multi-part` also aborts the in-progress multipart uploads of the keys
 `rm` selects (under its prefix with `-r`, the one key without, and matching its wildcards and filters): their parts are billed until they're aborted. `rm -r
---multi-part s3://bucket/` aborts every one in the bucket.
+--multi-part s3://bucket/` aborts every one in the bucket. For one key (without `-r`, `--all-versions` or a wildcard), the uploads
+go first: if one can't be aborted, the object stays, and if there is no object at the key, as after an upload that never finished, none is
+deleted, so a versioned bucket gets no delete marker. It can't go with `--version-id` (exit `2`).
+
+`--multi-part-only` aborts them and deletes no object. To clean up after failed uploads, look first
+([`ls --multi-part`](#unfinished-multipart-uploads---multi-part)), then leave out those that may still be running:
+
+```
+s3kor --dry-run rm -r --multi-part-only --older-than 2d s3://bucket/
+s3kor rm -r --multi-part-only --older-than 2d s3://bucket/
+s3kor rm --multi-part-only --upload-id 2~VmFsdWU... s3://bucket/photos.tar
+```
+
+The date filters compare an upload's start. An upload ID that isn't among those selected aborts nothing, and a note says so; an
+empty one is refused (exit `2`).
 
 `--version-id` deletes one version of one object for good, as `aws s3api delete-object --version-id` does; the output
 names it as `delete: s3://bucket/key (version ID)`. It needs `s3:DeleteObjectVersion` (not `s3:DeleteObject`). Given a
@@ -1324,7 +1343,8 @@ An upload still running is listed too: `--older-than 2d` lists only those that s
 asks for each upload's parts (one request per 1,000 parts, `-c` uploads at once). Where those can't be listed, the upload has
 a `-` for its parts and size, and `ls` exits `1`. A
 [lifecycle rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)
-can abort them for you. `rm --multi-part` does too, but it also deletes the objects it selects ([Remove](#remove---rm)).
+can abort them for you. `rm --multi-part-only` does too ([Remove](#remove---rm)); plain
+`rm --multi-part` also deletes the objects it selects.
 
 ## Make and remove a bucket - mb, rb
 

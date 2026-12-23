@@ -183,6 +183,10 @@ Flags:
       --[no-]all-versions        Delete all versions and delete markers
       --[no-]multi-part          Also abort the in-progress multipart uploads of
                                  the keys rm selects
+      --[no-]multi-part-only     Only abort the multipart uploads in progress
+                                 that rm selects, and delete no object
+      --upload-id=ID             With --multi-part-only, abort the upload with
+                                 this ID alone (ls --multi-part gives them)
   -c, --concurrent=30            Maximum number of objects to work on at once.
       --[no-]parallel-listing    List a large prefix by several folders or key
                                  ranges at once; --no-parallel-listing lists
