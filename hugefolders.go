@@ -188,12 +188,14 @@ func (r *race) leave(f *hugeFolder) {
 }
 
 // toHandOver is the folder the serial listing may hand over, with the last key it gave, or "". Its last pages were all in
-// that folder, as many as a flat listing is split after (spanAfterPages), so there may be many more; every folder has been given out; and a folder's own prefix has been listed, so it is
-// not refused (a policy on the prefix given), nor does the serial listing wait for the first answer to one.
+// that folder, as many as a flat listing is split after (spanAfterPages), so there may be many more; every folder has been
+// given out; and a folder's own prefix has been listed, so it is not refused (a policy on the prefix given), nor does the
+// serial listing wait for the first answer to one.
 func (r *race) toHandOver() (folder, seen string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.sent || r.keep || r.refused || r.owns == 0 || r.within == "" || r.pages < spanAfterPages || r.taken[r.within] != nil {
+	if !r.sent || r.keep || r.refused || r.owns == 0 || r.within == "" || r.pages < spanAfterPages ||
+		r.taken[r.within] != nil {
 		return "", ""
 	}
 	return r.within, r.seen

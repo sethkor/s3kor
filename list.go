@@ -994,7 +994,9 @@ var errKeyOrder = errors.New("the listing's keys aren't in ascending order")
 // serial lists input's pages one at a time after first, whose keys listWithFolders has already given, giving the
 // keys in no folder taken to emit, and going on past a run of folders taken and listed with StartAfter instead of
 // the continuation token. It never waits for the folders: one taken but not yet listed is paged through, its keys
-// dropped once the folder's listing has its first page, and given if not (sift revokes the folder).
+// dropped once the folder's listing has its first page, and given if not (sift revokes the folder). Once every folder has
+// been given out, it hands the rest of a huge one it is in to an idle worker (handOver), and jumps past such folders before
+// they are listed (past). side lists what it hands over.
 //
 // If there turn out to be no folders to take (flatLevel), it stops at the page it has just listed, unless that is the
 // last, and returns it, its keys not given, with how many pages it has given before it: listWithSpans goes on from there.
