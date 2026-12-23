@@ -26,6 +26,8 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -132,9 +134,13 @@ func TestTarName(t *testing.T) {
 	// https://github.com/sethkor/s3kor/issues/113: a refused key is named once in its error, by reportObject.
 	_, err := tarName("data/../evil", false)
 	cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b"}, errors: make(chan copyError, 1)}
-	cp.reportObject("data/../evil", err)
-	if got := (<-cp.errors).Error(); strings.Count(got, "data/../evil") != 1 {
+	cp.reportObject(types.Object{Key: aws.String("data/../evil"), Size: aws.Int64(7)}, err)
+	ce := <-cp.errors
+	if got := ce.Error(); strings.Count(got, "data/../evil") != 1 {
 		t.Errorf("refused key's error %q, want the key named once", got)
+	}
+	if ce.size != 7 { // for an archived skip's part of the size bar
+		t.Errorf("the error's size is %d, want the object's 7", ce.size)
 	}
 }
 

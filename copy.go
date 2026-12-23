@@ -33,6 +33,8 @@ type copyError struct {
 	// src is the S3 source the failure read, s3://bucket/key, where none of the inputs above names it: a server-side
 	// CopyObject (copy names only the destination), and a copy through --dest-profile. Empty otherwise.
 	src string
+	// size is the source object's, where reading it failed: a --skip-archived skip counts it on the size bar.
+	size int64
 }
 
 type copyErrorList struct {
@@ -204,7 +206,7 @@ func (cp *BucketCopier) skipIfArchived(err copyError) bool {
 		why += " (" + tier + ")"
 	}
 	cp.rep.note(what + ": skipped: " + why + ", so S3 won't read it until it's restored (--skip-archived)")
-	cp.rep.done(objectEvent{op: opSkip, src: src, reason: reasonArchived, storageClass: class})
+	cp.rep.done(objectEvent{op: opSkip, src: src, bytes: err.size, reason: reasonArchived, storageClass: class})
 	return true
 }
 
@@ -641,6 +643,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			cp.errors <- copyError{
 				error:    err,
 				download: &downloadInput,
+				size:     aws.ToInt64(object.Size),
 			}
 			return
 		}
@@ -1025,6 +1028,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 					error: err,
 					copy:  &copyInput,
 					src:   s3URI(cp.source.Host, key),
+					size:  size,
 				}
 				return
 			}
@@ -1055,6 +1059,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				cp.errors <- copyError{
 					error: cp.withLeftover(aws.ToString(copyInput.Key), err),
 					multi: &cmi,
+					size:  size,
 				}
 				return
 			}
