@@ -169,6 +169,15 @@ func TestAWSDirectoryBucketWrites(t *testing.T) {
 	t.Run("sync", func(t *testing.T) {
 		s3korAWS(t, "sync", src, s3uri(awsExpress, p+"sync/"))
 		check(t, "sync/", both)
+		s3korAWS(t, "sync", src, s3uri(awsExpress, p+"noslash")) // S3 lists only prefixes ending in / there
+		check(t, "noslash/", both)
+	})
+	t.Run("one key back", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "back.txt")
+		s3korAWS(t, "cp", s3uri(awsExpress, p+"cp/small.txt"), dst)
+		if fileSum(t, dst) != fileSum(t, small) {
+			t.Error("cp/small.txt came back different")
+		}
 	})
 	t.Run("mv", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "small.txt")
@@ -211,6 +220,11 @@ func TestAWSDirectoryBucketWrites(t *testing.T) {
 		s3korAWS(t, "cp", "-r", "--tar", s3uri(awsExpress, p+"tar/a.tar"), "--tar-manifest", s3uri(awsExpress, p+"tar/a.json"),
 			s3uri(awsMain, golden("golden/tree/")))
 		check(t, "tar/", []string{"a.json", "a.tar"})
+	})
+	t.Run("--tar-split", func(t *testing.T) { // --no-clobber looks for an earlier run's archives
+		s3korAWS(t, "cp", "-r", "--no-clobber", "--tar-split", "1GiB", "--tar", s3uri(awsExpress, p+"split/a.tar"),
+			s3uri(awsMain, golden("golden/tree/")))
+		check(t, "split/", []string{"a-00001.tar", "a-index.json"})
 	})
 	t.Run("refused before writing", func(t *testing.T) {
 		for _, flag := range [][]string{{"--storage-class", "STANDARD"}, {"--acl", "private"}, {"--tags", "a=b"}} {

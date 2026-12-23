@@ -172,7 +172,7 @@ func NewTarUploader(detectRegion bool, source, tarPath, manifestPath string, thr
 }
 
 // newManifestCopier makes the copier that uploads the manifest, or --tar-split's index, to uri, --flag's, with the
-// archive's credentials and flags, but always in STANDARD: it says what is in the archive, so reading it mustn't take a restore. The headers that describe the archive itself
+// archive's credentials and flags, but always in STANDARD (in a directory bucket, its own class): it says what is in the archive, so reading it mustn't take a restore. The headers that describe the archive itself
 // (--content-type, --content-encoding and the like) aren't the manifest's.
 func (cp *BucketCopier) newManifestCopier(flag string, detectRegion bool, uri string, sess *awsSession, destProfile string,
 	accelerate bool) (*BucketCopier, error) {

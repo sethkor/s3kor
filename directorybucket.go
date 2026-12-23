@@ -1,11 +1,18 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go/middleware"
 )
 
 // uploadFlagsGiven is which of the upload flags with a default were given on the command line, for a directory
@@ -45,4 +52,57 @@ func directoryBucketTemplate(t *transfermanager.UploadObjectInput, bucket string
 		t.ServerSideEncryption = ""
 	}
 	return nil
+}
+
+// listWholeFolders makes a client's listings of a directory bucket ask only for prefixes S3 takes there, those ending
+// in /: for any other (a key, or the start of some), the folder it is in is listed, and each page keeps only what the
+// prefix starts. A page can so be empty with more to follow. It is on every client, so no listing has to know.
+func listWholeFolders(o *s3.Options) {
+	o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
+		return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("s3korListWholeFolders",
+			func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (
+				middleware.InitializeOutput, middleware.Metadata, error) {
+				var prefix string // the one asked for, if its folder is listed instead
+				switch params := in.Parameters.(type) {
+				case *s3.ListObjectsV2Input:
+					if prefix = partialPrefix(params.Bucket, params.Prefix); prefix != "" {
+						c := *params
+						c.Prefix = folderOf(prefix)
+						in.Parameters = &c
+					}
+				case *s3.ListMultipartUploadsInput:
+					if prefix = partialPrefix(params.Bucket, params.Prefix); prefix != "" {
+						c := *params
+						c.Prefix = folderOf(prefix)
+						in.Parameters = &c
+					}
+				}
+				out, metadata, err := next.HandleInitialize(ctx, in)
+				if prefix == "" || err != nil {
+					return out, metadata, err
+				}
+				other := func(key *string) bool { return !strings.HasPrefix(aws.ToString(key), prefix) }
+				switch page := out.Result.(type) {
+				case *s3.ListObjectsV2Output:
+					page.Contents = slices.DeleteFunc(page.Contents, func(o types.Object) bool { return other(o.Key) })
+					page.CommonPrefixes = slices.DeleteFunc(page.CommonPrefixes, func(p types.CommonPrefix) bool { return other(p.Prefix) })
+				case *s3.ListMultipartUploadsOutput:
+					page.Uploads = slices.DeleteFunc(page.Uploads, func(u types.MultipartUpload) bool { return other(u.Key) })
+				}
+				return out, metadata, err
+			}), middleware.Before)
+	})
+}
+
+// partialPrefix is prefix if bucket is a directory bucket and prefix doesn't end in /, else "".
+func partialPrefix(bucket, prefix *string) string {
+	if p := aws.ToString(prefix); isDirectoryBucket(aws.ToString(bucket)) && !strings.HasSuffix(p, "/") {
+		return p
+	}
+	return ""
+}
+
+// folderOf is prefix up to its last /, or nil (the whole bucket) without one.
+func folderOf(prefix string) *string {
+	return nonEmpty(prefix[:strings.LastIndex(prefix, "/")+1])
 }

@@ -1085,7 +1085,7 @@ The archive is the same as one written to a file, but for failures:
   the source's listing gives no object, `1` where `--skip-archived` skips them all.
 - **Flags:** `--sse`, `--sse-kms-key-id`, `--acl`, `--metadata`, `--tags` and `--accelerate` apply to the archive and to
   a manifest in S3. `--storage-class` is the archive's alone, an `S3KOR_OPT_*` class going by its size as the listing
-  gives it: the manifest is always in `STANDARD`, so that what is in the archive can be read without a restore.
+  gives it: the manifest is always in `STANDARD` (in a directory bucket, its own class), so that what is in the archive can be read without a restore.
   `--content-type` (`application/x-tar` without it), `--content-encoding`, `--content-disposition`,
   `--cache-control` and `--expires` are the archive's alone.
 - **Overwriting:** as `cp` does, by default. With `--no-clobber`, an archive that exists is kept (exit `0`) without
@@ -1206,7 +1206,10 @@ Defaults to `STANDARD`
   anything is written.
 - No encryption is sent unless you give `--sse` or `--sse-kms-key-id`: the bucket's default encryption applies, and S3
   wants a request that names one to match it.
-- An S3 to S3 copy of an object that has tags fails, since the copy can't keep them.
+- An S3 to S3 copy of an object that has tags fails, since the copy can't keep them. (Where s3kor can't see the tags,
+  without `s3:GetObjectTagging` on the source, a `cp` or `sync` that uploads or copies in parts leaves them out.)
+- S3 lists a directory bucket only by whole folders. For a source or destination that doesn't end in `/`, one object's
+  key included, s3kor lists the folder it is in and picks out what matches, which takes longer in a large folder.
 
 The credentials need `s3express:CreateSession` on the bucket ([IAM permissions](#iam-permissions)).
 

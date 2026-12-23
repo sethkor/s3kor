@@ -228,6 +228,7 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		if s.requestPayer {
 			withRequestPayer(o)
 		}
+		listWholeFolders(o)
 		traceListing(o)
 	}}, optFns...)
 	return s3.NewFromConfig(s.cfg, fns...)

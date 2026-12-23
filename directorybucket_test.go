@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 const testDirectoryBucket = "b--use1-az4--x-s3"
@@ -50,6 +51,9 @@ func (s *directoryStub) Do(r *http.Request) (*http.Response, error) {
 		resp = okResponse(`<CompleteMultipartUploadResult><ETag>"e"</ETag></CompleteMultipartUploadResult>`)
 	case r.Header.Get("X-Amz-Copy-Source") != "":
 		resp = okResponse(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`)
+	case q.Has("list-type") && strings.Contains(r.URL.Host, "--x-s3") && q.Get("prefix") != "" && !strings.HasSuffix(q.Get("prefix"), "/"):
+		resp = okResponse(s3Error("InvalidRequest")) // only whole folders are listed there
+		resp.StatusCode = http.StatusBadRequest
 	case q.Has("list-type") && strings.HasPrefix(r.URL.Host, "src."):
 		resp = okResponse(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>p/a.txt</Key><Size>1</Size>` +
 			`<ETag>"e"</ETag><LastModified>2026-01-01T00:00:00Z</LastModified></Contents></ListBucketResult>`)
@@ -233,6 +237,50 @@ func TestUploadFlagsGiven(t *testing.T) {
 				if *given != tt.want {
 					t.Errorf("%v: given %+v, want %+v", tt.args, *given, tt.want)
 				}
+			}
+		})
+	}
+}
+
+// A directory bucket lists only prefixes ending in /, so the folder is listed for any other, and only what the prefix
+// starts is kept. Other buckets are asked for the prefix itself.
+func TestListWholeFolders(t *testing.T) {
+	for _, tt := range []struct{ bucket, prefix, asked, want string }{
+		{testDirectoryBucket, "d/ab", "d/", "d/ab d/abc/"},
+		{testDirectoryBucket, "d/", "d/", "d/a d/ab d/abc/"},
+		{testDirectoryBucket, "d", "", "d/a d/ab d/abc/"},
+		{"general", "d/ab", "d/ab", "d/a d/ab d/abc/"}, // as S3 answered: nothing is filtered
+	} {
+		t.Run(tt.bucket+" "+tt.prefix, func(t *testing.T) {
+			asked := "none"
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				q := r.URL.Query()
+				if q.Has("session") {
+					return 200, nil, `<CreateSessionResult><Credentials><SessionToken>t</SessionToken>` +
+						`<SecretAccessKey>s</SecretAccessKey><AccessKeyId>a</AccessKeyId>` +
+						`<Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></CreateSessionResult>`
+				}
+				asked = q.Get("prefix")
+				return 200, nil, `<ListBucketResult><Contents><Key>d/a</Key></Contents><Contents><Key>d/ab</Key></Contents>` +
+					`<CommonPrefixes><Prefix>d/abc/</Prefix></CommonPrefixes></ListBucketResult>`
+			}}
+			in := &s3.ListObjectsV2Input{Bucket: aws.String(tt.bucket), Prefix: aws.String(tt.prefix)}
+			out, err := offlineSessionWith(t, fake).s3Client().ListObjectsV2(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, o := range out.Contents {
+				got = append(got, aws.ToString(o.Key))
+			}
+			for _, p := range out.CommonPrefixes {
+				got = append(got, aws.ToString(p.Prefix))
+			}
+			if asked != tt.asked || strings.Join(got, " ") != tt.want {
+				t.Errorf("asked for %q and got %q, want %q and %q", asked, got, tt.asked, tt.want)
+			}
+			if aws.ToString(in.Prefix) != tt.prefix {
+				t.Errorf("the caller's input was changed to %q", aws.ToString(in.Prefix))
 			}
 		})
 	}
