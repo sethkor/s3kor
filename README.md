@@ -725,9 +725,9 @@ already finish in none. How s3kor decides:
   It drops the keys of the folders taken that way (their own listings give them), and once a run of them has been
   listed it jumps past them (`start-after`) instead of paging through them. So it makes no more requests one after
   another than listing one page at a time would (but one for each huge folder it hands over, next), and fewer where
-  folders listed alongside save it pages. A folder it has already reached is never taken, so nothing is missed or listed
-  twice. A folder taken whose first page hasn't come back by the time the listing
-  one page at a time reaches it is given back: that listing gives its keys, and the folder's own request is
+  folders listed alongside save it pages. A folder it has already reached is never taken, only handed over from the last
+  key it gave (next), so nothing is missed or listed twice. A folder taken whose first page hasn't come back by the time
+  the listing one page at a time reaches it is given back: that listing gives its keys, and the folder's own request is
   cancelled, so the listing never waits for the first page of a folder it has already passed.
 - Once every folder has been given out, a listing with none left to take helps with one of more than a page still being
   listed, by key range (below), so a few huge folders are shared out too. The listing one page at a time then jumps past

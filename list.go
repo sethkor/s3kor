@@ -757,8 +757,9 @@ const minFoldersToJudge = 32
 // reaches one of its keys first, the folder is given back (revoked): the serial listing gives its keys, and its own
 // listing is cancelled and gives none, so the listing never waits for the first page of a folder it has passed (on a
 // level of one-key folders, the requests still in flight once the serial listing is done). A folder the serial
-// listing reaches first is never taken. So each key is given once: by the serial listing, or by the listing of the
-// folder taken.
+// listing reaches first is never taken that way, but the serial listing may hand over what is left of a huge one it is in
+// (handOver, hugefolders.go): the folder is then split at the last key given. So each key is given once: by the serial
+// listing, or by the listing of the folder taken or handed over.
 type race struct {
 	mu     sync.Mutex
 	chosen bool   // a level is chosen: until then no folder may be taken
@@ -1050,6 +1051,9 @@ func (r *race) serial(ctx context.Context, api, side s3.ListObjectsV2APIClient, 
 			((err != nil && strings.HasSuffix(after, lastChar)) || (err == nil && r.missing(next, after))) {
 			// Either a jump past a folder still being listed failed, which goes to a name no key has, as a store may refuse;
 			// or a jump found nothing, where there is more. So page through the folder.
+			if err == nil {
+				err = errJumpedToNothing
+			}
 			r.noJumps(err)
 			in := input
 			in.ContinuationToken = token
@@ -1063,7 +1067,8 @@ func (r *race) serial(ctx context.Context, api, side s3.ListObjectsV2APIClient, 
 	}
 }
 
-// listFolder lists folder, taken as t, in full, giving its pages to emit, then notes it listed.
+// listFolder lists folder, taken as t, giving its pages to emit. A folder of one page it then notes listed. One of more is
+// shared with the workers that have no folder left to take (hugefolders.go), and the last to finish notes it listed (leave).
 //
 // A folder whose first request is refused (AccessDenied: an IAM policy that limits s3:ListBucket to exactly the prefix
 // given, with s3:prefix and StringEquals) has given no key yet. It goes back to the serial listing (race.refuse), no

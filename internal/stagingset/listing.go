@@ -80,6 +80,9 @@ func Layouts() []Layout {
 		{Name: "loosefirst", Expect: "faster: key ranges at once, split at the folders",
 			Above:  "faster: key ranges at once, split at the folders, once the one folder is found",
 			Faster: 0.6, Loose: 1500, Folders: folders("m", 16, 2500)},
+		// Two huge folders: far fewer than there are workers, so each is shared out among them by key range (hugefolders.go
+		// for du, folderjoin.go for compare). With one worker to a folder, du takes about half of ls's time.
+		{Name: "twohuge", Expect: "faster: each folder's key ranges at once", Faster: 0.45, Folders: folders("f", 2, 20000)},
 	}
 }
 
@@ -93,8 +96,12 @@ func (l Layout) Keys() []string {
 		out = append(out, fmt.Sprintf("%sk%05d", l.Prefix(), i))
 	}
 	for _, f := range l.Folders {
+		digits := 4
+		if f.Count > 10000 { // so that key order is still the order they're made in
+			digits = 5
+		}
 		for i := range f.Count {
-			out = append(out, fmt.Sprintf("%s%s/k%04d", l.Prefix(), f.Name, i))
+			out = append(out, fmt.Sprintf("%s%s/k%0*d", l.Prefix(), f.Name, digits, i))
 		}
 	}
 	for i := range l.Flat {
