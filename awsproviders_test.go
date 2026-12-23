@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,8 +145,13 @@ func TestAWSTwoProviders(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := strings.TrimSuffix(testPrefix(t), "/") // a plain prefix: the subtests' (root-<name>/) too
-	// AWS's side again in awsCleanup, if the run dies first; B2's by its lifecycle rule.
+	// AWS's side again in awsCleanup, if the run dies first; B2's by its lifecycle rule. They get what the larger move
+	// left too, if its own cleanup failed (manyLeft): one at a time, it could outlast the test binary's -timeout.
+	manyLeft := false
 	t.Cleanup(func() {
+		if manyLeft {
+			return
+		}
 		for _, p := range []string{profAWS, profB2} {
 			if err := emptyProvider(env, p, root); err != nil {
 				t.Errorf("cleaning up %s: %v", p, err)
@@ -233,6 +239,79 @@ func TestAWSTwoProviders(t *testing.T) {
 			})
 		}
 	}
+
+	// A larger move off B2, with an object of many parts, and a listing there of enough keys, in and out of folders, for
+	// the parallel listing. Those stay on B2: a --dest-profile copy has only 5 objects in flight, so they'd take minutes.
+	t.Run("b2-to-aws-larger", func(t *testing.T) {
+		const small, listed = 200, 2400
+		p := testPrefix(t)
+		all, from := s3uri(awsTwoName, p), s3uri(awsTwoName, p+"move/")
+		// emptyProvider deletes one object at a time, which is too slow for these.
+		t.Cleanup(func() {
+			for _, profile := range []string{profB2, profAWS} {
+				empty := func() (awsResult, error) {
+					return runProviders(env, awsBinary, "--profile", profile, "rm", "-q", "-r", "--all-versions",
+						"--multi-part", all)
+				}
+				res, err := empty()
+				if err != nil || res.code != 0 {
+					res, err = empty()
+				}
+				if err != nil || res.code != 0 {
+					manyLeft = true
+					t.Errorf("emptying %s: %v, exit %d: %s", profile, err, res.code, res.stderr)
+				}
+			}
+		})
+
+		tree := t.TempDir()
+		write := func(key string, body []byte) {
+			t.Helper()
+			name := filepath.Join(tree, filepath.FromSlash(key))
+			if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(name, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for folder, n := range map[string]int{"list": listed, "move": small} {
+			for i := range n {
+				key := fmt.Sprintf("%s/k%05d", folder, i) // half in no folder: of listed, over a page of 1,000 keys
+				if i >= n/2 {
+					key = fmt.Sprintf("%s/two/%d/k%05d", folder, i%2, i)
+				}
+				write(key, []byte(key))
+			}
+		}
+		big := make([]byte, 100<<20)
+		_, _ = rand.NewChaCha8([32]byte{}).Read(big) // never fails; the same bytes each run
+		write("move/big.bin", big)
+
+		s3kor(t, 0, "--profile", profB2, "cp", "-q", "-r", tree+string(filepath.Separator), all)
+		total := fmt.Sprintf("Total Objects: %d\n", listed)
+		for _, flag := range []string{"--parallel-listing", "--no-parallel-listing"} {
+			if res := s3kor(t, 0, "--profile", profB2, "du", flag, all+"list/"); !strings.Contains(res.stdout, total) {
+				t.Errorf("du %s on B2 says %q, want %q", flag, res.stdout, total)
+			}
+		}
+		sync := []string{"--profile", profB2, "--output=json", "sync", from, from, "--dest-profile", profAWS}
+		for _, want := range []int{small + 1, 0} { // the second finds nothing to copy
+			res := s3kor(t, 0, sync...)
+			if summary := fmt.Sprintf(`"op":"summary","objects":%d,`, want); !strings.Contains(res.stdout, summary) {
+				lines := strings.Split(strings.TrimSpace(res.stdout), "\n")
+				t.Errorf("sync's last line is %q, want %q in it", lines[len(lines)-1], summary)
+			}
+		}
+		s3kor(t, 0, "--profile", profB2, "compare", "--checksum", "--strict", from, from, "--dest-profile", profAWS)
+
+		// The large object by its bytes, not only its ETag.
+		got := filepath.Join(t.TempDir(), "big.bin")
+		s3kor(t, 0, "--profile", profAWS, "cp", "-q", from+"big.bin", got)
+		if b, err := os.ReadFile(got); err != nil || !bytes.Equal(b, big) {
+			t.Errorf("the large object on AWS isn't the original: %d bytes, %v", len(b), err)
+		}
+	})
 
 	// One bucket reached two ways is refused, and nothing is copied or deleted.
 	for _, d := range []struct{ name, from, to, want string }{
