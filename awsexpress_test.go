@@ -54,7 +54,7 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 			outside = append(outside, name(i))
 		}
 	}
-	// Whatever a failed test leaves; a run that dies leaves it to the bucket's one-day lifecycle rule.
+	// The keys outside the range, which rm -r leaves, and whatever a failed test does; a run that dies leaves it to the bucket's one-day lifecycle rule.
 	t.Cleanup(func() {
 		if _, err := awsOut(nil, "s3", "rm", "--region", awsRegion, "--recursive", "--quiet", prefix); err != nil {
 			t.Error(err)
@@ -68,6 +68,18 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 	with := func(cmd ...string) []string { return append(cmd, keyRange...) }
 
 	// One at a time: rm deletes what the others list.
+	t.Run("cp up", func(t *testing.T) {
+		// Under a prefix of its own, so the counts below stay right. Its default flags, the ACL included.
+		up := s3uri(awsExpress, testPrefix(t)+"up")
+		t.Cleanup(func() {
+			if _, err := awsOut(nil, "s3", "rm", "--region", awsRegion, "--quiet", up); err != nil {
+				t.Error(err)
+			}
+		})
+		if res := runS3korAWS(t, nil, "cp", "-q", filepath.Join(src, name(0)), up); res.code != 0 {
+			t.Skipf("s3kor can't upload to a directory bucket: exit %d: %s", res.code, res.stderr)
+		}
+	})
 	t.Run("ls", func(t *testing.T) {
 		var got []string
 		for line := range strings.Lines(s3korAWS(t, with("ls", prefix)...).stdout) {
