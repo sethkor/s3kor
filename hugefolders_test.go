@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -123,6 +124,74 @@ func TestListHugeFolderFails(t *testing.T) {
 			t.Errorf("error %v, want the range's", err)
 		}
 	})
+}
+
+// A store that repeats a page of a folder handed over fails the listing, as it would have failed the serial listing: its
+// keys were given already.
+func TestListHugeFolderRepeats(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := withDelimiter(&flatBucket{keys: folderKeys("", []string{"a", "b"}, 3000), pageSize: 100, delay: 5 * time.Millisecond})
+		b.after = func(in *s3.ListObjectsV2Input, out *s3.ListObjectsV2Output) {
+			if aws.ToString(in.Prefix) == "a/" && in.ContinuationToken != nil {
+				out.Contents = []types.Object{{Key: aws.String("a/0000"), Size: aws.Int64(1)}}
+			}
+		}
+		if _, err := listed(t.Context(), b, "", 16); !errors.Is(err, errKeyOrder) {
+			t.Errorf("error %v, want errKeyOrder", err)
+		}
+	})
+}
+
+// Refusals that only end the help: of a jump past a folder still being listed, and of a range split off one. Every key is
+// still given once.
+func TestListHugeFoldersRefused(t *testing.T) {
+	keys := folderKeys("", []string{"a", "b"}, 3000)
+	for _, c := range []struct {
+		name    string
+		refused func(in *s3.ListObjectsV2Input) bool
+	}{
+		{"a jump", func(in *s3.ListObjectsV2Input) bool { return strings.HasSuffix(aws.ToString(in.StartAfter), lastChar) }},
+		{"a range", func(in *s3.ListObjectsV2Input) bool {
+			return aws.ToString(in.Prefix) == "b/" && in.StartAfter != nil && in.ContinuationToken == nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+				answer, refused := b.before, atomic.Int64{}
+				b.before = func(ctx context.Context, in *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
+					if c.refused(in) {
+						refused.Add(1)
+						return nil, errors.New("InvalidArgument")
+					}
+					return answer(ctx, in)
+				}
+				got, err := listed(t.Context(), b, "", 16)
+				if err != nil || !slices.Equal(got, keys) {
+					t.Fatalf("error %v, listed %d keys, want %d, each once", err, len(got), len(keys))
+				}
+				if refused.Load() == 0 {
+					t.Error("nothing was refused: the test proves nothing")
+				}
+			})
+		})
+	}
+}
+
+// A cancel at any time ends the listing, with every worker: synctest fails a test that leaves one waiting.
+func TestListHugeFoldersCancelled(t *testing.T) {
+	keys := folderKeys("", []string{"a", "b", "c"}, 3000)
+	for at := range 30 {
+		synctest.Test(t, func(t *testing.T) {
+			b := withDelimiter(&flatBucket{keys: keys, pageSize: 100, delay: 5 * time.Millisecond})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Duration(at)*3*time.Millisecond)
+			defer cancel()
+			got, err := listed(ctx, b, "", 16)
+			if err == nil && !slices.Equal(got, keys) {
+				t.Errorf("cancelled after %d ms: no error, and %d keys of %d", 3*at, len(got), len(keys))
+			}
+		})
+	}
 }
 
 // Random layouts of a few folders of any size, with keys between them and in folders inside them, listed with any number

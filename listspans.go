@@ -90,6 +90,7 @@ type spans struct {
 	all     []*span            // the spans owned and the guesses in flight, by start
 
 	limit   string // the least start with no key after it ("" for none known): no use guessing from there on
+	strict  bool   // a key out of order is an error even before a split: keys before the first span were given elsewhere
 	off     bool   // no more guesses: one failed, or the store doesn't list as S3 does
 	full    int    // the keys of a full page
 	owned   int    // spans owned so far, done or not
@@ -220,8 +221,8 @@ func (s *spans) lookAfter(key string) {
 // it gets past is given back. Once l has reached the next owned span, or the listing's end, it is done; next is then
 // that span (nil if there is none) and end the key that l reached it with ("" for the listing's end), for joined.
 //
-// Keys must come in ascending order. One that doesn't, while nothing has been split, only means the store isn't
-// listed by spans: the serial listing gives every key, in whatever order. After that it is an error.
+// Keys must come in ascending order. One that doesn't, while nothing has been split, only means the store isn't listed by
+// spans: the serial listing gives every key, in whatever order. After that, or if strict, it is an error.
 func (s *spans) pass(l *span, keys []types.Object, more bool, guesses []string) (give []types.Object, next *span,
 	end string, err error) {
 	s.mu.Lock()
@@ -233,7 +234,7 @@ func (s *spans) pass(l *span, keys []types.Object, more bool, guesses []string) 
 	for i, o := range keys {
 		key := aws.ToString(o.Key)
 		if key <= l.pos && l.pos != "" {
-			if s.owned > 1 {
+			if s.owned > 1 || s.strict {
 				return nil, nil, "", fmt.Errorf("%w: %q after %q%s", errKeyOrder, key, l.pos, serialHint)
 			}
 			s.unsplit(fmt.Errorf("%w: %q after %q", errKeyOrder, key, l.pos))

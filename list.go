@@ -570,10 +570,11 @@ func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefi
 // also goes on serially from its first page, never waiting for anything else, while up to workers listings go on
 // alongside it, ahead of it. If the first page's keys are in folders, those list a folder each, in full: the serial
 // listing drops the keys of folders already taken that way, and jumps past a run of them once they are listed
-// (listWithFolders); once every folder is taken, idle workers help with the huge ones (hugefolders.go). If they are in none, or in one folder that holds everything and has no folder of its own to start
-// with, those list a range of keys each, and each listing stops where the next range began (listWithSpans). So it is
-// meant never to be slower than the serial listing, only faster where the listings ahead of it save it pages. Pages then
-// arrive in no particular order, and emit is called from several goroutines at once.
+// (listWithFolders); once every folder is taken, idle workers help with the huge ones (hugefolders.go). If they are in
+// none, or in one folder that holds everything and has no folder of its own to start with, those list a range of keys
+// each, and each listing stops where the next range began (listWithSpans). So it is meant never to be slower than the
+// serial listing, only faster where the listings ahead of it save it pages. Pages then arrive in no particular order, and
+// emit is called from several goroutines at once.
 //
 // On the first failure the rest of the listing is cancelled. A cancel of ctx ends the listing with ctx's error.
 func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, workers int,
@@ -780,7 +781,7 @@ type race struct {
 
 	// For the workers that help with folders still being listed (hugefolders.go):
 	shared *folderHelp
-	sent   bool // every folder of the level has been given out
+	sent   bool // every folder of the level has been given out, and the store has refused no jump (noJumps)
 	owns   int  // folders whose own listing has answered
 	keep   bool // the serial listing hands over no folder: one couldn't be
 	// within is the folder all the keys of the serial listing's last pages were in ("" for none), pages of them.
@@ -894,7 +895,7 @@ func (r *race) isRefused() bool {
 
 // refuse notes folder's listing refused before its first page, and gives the folder back to the serial listing: not
 // owned, none of its keys were dropped (the serial listing revokes a folder whose key it reaches first, and never
-// jumps past one not listed), so the serial listing gives them all.
+// jumps past one whose listing hasn't answered), so the serial listing gives them all.
 func (r *race) refuse(folder string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -930,9 +931,9 @@ func (r *race) flatLevel() string {
 	return r.flat
 }
 
-// sift is one serial page's keys: the ones to give (those in no folder taken), and where to go on from (StartAfter),
-// if the page ends in a folder taken and listed, past it and the folders taken and listed right after it ("" to go on
-// with the page's continuation token). Keys must come in ascending order, as S3 lists them: a key at or before one
+// sift is one serial page's keys: the ones to give (those in no folder taken), and where to go on from (StartAfter), if
+// the page ends in a folder taken: past it and the folders taken right after it, as far as that can be told (past; "" to
+// go on with the page's continuation token). Keys must come in ascending order, as S3 lists them: a key at or before one
 // already seen is an error, since a server that lists out of order would have keys given twice or missed.
 func (r *race) sift(keys []types.Object) (give []types.Object, after string, err error) {
 	r.mu.Lock()
@@ -1039,6 +1040,15 @@ func (r *race) serial(ctx context.Context, api, side s3.ListObjectsV2APIClient, 
 			pages = newPager(api, in)
 		}
 		next, err := pages.next(ctx)
+		if token := page.NextContinuationToken; err != nil && strings.HasSuffix(after, lastChar) && ctx.Err() == nil &&
+			aws.ToString(token) != "" {
+			// A jump past a folder still being listed, to a name no key has, which a store may refuse: page through it.
+			r.noJumps(err)
+			in := input
+			in.ContinuationToken = token
+			pages = newPager(api, in)
+			next, err = pages.next(ctx)
+		}
 		if err != nil {
 			return nil, given, err
 		}

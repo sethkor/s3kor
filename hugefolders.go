@@ -35,12 +35,13 @@ type hugeFolder struct {
 }
 
 // newHugeFolder is the folder input lists, taken as t, from page, which pages gave. pos is the last key already given of
-// it ("" for none), and before how many full pages of it were.
+// it ("" for none), and before how many full pages of it were. With a pos, a key out of order fails the listing, as it
+// would the serial listing: it may be one given already.
 func newHugeFolder(ctx context.Context, input s3.ListObjectsV2Input, t *taken, page *s3.ListObjectsV2Output, pages *pager,
 	pos string, before int, notify func()) *hugeFolder {
 	l := &span{owned: true, pos: pos}
 	s := &spans{ctx: ctx, guess: splitGuesses, all: []*span{l}, full: len(page.Contents), owned: 1, active: 1,
-		useful: before, notify: notify}
+		useful: before, notify: notify, strict: pos != ""}
 	s.cond = sync.NewCond(&s.mu)
 	return &hugeFolder{t: t, s: s, input: input, first: l, page: page, pages: pages, parts: 1}
 }
@@ -195,7 +196,7 @@ func (r *race) toHandOver() (folder, seen string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.sent || r.keep || r.refused || r.owns == 0 || r.within == "" || r.pages < spanAfterPages ||
-		r.taken[r.within] != nil {
+		r.taken[r.within] != nil || !canJump(r.within) {
 		return "", ""
 	}
 	return r.within, r.seen
@@ -249,6 +250,17 @@ const lastChar = "\U0010FFFF"
 // maxKeyBytes is the longest key S3 has, and so the longest start-after a store can be counted on to take.
 const maxKeyBytes = 1024
 
+// canJump reports whether the serial listing can jump past folder before it is listed: to its name and lastChar.
+func canJump(folder string) bool { return len(folder)+len(lastChar) <= maxKeyBytes }
+
+// noJumps ends the jumps past folders not listed yet, and the handing over: the store refused one.
+func (r *race) noJumps(why error) {
+	zap.S().Debugf("listing: no more jumps past folders still being listed: %v", why)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = false
+}
+
 // past is where the serial listing goes on from after folder, one taken: past it and the folders taken right after it, each
 // if it is listed, or, once every folder has been given out, if it has more than a page. Those are listed in full by their
 // own listings, or the whole listing fails, so paging through them would only drop their keys. "" if that is no further
@@ -261,7 +273,7 @@ func (r *race) past(folder string) (after string) {
 		}
 		if t.done {
 			after = max(after, t.last)
-		} else if r.sent && t.owned && t.more && len(f)+len(lastChar) <= maxKeyBytes {
+		} else if r.sent && t.owned && t.more && canJump(f) {
 			after = max(after, f+lastChar) // a key of it after that is dropped (sift)
 		} else {
 			break
