@@ -618,14 +618,15 @@ func withDelimiter(b *flatBucket) *flatBucket {
 }
 
 // Flat keys in the one folder that holds everything are joined by key range as well, from the prefix the sync was given;
-// not where there is another folder, or a side's keys are in folders inside it.
+// not where there is another folder, or a side's keys are in folders inside it: those are joined folder by folder
+// (folderjoin.go).
 func TestJoinRangesOneFolder(t *testing.T) {
 	const pageSize, delay = 100, 5 * time.Millisecond
 	keys, deep := numbered("logs/k", 3000), numbered("a/b/k", 3000)
 	for _, c := range []struct {
 		name     string
 		src, dst []string
-		ranges   bool
+		ranges   bool // all of it by key range, from the prefix given
 	}{
 		{"the same keys", keys, keys, true},
 		{"half the keys gone from the source", some(keys, func(i int) bool { return i%2 == 0 }), keys, true},
@@ -656,11 +657,11 @@ func TestJoinRangesOneFolder(t *testing.T) {
 				}
 				_, _, srcBegun := src.counts()
 				_, _, dstBegun := dst.counts()
-				if (srcBegun+dstBegun > 0) != c.ranges {
-					t.Errorf("%d and %d ranges begun, want some: %v", srcBegun, dstBegun, c.ranges)
-				}
 				if !c.ranges {
 					return
+				}
+				if srcBegun+dstBegun == 0 {
+					t.Error("no ranges begun")
 				}
 				plain := time.Duration(max(len(c.src), len(c.dst))/pageSize+1) * delay
 				t.Logf("%s, against %s for its pages", took, plain)

@@ -3,8 +3,9 @@ package main
 // sync's merge-join (https://github.com/sethkor/s3kor/issues/211): the source and the destination are listed in key
 // order and compared as they come, a first-level folder at a time, rather than the whole destination being held in
 // a map (destMap) first. Each side's first level (its loose keys and folders) is read once, the two merged by name;
-// each folder on either side is then joined by one of up to listWorkers workers (fewer with a lower -c), each
-// listing that folder on both sides, a page at a time. Memory is then about the workers' pages, not the destination's size.
+// each folder on either side is then given to one of up to listWorkers workers (fewer with a lower -c), which lists it
+// on both sides, a page at a time. A worker with no folder left to take helps with another's (folderjoin.go). Memory is
+// then about the workers' pages, not the destination's size.
 // Where a side has thousands of keys in no folder, the workers join a range of names each instead (joinranges.go).
 //
 // What isn't joined takes the map path, as before: a directory bucket on either side (its listings aren't in key
@@ -82,6 +83,12 @@ type joinSide struct {
 	// foldersAfter, set for an S3 side, is its folders in the level in folder sub after a name, to split ranges at. Only
 	// such a side tells its pageHook that a page ran into a folder.
 	foldersAfter func(ctx context.Context, sub, after string) ([]string, error)
+	// inFolder, where set, is the side in one of its folders alone, for a join of that by key range (folderjoin.go): its
+	// within, pick and meets. ok is false if it can't be listed from any name. The side calls noSplit if that
+	// turns out so once its listing has begun. release, where set, is to be called once the folder is joined.
+	inFolder func(folder string, noSplit func()) (side joinSide, release func(), ok bool)
+	// pageKeys, set for an S3 side, is how many keys a page of its listing holds; 0 if not known.
+	pageKeys func() int
 	// pick selects and counts an entry within gave, once it is known to be the range's; false: it is left out.
 	pick func(e *joinEntry) bool
 	// meets, set for an S3 side, checks where two ranges meet.
@@ -290,24 +297,7 @@ func (j *syncJoin) run(pair func(src, dst *joinEntry)) {
 		j.streams.Wait()
 		return
 	}
-	runs := make(chan joinWork)
-	var wg sync.WaitGroup
-	for range j.workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for w := range runs {
-				if w.tail != "" {
-					j.joinTail(w.tail, pair)
-					continue
-				}
-				j.joinRun(w.folders, pair)
-			}
-		}()
-	}
-	j.joinLevel(runs, pair)
-	close(runs)
-	wg.Wait()
+	j.joinFolders(pair)
 	j.cancel()
 	j.streams.Wait()
 }
@@ -418,16 +408,9 @@ func (s *joinStream) pop() {
 // folder on, goes to one worker's serial listing (a tail), as PR 194's listing stays serial for such a layout. A level of a single folder and nothing else is gone down into,
 // up to maxDescend levels, so that there are folders for the workers to share (as PR 194's listing goes down), or until
 // one is flat: then everything is joined by key range (joinranges.go).
-func (j *syncJoin) joinLevel(runs chan<- joinWork, pair func(src, dst *joinEntry)) {
+// send gives work to a worker: false if the join has stopped.
+func (j *syncJoin) joinLevel(send func(joinWork) bool, pair func(src, dst *joinEntry)) {
 	var run []string
-	send := func(w joinWork) bool {
-		select {
-		case runs <- w:
-			return true
-		case <-j.ctx.Done():
-			return false
-		}
-	}
 	flush := func() bool {
 		if len(run) == 0 {
 			return true
@@ -522,9 +505,14 @@ func (j *syncJoin) joinRun(folders []string, pair func(src, dst *joinEntry)) {
 			judged--
 		}
 	}
-	j.listed.Add(judged)
-	if entries < smallFolderKeys*judged {
-		j.small.Add(judged)
+	j.judge(judged, entries)
+}
+
+// judge counts folders just joined, with entries between them, for mostlySmall.
+func (j *syncJoin) judge(folders, entries int64) {
+	j.listed.Add(folders)
+	if entries < smallFolderKeys*folders {
+		j.small.Add(folders)
 	}
 }
 
@@ -677,6 +665,12 @@ type s3Side struct {
 	// ownRefused is set once a folder's own prefix is refused (AccessDenied): from then on the side's folders are
 	// listed from its own prefix, as span's comment says.
 	ownRefused *atomic.Bool
+	// For a folder joined by key range (inFolder), q being the folder: the side it is a folder of, and how to stop the join
+	// of it being split.
+	parent  *s3Side
+	noSplit func()
+	// unpicked leaves the source's selection and count of the keys listed to pick.
+	unpicked bool
 }
 
 // firstPage is the first page of an S3 side's listing, kept from bigFolders for the listing of all of it, or of its
@@ -699,6 +693,8 @@ func (s s3Side) side(lister *BucketLister) joinSide {
 		flatPage:     s.flatPage,
 		within:       s.within,
 		foldersAfter: s.foldersAfter,
+		inFolder:     s.inFolder,
+		pageKeys:     s.pageKeys,
 		pick:         s.pick,
 		meets:        s.meets,
 		fail: func(err error) {
@@ -1006,7 +1002,7 @@ func (s s3Side) entries(objects []types.Object) []joinEntry { return s.entriesCo
 
 // entriesCounted is entries; a source's not yet counted unless count (marked uncounted, for a level's merge to count).
 func (s s3Side) entriesCounted(objects []types.Object, count bool) []joinEntry {
-	if s.source != nil {
+	if s.source != nil && !s.unpicked {
 		objects, _ = s.source.selectPage(objects)
 		if count && len(objects) > 0 && s.found != nil {
 			var bytes int64
@@ -1081,15 +1077,16 @@ func (l localSide) side() joinSide {
 	l.first = &topLevel{levels: map[string][]localEntry{}}
 	l.names = &folderNames{byDir: map[string]map[string]bool{}}
 	return joinSide{
-		level:  l.level,
-		span:   l.span,
-		tail:   l.tail,
-		count:  l.count,
-		ahead:  l.ahead,
-		ranges: l.ranges,
-		within: l.within,
-		pick:   l.pick,
-		fail:   func(err error) { l.sy.errors <- copyError{error: err} },
+		level:    l.level,
+		inFolder: l.inFolder,
+		span:     l.span,
+		tail:     l.tail,
+		count:    l.count,
+		ahead:    l.ahead,
+		ranges:   l.ranges,
+		within:   l.within,
+		pick:     l.pick,
+		fail:     func(err error) { l.sy.errors <- copyError{error: err} },
 	}
 }
 
