@@ -206,8 +206,18 @@ test bucket (`s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`,
 Intelligent-Tiering's archive tiers aren't tested on real S3: an object reaches Archive Access only after 90 days
 without access.
 
+**SSE-KMS** (`awskms_test.go`): `TestAWSKMS` uploads, in one part and in several, and copies with `--sse aws:kms`, then
+with `--sse-kms-key-id alias/aws/s3`, and copies the 5.5 GiB object in parts with the first. Both use the account's
+AWS-managed key, `aws/s3`, which has no monthly charge. The role has no KMS permission, on purpose: the test relies on
+that key's own policy letting the account's principals use it through S3.
+
+**The benchmark project's lock** (`awscodebuild_test.go`): `TestAWSCodeBuildLock` checks that AWS refuses the role a
+CodeBuild build ("Benchmarks on CodeBuild" below) with another compute type or log settings. If one starts anyway, the
+test stops it at once and fails. It runs only in GitHub Actions, since other credentials might really start one.
+
 Not covered, on purpose: `--acl` (the buckets have ACLs off), `--no-sign-request` (it would need a public bucket),
-`--accelerate`, SSE-KMS, and `--dest-profile` across accounts.
+`--accelerate`, a customer-managed KMS key (it costs money every month), a bucket that defaults to SSE-KMS, and
+`--dest-profile` across accounts.
 
 ### The staging bucket's golden set
 

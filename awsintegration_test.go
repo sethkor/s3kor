@@ -1,7 +1,8 @@
 //go:build awsintegration
 
 // End-to-end tests against real S3, for what the emulators (integration_test.go) can't show: composite checksums on
-// objects in parts, conditional writes, archived objects, a server-side copy over 5 GiB, Requester Pays, Regions.
+// objects in parts, conditional writes, archived objects, a server-side copy over 5 GiB, SSE-KMS, Requester Pays,
+// Regions.
 // CI runs them in integration-aws.yml, as a role that may use only the test buckets, and list the account's
 // bucket names; CONTRIBUTING.md says how.
 //
@@ -568,6 +569,7 @@ type awsHead struct {
 	Metadata             map[string]string
 	StorageClass         string
 	ServerSideEncryption string
+	SSEKMSKeyId          string
 	VersionId            string
 	ChecksumCRC32        string
 	ChecksumType         string
