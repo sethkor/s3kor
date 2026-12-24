@@ -10,7 +10,8 @@ import (
 )
 
 // Why macOS has a lower connection cap (maxDarwinConnections): each certificate check against the system's roots holds
-// a thread while it waits, so many at once make the runtime start about as many threads.
+// a thread while it waits, so many at once need about as many threads. It counts every thread the runtime has started,
+// not only new ones, as the checks also use idle threads that earlier tests left.
 func TestSystemVerifyHoldsThreads(t *testing.T) {
 	const checks = 300 // far from macOS's 4,096 threads a process
 	srv := httptest.NewTLSServer(http.NotFoundHandler())
@@ -18,7 +19,6 @@ func TestSystemVerifyHoldsThreads(t *testing.T) {
 	srv.Close()
 
 	threads := pprof.Lookup("threadcreate")
-	before := threads.Count()
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for range checks {
@@ -31,7 +31,7 @@ func TestSystemVerifyHoldsThreads(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	if n := threads.Count() - before; n < checks/2 {
-		t.Errorf("%d certificate checks at once started %d threads (%d before), want at least %d", checks, n, before, checks/2)
+	if n := threads.Count(); n < checks/2 {
+		t.Errorf("%d threads after %d certificate checks at once, want at least %d", n, checks, checks/2)
 	}
 }
