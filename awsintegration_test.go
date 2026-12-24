@@ -21,9 +21,8 @@
 // One more, awsTwoName (awsproviders_test.go), is made by the first run that needs it and stays: runs share it, each
 // under its own prefix.
 //
-// Each run removes what it made, every version, in TestMain once the tests end (but in lock, whose lifecycle rules
-// do); integration-aws.yml's cleanup step
-// does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
+// Each run removes what it made, every version, in TestMain once the tests end, except in lock, where the lifecycle
+// rules do; integration-aws.yml's cleanup step does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
 // may overlap: only sethkor-s3kor-mb-* buckets over a day old, awsTwoName apart, which no live run can own, are removed as leftovers,
 // and only by a run in GitHub Actions whose staging check passed.
 // The tests check results with the aws CLI, not s3kor.
@@ -57,7 +56,7 @@ import (
 )
 
 const (
-	awsRegion   = "ap-southeast-2" // staging, main, scratch and payer
+	awsRegion   = "ap-southeast-2" // every bucket's but xregion's and the mb bucket's
 	awsXRegion  = "us-east-1"      // xregion
 	awsTimeout  = 10 * time.Minute // per command: the 5.5 GiB copy is the slowest
 	awsMultiple = 12 << 20         // over the 5 MiB part size: goes in three parts

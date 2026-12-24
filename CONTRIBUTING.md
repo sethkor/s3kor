@@ -138,7 +138,8 @@ whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
 (`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first, except in the directory bucket, where a dead run's objects wait for
-its one-day expiry, and in `lock`, where every run's objects wait for theirs. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes any `sethkor-s3kor-mb-*` bucket more
+its one-day expiry, and in `lock`, where every run's objects wait for theirs. A run in GitHub Actions
+(`GITHUB_ACTIONS=true`) also removes any `sethkor-s3kor-mb-*` bucket more
 than a day old but the second provider's (below), which only a run that died can have left (no run's job lasts more than
 100 minutes), and only once the staging check has passed, so only in the test account; a run on your own machine never
 does. Failing to remove one is only a warning in the log, so a stuck leftover never turns a run, or a release, red.
