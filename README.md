@@ -866,7 +866,8 @@ would only add retries.
 
 Whatever `-c` is, each of s3kor's S3 clients (one for the source, one for the destination) has at most 2,048 connections
 at once to one host, and requests above that wait for one. A parallel listing has a few more of its own. On macOS it is
-1,024 each: checking a new connection's certificate there holds a thread, and macOS allows a process 4,096 of them.
+a quarter of the threads the system allows a process (`sysctl kern.num_taskthreads`), so 1,024 each where that is 4,096
+and 512 where it is 2,048: checking a new connection's certificate there holds a thread.
 
 ### Custom Endpoints
 
