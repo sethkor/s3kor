@@ -29,24 +29,38 @@ func clientTransport(t *testing.T, c *s3.Client) *http.Transport {
 	return b.GetTransport()
 }
 
-// An S3 to S3 copy or move has two clients, and on macOS each connection being opened can hold a thread, of 4,096
-// (https://github.com/sethkor/s3kor/issues/353).
+// An S3 to S3 copy or move has two clients, and on macOS each connection being opened can hold a thread, of a limit that
+// differs between Macs (https://github.com/sethkor/s3kor/issues/353).
 func TestMaxConnections(t *testing.T) {
-	const threads = 4096 // kern.num_taskthreads
-	if n := maxConnections("darwin"); n < 1 || 2*n > threads/2 {
-		t.Errorf("maxConnections(darwin) = %d: two clients' connections should need at most half of %d threads", n, threads)
-	}
-	for _, goos := range []string{"linux", "windows"} {
-		if n := maxConnections(goos); n != 0 {
-			t.Errorf("maxConnections(%s) = %d, want 0, the SDK's own cap", goos, n)
+	for _, tc := range []struct {
+		goos          string
+		threads, want int
+	}{
+		{"darwin", 4096, 1024},
+		{"darwin", 2048, 512},
+		{"darwin", 0, 512}, // the limit can't be read
+		{"darwin", 1 << 20, awshttp.DefaultHTTPTransportMaxConnsPerHost},
+		{"darwin", 1, 1}, // never 0, which is no cap
+		{"linux", 0, 0},
+		{"windows", 0, 0},
+	} {
+		if n := maxConnections(tc.goos, tc.threads); n != tc.want {
+			t.Errorf("maxConnections(%s, %d) = %d, want %d", tc.goos, tc.threads, n, tc.want)
 		}
+	}
+}
+
+// The limit is read on macOS, and on no other system.
+func TestReadThreadLimit(t *testing.T) {
+	if n := readThreadLimit(); (n > 0) != (runtime.GOOS == "darwin") {
+		t.Errorf("readThreadLimit() = %d on %s", n, runtime.GOOS)
 	}
 }
 
 // Every session's clients get the cap, --no-verify-ssl's included, and so does the side pool made from one.
 func TestS3ClientConnectionCap(t *testing.T) {
 	want := awshttp.DefaultHTTPTransportMaxConnsPerHost
-	if n := maxConnections(runtime.GOOS); n > 0 {
+	if n := maxConnections(runtime.GOOS, threadLimit()); n > 0 {
 		want = n
 	}
 	insecure := insecureHTTPClient()
