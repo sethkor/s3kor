@@ -187,7 +187,10 @@ Flags:
                                  that rm selects, and delete no object
       --upload-id=ID             With --multi-part-only, abort the upload with
                                  this ID alone (ls --multi-part gives them)
-  -c, --concurrent=30            Maximum number of objects to work on at once.
+  -c, --concurrent=30            With -r, --all-versions or a wildcard: the most
+                                 delete requests, each of up to 1,000 objects,
+                                 at once. It starts at 3 and adapts to S3's
+                                 throttling (README: Concurrency).
       --[no-]parallel-listing    List a large prefix by several folders or key
                                  ranges at once; --no-parallel-listing lists
                                  one page at a time instead, for a store that
@@ -882,8 +885,9 @@ Flags:
                                  object version and delete marker, and abort
                                  its multipart uploads, as rm -r --all-versions
                                  --multi-part does
-  -c, --concurrent=30            With --force: maximum number of delete requests
-                                 at once.
+  -c, --concurrent=30            With --force: the most delete requests at once.
+                                 It starts at 3 and adapts to S3's throttling
+                                 (README: Concurrency).
       --[no-]parallel-listing    List a large prefix by several folders or key
                                  ranges at once; --no-parallel-listing lists
                                  one page at a time instead, for a store that
