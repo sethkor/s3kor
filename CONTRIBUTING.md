@@ -492,8 +492,8 @@ A run makes about 16,000 LIST requests, about US$0.09.
 only**, and no workflow should call it: every delete uses up a copy of the test objects, and each copy is paid for.
 
 It needs an unversioned bucket kept for it, holding nothing else, and a source in another bucket. The staging bucket's
-`listing/big/` (100,000 one-byte objects) will do. With credentials that may read the source and write to and delete from the
-test bucket:
+`listing/big/` (100,000 one-byte objects) will do. With credentials that may read the source, and write to, delete from
+and read the versioning of (`s3:GetBucketVersioning`), the test bucket:
 
 ```
 export AWS_PROFILE=PROFILE AWS_REGION=ap-southeast-2
@@ -508,7 +508,8 @@ tools/benchrm.sh time TEST_BUCKET ./s3kor 100000                             # 3
   machine awake. The deletes are 30 s apart (`S3KOR_BENCH_PAUSE`).
 - **Cost:** about US$5 a run: 900,000 copies at US$0.0055 per 1,000 (ap-southeast-2 list price, December 2026). Deletes are free.
 - **Afterwards** a complete run leaves the bucket empty, ready for the next. One that stopped leaves copies behind: check with
-  `s3kor du s3://TEST_BUCKET/`, then `s3kor rm -r s3://TEST_BUCKET/`.
+  `s3kor du s3://TEST_BUCKET/`, then `s3kor rm -r --all-versions s3://TEST_BUCKET/`
+  (which needs `s3:DeleteObjectVersion` too).
 - Use a release binary, and note its version, the aws CLI's, the object count, total size and region with the results.
 
 ## Releases (maintainers)

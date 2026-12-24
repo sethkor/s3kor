@@ -736,11 +736,11 @@ part buffers, under 1 GB. So uploads hold about 1.5 GB at most, whatever `-c` is
 the `-c` places, and a large one waiting doesn't hold up smaller ones. A file that has grown past what it was given room
 for since the folder was walked waits for room for its new size. `sync` to S3 uploads the same way.
 
-An S3 to S3 copy with `--dest-profile` goes through s3kor, with a limit for each size. An object of up to 5 MiB is
-copied whole and is in memory twice while it uploads (briefly about three times, as the upload starts), so these share
-a budget of 512 MiB by twice their size: every object of up to 1 MiB copies at the default 256 at once, but only about
-50 close to 5 MiB do. Objects over 5 MiB go in parts, at most 5 parts at once across the whole copy, whatever `-c` is.
-An object waiting for room keeps its `-c` place.
+An S3 to S3 copy with `--dest-profile` goes through s3kor, with a limit for each size. An object of up to the multipart
+threshold (`--multipart-threshold`, 5 MiB by default) is copied whole and is in memory twice while it uploads (briefly
+about three times, as the upload starts), so these share a budget of 512 MiB by twice their size: every object of up to
+1 MiB copies at the default 256 at once, but only about 50 close to 5 MiB do. Larger objects go in parts, at most 5
+parts at once across the whole copy, whatever `-c` is. An object waiting for room keeps its `-c` place.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp`, `mv` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
@@ -1361,7 +1361,7 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --[no-]multi-part-only
                             Only abort the multipart uploads in progress that rm selects, and delete no object
       --upload-id=ID        With --multi-part-only, abort the upload with this ID alone (ls --multi-part gives them)
-  -c, --concurrent=30       With -r, --all-versions or a wildcard: the most delete requests, each of up to 1,000 objects, at once. It starts at 3 and adapts to S3's throttling (README: Concurrency).
+  -c, --concurrent=30       With -r, --all-versions or a wildcard: for deletes, the most requests, each of up to 1,000 objects, at once, starting at 3 and adapting to S3's throttling. A value below 16 also lists fewer folders or key ranges at once (README: Concurrency).
       --[no-]parallel-listing
                             List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --version-id=ID       Delete this version of the object for good (or this delete marker: if it's the current version, the version before it becomes current), rather than adding a delete marker; without -r or --all-versions
@@ -1494,7 +1494,7 @@ characters no bucket can have (anything but letters, digits, `.`, `-` and `_`) i
 ```
   -q, --[no-]quiet          With --force, report no deletes, only errors: --output=silent. remove_bucket is still printed.
       --[no-]force          Empty the bucket first: delete every object, object version and delete marker, and abort its multipart uploads, as rm -r --all-versions --multi-part does
-  -c, --concurrent=30       With --force: the most delete requests at once. It starts at 3 and adapts to S3's throttling (README: Concurrency).
+  -c, --concurrent=30       With --force: for deletes, the most requests at once, starting at 3 and adapting to S3's throttling. A value below 16 also lists fewer folders or key ranges at once (README: Concurrency).
       --[no-]parallel-listing
                             List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
 
