@@ -304,7 +304,7 @@ func TestIntegrationMvSourceOverwritten(t *testing.T) {
 			if want := []string{"DELETE If-Match:true 412"}; !slices.Equal(deletes, want) {
 				t.Errorf("deletes of the source %v, want %v", deletes, want)
 			}
-			if !strings.Contains(res.stderr, "the source changed or was deleted after its copy") {
+			if !strings.Contains(res.stderr, "the source changed after its copy") {
 				t.Errorf("stderr %q, want the source's change", res.stderr)
 			}
 			if got := getObject(t, src, "k.txt"); !bytes.Equal(got, racer) {

@@ -1342,16 +1342,18 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   object's current version, the one the delete marks deleted in a versioned bucket, and it needs `s3:GetObject` on the
   source as well as `s3:DeleteObject` (mv's copy needs that read anyway). An S3-compatible endpoint that doesn't
   implement `If-Match` on deletes (`501 Not Implemented`) gets the delete again without it, as `--no-clobber`'s write
-  does; unlike that, mv then sends no more conditions for the rest of the run, and says so once (not with `-q`). There,
-  and on an endpoint that ignores the header, an object overwritten in between loses the newer data, as with `aws s3 mv`
-  (in a versioned bucket it stays as an older version).
+  does; unlike that, mv then sends no more conditions for the rest of the run, and says so once (not with `-q`), except
+  for a source already found gone (next item). Without the condition, or on an endpoint that ignores the header, an object
+  overwritten in between loses the newer data, as with `aws s3 mv` (in a versioned bucket it stays as an older version).
 - An S3 source that is already gone when mv comes to delete it counts as moved: its copy has been checked, and usually
   mv's own first delete worked but its answer was lost, so it was sent again. mv can't tell that from someone else
   deleting the object during the move, or overwriting it and then deleting it, so it doesn't report those: the copy is of
   the version mv read, and newer data written in between is gone (in a versioned bucket it stays as an older version).
   If the delete is answered 412, mv sends a HeadObject to see whether the source is still there. A `404` for anything but
   the key (its bucket is gone, say) is still a failure, and so is a source found gone by the check above, between two
-  bucket names, where the delete can't be conditional.
+  bucket names, where the delete can't be conditional (no ETag, or a `501`): mv never sends that key a delete without
+  `If-Match`, which could delete an object written there since. An endpoint that ignores the header can't be told
+  apart, and does delete one.
 - `--version-id` is refused (exit 2): a move of one version would copy it and then delete that version for good. Run
   `cp --version-id` to copy it, check the copy, then `rm --version-id` to delete it.
 - `--no-clobber`, `--if-size-differ` and `--if-source-newer` work as for `cp`, but an object they keep isn't moved:
