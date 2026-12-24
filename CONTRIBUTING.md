@@ -212,7 +212,8 @@ AWS-managed key, `aws/s3`, which has no monthly charge. The role has no KMS perm
 that key's own policy letting the account's principals use it through S3.
 
 **The benchmark project's lock** (`awscodebuild_test.go`): `TestAWSCodeBuildLock` checks that AWS refuses the role a
-CodeBuild build ("Benchmarks on CodeBuild" below) with another compute type or log settings. If one starts anyway, the
+CodeBuild build ("Benchmarks on CodeBuild" below) with another compute type or log settings: a sample of the denied
+overrides, on `s3kor-bench-medium` only. If one starts anyway, the
 test stops it at once and fails. It runs only in GitHub Actions, since other credentials might really start one.
 
 Not covered, on purpose: `--acl` (the buckets have ACLs off), `--no-sign-request` (it would need a public bucket),
@@ -385,8 +386,9 @@ by name, as it does the role's ARN: a new CodeBuild setting kept as a secret nee
 | `S3KOR_BENCH_RESULT_PREFIX` | `bench-results` (or a prefix under it; the build refuses any other). Each build writes under `PREFIX/RUN/run/` (or `/confirm/`, or `/listing/`); the job reads them back at once, and the bucket's 1-day expiry removes them |
 
 The job records the project and the build's compute type with each run. The integration role needs
-`codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects (with an
-explicit deny of `StartBuild` with any override but the environment variables, which `TestAWSCodeBuildLock` checks) and
+`codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects (with
+explicit denies of `StartBuild`'s other overrides, of which `TestAWSCodeBuildLock` tries two, the compute type and the
+log settings, on `s3kor-bench-medium` only) and
 `s3:GetObject` and `s3:ListBucket` on the results prefix; the project's own role, what the tests' role has on the test
 buckets and `s3:PutObject` on the results prefix. The build removes the test objects it made under its run's prefix
 (`S3KOR_AWS_RUN`) when it ends, and the job's cleanup does it again; neither touches its results under

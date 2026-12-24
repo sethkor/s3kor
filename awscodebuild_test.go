@@ -8,11 +8,13 @@ import (
 	"time"
 )
 
-// awsBenchProject is the benchmarks' CodeBuild project (CONTRIBUTING.md, "Benchmarks on CodeBuild").
+// awsBenchProject is the one benchmark CodeBuild project the lock is tried on (CONTRIBUTING.md, "Benchmarks on
+// CodeBuild").
 const awsBenchProject = "s3kor-bench-medium"
 
 // TestAWSCodeBuildLock: the tests' role may start a benchmark build, but not with another compute type or log
-// settings: AWS must refuse each such StartBuild with an explicit deny. Only a real call shows that CodeBuild sets the
+// settings: AWS must refuse each such StartBuild with an explicit deny. These two are a sample: the
+// policy denies other overrides too, which this doesn't try. Only a real call shows that CodeBuild sets the
 // condition keys the role's policy denies on. A refused call starts nothing and costs nothing. One that starts is
 // stopped at once; if the job is killed first, the build ends itself in its first phase, having no S3KOR_SHA to fetch.
 //
