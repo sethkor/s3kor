@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 )
 
 // newMover is mv's copier: cp's, with the same flags but --dest-profile, --accelerate, --tar and --version-id (opts
@@ -217,13 +218,19 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 }
 
 // deleteObject deletes the S3 source bucket/key of ev with If-Match: ev.etag, the version that was copied, so an
-// object overwritten (or deleted) since its copy is kept and fails instead: S3 answers 412 Precondition Failed, or for
-// a key that has gone 404 or 412 (AWS answers 404 when nothing is there; SeaweedFS answers 412). AWS evaluates the
+// object overwritten since its copy is kept and fails instead: S3 answers 412 Precondition Failed. AWS evaluates the
 // condition against the current version only, which is the one a DeleteObject without a version ID marks deleted. A
 // 409 ConditionalRequestConflict (a write of the key in flight at once) fails the object too; any other error,
-// another kind of 409 included, is reported as it is. This fails closed: a delete the SDK retried after
-// a first attempt that did delete the object is answered 404 or 412 too, and reported as a failure though the move
-// worked. An endpoint that doesn't implement the condition (501) gets the delete again without it, as writeOnce does
+// another kind of 409 included, is reported as it is.
+//
+// A source that has gone (sourceGone: AWS answers 404 for one, SeaweedFS 412) is moved, not a failure: its copy has been
+// checked, and the likeliest reason is a first attempt that deleted it but whose answer was lost, so it was sent again
+// (https://github.com/sethkor/s3kor/issues/354). Someone else's delete looks the same, so it isn't reported.
+//
+// A throttled delete waits at most deleteMaxBackoff before each retry (newDeleteRetryer), as rm's do: with the 300 s of
+// other requests, one unlucky delete held up the end of a move (https://github.com/sethkor/s3kor/issues/345).
+//
+// An endpoint that doesn't implement the condition (501) gets the delete again without it, as writeOnce does
 // for --no-clobber; unlike writeOnce, mv then stops sending the condition for the rest of the run (m.unconditional),
 // and says so once. Without an ETag (a source listed without one), the delete is plain.
 func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev objectEvent) error {
@@ -231,23 +238,38 @@ func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev 
 	if ev.etag != "" && !m.unconditional.Load() {
 		in.IfMatch = aws.String(ev.etag)
 	}
-	_, err := m.cp.svc.DeleteObject(ctx, in)
+	_, err := m.cp.svc.DeleteObject(ctx, in, newDeleteRetryer(nil).use)
 	if err != nil && in.IfMatch != nil && conditionalUnsupported(err) {
 		if m.unconditional.CompareAndSwap(false, true) {
 			m.note("the endpoint doesn't implement If-Match on deletes (501), so mv deletes each source " +
 				"without checking that it is still the version copied")
 		}
 		in.IfMatch = nil
-		_, err = m.cp.svc.DeleteObject(ctx, in)
+		_, err = m.cp.svc.DeleteObject(ctx, in, newDeleteRetryer(nil).use)
 	}
 	switch {
 	case err == nil:
 		return nil
-	case in.IfMatch != nil && (isPreconditionFailed(err) || isNotFound(err) || conditionalConflict(err)):
+	case m.sourceGone(ctx, bucket, key, err):
+		return nil
+	case in.IfMatch != nil && (isPreconditionFailed(err) || conditionalConflict(err)):
 		return fmt.Errorf("%s: copied to %s, but not deleted: the source changed or was deleted after its copy, "+
 			"so it is left as it is now: %w", ev.src, ev.dst, err)
 	}
 	return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
+}
+
+// sourceGone reports whether err, from a delete of the source bucket/key, means that nothing is there any more: a
+// NoSuchKey, or a 412 when a HeadObject then finds nothing, as SeaweedFS answers for a key that has gone. Any other 404
+// proves nothing about the key (the bucket or the access point has gone, or a proxy answered), nor does a HeadObject
+// that fails in any other way, so then the delete's error stands.
+func (m *moveReporter) sourceGone(ctx context.Context, bucket, key string, err error) bool {
+	if isPreconditionFailed(err) {
+		_, err = m.cp.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		return isNotFound(err)
+	}
+	var ae smithy.APIError
+	return errors.As(err, &ae) && ae.ErrorCode() == "NoSuchKey"
 }
 
 // checkNotSource refuses to delete an S3 source that an S3 to S3 copy into another bucket name may have overwritten:
@@ -270,6 +292,11 @@ func (m *moveReporter) checkNotSource(ctx context.Context, bucket, key string, e
 		return nil
 	}
 	h, err := m.cp.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if isNotFound(err) && ev.etag != "" && !m.unconditional.Load() {
+		// It has gone: deleteObject finds that too, and counts it as moved. Only for a conditional delete: a plain one
+		// would delete an object written there since.
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("%s: copied to %s, but the source couldn't be checked, so it is kept: %w", ev.src, ev.dst, err)
 	}

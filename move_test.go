@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -29,6 +30,7 @@ type moveFake struct {
 	code    string // the error code for ifMatch, when not deleteCodes
 	// lastModified and versionID, when set, are a HeadObject's Last-Modified and x-amz-version-id.
 	lastModified, versionID string
+	gone                    string // the path, /bucket/key, that a HeadObject finds nothing at (404)
 	mu                      sync.Mutex
 	reqs                    []string
 	ifMatches               []string // each DELETE's If-Match header, "" for none
@@ -55,6 +57,8 @@ func (f *moveFake) Do(r *http.Request) (*http.Response, error) {
 			code = f.code
 		}
 		body = "<Error><Code>" + code + "</Code></Error>"
+	case r.Method == http.MethodHead && r.URL.EscapedPath() == f.gone:
+		status = http.StatusNotFound
 	case r.Method == http.MethodHead:
 		status = 200
 		h.Set("Content-Length", f.size)
@@ -416,7 +420,8 @@ func TestMoveReporter(t *testing.T) {
 }
 
 // https://github.com/sethkor/s3kor/issues/142: the source's delete is conditional on the ETag copied (If-Match). A 412
-// (or 404, or 409) keeps the source as it is and fails the object; a 501 sends the delete again without the
+// (or 409) keeps the source as it is and fails the object, but a source that has gone (NoSuchKey, or 412 and then
+// nothing there) is moved (https://github.com/sethkor/s3kor/issues/354); a 501 sends the delete again without the
 // condition, and every later one goes without it; no ETag, no condition.
 func TestMoveConditionalDelete(t *testing.T) {
 	const etag = `"0123456789abcdef0123456789abcdef"`
@@ -425,26 +430,37 @@ func TestMoveConditionalDelete(t *testing.T) {
 		ev        objectEvent
 		answer    int      // the status of a conditional DELETE
 		code      string   // its error code, when not deleteCodes
+		gone      string   // moveFake.gone
 		ifMatches []string // each DELETE's If-Match
 		failure   string   // in the object's failure, "" for a move
 	}{
 		{"S3 to S3, unchanged: deleted", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
-			0, "", []string{etag}, ""},
+			0, "", "", []string{etag}, ""},
 		{"download, unchanged: deleted", objectEvent{op: opDownload, src: "s3://b/k", bytes: 7, etag: etag},
-			0, "", []string{etag}, ""},
+			0, "", "", []string{etag}, ""},
 		{"overwritten since its copy: 412 keeps it", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7,
-			etag: etag}, http.StatusPreconditionFailed, "", []string{etag}, "the source changed or was deleted after its copy"},
-		{"deleted since its copy: 404", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
-			http.StatusNotFound, "", []string{etag}, "the source changed or was deleted after its copy"},
+			etag: etag}, http.StatusPreconditionFailed, "", "", []string{etag}, "the source changed or was deleted after its copy"},
+		{"gone since its copy, 404: moved", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
+			http.StatusNotFound, "", "", []string{etag}, ""},
+		{"gone since its copy, 412: moved", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
+			http.StatusPreconditionFailed, "", "/b/k", []string{etag}, ""},
+		{"gone before the check of another bucket's source: moved", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k",
+			bytes: 7, etag: etag, modTime: time.Unix(1, 0)}, http.StatusNotFound, "", "/b/k", []string{etag}, ""},
+		{"gone before that check, but no condition for the delete: a failure", objectEvent{op: opCopy, src: "s3://b/k",
+			dst: "s3://c/k", bytes: 7, modTime: time.Unix(1, 0)}, 0, "", "/b/k", nil, "the source couldn't be checked"},
+		{"a 404 for something else: a failure", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7,
+			etag: etag}, http.StatusNotFound, "NoSuchAccessPoint", "/b/k", []string{etag}, "not deleted: operation error"},
+		{"a 404 for the bucket: a failure", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
+			http.StatusNotFound, "NoSuchBucket", "", []string{etag}, "not deleted: operation error"},
 		{"a write in flight at once: 409", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
-			http.StatusConflict, "", []string{etag}, "the source changed or was deleted after its copy"},
+			http.StatusConflict, "", "", []string{etag}, "the source changed or was deleted after its copy"},
 		{"another kind of 409: reported as it is", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7,
-			etag: etag}, http.StatusConflict, "OperationAborted", []string{etag},
+			etag: etag}, http.StatusConflict, "OperationAborted", "", []string{etag},
 			"copied to s3://c/k, but not deleted: operation error"},
 		{"not implemented: 501, then deleted without it", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k",
-			bytes: 7, etag: etag}, http.StatusNotImplemented, "", []string{etag, ""}, ""},
+			bytes: 7, etag: etag}, http.StatusNotImplemented, "", "", []string{etag, ""}, ""},
 		{"no ETag: a plain delete", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7},
-			http.StatusPreconditionFailed, "", []string{""}, ""},
+			http.StatusPreconditionFailed, "", "", []string{""}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.ev.op == opDownload {
@@ -453,13 +469,13 @@ func TestMoveConditionalDelete(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fake := &moveFake{size: "7", ifMatch: tc.answer, code: tc.code}
+			fake := &moveFake{size: "7", ifMatch: tc.answer, code: tc.code, gone: tc.gone}
 			cp, m, rec := newTestMover(t, fake)
 			m.done(tc.ev)
 			if got := fake.deleteIfMatches(); !slices.Equal(got, tc.ifMatches) {
 				t.Errorf("DELETEs with If-Match %q, want %q", got, tc.ifMatches)
 			}
-			if wantNotes := len(tc.ifMatches) - 1; len(rec.notes) != wantNotes { // a note only after a 501
+			if wantNotes := max(0, len(tc.ifMatches)-1); len(rec.notes) != wantNotes { // a note only after a 501
 				t.Errorf("notes %q, want %d", rec.notes, wantNotes)
 			}
 			if tc.failure == "" {
@@ -490,6 +506,34 @@ func TestMoveConditionalDelete(t *testing.T) {
 		}
 		if len(rec.notes) != 1 || !strings.Contains(rec.notes[0], "501") {
 			t.Errorf("notes %q, want one saying the deletes go without the condition", rec.notes)
+		}
+	})
+}
+
+// https://github.com/sethkor/s3kor/issues/345: a throttled delete of the source waits at most deleteMaxBackoff before
+// each retry, and is tried more often than the 31 attempts of other requests.
+func TestMoveThrottledDelete(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const throttled = 40
+		fake, deletes := &moveFake{size: "7"}, 0
+		sess := retryingSession(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodDelete {
+				if deletes++; deletes <= throttled {
+					return slowDownResponse(), nil
+				}
+			}
+			return fake.Do(r)
+		}))
+		cp, m, rec := newTestMover(t, fake)
+		cp.svc = sess.s3Client()
+		start := time.Now()
+		m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: `"e"`})
+		if took := time.Since(start); took > throttled*deleteMaxBackoff {
+			t.Errorf("%d throttled attempts waited %v, want at most %v each", throttled, took, deleteMaxBackoff)
+		}
+		if len(rec.events) != 1 || len(cp.errors) != 0 || deletes != throttled+1 {
+			t.Errorf("reported %+v and %d failures after %d deletes, want one move after %d", rec.events, len(cp.errors),
+				deletes, throttled+1)
 		}
 	})
 }
