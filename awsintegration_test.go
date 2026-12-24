@@ -22,9 +22,10 @@
 // under its own prefix.
 //
 // Each run removes what it made, every version, in TestMain once the tests end, except in lock, where the lifecycle
-// rules do; integration-aws.yml's cleanup step does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
-// may overlap: only sethkor-s3kor-mb-* buckets over a day old, awsTwoName apart, which no live run can own, are removed as leftovers,
-// and only by a run in GitHub Actions whose staging check passed.
+// rules do; integration-aws.yml's cleanup step does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run
+// touches another's prefixes or buckets, so runs may overlap: only sethkor-s3kor-mb-* buckets over a day old,
+// awsTwoName apart, which no live run can own, are removed as leftovers, and only by a run in GitHub Actions whose
+// staging check passed.
 // The tests check results with the aws CLI, not s3kor.
 package main
 
