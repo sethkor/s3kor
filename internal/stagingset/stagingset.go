@@ -29,7 +29,8 @@ const (
 	// server-side copy. It has neither a big object nor the archived one.
 	GoldenPrefix = "golden/"
 	// BigKey is the object over 5 GiB, for a server-side copy that must go in parts (UploadPartCopy): S3's CopyObject
-	// stops at 5 GiB. A run's reset doesn't copy it: only TestAWSBigCopy does, deleting its copy after.
+	// stops at 5 GiB. A run's reset doesn't copy it: only TestAWSBigCopy and TestAWSKMS do, deleting
+	// their copies after.
 	BigKey = "big/5.5GiB.bin"
 	// BenchBigKey is the benchmarks' own object over 5 GiB, the same bytes as BigKey's, so that a benchmark and a
 	// TestAWSBigCopy running at once don't read the same object (https://github.com/sethkor/s3kor/issues/246).
