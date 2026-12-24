@@ -8,13 +8,14 @@ import (
 
 // rm's flags and arguments; rm itself is made in the command table (commands.go).
 var (
-	rmQuiet           = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
-	rmRecursive       = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
-	rmAllVersions     = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
-	rmMultiParts      = rm.Flag("multi-part", "Also abort the in-progress multipart uploads of the keys rm selects").Default("false").Bool()
-	rmMultiPartOnly   = rm.Flag("multi-part-only", "Only abort the multipart uploads in progress that rm selects, and delete no object").Default("false").Bool()
-	rmUploadID        = uploadIDFlag(rm.Flag("upload-id", "With --multi-part-only, abort the upload with this ID alone (ls --multi-part gives them)").PlaceHolder("ID"))
-	rmConcurrent      = concurrentFlag(rm, DefaultConcurrent, "Maximum number of objects to work on at once.")
+	rmQuiet         = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
+	rmRecursive     = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
+	rmAllVersions   = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
+	rmMultiParts    = rm.Flag("multi-part", "Also abort the in-progress multipart uploads of the keys rm selects").Default("false").Bool()
+	rmMultiPartOnly = rm.Flag("multi-part-only", "Only abort the multipart uploads in progress that rm selects, and delete no object").Default("false").Bool()
+	rmUploadID      = uploadIDFlag(rm.Flag("upload-id", "With --multi-part-only, abort the upload with this ID alone (ls --multi-part gives them)").PlaceHolder("ID"))
+	rmConcurrent    = concurrentFlag(rm, DefaultConcurrent, "With -r, --all-versions or a wildcard: the most delete requests, each of up to 1,000 objects, at once. It starts at 3 and adapts to S3's "+
+		"throttling (README: Concurrency).")
 	rmParallelListing = parallelListingFlag(rm)
 	rmPath            = rm.Arg("S3Uri", "S3 URL").Required().String()
 	rmVersionID       = versionIDFlag(rm.Flag("version-id", "Delete this version of the object for good (or this delete "+

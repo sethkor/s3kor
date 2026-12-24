@@ -123,7 +123,7 @@ func TestDeleteAllObjectsBoundedByConcurrent(t *testing.T) {
 		objects: make(chan []types.Object),
 		svc:     svc,
 		errors:  make(chan deleteError, limit),
-		threads: make(semaphore, limit),
+		threads: limit,
 	}
 	go func() {
 		for i := 0; i < batches; i++ {

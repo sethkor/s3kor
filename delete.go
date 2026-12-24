@@ -42,7 +42,7 @@ type BucketDeleter struct {
 	lister    *BucketLister
 	errors    chan deleteError
 	errorList deleteErrorList
-	threads   semaphore  // bounds the DeleteObjects calls in flight to --concurrent
+	threads   int        // --concurrent: the most DeleteObjects calls in flight (deleteLimit)
 	versionID string     // rm --version-id: the version to delete, of the one object (versionedObject checks)
 	dryRun    bool       // --dry-run: report what would be deleted or aborted, and change nothing
 	sel       *selection // the wildcards and filters (match.go), nil for every key under the source
@@ -92,10 +92,11 @@ func (bd *BucketDeleter) deleted(key, versionID string) objectEvent {
 	return objectEvent{op: opDelete, src: s3URI(bd.source.Host, key), versionID: versionID}
 }
 
-func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
+// deleteObjects gives the function that deletes one batch, in the place of limit's its caller has taken.
+func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.ObjectIdentifier) {
 	return func(item []types.ObjectIdentifier) {
 		defer bd.wg.Done()
-		defer bd.threads.release(1)
+		defer limit.release()
 
 		deleteInput := s3.DeleteObjectsInput{
 			Bucket: aws.String(bd.source.Host),
@@ -113,7 +114,8 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 			}
 			return
 		}
-		out, err := bd.svc.DeleteObjects(context.Background(), &deleteInput)
+		retryer := newDeleteRetryer(limit)
+		out, err := bd.svc.DeleteObjects(context.Background(), &deleteInput, retryer.use)
 		if err != nil {
 			bd.errors <- deleteError{
 				error:             err,
@@ -121,14 +123,20 @@ func (bd *BucketDeleter) deleteObjects() func(item []types.ObjectIdentifier) {
 			}
 			return
 		}
-
 		// With Quiet set, S3 lists only the keys it couldn't delete; every other key in the batch is gone.
 		// An error without a version ID (an S3-compatible server may leave it out) fails every version of its key.
 		failed := make(map[string]bool, len(out.Errors))
+		throttled := false
 		for _, e := range out.Errors {
+			throttled = throttled || throttleCode(aws.ToString(e.Code))
 			failed[objectID(e.Key, e.VersionId)] = true
 			bd.errors <- deleteError{error: keyFailed{uri: s3URI(bd.source.Host, aws.ToString(e.Key)),
 				versionID: aws.ToString(e.VersionId), code: aws.ToString(e.Code), message: aws.ToString(e.Message)}}
+		}
+		if throttled {
+			limit.throttled(retryer.sent)
+		} else {
+			limit.succeeded(retryer.sent)
 		}
 		for _, id := range item {
 			if failed[objectID(id.Key, id.VersionId)] || failed[objectID(id.Key, nil)] {
@@ -146,12 +154,13 @@ func objectID(key, versionID *string) string {
 }
 
 func (bd *BucketDeleter) deleteAllObjects(versions bool) {
-	deleteObjectsFunc := bd.deleteObjects()
+	limit := newDeleteLimit(bd.threads)
+	deleteObjectsFunc := bd.deleteObjects(limit)
 
 	if versions {
 		for item := range bd.versions {
 			bd.wg.Add(1)
-			bd.threads.acquire(1)
+			limit.acquire()
 			go deleteObjectsFunc(item)
 		}
 	} else {
@@ -166,7 +175,7 @@ func (bd *BucketDeleter) deleteAllObjects(versions bool) {
 			}
 
 			bd.wg.Add(1)
-			bd.threads.acquire(1)
+			limit.acquire()
 			go deleteObjectsFunc(identifiers)
 		}
 	}
@@ -193,7 +202,7 @@ func (bd *BucketDeleter) abortMultiPartUploads() {
 		found = found || len(uploads) > 0
 		var counts []uploadParts
 		if bd.dryRun {
-			counts = countAllParts(ctx, bd.svc, bd.source.Host, uploads, cap(bd.threads))
+			counts = countAllParts(ctx, bd.svc, bd.source.Host, uploads, bd.threads)
 		}
 		bd.rep.found(int64(len(uploads)), 0)
 		for i, upload := range uploads {
@@ -454,7 +463,7 @@ func newBucketDeleterWithSvc(source url.URL, sel *selection, rep reporter, threa
 		recursive: recursive,
 		multiPart: multiPart,
 		errors:    make(chan deleteError, threads),
-		threads:   make(semaphore, threads),
+		threads:   threads,
 	}
 
 	bd.lister = NewBucketListerWithSvc(source, sel, versions, threads, svc)

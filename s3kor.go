@@ -110,7 +110,7 @@ func setUpLogger() (*zap.Logger, string, func()) {
 }
 
 // retryMaxAttempts is every client's attempts per request that the server throttles (retryThrottles): 30 retries, as
-// with aws-sdk-go v1's MaxRetries 30, backing off up to v1's 300 s.
+// with aws-sdk-go v1's MaxRetries 30, backing off up to v1's 300 s. DeleteObjects gets deleteMaxAttempts instead.
 const retryMaxAttempts = 31
 
 // retryMaxAttemptsOther is the attempts per request for any other retryable error: a 500 InternalError, a 502 or 504,
@@ -122,16 +122,22 @@ const retryMaxAttempts = 31
 // (sethkor/s3kor#161).
 const retryMaxAttemptsOther = 10
 
-// withRetries gives every client s3kor's retryer (newRetryer).
+// withRetries gives every client s3kor's retryer (newRetryer), and its retries' --debug lines the operation's name.
 func withRetries() config.LoadOptionsFunc {
-	return config.WithRetryer(newRetryer)
+	return func(o *config.LoadOptions) error {
+		o.Retryer = newRetryer
+		o.APIOptions = append(o.APIOptions, nameAttempts)
+		return nil
+	}
 }
 
 // newRetryer is aws-sdk-go v1's retry behaviour for throttling: retryMaxAttempts, backoff up to v1's 300 s, and no
 // client-side retry quota. v2's standard retryer has a quota (500 tokens, 5 to 14 a retry) shared by every request of a
 // client, so a burst of errors across s3kor's many parallel transfers would leave later requests no retries at all.
-// Other retryable errors get retryMaxAttemptsOther attempts.
-func newRetryer() aws.Retryer {
+// Other retryable errors get retryMaxAttemptsOther attempts. DeleteObjects has its own (deleteRetryer).
+func newRetryer() aws.Retryer { return newBoundedRetryer() }
+
+func newBoundedRetryer() boundedRetryer {
 	return boundedRetryer{
 		Standard: retry.NewStandard(func(o *retry.StandardOptions) {
 			o.MaxAttempts = retryMaxAttempts
@@ -184,13 +190,22 @@ func noRetry(err error) bool {
 
 // boundedRetryer is retry.Standard that stops retrying an error that isn't throttling after retryMaxAttemptsOther
 // attempts. The SDK asks RetryDelay before every retry, with the attempt that failed, and an error from it ends the
-// request with that error.
+// request with that error. Each retry is logged with --debug (logRetry).
 type boundedRetryer struct {
 	*retry.Standard
 	throttle retry.IsErrorThrottle
 }
 
 func (r boundedRetryer) RetryDelay(attempt int, err error) (time.Duration, error) {
+	delay, delayErr := r.delay(attempt, err)
+	if delayErr == nil {
+		logRetry(attempt, err, delay)
+	}
+	return delay, delayErr
+}
+
+// delay is RetryDelay without the log line.
+func (r boundedRetryer) delay(attempt int, err error) (time.Duration, error) {
 	if attempt >= retryMaxAttemptsOther && r.throttle.IsErrorThrottle(err) != aws.TrueTernary {
 		return 0, &retry.MaxAttemptsError{Attempt: attempt, Err: err}
 	}
