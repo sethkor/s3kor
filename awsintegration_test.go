@@ -6,13 +6,14 @@
 // names, and start the benchmarks' CodeBuild builds; CONTRIBUTING.md says how.
 //
 // They need the build tag awsintegration and S3KOR_AWS_TEST=1, with credentials for the test account in the
-// environment. Six buckets, named sethkor-s3kor-test-<name>-<account>:
+// environment. Seven buckets, named sethkor-s3kor-test-<name>-<account>:
 //   - staging: the golden set (internal/stagingset), read-only to the tests.
 //   - main: versioned, ap-southeast-2. Each run works under its own prefix, the run ID (S3KOR_AWS_RUN), and starts by
 //     copying staging's golden/ there server-side (the reset). Each test works under <run>/<test name>/.
 //   - scratch: versioned, ap-southeast-2: TestAWSScratch's S3 to S3 copies, under <run>/TestAWSScratch/.
 //   - payer: Requester Pays. xregion: us-east-1.
 //   - restore: unversioned, ap-southeast-2, objects expire after 14 days: awsrestore_test.go's real restores.
+//   - lock: versioned, ap-southeast-2, with Object Lock: awslock_test.go. Its objects can't be deleted for a day.
 //
 // and two buckets of each run's own, which the tests make and remove: sethkor-s3kor-mb-<run> (us-east-1, mb and rb)
 // and sethkor-s3kor-mb-<run>-all (ap-southeast-2, rm of a whole bucket).
@@ -20,7 +21,8 @@
 // One more, awsTwoName (awsproviders_test.go), is made by the first run that needs it and stays: runs share it, each
 // under its own prefix.
 //
-// Each run removes what it made, every version, in TestMain once the tests end; integration-aws.yml's cleanup step
+// Each run removes what it made, every version, in TestMain once the tests end (but in lock, whose lifecycle rules
+// do); integration-aws.yml's cleanup step
 // does it again (S3KOR_AWS_CLEANUP_ONLY=1) in case the run died. No run touches another's prefixes or buckets, so runs
 // may overlap: only sethkor-s3kor-mb-* buckets over a day old, awsTwoName apart, which no live run can own, are removed as leftovers,
 // and only by a run in GitHub Actions whose staging check passed.
@@ -129,7 +131,7 @@ func runAWS(m *testing.M) (code int, err error) {
 	}
 	awsStaging, awsMain, awsScratch = bucket("staging"), bucket("main"), bucket("scratch")
 	awsPayer, awsXReg = bucket("payer"), bucket("xregion")
-	awsRestore = bucket("restore")
+	awsRestore, awsLock = bucket("restore"), bucket("lock")
 	awsMbName = awsMbPrefix + awsRun
 	awsMbAll = awsMbName + "-all"
 
@@ -196,7 +198,7 @@ func awsInCI() bool { return os.Getenv("GITHUB_ACTIONS") == "true" }
 
 // awsCleanup removes everything this run made: its prefix in main, scratch, payer, xregion and awsTwoName, every version
 // and multipart upload, and its mb buckets; and, with sweep, any mb bucket but awsTwoName over awsMbMaxAge old, left by
-// a run that died.
+// a run that died. Never anything in awsLock: S3 refuses to delete a locked version, so every run would fail.
 func awsCleanup(sweep bool) error {
 	errs := []error{
 		awsEmpty(awsMain, awsRun+"/", awsRegion),
