@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/alecthomas/kingpin/v2"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -87,21 +88,27 @@ func capConcurrent(n int, limit uint64) int {
 	return n
 }
 
-// maxDarwinConnections is the most connections an S3 client has at once to one host on macOS, where the SDK's own cap
-// is 2,048 (DefaultHTTPTransportMaxConnsPerHost). Go checks a certificate there with a call into macOS that holds a
-// thread until it returns (SecTrustEvaluateWithError, crypto/x509's root_darwin.go), and macOS allows a process 4,096
-// threads (kern.num_taskthreads). An S3 to S3 copy or move has two clients, the source's and the destination's, so at
-// the SDK's cap, connections opened all at once could need every one of those threads
-// (https://github.com/sethkor/s3kor/issues/353). 1,024 each leaves half of them. More copies at once than that wait for
-// a connection, as they did above 2,048.
-const maxDarwinConnections = 1024
+// defaultThreadLimit stands in for macOS's limit on a process's threads when it can't be read: the lowest one seen.
+const defaultThreadLimit = 2048
 
-// maxConnections is the most connections an S3 client has at once to one host on goos, or 0 for the SDK's own cap.
-func maxConnections(goos string) int {
-	if goos == "darwin" {
-		return maxDarwinConnections
+// threadLimit is readThreadLimit, read once: it doesn't change while s3kor runs.
+var threadLimit = sync.OnceValue(readThreadLimit)
+
+// maxConnections is the most connections an S3 client has at once to one host on goos, or 0 for the SDK's own cap,
+// 2,048 (DefaultHTTPTransportMaxConnsPerHost). On macOS it is a quarter of threads, the most threads the system allows a
+// process (0 if unknown), and never more than the SDK's cap. Go checks a certificate there with a call into macOS that
+// holds a thread until it returns (SecTrustEvaluateWithError, crypto/x509's root_darwin.go), and running out of threads
+// ends the process. An S3 to S3 copy or move has two clients, the source's and the destination's, so a quarter each
+// leaves half the threads (https://github.com/sethkor/s3kor/issues/353). More copies at once than that wait for a
+// connection, as they do above the SDK's cap.
+func maxConnections(goos string, threads int) int {
+	if goos != "darwin" {
+		return 0
 	}
-	return 0
+	if threads <= 0 {
+		threads = defaultThreadLimit
+	}
+	return max(1, min(threads/4, awshttp.DefaultHTTPTransportMaxConnsPerHost))
 }
 
 // limitConnections caps the client's connections to one host, those still being opened included, at n. The HTTP
