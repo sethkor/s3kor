@@ -17,10 +17,10 @@ import (
 // (https://github.com/sethkor/s3kor/issues/342).
 const deleteBatchesAtStart = 3
 
-// deleteMaxAttempts and deleteMaxBackoff are a throttled DeleteObjects call's attempts and longest wait between two:
-// about 5 minutes of waits on average before it fails. Other requests may wait up to 300 s (newRetryer), which here
-// left a few unlucky batches holding up the whole command long after the throttling had passed. deleteLimit is what
-// eases the load instead.
+// deleteMaxAttempts and deleteMaxBackoff are a throttled DeleteObjects call's attempts and longest wait between two, and
+// those of mv's DeleteObject: about 5 minutes of waits on average before it fails. Other requests may wait up to 300 s
+// (newRetryer), which here left a few unlucky deletes holding up the whole command long after the throttling had passed.
+// deleteLimit is what eases the load of the batches instead.
 const (
 	deleteMaxAttempts = 120
 	deleteMaxBackoff  = 5 * time.Second
@@ -95,7 +95,7 @@ func (l *deleteLimit) throttled(sent time.Time) {
 	l.lastCut = time.Now()
 }
 
-// deleteThrottleBackoff gives a throttled DeleteObjects call's waits: random, up to 1 s, doubling to deleteMaxBackoff.
+// deleteThrottleBackoff gives a throttled delete's waits: random, up to 1 s, doubling to deleteMaxBackoff.
 var deleteThrottleBackoff = retry.NewStandard(func(o *retry.StandardOptions) {
 	o.MaxBackoff = deleteMaxBackoff
 	o.Throttles = []retry.IsErrorThrottle{retryThrottles}
@@ -106,8 +106,9 @@ func throttleCode(code string) bool {
 	return retryThrottles.IsErrorThrottle(&smithy.GenericAPIError{Code: code}) == aws.TrueTernary
 }
 
-// deleteRetryer is one DeleteObjects call's retryer: every request's (boundedRetryer), but for throttling, which gets
-// deleteMaxAttempts and deleteThrottleBackoff and is told to limit, and doesn't use up the attempts other errors get.
+// deleteRetryer is one DeleteObjects call's retryer, or one of mv's DeleteObject calls', which has no limit (nil): every
+// request's (boundedRetryer), but for throttling, which gets deleteMaxAttempts and deleteThrottleBackoff and is told to
+// limit, and doesn't use up the attempts other errors get.
 // The SDK calls RetryDelay from the one goroutine that makes the call.
 type deleteRetryer struct {
 	boundedRetryer
@@ -116,7 +117,7 @@ type deleteRetryer struct {
 	other int       // failures so far that weren't throttling
 }
 
-// newDeleteRetryer makes the retryer of a call about to be sent.
+// newDeleteRetryer makes the retryer of a call about to be sent; limit is nil for one it doesn't bound.
 func newDeleteRetryer(limit *deleteLimit) *deleteRetryer {
 	return &deleteRetryer{boundedRetryer: newBoundedRetryer(), limit: limit, sent: time.Now()}
 }
@@ -130,7 +131,9 @@ func (r *deleteRetryer) RetryDelay(attempt int, err error) (time.Duration, error
 	var delay time.Duration
 	var delayErr error
 	if r.throttle.IsErrorThrottle(err) == aws.TrueTernary {
-		r.limit.throttled(r.sent)
+		if r.limit != nil {
+			r.limit.throttled(r.sent)
+		}
 		delay, delayErr = deleteThrottleBackoff.RetryDelay(attempt, err)
 	} else {
 		r.other++

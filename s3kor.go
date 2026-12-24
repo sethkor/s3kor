@@ -110,7 +110,8 @@ func setUpLogger() (*zap.Logger, string, func()) {
 }
 
 // retryMaxAttempts is every client's attempts per request that the server throttles (retryThrottles): 30 retries, as
-// with aws-sdk-go v1's MaxRetries 30, backing off up to v1's 300 s. DeleteObjects gets deleteMaxAttempts instead.
+// with aws-sdk-go v1's MaxRetries 30, backing off up to v1's 300 s. DeleteObjects and mv's
+// DeleteObject get deleteMaxAttempts instead.
 const retryMaxAttempts = 31
 
 // retryMaxAttemptsOther is the attempts per request for any other retryable error: a 500 InternalError, a 502 or 504,
@@ -134,7 +135,8 @@ func withRetries() config.LoadOptionsFunc {
 // newRetryer is aws-sdk-go v1's retry behaviour for throttling: retryMaxAttempts, backoff up to v1's 300 s, and no
 // client-side retry quota. v2's standard retryer has a quota (500 tokens, 5 to 14 a retry) shared by every request of a
 // client, so a burst of errors across s3kor's many parallel transfers would leave later requests no retries at all.
-// Other retryable errors get retryMaxAttemptsOther attempts. DeleteObjects has its own (deleteRetryer).
+// Other retryable errors get retryMaxAttemptsOther attempts. DeleteObjects and mv's
+// DeleteObject have their own (deleteRetryer).
 func newRetryer() aws.Retryer { return newBoundedRetryer() }
 
 func newBoundedRetryer() boundedRetryer {
