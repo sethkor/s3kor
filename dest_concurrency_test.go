@@ -118,7 +118,10 @@ func TestDestProfileSmallObjectsUseConcurrent(t *testing.T) {
 func TestDestProfileSmallObjectsMemoryBounded(t *testing.T) {
 	const objects, atOnce = 32, 4
 	const size = transferPartSize
-	const maxHeap = 100 << 20 // the budget is 40 MiB, and an object briefly takes about half as much again
+	// The budget is 40 MiB, and an object briefly takes about half as much again. What is allocated while a GC marks counts
+	// too (liveHeap), more so on a slow machine: CI has seen up to 120 MiB with four in flight
+	// (https://github.com/sethkor/s3kor/issues/357).
+	const maxHeap = 200 << 20
 
 	var now, most atomic.Int32
 	sizes := map[string]int64{}

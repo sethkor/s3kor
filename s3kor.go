@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -247,6 +248,9 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		}
 		listWholeFolders(o)
 		traceListing(o)
+		if n := maxConnections(runtime.GOOS); n > 0 {
+			limitConnections(o, n)
+		}
 	}}, optFns...)
 	return s3.NewFromConfig(s.cfg, fns...)
 }
