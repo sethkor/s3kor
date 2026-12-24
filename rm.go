@@ -14,8 +14,8 @@ var (
 	rmMultiParts    = rm.Flag("multi-part", "Also abort the in-progress multipart uploads of the keys rm selects").Default("false").Bool()
 	rmMultiPartOnly = rm.Flag("multi-part-only", "Only abort the multipart uploads in progress that rm selects, and delete no object").Default("false").Bool()
 	rmUploadID      = uploadIDFlag(rm.Flag("upload-id", "With --multi-part-only, abort the upload with this ID alone (ls --multi-part gives them)").PlaceHolder("ID"))
-	rmConcurrent    = concurrentFlag(rm, DefaultConcurrent, "With -r, --all-versions or a wildcard: the most delete requests, each of up to 1,000 objects, at once. It starts at 3 and adapts to S3's "+
-		"throttling (README: Concurrency).")
+	rmConcurrent    = concurrentFlag(rm, DefaultConcurrent, "With -r, --all-versions or a wildcard: for deletes, the most requests, each of up to 1,000 objects, at once, starting at 3 and adapting to S3's "+
+		"throttling. A value below 16 also lists fewer folders or key ranges at once (README: Concurrency).")
 	rmParallelListing = parallelListingFlag(rm)
 	rmPath            = rm.Arg("S3Uri", "S3 URL").Required().String()
 	rmVersionID       = versionIDFlag(rm.Flag("version-id", "Delete this version of the object for good (or this delete "+
