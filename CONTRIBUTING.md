@@ -492,8 +492,8 @@ A run makes about 16,000 LIST requests, about US$0.09.
 only**, and no workflow should call it: every delete uses up a copy of the test objects, and each copy is paid for.
 
 It needs an unversioned bucket kept for it, holding nothing else, and a source in another bucket. The staging bucket's
-`listing/big/` (100,000 one-byte objects) will do. With credentials that may read the source, and write to, delete from
-and read the versioning of (`s3:GetBucketVersioning`), the test bucket:
+`listing/big/` (100,000 one-byte objects) will do. With credentials that may read the source, and write to, delete from,
+list the versions of (`s3:ListBucketVersions`) and read the versioning of (`s3:GetBucketVersioning`) the test bucket:
 
 ```
 export AWS_PROFILE=PROFILE AWS_REGION=ap-southeast-2
