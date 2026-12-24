@@ -31,6 +31,8 @@ type moveFake struct {
 	// lastModified and versionID, when set, are a HeadObject's Last-Modified and x-amz-version-id.
 	lastModified, versionID string
 	gone                    string // the path, /bucket/key, that a HeadObject finds nothing at (404)
+	goneStatus              int    // that HeadObject's status, when not 404
+	onGone                  func() // when set, called as that HeadObject is answered
 	mu                      sync.Mutex
 	reqs                    []string
 	ifMatches               []string // each DELETE's If-Match header, "" for none
@@ -59,6 +61,12 @@ func (f *moveFake) Do(r *http.Request) (*http.Response, error) {
 		body = "<Error><Code>" + code + "</Code></Error>"
 	case r.Method == http.MethodHead && r.URL.EscapedPath() == f.gone:
 		status = http.StatusNotFound
+		if f.goneStatus != 0 {
+			status = f.goneStatus
+		}
+		if f.onGone != nil {
+			f.onGone()
+		}
 	case r.Method == http.MethodHead:
 		status = 200
 		h.Set("Content-Length", f.size)
@@ -422,7 +430,7 @@ func TestMoveReporter(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/142: the source's delete is conditional on the ETag copied (If-Match). A 412
 // (or 409) keeps the source as it is and fails the object, but a source that has gone (NoSuchKey, or 412 and then
 // nothing there) is moved (https://github.com/sethkor/s3kor/issues/354); a 501 sends the delete again without the
-// condition, and every later one goes without it; no ETag, no condition.
+// condition, and every later one goes without it, except for a source already found gone; no ETag, no condition.
 func TestMoveConditionalDelete(t *testing.T) {
 	const etag = `"0123456789abcdef0123456789abcdef"`
 	for _, tc := range []struct {
@@ -439,13 +447,16 @@ func TestMoveConditionalDelete(t *testing.T) {
 		{"download, unchanged: deleted", objectEvent{op: opDownload, src: "s3://b/k", bytes: 7, etag: etag},
 			0, "", "", []string{etag}, ""},
 		{"overwritten since its copy: 412 keeps it", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7,
-			etag: etag}, http.StatusPreconditionFailed, "", "", []string{etag}, "the source changed or was deleted after its copy"},
+			etag: etag}, http.StatusPreconditionFailed, "", "", []string{etag}, "the source changed after its copy"},
 		{"gone since its copy, 404: moved", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
 			http.StatusNotFound, "", "", []string{etag}, ""},
 		{"gone since its copy, 412: moved", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag},
 			http.StatusPreconditionFailed, "", "/b/k", []string{etag}, ""},
 		{"gone before the check of another bucket's source: moved", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k",
 			bytes: 7, etag: etag, modTime: time.Unix(1, 0)}, http.StatusNotFound, "", "/b/k", []string{etag}, ""},
+		{"gone before that check, then the first 501: a failure, never a plain delete", objectEvent{op: opCopy,
+			src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag, modTime: time.Unix(1, 0)}, http.StatusNotImplemented, "",
+			"/b/k", []string{etag}, "so nothing was deleted"},
 		{"gone before that check, but no condition for the delete: a failure", objectEvent{op: opCopy, src: "s3://b/k",
 			dst: "s3://c/k", bytes: 7, modTime: time.Unix(1, 0)}, 0, "", "/b/k", nil, "the source couldn't be checked"},
 		{"a 404 for something else: a failure", objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7,
@@ -475,7 +486,11 @@ func TestMoveConditionalDelete(t *testing.T) {
 			if got := fake.deleteIfMatches(); !slices.Equal(got, tc.ifMatches) {
 				t.Errorf("DELETEs with If-Match %q, want %q", got, tc.ifMatches)
 			}
-			if wantNotes := max(0, len(tc.ifMatches)-1); len(rec.notes) != wantNotes { // a note only after a 501
+			wantNotes := 0
+			if tc.answer == http.StatusNotImplemented {
+				wantNotes = 1
+			}
+			if len(rec.notes) != wantNotes {
 				t.Errorf("notes %q, want %d", rec.notes, wantNotes)
 			}
 			if tc.failure == "" {
@@ -507,6 +522,61 @@ func TestMoveConditionalDelete(t *testing.T) {
 		if len(rec.notes) != 1 || !strings.Contains(rec.notes[0], "501") {
 			t.Errorf("notes %q, want one saying the deletes go without the condition", rec.notes)
 		}
+	})
+
+	// https://github.com/sethkor/s3kor/issues/358: once the check has found the source gone, no plain delete is sent.
+	gone := objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag, modTime: time.Unix(1, 0)}
+	wantFailure := func(t *testing.T, cp *BucketCopier, want string) {
+		t.Helper()
+		if len(cp.errors) != 1 {
+			t.Fatalf("%d failures, want one", len(cp.errors))
+		}
+		if err := <-cp.errors; !strings.Contains(err.Error(), want) {
+			t.Errorf("failure %q, want %q", err, want)
+		}
+	}
+
+	t.Run("found gone, then another worker's 501: a failure, never a plain delete", func(t *testing.T) {
+		fake := &moveFake{size: "7", ifMatch: http.StatusNotImplemented, gone: "/b/k"}
+		cp, m, rec := newTestMover(t, fake)
+		fake.onGone = func() { // the other worker, between the check and the delete
+			m.done(objectEvent{op: opCopy, src: "s3://b/k2", dst: "s3://c/k2", bytes: 7, etag: `"k2"`})
+		}
+		m.done(gone)
+		if got, want := fake.deleteIfMatches(), []string{`"k2"`, "", etag}; !slices.Equal(got, want) {
+			t.Errorf("DELETEs with If-Match %q, want %q", got, want)
+		}
+		if len(rec.events) != 1 || rec.events[0].src != "s3://b/k2" {
+			t.Errorf("reported %+v, want the other worker's move alone", rec.events)
+		}
+		if len(rec.notes) != 1 {
+			t.Errorf("notes %q, want one", rec.notes)
+		}
+		wantFailure(t, cp, "so nothing was deleted")
+	})
+
+	t.Run("found gone, then written again: 412 keeps it", func(t *testing.T) {
+		fake := &moveFake{size: "7", ifMatch: http.StatusPreconditionFailed, gone: "/b/k"}
+		cp, m, rec := newTestMover(t, fake)
+		fake.onGone = func() { fake.gone = "" }
+		m.done(gone)
+		if got, want := fake.deleteIfMatches(), []string{etag}; !slices.Equal(got, want) {
+			t.Errorf("DELETEs with If-Match %q, want %q", got, want)
+		}
+		if len(rec.events) != 0 {
+			t.Errorf("reported %+v, want no move", rec.events)
+		}
+		wantFailure(t, cp, "the source changed after its copy")
+	})
+
+	t.Run("412, but the source can't be headed: it may have been deleted", func(t *testing.T) {
+		fake := &moveFake{size: "7", ifMatch: http.StatusPreconditionFailed, gone: "/b/k", goneStatus: http.StatusForbidden}
+		cp, m, rec := newTestMover(t, fake)
+		m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, etag: etag})
+		if len(rec.events) != 0 {
+			t.Errorf("reported %+v, want no move", rec.events)
+		}
+		wantFailure(t, cp, "the source changed or was deleted after its copy")
 	})
 }
 

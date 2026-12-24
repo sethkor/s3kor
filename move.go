@@ -132,7 +132,8 @@ func overlappingMove(srcScheme, srcBucket, srcPath, dstScheme, dstBucket, dstPat
 type moveReporter struct {
 	reporter
 	cp *BucketCopier
-	// unconditional is set once the endpoint has answered 501 to a delete's If-Match: deleteObject sends no more.
+	// unconditional is set once the endpoint has answered 501 to a delete's If-Match: deleteObject sends no more, but
+	// for a source checkNotSource found gone.
 	unconditional atomic.Bool
 }
 
@@ -206,10 +207,11 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	}
 
 	if bucket, key, ok := splitURI(ev.src); ok {
-		if err := m.checkNotSource(ctx, bucket, key, ev); err != nil {
+		gone, err := m.checkNotSource(ctx, bucket, key, ev)
+		if err != nil {
 			return err
 		}
-		return m.deleteObject(ctx, bucket, key, ev)
+		return m.deleteObject(ctx, bucket, key, ev, gone)
 	}
 	if err := os.Remove(ev.src); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
@@ -233,9 +235,14 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 // An endpoint that doesn't implement the condition (501) gets the delete again without it, as writeOnce does
 // for --no-clobber; unlike writeOnce, mv then stops sending the condition for the rest of the run (m.unconditional),
 // and says so once. Without an ETag (a source listed without one), the delete is plain.
-func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev objectEvent) error {
+//
+// gone says that checkNotSource has seen the source gone (only when ev has an ETag). An object at the key now was
+// written since, so a plain delete is never sent (https://github.com/sethkor/s3kor/issues/358): the condition goes even
+// after an earlier 501, and a 501 to it fails the object with nothing deleted. It isn't counted as moved: only the
+// delete's answer tells a key that has gone from a bucket that has (a HeadObject's 404 is the same for both).
+func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev objectEvent, gone bool) error {
 	in := &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}
-	if ev.etag != "" && !m.unconditional.Load() {
+	if ev.etag != "" && (gone || !m.unconditional.Load()) {
 		in.IfMatch = aws.String(ev.etag)
 	}
 	_, err := m.cp.svc.DeleteObject(ctx, in, newDeleteRetryer(nil).use)
@@ -244,17 +251,27 @@ func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev 
 			m.note("the endpoint doesn't implement If-Match on deletes (501), so mv deletes each source " +
 				"without checking that it is still the version copied")
 		}
+		if gone {
+			return fmt.Errorf("%s: copied to %s, but the source was gone when it was checked, and the endpoint can't "+
+				"delete only the version copied, so nothing was deleted: %w", ev.src, ev.dst, err)
+		}
 		in.IfMatch = nil
 		_, err = m.cp.svc.DeleteObject(ctx, in, newDeleteRetryer(nil).use)
 	}
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case m.sourceGone(ctx, bucket, key, err):
+	}
+	nowGone, exists := m.sourceGone(ctx, bucket, key, err)
+	if nowGone {
 		return nil
-	case in.IfMatch != nil && (isPreconditionFailed(err) || conditionalConflict(err)):
-		return fmt.Errorf("%s: copied to %s, but not deleted: the source changed or was deleted after its copy, "+
-			"so it is left as it is now: %w", ev.src, ev.dst, err)
+	}
+	if in.IfMatch != nil && (isPreconditionFailed(err) || conditionalConflict(err)) {
+		what := "changed or was deleted" // a 409, or a 412 whose HeadObject failed, doesn't say which
+		if exists {
+			what = "changed"
+		}
+		return fmt.Errorf("%s: copied to %s, but not deleted: the source %s after its copy, "+
+			"so it is left as it is now: %w", ev.src, ev.dst, what, err)
 	}
 	return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
 }
@@ -262,14 +279,14 @@ func (m *moveReporter) deleteObject(ctx context.Context, bucket, key string, ev 
 // sourceGone reports whether err, from a delete of the source bucket/key, means that nothing is there any more: a
 // NoSuchKey, or a 412 when a HeadObject then finds nothing, as SeaweedFS answers for a key that has gone. Any other 404
 // proves nothing about the key (the bucket or the access point has gone, or a proxy answered), nor does a HeadObject
-// that fails in any other way, so then the delete's error stands.
-func (m *moveReporter) sourceGone(ctx context.Context, bucket, key string, err error) bool {
+// that fails in any other way, so then the delete's error stands. exists reports that the HeadObject found an object.
+func (m *moveReporter) sourceGone(ctx context.Context, bucket, key string, err error) (gone, exists bool) {
 	if isPreconditionFailed(err) {
 		_, err = m.cp.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-		return isNotFound(err)
+		return isNotFound(err), err == nil
 	}
 	var ae smithy.APIError
-	return errors.As(err, &ae) && ae.ErrorCode() == "NoSuchKey"
+	return errors.As(err, &ae) && ae.ErrorCode() == "NoSuchKey", false
 }
 
 // checkNotSource refuses to delete an S3 source that an S3 to S3 copy into another bucket name may have overwritten:
@@ -286,29 +303,31 @@ func (m *moveReporter) sourceGone(ctx context.Context, bucket, key string, err e
 // the source's own last write. Within one bucket name there is nothing to check (claimCopy has refused dst == src),
 // and nothing for a download, whose destination is a file. It costs one HeadObject of the source per object moved
 // between two bucket names.
-func (m *moveReporter) checkNotSource(ctx context.Context, bucket, key string, ev objectEvent) error {
+//
+// gone reports that the HeadObject found nothing: deleteObject then never sends a plain delete.
+func (m *moveReporter) checkNotSource(ctx context.Context, bucket, key string, ev objectEvent) (gone bool, err error) {
 	dstBucket, _, ok := splitURI(ev.dst)
 	if !ok || dstBucket == bucket || ev.modTime.IsZero() {
-		return nil
+		return false, nil
 	}
 	h, err := m.cp.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-	if isNotFound(err) && ev.etag != "" && !m.unconditional.Load() {
-		// It has gone: deleteObject finds that too, and counts it as moved. Only for a conditional delete: a plain one
-		// would delete an object written there since.
-		return nil
+	if isNotFound(err) && ev.etag != "" {
+		// It has gone: deleteObject finds that too, and counts it as moved. Only with an ETag for its condition: a plain
+		// delete would delete an object written there since.
+		return true, nil
 	}
 	if err != nil {
-		return fmt.Errorf("%s: copied to %s, but the source couldn't be checked, so it is kept: %w", ev.src, ev.dst, err)
+		return false, fmt.Errorf("%s: copied to %s, but the source couldn't be checked, so it is kept: %w", ev.src, ev.dst, err)
 	}
 	if ev.destVersion != "" && ev.destVersion != "null" && aws.ToString(h.VersionId) == ev.destVersion {
-		return fmt.Errorf("%s: copied to %s, which is the source itself (another name for its bucket, such as an "+
+		return false, fmt.Errorf("%s: copied to %s, which is the source itself (another name for its bucket, such as an "+
 			"access point alias), so it is not deleted", ev.src, ev.dst)
 	}
 	if !aws.ToTime(h.LastModified).Equal(ev.modTime.Truncate(time.Second)) {
-		return fmt.Errorf("%s: copied to %s, but the source has been written since it was listed (by this copy, if %s "+
+		return false, fmt.Errorf("%s: copied to %s, but the source has been written since it was listed (by this copy, if %s "+
 			"is another name for its bucket, such as an access point alias), so it is not deleted", ev.src, ev.dst, ev.dst)
 	}
-	return nil
+	return false, nil
 }
 
 // missingKey is the error for a one-key mv (no -r), or a cp to the copy's own name (toName), whose key the listing
