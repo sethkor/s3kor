@@ -760,7 +760,8 @@ once are enough to be throttled. s3kor therefore starts with 3 requests at once 
 more each time it has had as many succeed as it allows at once, up to `-c`, and halves the number when S3 throttles one.
 A bucket that S3 has split into more partitions gets more at once that way. A throttled delete request waits at most 5 seconds
 before it's tried again, up to 119 times (about 5 minutes on average), then fails. `--debug` logs each retry
-([Logging](#logging)). `mv` deletes each source object on its own, after its copy, so none of this applies to it.
+([Logging](#logging)). `mv` deletes each source object on its own, after its copy, so how many run at once follows
+its copies, but a throttled one waits and is tried again as here.
 
 **Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder,
 up to 16 folders at once (fewer if `-c` is lower). Their objects then arrive in no particular order, as transfers
@@ -1340,15 +1341,21 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 - An S3 source's delete is conditional on the version copied: it sends `If-Match` with the ETag of the version read (a
   download) or copied (S3 to S3), so an object overwritten between its copy and the delete isn't deleted. It's kept as
   it is now and reported as a failure (`412 Precondition Failed`; exit 1), and its copy, of the older data, stays at the
-  destination; run mv again to move the new one. One deleted in between fails too (404 or 412), as does one being
-  written at the same moment (`409 ConditionalRequestConflict`; any other error is reported as it is), and so, rarely,
-  does a delete that the SDK retried after its first attempt had worked. On AWS the condition is checked against the
+  destination; run mv again to move the new one. One being written at the same moment fails too
+  (`409 ConditionalRequestConflict`); any other error is reported as it is. On AWS the condition is checked against the
   object's current version, the one the delete marks deleted in a versioned bucket, and it needs `s3:GetObject` on the
   source as well as `s3:DeleteObject` (mv's copy needs that read anyway). An S3-compatible endpoint that doesn't
   implement `If-Match` on deletes (`501 Not Implemented`) gets the delete again without it, as `--no-clobber`'s write
   does; unlike that, mv then sends no more conditions for the rest of the run, and says so once (not with `-q`). There,
   and on an endpoint that ignores the header, an object overwritten in between loses the newer data, as with `aws s3 mv`
   (in a versioned bucket it stays as an older version).
+- An S3 source that is already gone when mv comes to delete it counts as moved: its copy has been checked, and usually
+  mv's own first delete worked but its answer was lost, so it was sent again. mv can't tell that from someone else
+  deleting the object during the move, or overwriting it and then deleting it, so it doesn't report those: the copy is of
+  the version mv read, and newer data written in between is gone (in a versioned bucket it stays as an older version).
+  If the delete is answered 412, mv sends a HeadObject to see whether the source is still there. A `404` for anything but
+  the key (its bucket is gone, say) is still a failure, and so is a source found gone by the check above, between two
+  bucket names, where the delete can't be conditional.
 - `--version-id` is refused (exit 2): a move of one version would copy it and then delete that version for good. Run
   `cp --version-id` to copy it, check the copy, then `rm --version-id` to delete it.
 - `--no-clobber`, `--if-size-differ` and `--if-source-newer` work as for `cp`, but an object they keep isn't moved:
