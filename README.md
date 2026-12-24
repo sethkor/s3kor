@@ -690,6 +690,9 @@ Logged errors always go to stderr. A log file is written only when you ask for o
   Each retry gets a line, `retry`, with its `operation`, error `code`, the `attempt` that failed and
   the wait before the next (`wait_ms`), which shows whether S3 is throttling.
 
+The AWS SDK's own warnings go to that log only, with messages starting `AWS SDK:`, so without `--log-file` or
+`--debug` they aren't shown. They are about requests it carries on with; one that fails still gives its error.
+
 `-v` (`--verbose`) writes no log: it only asks for a line per object ([Output](#output)). Nothing is written to the
 temp folder. When a log file is written, s3kor says where on stderr (`s3kor: logging to …`); it can hold bucket names
 and object keys, so delete it when you're done.
