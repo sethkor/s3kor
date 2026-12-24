@@ -114,7 +114,7 @@ the Actions page, since pushing it again starts nothing. Delete the `itest/` bra
 Only someone with write access can push one: for a fork's pull request, a maintainer reads the code first, since the
 run gives it the test role.
 
-Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
+Seven buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 
 | Bucket | Region | What the tests do there |
 |---|---|---|
@@ -124,6 +124,7 @@ Six buckets, `sethkor-s3kor-test-NAME-ACCOUNT_ID`:
 | `payer` | ap-southeast-2 | Requester Pays: `--request-payer requester` on every command |
 | `xregion` | us-east-1 | `--detect-region`, and copies, `sync` and `mv` across Regions |
 | `restore` | ap-southeast-2 | unversioned, objects expire after 14 days: real restores (below); the only bucket the role may restore in |
+| `lock` | ap-southeast-2 | versioned, with Object Lock, which locks every object for a day (below); never cleaned up by a run: its objects expire after a day, and are gone within about 3 days |
 
 And one S3 Express One Zone directory bucket, `sethkor-s3kor-test-express--apse2-az1--x-s3` in ap-southeast-2, for
 every way of writing to one, and for `--start-after` and `--stop-at` where keys aren't listed in order
@@ -137,7 +138,8 @@ whole bucket, then `rb`.
 
 Each run removes everything it made, every version, when the tests end; the workflow's last step does it again
 (`S3KOR_AWS_CLEANUP_ONLY=1`) if the run died first, except in the directory bucket, where a dead run's objects wait for
-its one-day expiry. A run in GitHub Actions (`GITHUB_ACTIONS=true`) also removes any `sethkor-s3kor-mb-*` bucket more
+its one-day expiry, and in `lock`, where every run's objects wait for theirs. A run in GitHub Actions
+(`GITHUB_ACTIONS=true`) also removes any `sethkor-s3kor-mb-*` bucket more
 than a day old but the second provider's (below), which only a run that died can have left (no run's job lasts more than
 100 minutes), and only once the staging check has passed, so only in the test account; a run on your own machine never
 does. Failing to remove one is only a warning in the log, so a stuck leftover never turns a run, or a release, red.
@@ -216,9 +218,17 @@ CodeBuild build ("Benchmarks on CodeBuild" below) with another compute type or l
 overrides, on `s3kor-bench-medium` only. If one starts anyway, the
 test stops it at once and fails. It runs only in GitHub Actions, since other credentials might really start one.
 
+**Object Lock** (`awslock_test.go`): `TestAWSObjectLock` uploads to the `lock` bucket in one part and in two, copies an
+object there from `main`, and checks that `head` shows each one's lock: `GOVERNANCE`, by the bucket's default, until
+about a day after the upload. `rm` then adds a delete marker, and `rm --version-id` and `rm --all-versions` of the
+locked version are refused by S3, which s3kor must report as a failure (exit 1). The role may read a lock
+(`s3:GetObjectRetention`), but not set, change or bypass one, so a run can't lock anything for longer. Each run leaves
+three objects, about 5 MiB in all, under a prefix of its own.
+
 Not covered, on purpose: `--acl` (the buckets have ACLs off), `--no-sign-request` (it would need a public bucket),
-`--accelerate`, a customer-managed KMS key (it costs money every month), a bucket that defaults to SSE-KMS, and
-`--dest-profile` across accounts.
+`--accelerate`, a customer-managed KMS key (it costs money every month), a bucket that defaults to SSE-KMS,
+Object Lock's `COMPLIANCE` mode and legal holds (they could leave objects nobody can delete), and `--dest-profile`
+across accounts.
 
 ### The staging bucket's golden set
 
