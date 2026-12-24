@@ -77,6 +77,9 @@ faster too: 4.8 s against 6.3 s.
 **Larger objects:** s3kor and s5cmd are level, all about twice as fast as the aws CLI: the link is full, so the
 setting makes little difference.
 
+**Deleting many objects:** `rm -r` deleted 100,000 objects in 38 s at its default settings, 8.7 times as fast as
+`aws s3 rm --recursive` ([below](#deleting-many-objects)).
+
 **Listing large prefixes:** a prefix whose keys sit in big folders lists about 8 times as fast as one page at a
 time, by listing its folders in parallel ([Concurrency](#concurrency)); with that change other layouts listed as fast
 as before (their differences below are within the spread between runs). `du` times, beside the buckets (CodeBuild in ap-southeast-2),
@@ -137,7 +140,29 @@ The more objects and the smaller they are, the bigger the gain: each one is most
 once. `-c` (`--concurrent`) is the knob to turn; see [Concurrency](#concurrency). Larger objects soon fill the link, so
 more workers add little there.
 
-At scale: a bucket of 3.7 million small objects (66 GB) took 1 hour 31 minutes to download at `-c 200` (v0.2.2, from
+### Deleting many objects
+
+100,000 one-byte objects in 16 folders. This is synthetic data, made for the test; a delete request
+carries only the objects' keys, not their content:
+
+| Tool | Setting | Median | Range | vs aws CLI |
+|---|---|---:|---:|---:|
+| s3kor `rm -r` | `-c 3` | **32.4 s** | 31.5 to 58.7 s | 10.2x |
+| s3kor `rm -r` | default, `-c 30` | 38.0 s | 37.5 to 45.8 s | 8.7x |
+| `aws s3 rm --recursive` | default | 330.7 s | 329.0 to 331.7 s | 1x |
+
+s3kor sends up to 1,000 objects a request; the aws CLI sends a request per object, 10 at once by default. S3's own
+limit is what holds s3kor back here: it throttled some requests at the default `-c`, and s3kor adapts to that
+([Concurrency](#concurrency)). v0.28.0 didn't, and took about 252 s at the default (median of 4 runs the same day,
+https://github.com/sethkor/s3kor/issues/342).
+
+How it was measured: s3kor v0.29.0 and aws CLI 2.44.7, from a Mac 14.5 ms from an unversioned bucket in
+ap-southeast-2, median of 3 runs each, the tools taking turns, each run on its own identical copy of the objects
+(2026-12-24, `tools/benchrm.sh`).
+
+### At scale
+
+A bucket of 3.7 million small objects (66 GB) took 1 hour 31 minutes to download at `-c 200` (v0.2.2, from
 us-east-1 to Australia), about 680 objects a second. Memory no longer grows with the number of objects (v0.3.0 used
 about 1.7 GB at 500,000; [issue 85](https://github.com/sethkor/s3kor/issues/85)): an object of up to 5 MiB streams to
 its file through a small buffer, so a download of 200,000 small objects at `-c 200` held under 50 MB of heap in a local
