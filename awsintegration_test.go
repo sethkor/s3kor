@@ -1,9 +1,9 @@
 //go:build awsintegration
 
 // End-to-end tests against real S3, for what the emulators (integration_test.go) can't show: composite checksums on
-// objects in parts, conditional writes, archived objects, a server-side copy over 5 GiB, Requester Pays, Regions.
-// CI runs them in integration-aws.yml, as a role that may use only the test buckets, and list the account's
-// bucket names; CONTRIBUTING.md says how.
+// objects in parts, conditional writes, archived objects, a server-side copy over 5 GiB, SSE-KMS, Requester Pays,
+// Regions. CI runs them in integration-aws.yml, as a role that may use only the test buckets, list the account's bucket
+// names, and start the benchmarks' CodeBuild builds; CONTRIBUTING.md says how.
 //
 // They need the build tag awsintegration and S3KOR_AWS_TEST=1, with credentials for the test account in the
 // environment. Six buckets, named sethkor-s3kor-test-<name>-<account>:
@@ -179,7 +179,7 @@ func runAWS(m *testing.M) (code int, err error) {
 	}()
 	// The reset: the golden set copied into this run's prefix of main by server-side copy, with the aws CLI. Only
 	// golden/: never the archived object, which S3 refuses to copy (https://github.com/sethkor/s3kor/issues/187), nor
-	// the big one, which TestAWSBigCopy copies itself.
+	// the big one, which TestAWSBigCopy and TestAWSKMS copy themselves.
 	if err = awsCheckStaging(); err != nil {
 		return 0, err
 	}
@@ -568,6 +568,7 @@ type awsHead struct {
 	Metadata             map[string]string
 	StorageClass         string
 	ServerSideEncryption string
+	SSEKMSKeyId          string
 	VersionId            string
 	ChecksumCRC32        string
 	ChecksumType         string

@@ -90,8 +90,8 @@ CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions, the ke
 so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command against real S3 buckets in a test
 account. CI runs it in [integration-aws.yml](.github/workflows/integration-aws.yml) on a push to `master` or an
 `itest/` branch (below), nightly on `master`, by hand, and in every release (below), never on a pull request: it
-assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets, and
-list the account's bucket names.
+assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets,
+list the account's bucket names, and start the benchmarks' CodeBuild builds (below).
 The environment's `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which
 only secrets are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in
 buckets of its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group
@@ -206,8 +206,19 @@ test bucket (`s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`,
 Intelligent-Tiering's archive tiers aren't tested on real S3: an object reaches Archive Access only after 90 days
 without access.
 
+**SSE-KMS** (`awskms_test.go`): `TestAWSKMS` uploads, in one part and in several, and copies with `--sse aws:kms`, then
+with `--sse-kms-key-id alias/aws/s3`, and copies the 5.5 GiB object in parts with the first. Both use the account's
+AWS-managed key, `aws/s3`, which has no monthly charge. The role has no KMS permission, on purpose: the test relies on
+that key's own policy letting the account's principals use it through S3.
+
+**The benchmark project's lock** (`awscodebuild_test.go`): `TestAWSCodeBuildLock` checks that AWS refuses the role a
+CodeBuild build ("Benchmarks on CodeBuild" below) with another compute type or log settings: a sample of the denied
+overrides, on `s3kor-bench-medium` only. If one starts anyway, the
+test stops it at once and fails. It runs only in GitHub Actions, since other credentials might really start one.
+
 Not covered, on purpose: `--acl` (the buckets have ACLs off), `--no-sign-request` (it would need a public bucket),
-`--accelerate`, SSE-KMS, and `--dest-profile` across accounts.
+`--accelerate`, a customer-managed KMS key (it costs money every month), a bucket that defaults to SSE-KMS, and
+`--dest-profile` across accounts.
 
 ### The staging bucket's golden set
 
@@ -375,7 +386,9 @@ by name, as it does the role's ARN: a new CodeBuild setting kept as a secret nee
 | `S3KOR_BENCH_RESULT_PREFIX` | `bench-results` (or a prefix under it; the build refuses any other). Each build writes under `PREFIX/RUN/run/` (or `/confirm/`, or `/listing/`); the job reads them back at once, and the bucket's 1-day expiry removes them |
 
 The job records the project and the build's compute type with each run. The integration role needs
-`codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects and
+`codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects (with
+explicit denies of `StartBuild`'s other overrides, of which `TestAWSCodeBuildLock` tries two, the compute type and the
+log settings, on `s3kor-bench-medium` only) and
 `s3:GetObject` and `s3:ListBucket` on the results prefix; the project's own role, what the tests' role has on the test
 buckets and `s3:PutObject` on the results prefix. The build removes the test objects it made under its run's prefix
 (`S3KOR_AWS_RUN`) when it ends, and the job's cleanup does it again; neither touches its results under
