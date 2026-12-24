@@ -9,12 +9,12 @@
 #                                                times, then a Markdown table of the medians
 #
 # RUNS is 3 unless given, and must be the same for both; an odd number, for the median. BUCKET is one kept for this,
-# unversioned (so that a delete is a delete, not a delete marker), and holds nothing else. It is the only bucket
-# written to or deleted from, and SOURCE can't be in it; copy refuses one that isn't empty. The tools take turns, each
-# going first in turn, S3KOR_BENCH_PAUSE seconds apart (30 unless set) so one delete's throttling fades before the next. Before each
-# delete the copy must hold KEYS objects, and after it none: anything else stops the run, leaving the copies not yet
-# deleted. S3KOR_BENCH_C, "3 30" unless set, is the two -c values: over 1,000 x the lower one in KEYS, or both have
-# every batch in flight at once and time the same.
+# unversioned (so that a delete is a delete, not a delete marker), and holds nothing else. It is the only bucket written
+# to or deleted from, and SOURCE can't be in it; copy refuses one that isn't empty, or that has had versioning on. The
+# tools take turns, each going first in turn, S3KOR_BENCH_PAUSE seconds apart (30 unless set) so one delete's throttling
+# fades before the next. Before each delete the copy must hold KEYS objects, and after it none: anything else stops the
+# run, leaving the copies not yet deleted. S3KOR_BENCH_C, "3 30" unless set, is the two -c values: over 1,000 x the
+# lower one in KEYS, or both have every batch in flight at once and time the same.
 #
 # Needs the aws CLI, and credentials and a region from the environment (AWS_PROFILE, AWS_REGION). Leave the aws CLI's s3
 # settings (max_concurrent_requests and the rest) at their defaults, or say so with the results.
@@ -30,7 +30,7 @@ usage() {
 count() { "$s3kor" du --all-versions "$1" | sed -n 's/^Total Objects: *//p'; }
 
 copy() {
-	local source=$1 bucket=$2 n got
+	local source=$1 bucket=$2 n got status
 	case $source in
 	"s3://$bucket" | "s3://$bucket/"*)
 		echo "$0: SOURCE is in $bucket, which this benchmark deletes from" >&2
@@ -39,6 +39,8 @@ copy() {
 	s3://*/) ;;
 	*) usage ;;
 	esac
+	status=$(aws s3api get-bucket-versioning --bucket "$bucket" --query Status --output text)
+	[ "$status" = None ] || { echo "$0: $bucket must never have had versioning on: it's $status" >&2 && exit 1; }
 	got=$(count "s3://$bucket/")
 	[ "$got" = 0 ] || { echo "$0: $bucket isn't empty: it holds $got objects, old versions included" >&2 && exit 1; }
 	for ((n = 1; n <= 3 * runs; n++)); do
@@ -73,7 +75,7 @@ timed() {
 			uri=s3://$bucket/copy$n/
 			got=$(count "$uri")
 			[ "$got" = "$keys" ] || { echo "$0: copy$n/ holds $got objects, want $keys" >&2 && exit 1; }
-			secs=$({ TIMEFORMAT=%R && time delete "$tool" "$uri" >&2 2>"$work/err"; } 2>&1) || {
+			secs=$({ TIMEFORMAT=%R && time delete "$tool" "$uri" >"$work/err" 2>&1; } 2>&1) || {
 				cat "$work/err" >&2
 				exit 1
 			}
