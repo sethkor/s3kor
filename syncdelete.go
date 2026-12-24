@@ -548,38 +548,43 @@ func (sy *BucketSyncer) syncFailed(err error) {
 }
 
 // deleteObjects deletes keys from the destination bucket in batches of up to deleteBatchSize, as rm does, through its
-// BucketDeleter, at most -c at once. From a local source, each batch's files are looked for again first
-// (stillGone).
+// BucketDeleter, at most -c at once and fewer while S3 throttles (deleteLimit). From a local source, each batch's files
+// are looked for again first (stillGone).
 func (sy *BucketSyncer) deleteObjects(keys []string) {
 	threads := sy.concurrent()
 	bd := &BucketDeleter{
 		source:  url.URL{Scheme: "s3", Host: sy.dest.Host},
 		rep:     sy.rep,
 		svc:     sy.destSvc,
-		objects: make(chan []types.Object), // unbuffered: a batch looked up by stillGone isn't left waiting behind others
 		errors:  make(chan deleteError, threads),
-		threads: make(semaphore, threads),
+		threads: threads,
 		dryRun:  sy.dryRun,
 	}
 	bd.ewg.Add(1)
 	go bd.collectErrors() // reports each failure
-	go bd.deleteAllObjects(false)
+	limit := newDeleteLimit(threads)
+	deleteBatch := bd.deleteObjects(limit)
 	back := 0 // keys whose file is there after all
 	for start := 0; start < len(keys); start += deleteBatchSize {
 		chunk := keys[start:min(start+deleteBatchSize, len(keys))]
+		// Its place first: with S3 throttling, one can take minutes to come free, too long after stillGone's look.
+		limit.acquire()
 		if sy.source.Scheme != "s3" {
 			chunk = sy.stillGone(chunk, &back)
 		}
 		if len(chunk) == 0 {
+			limit.release()
 			continue
 		}
-		batch := make([]types.Object, 0, len(chunk))
+		batch := make([]types.ObjectIdentifier, 0, len(chunk))
 		for _, k := range chunk {
-			batch = append(batch, types.Object{Key: aws.String(k)})
+			batch = append(batch, types.ObjectIdentifier{Key: aws.String(k)})
 		}
-		bd.objects <- batch
+		bd.wg.Add(1)
+		go deleteBatch(batch)
 	}
-	close(bd.objects)
+	bd.wg.Wait()
+	close(bd.errors)
 	bd.ewg.Wait()
 	if back > 0 {
 		sy.rep.note(fmt.Sprintf("--delete: %s not deleted: the source has a file or link of that name now, which "+

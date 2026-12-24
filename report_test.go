@@ -740,7 +740,7 @@ func TestDeleteReportsEachKey(t *testing.T) {
 		objects: make(chan []types.Object),
 		svc:     svc,
 		errors:  make(chan deleteError, limit),
-		threads: make(semaphore, limit),
+		threads: limit,
 	}
 	go func() {
 		for i := 0; i < batches; i++ {
@@ -931,7 +931,7 @@ func TestDeleteErrorWithoutVersion(t *testing.T) {
 		versions: make(chan []types.ObjectIdentifier, 1),
 		svc:      svc,
 		errors:   make(chan deleteError, 2),
-		threads:  make(semaphore, 1),
+		threads:  1,
 	}
 	bd.versions <- []types.ObjectIdentifier{{Key: aws.String("k"), VersionId: aws.String("v1")},
 		{Key: aws.String("other"), VersionId: aws.String("v1")}}
@@ -963,7 +963,7 @@ func TestDeleteListingFailureCounted(t *testing.T) {
 		objects:   make(chan []types.Object, 1),
 		svc:       svc,
 		errors:    make(chan deleteError, 1),
-		threads:   make(semaphore, 1),
+		threads:   1,
 	}
 	var err error
 	bd.lister, err = listerFor("s3://bucket/p", false, 1, svc)

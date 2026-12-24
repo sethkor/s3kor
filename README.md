@@ -36,8 +36,9 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   sets them from flags (`--metadata-directive REPLACE`, `--tags`). `cp --no-clobber`, `--if-size-differ` and
   `--if-source-newer` keep a destination that exists rather than overwrite it.
 - **Built to keep going:** a request the server throttles (SlowDown, any other 503 but a restore's
-  `GlacierExpeditedRetrievalNotAvailable`) is retried 30 times, backing off up to 5 minutes, with no shared retry
-  quota, so a burst of errors across thousands of parallel transfers doesn't leave later requests without retries. Other
+  `GlacierExpeditedRetrievalNotAvailable`) is retried 30 times, backing off up to 5 minutes (a batch of deletes 119
+  times, up to 5 seconds: [Concurrency](#concurrency)), with no shared retry quota, so a burst of errors across
+  thousands of parallel transfers doesn't leave later requests without retries. Other
   transient errors (a 500, a dropped connection) get 9 retries, backing off about 25 seconds in all, so a server that
   fails every write ends the copy with its error rather than leaving it running for most of an hour. The other side of
   that: a network outage longer than about half a minute fails the files in flight (run the sync again).
@@ -661,6 +662,8 @@ Logged errors always go to stderr. A log file is written only when you ask for o
 
 - `--log-file=PATH` appends an info-level log to `PATH` (created, owner-only on Unix, if it doesn't exist).
 - `--debug` makes the log debug level: to `--log-file` if given, otherwise to stderr, whatever `--output` is.
+  Each retry gets a line, `retry`, with its `operation`, error `code`, the `attempt` that failed and
+  the wait before the next (`wait_ms`), which shows whether S3 is throttling.
 
 `-v` (`--verbose`) writes no log: it only asks for a line per object ([Output](#output)). Nothing is written to the
 temp folder. When a log file is written, s3kor says where on stderr (`s3kor: logging to …`); it can hold bucket names
@@ -678,7 +681,7 @@ by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China account
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
 `sync` and 30 for `rm`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm` and `sync --delete` to S3, the most delete
-requests (each of up to 1,000 objects) at once; for `restore`, the most RestoreObject requests at once. `ls` reads the listing one page at a time, so for it the value only sets
+requests (each of up to 1,000 objects) at once, which adapts to S3 (**Deletes**, below); for `restore`, the most RestoreObject requests at once. `ls` reads the listing one page at a time, so for it the value only sets
 how many pages are buffered. The other commands list a large prefix in parallel, by folder or by key range (below).
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
@@ -722,6 +725,14 @@ and `--concurrent`, so keep `--concurrent` at least 20% below it: `cp`, `mv` and
 limit, and say so; raising the limit itself differs between operating systems and is not described
 here. Past the limit, opening files and connections fails ("too many open files"). Beyond that, a higher value helps
 only while your bandwidth, the source drive and S3's request rates keep up.
+
+**Deletes.** `rm -r`, `rb --force` and `sync --delete` to S3 delete up to 1,000 objects a request. S3 gives each
+partitioned prefix about 3,500 writes a second, and each object in such a request seems to count as one, so a few at
+once are enough to be throttled. s3kor therefore starts with 3 requests at once (fewer if `-c` is lower), allows one
+more each time it has had as many succeed as it allows at once, up to `-c`, and halves the number when S3 throttles one.
+A bucket that S3 has split into more partitions gets more at once that way. A throttled delete request waits at most 5 seconds
+before it's tried again, up to 119 times (about 5 minutes on average), then fails. `--debug` logs each retry
+([Logging](#logging)). `mv` deletes each source object on its own, after its copy, so none of this applies to it.
 
 **Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder,
 up to 16 folders at once (fewer if `-c` is lower). Their objects then arrive in no particular order, as transfers
@@ -1325,7 +1336,7 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --[no-]multi-part-only
                             Only abort the multipart uploads in progress that rm selects, and delete no object
       --upload-id=ID        With --multi-part-only, abort the upload with this ID alone (ls --multi-part gives them)
-  -c, --concurrent=30       Maximum number of objects to work on at once.
+  -c, --concurrent=30       With -r, --all-versions or a wildcard: the most delete requests, each of up to 1,000 objects, at once. It starts at 3 and adapts to S3's throttling (README: Concurrency).
       --[no-]parallel-listing
                             List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --version-id=ID       Delete this version of the object for good (or this delete marker: if it's the current version, the version before it becomes current), rather than adding a delete marker; without -r or --all-versions
@@ -1373,6 +1384,9 @@ names it as `delete: s3://bucket/key (version ID)`. It needs `s3:DeleteObjectVer
 delete marker's ID, it removes the marker; when that marker is the key's current version, the version before it becomes
 current again (an undelete), but removing an older marker changes nothing that's read. An empty ID (`--version-id ""`,
 say from an unset variable) is refused (exit 2), rather than taken as no flag, which would delete the current object.
+
+Deletes go in requests of up to 1,000 objects, 3 at once to begin with: more, up to `-c`, while S3 keeps up, and fewer
+when it throttles ([Concurrency](#concurrency)). So there is no need to lower `-c` to avoid throttling, and raising it rarely helps.
 
 Remember when using `--all-versions` to delete all versions of an object at once, the eventual consistency model of S3 applies.
 
@@ -1455,7 +1469,7 @@ characters no bucket can have (anything but letters, digits, `.`, `-` and `_`) i
 ```
   -q, --[no-]quiet          With --force, report no deletes, only errors: --output=silent. remove_bucket is still printed.
       --[no-]force          Empty the bucket first: delete every object, object version and delete marker, and abort its multipart uploads, as rm -r --all-versions --multi-part does
-  -c, --concurrent=30       With --force: maximum number of delete requests at once.
+  -c, --concurrent=30       With --force: the most delete requests at once. It starts at 3 and adapts to S3's throttling (README: Concurrency).
       --[no-]parallel-listing
                             List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
 
