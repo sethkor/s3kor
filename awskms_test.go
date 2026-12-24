@@ -32,7 +32,7 @@ func TestAWSKMS(t *testing.T) {
 	}
 	src := manifest(t)[stagingset.GoldenPrefix+"headers/logo.png"]
 
-	var keyID string // the key --sse aws:kms alone gave; never printed: its ARN holds the account ID
+	var keyID string // the key --sse aws:kms alone gave; not printed below: its ARN holds the account ID
 	checkKMS := func(t *testing.T, key string, inParts bool) awsHead {
 		t.Helper()
 		h := awsHeadObject(t, awsMain, key)
@@ -84,16 +84,17 @@ func TestAWSKMS(t *testing.T) {
 	}
 
 	// s3kor copies in parts only over 5 GiB, so this takes the 5.5 GiB object, as TestAWSBigCopy does: in-Region, and
-	// removed at once. Read back only across the first two parts' boundary, since the whole would cost its transfer out.
+	// removed at once. Read back only across its two parts' boundary, at 5 GiB, since the whole would cost its transfer out.
 	t.Run("sse multipart copy", func(t *testing.T) {
 		key := p + "big/big.bin"
-		s3korAWS(t, "cp", "--sse", "aws:kms", "--part-size", "512MiB", s3uri(awsStaging, stagingset.BigKey), s3uri(awsMain, key))
-		if h, want := checkKMS(t, key, true), manifest(t)[stagingset.BigKey].Size; h.ContentLength != want {
-			t.Errorf("copy: %d bytes, want %d", h.ContentLength, want)
+		s3korAWS(t, "cp", "--sse", "aws:kms", s3uri(awsStaging, stagingset.BigKey), s3uri(awsMain, key))
+		h, want := checkKMS(t, key, true), manifest(t)[stagingset.BigKey].Size
+		if h.ContentLength != want || partSuffix(h.ETag) != "-2" {
+			t.Errorf("copy: %d bytes, ETag %s; want %d bytes in two parts", h.ContentLength, h.ETag, want)
 		}
-		across := []string{"--range", "bytes=536870400-536871423"} // 512 bytes either side of 512 MiB
+		across := []string{"--range", "bytes=5368708608-5368709631"} // 512 bytes either side of 5 GiB
 		if got, want := objectSum(t, awsMain, key, across...), objectSum(t, awsStaging, stagingset.BigKey, across...); got != want {
-			t.Errorf("SHA-256 across the first two parts %s, want the source's %s", got, want)
+			t.Errorf("SHA-256 across the two parts %s, want the source's %s", got, want)
 		}
 		s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p+"big/"))
 	})

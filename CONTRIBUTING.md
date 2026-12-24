@@ -90,8 +90,8 @@ CopyObject, archived objects, copies over 5 GiB, Requester Pays, Regions, the ke
 so `awsintegration_test.go` and `awsintegration_listing_test.go` run every command against real S3 buckets in a test
 account. CI runs it in [integration-aws.yml](.github/workflows/integration-aws.yml) on a push to `master` or an
 `itest/` branch (below), nightly on `master`, by hand, and in every release (below), never on a pull request: it
-assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets, and
-list the account's bucket names.
+assumes a role, through GitHub's OIDC token for the `aws-integration` environment, that may use only the test buckets,
+list the account's bucket names, and start the benchmarks' CodeBuild builds (below).
 The environment's `S3KOR_INTEGRATION_ROLE_ARN` secret names the role (a secret because it holds the account ID, which
 only secrets are masked for in the public logs). Each run works only in its own prefix of each shared bucket and in
 buckets of its own, so runs, a laptop's included, never get in each other's way; the workflow's `concurrency` group
@@ -385,7 +385,8 @@ by name, as it does the role's ARN: a new CodeBuild setting kept as a secret nee
 | `S3KOR_BENCH_RESULT_PREFIX` | `bench-results` (or a prefix under it; the build refuses any other). Each build writes under `PREFIX/RUN/run/` (or `/confirm/`, or `/listing/`); the job reads them back at once, and the bucket's 1-day expiry removes them |
 
 The job records the project and the build's compute type with each run. The integration role needs
-`codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects and
+`codebuild:StartBuild`, `codebuild:BatchGetBuilds` and `codebuild:StopBuild` on the `s3kor-bench-*` projects (with an
+explicit deny of `StartBuild` with any override but the environment variables, which `TestAWSCodeBuildLock` checks) and
 `s3:GetObject` and `s3:ListBucket` on the results prefix; the project's own role, what the tests' role has on the test
 buckets and `s3:PutObject` on the results prefix. The build removes the test objects it made under its run's prefix
 (`S3KOR_AWS_RUN`) when it ends, and the job's cleanup does it again; neither touches its results under
