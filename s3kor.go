@@ -261,7 +261,7 @@ func withRegion(region string) func(*s3.Options) {
 
 // getAwsConfig gives the config's load options; a custom endpoint is noted to rep.
 func getAwsConfig(rep reporter) []func(*config.LoadOptions) error {
-	opts := []func(*config.LoadOptions) error{withRetries()}
+	opts := []func(*config.LoadOptions) error{withRetries(), withSDKLog()}
 
 	if pCustomEndpointURL == nil || (pCustomEndpointURL != nil && *pCustomEndpointURL == "") {
 		if pRegion != nil && *pRegion != "" {

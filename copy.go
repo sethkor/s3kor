@@ -1278,7 +1278,7 @@ func (cp *BucketCopier) finish(listers ...*BucketLister) error {
 // credentials, so a public bucket can be copied into one of your own.
 func destinationSession(sess *awsSession, destProfile string, accelerate bool, sourceIsS3 bool) (*awsSession, error) {
 	if destProfile != "" {
-		opts := append([]func(*config.LoadOptions) error{withRetries(), config.WithSharedConfigProfile(destProfile)},
+		opts := append([]func(*config.LoadOptions) error{withRetries(), withSDKLog(), config.WithSharedConfigProfile(destProfile)},
 			accessLoadOptions(sess.insecure, false)...)
 		cfg, err := config.LoadDefaultConfig(context.Background(), opts...)
 		if err != nil {
