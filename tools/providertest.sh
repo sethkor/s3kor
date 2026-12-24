@@ -66,7 +66,8 @@ start() {
 # stop_jobs ends the groups still running, the s3kor processes under them too, and waits until they're gone: one still
 # writing would leave objects behind after the deletes. A group that has ended waited for what it ran. It kills again
 # until ps finds nothing alive in the process group, for one started as the kill went out. jobs -s adds the groups
-# stopped by a signal (bash 3.2 has those under -r); jobs -p alone would also list ended ones, whose IDs may be another process's by now.
+# stopped by a signal (bash 3.2 has those under -r); jobs -p alone would also list ended ones, whose IDs may be another
+# process's by now.
 stop_jobs() {
 	local p
 	for p in $(jobs -rp; jobs -sp); do
