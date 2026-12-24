@@ -2,9 +2,12 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"strconv"
 
 	"github.com/alecthomas/kingpin/v2"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // DefaultConcurrent is the default for rm's and ls's --concurrent flag, and DefaultTransferConcurrent cp's and sync's:
@@ -82,4 +85,32 @@ func capConcurrent(n int, limit uint64) int {
 		return most
 	}
 	return n
+}
+
+// maxDarwinConnections is the most connections an S3 client has at once to one host on macOS, where the SDK's own cap
+// is 2,048 (DefaultHTTPTransportMaxConnsPerHost). Go checks a certificate there with a call into macOS that holds a
+// thread until it returns (SecTrustEvaluateWithError, crypto/x509's root_darwin.go), and macOS allows a process 4,096
+// threads (kern.num_taskthreads). An S3 to S3 copy or move has two clients, the source's and the destination's, so at
+// the SDK's cap, connections opened all at once could need every one of those threads
+// (https://github.com/sethkor/s3kor/issues/353). 1,024 each leaves half of them. More copies at once than that wait for
+// a connection, as they did above 2,048.
+const maxDarwinConnections = 1024
+
+// maxConnections is the most connections an S3 client has at once to one host on goos, or 0 for the SDK's own cap.
+func maxConnections(goos string) int {
+	if goos == "darwin" {
+		return maxDarwinConnections
+	}
+	return 0
+}
+
+// limitConnections caps the client's connections to one host, those still being opened included, at n. The HTTP
+// client's other settings (proxy, TLS, timeouts) stay as they are. A client that isn't the SDK's BuildableClient, such
+// as a test's stub, is left alone.
+func limitConnections(o *s3.Options, n int) {
+	b, ok := o.HTTPClient.(*awshttp.BuildableClient)
+	if !ok {
+		return
+	}
+	o.HTTPClient = b.WithTransportOptions(func(t *http.Transport) { t.MaxConnsPerHost = n })
 }

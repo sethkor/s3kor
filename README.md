@@ -860,9 +860,13 @@ one page for each folder or key range being listed, up to 16, and one for the se
 of keys isn't held in memory while they catch up.
 
 One exception: an S3 to S3 `cp` or `sync` that uses the same credentials for both buckets copies server-side, without
-holding the data locally, and allows 1,000 times `--concurrent` copies at once, each with its own connection, but no more
-than 30,000 (what the old default of 30 gave) and 80% of the open file limit. S3 takes about 3,500 copies a second per
-prefix, so more in flight would only add retries.
+holding the data locally, and allows 1,000 times `--concurrent` copies at once, but no more than 30,000 (what the old
+default of 30 gave) and 80% of the open file limit. S3 takes about 3,500 copies a second per prefix, so more in flight
+would only add retries.
+
+Whatever `-c` is, each of s3kor's S3 clients (one for the source, one for the destination) has at most 2,048 connections
+at once to one host, and requests above that wait for one. A parallel listing has a few more of its own. On macOS it is
+1,024 each: checking a new connection's certificate there holds a thread, and macOS allows a process 4,096 of them.
 
 ### Custom Endpoints
 
