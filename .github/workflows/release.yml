@@ -224,6 +224,7 @@ jobs:
         with:
           subject-checksums: dist/checksums.txt
       - name: Attach the attestation and publish
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
@@ -293,6 +294,8 @@ jobs:
           gh api -X DELETE "$tap/Formula/s3kor.rb" -f branch=master -f sha="$old" \
             -f message="s3kor $TAG: the cask replaces the formula" --jq '.commit.html_url'
       - name: Update the Scoop manifest
+        # Even when the Homebrew step failed: the release is out, and this job can't be re-run to finish it.
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
