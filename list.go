@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +41,9 @@ type BucketLister struct {
 	threads  int
 	// json, for ls --output=json, takes the listing instead of the plain lines: a record per object or version.
 	json *jsonReporter
+	// view and out are ls's: how its lines look (lsview.go), and where they go (nil for stdout).
+	view lsView
+	out  io.Writer
 
 	errMu   sync.Mutex
 	listErr error // a listing failure, for listings run in a goroutine; see listError
@@ -217,6 +222,8 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		}
 		if bl.json != nil {
 			bl.listedVersions(result.Versions, result.DeleteMarkers)
+		} else if bl.view.long {
+			bl.view.writeLongVersions(bl.stdout(), result.Versions, result.DeleteMarkers)
 		}
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			// Handed on before the next page is listed: in key order, and the listing runs no further ahead of its
@@ -236,16 +243,24 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	return err
 }
 
-// Prints objets found in the list operation. With json, versions are reported as they are listed (listedVersions),
-// so here they are only drained.
+// stdout is where ls writes its lines.
+func (bl *BucketLister) stdout() io.Writer {
+	if bl.out == nil {
+		return os.Stdout
+	}
+	return bl.out
+}
+
+// Prints objets found in the list operation. With json or --long, versions are reported as they are listed
+// (listedVersions, writeLongVersions), so here they are only drained.
 func (bl *BucketLister) printAllObjects(versions bool) {
 	if versions {
 		for item := range bl.versions {
-			if bl.json != nil {
+			if bl.json != nil || bl.view.long {
 				continue
 			}
 			for _, object := range item {
-				fmt.Println(aws.ToString(object.VersionId) + " " + aws.ToString(object.Key))
+				_, _ = fmt.Fprintln(bl.stdout(), aws.ToString(object.VersionId)+" "+aws.ToString(object.Key))
 			}
 		}
 	} else {
@@ -256,7 +271,7 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 						string(object.StorageClass), nil))
 					continue
 				}
-				fmt.Println(aws.ToString(object.Key))
+				_, _ = fmt.Fprintln(bl.stdout(), bl.view.objectLine(object))
 			}
 		}
 	}

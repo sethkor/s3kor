@@ -281,6 +281,15 @@ Flags:
                                  the key or prefix, not the objects: when each
                                  started, its storage class, parts, size so far,
                                  upload ID and key
+  -l, --[no-]long                Before each key, its modification time (UTC),
+                                 size in bytes and storage class, with tabs
+                                 between (README: List); without an S3 URL,
+                                 each bucket's creation date and Region
+      --[no-]humanize            With --long, sizes in binary units (KiB, MiB,
+                                 GiB), rather than bytes
+      --[no-]folders             List one level only: the folders directly under
+                                 the prefix, each ending in /, and the objects
+                                 beside them
   -c, --concurrent=30            Maximum number of objects to work on at once.
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left

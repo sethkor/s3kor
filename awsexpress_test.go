@@ -87,6 +87,17 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 			t.Errorf("ls listed %d keys, want the range's %d", len(got), len(inside))
 		}
 	})
+	t.Run("ls --folders", func(t *testing.T) { // in no order either; the level above gives the test's own folder
+		got := strings.Fields(s3korAWS(t, with("ls", "--folders", prefix)...).stdout)
+		slices.Sort(got)
+		if len(got) != len(inside) || got[0] != p+inside[0] {
+			t.Errorf("listed %d keys, want the range's %d", len(got), len(inside))
+		}
+		folder := strings.TrimSuffix(p, "/")
+		if got := s3korAWS(t, "ls", "--folders", s3uri(awsExpress, folder)).stdout; got != p+"\n" {
+			t.Errorf("listed %q for %s, want the folder %s", got, folder, p)
+		}
+	})
 	t.Run("du", func(t *testing.T) {
 		want := fmt.Sprintf("Total Objects: %d\n", len(inside))
 		if res := s3korAWS(t, with("du", prefix)...); !strings.Contains(res.stdout, want) {
