@@ -2069,7 +2069,8 @@ through a link in the destination folder. Without `-r`, a link given as the sour
 if it points to a file.
 
 With `--files-from`, a listed path that is a link, or goes through one, needs `--follow-symlinks` too, or fails
-([Working from a list of keys](#working-from-a-list-of-keys---files-from)).
+([Working from a list of keys](#working-from-a-list-of-keys---files-from)). No link is a loop there, as a listed path has
+an end.
 
 ### Memory and key order (--no-merge-join)
 
@@ -2631,7 +2632,7 @@ listing a very large bucket when the keys are already known. Nothing is listed.
 ```
 s3kor cp --files-from keys.txt s3://bucket/photos/ ./photos
 s3kor rm --files-from keys.txt s3://bucket/photos/
-find . -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucket/photos
+find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucket/photos
 ```
 
 - **The list** has one key per line, in UTF-8. Each is relative to the source, taken exactly as written: with
@@ -2660,7 +2661,8 @@ find . -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucket/photos
   (exit `1`) rather than being skipped with a note, since the list names it: `find . -type f` lists none, and a retry of a
   run that had the flag needs it too. A source folder that is itself a link is refused (exit `2`), unless given with a `/`
   after it. With the flag, `mv` removes a listed link to a file, never the file. A file listed through a link to a folder is
-  uploaded and stays, and so does that link, with a note, as the list may not name everything in the folder.
+  uploaded and stays, and so does that link, with a note, as the list may not name everything in the folder. A source
+  folder that is itself a link is such a link too, with a `/` after it or not: `mv` with the flag then removes nothing.
 - **List a key once:** `sort -u` a list that may have any twice. `cp` copies such a key twice, and two downloads write
   one file at once, so if either fails, the file may be missing or incomplete (the run exits `1`). `mv` from S3 fails
   the second; from a local folder it either fails or uploads the file again. `restore` restores and counts it once. `rm`
@@ -2695,7 +2697,8 @@ s3kor cp --files-from failed.txt s3://bucket/photos/ s3://other/backup
 ```
 
 Some errors name no object, so look at those yourself: `jq 'select(.op == "error" and .src == null and .dst == null)'
-run.json`. They are a file that couldn't be opened, a listing that failed, and a whole request of `rm`'s that failed, one
+run.json`. They are a file that couldn't be opened, a listed path of a local
+source that wasn't there or was refused (a link without `--follow-symlinks`, say), a listing that failed, and a whole request of `rm`'s that failed, one
 error for up to 1,000 keys: run `rm` again with the list it had. For keys with newlines, use `jq --raw-output0`
 (jq 1.7) and `--from0`.
 

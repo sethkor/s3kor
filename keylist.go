@@ -346,7 +346,6 @@ func (cp *BucketCopier) findFiles() {
 		}
 		if m := cp.links.moves; m != nil {
 			m.foundFile(file.path)
-			m.leftOut(file.path) // the list needn't name all that a link leads to, so mv never removes that link
 		}
 		cp.fileCounter <- file.info.Size()
 		cp.files <- file

@@ -133,8 +133,7 @@ func runListed(t *testing.T, stub *fakeS3, rep reporter, list io.Reader, args ..
 	}
 	bools := map[*bool]bool{}
 	for _, p := range []*bool{cpRecursive, mvRecursive, cpFollowSymlinks, mvFollowSymlinks, rmRecursive, rmAllVersions,
-		rmMultiParts, rmMultiPartOnly,
-		restoreRecursive, restoreYes, restoreStatus, pDryRun} {
+		rmMultiParts, rmMultiPartOnly, restoreRecursive, restoreYes, restoreStatus, pDryRun} {
 		bools[p] = *p
 	}
 	clearLists := func() {
@@ -706,6 +705,16 @@ func TestFilesFromLinks(t *testing.T) {
 		for _, args := range [][]string{{"cp", "--follow-symlinks", link}, {"cp", link + string(filepath.Separator)}} {
 			if got, _, err := run(t, "a\n", args...); err != nil || !slices.Equal(got, []string{"b/a"}) {
 				t.Errorf("%q: uploaded %q, %v; want a", args, got, err)
+			}
+		}
+		// mv removes nothing behind the link, nor the link.
+		for _, source := range []string{link, link + string(filepath.Separator)} {
+			got, rec, err := run(t, "a\n", "mv", "--follow-symlinks", source)
+			if err != nil || !slices.Equal(got, []string{"b/a"}) || !noteWith(rec, link, "not removed") {
+				t.Errorf("mv %s: uploaded %q, %v, notes %q; want a, and a note", source, got, err, rec.notes)
+			}
+			if !exists(link) || !exists(filepath.Join(src, "a")) {
+				t.Errorf("mv %s removed the link, or a file behind it", source)
 			}
 		}
 	})

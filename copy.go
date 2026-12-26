@@ -161,7 +161,7 @@ type BucketCopier struct {
 
 	// links is what the walk of a local source does with symbolic links (--follow-symlinks, symlinks.go).
 	links sourceLinks
-	// uploadsDone, when set (mv -r --follow-symlinks), is called once every upload has ended, before errors is closed.
+	// uploadsDone, when set (mv --follow-symlinks, with -r or --files-from), is called once every upload has ended, before errors is closed.
 	uploadsDone func()
 }
 
