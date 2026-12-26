@@ -121,7 +121,7 @@ type syncJoin struct {
 }
 
 // newJoin is the sync's join, or nil when it takes the map path. onLink is told of each symbolic link in a local
-// source, as walkFilesLinks tells it.
+// source that isn't followed, as walkSource tells it.
 func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 	if sy.noJoin {
 		return nil
@@ -150,7 +150,7 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		j.destKey = func(name string) string { return destRoot + name }
 		j.srcKey = func(e *joinEntry) string { return sy.s3DestKey(aws.ToString(e.obj.Key)) }
 	case sy.dest.Scheme == "s3": // from a local folder
-		if info, err := os.Lstat(sy.source.Path); err != nil || !info.IsDir() {
+		if info, err := sy.sourceInfo(); err != nil || !info.IsDir() {
 			return nil
 		}
 		destRoot, ok := mappedRoot("", func(name string) string {
@@ -160,7 +160,7 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		if !ok {
 			return nil
 		}
-		j.src = localSide{sy: sy, root: sy.source.Path, source: true, onLink: onLink,
+		j.src = localSide{sy: sy, root: sy.source.Path, source: true, follow: sy.links.follow, onLink: onLink,
 			ahead: min(aheadWorkers, j.workers)}.side()
 		j.dst = s3Side{api: sy.destLister.svc, bucket: sy.dest.Host, root: destRoot,
 			ranged: sy.destRange("", destRoot)}.side(sy.destLister)
@@ -1062,15 +1062,19 @@ func inFolders(folders []string, name string) bool {
 // folders, whose first level starts with q. The walk is in S3's key order, by each path's bytes: a folder's entries
 // are sorted with "/" after each folder's name, so a.b comes before a/b, as S3 lists them.
 type localSide struct {
-	sy      *BucketSyncer
-	root    string
-	q       string
-	source  bool             // the source: sync's selection picks its files, which are counted as found
-	onLink  func(rel string) // the source's: told of each symbolic link, by its path below root
-	missing bool             // the side is empty: root is below a symbolic link, which the walk doesn't go into
-	names   *folderNames     // the names each folder reached holds, as reached (nil: read them each time)
-	ahead   int              // how many folders a serial walk reads ahead at once (walkAhead); under 2: none
-	first   *topLevel        // the first level, and those gone down into, once read whole (top); nil: read each time
+	sy     *BucketSyncer
+	root   string
+	q      string
+	source bool             // the source: sync's selection picks its files, which are counted as found
+	onLink func(rel string) // the source's: told of each symbolic link not followed, by its path below root
+	follow bool             // the source's: --follow-symlinks (follows)
+	// onLeftOut, where set (mv), is told of each file or link the walk leaves out, and of each folder it can't read all
+	// of, by a path below root in the same folder.
+	onLeftOut func(rel string)
+	missing   bool         // the side is empty: root is below a symbolic link, which the walk doesn't go into
+	names     *folderNames // the names each folder reached holds, as reached (nil: read them each time)
+	ahead     int          // how many folders a serial walk reads ahead at once (walkAhead); under 2: none
+	first     *topLevel    // the first level, and those gone down into, once read whole (top); nil: read each time
 }
 
 func (l localSide) side() joinSide {
@@ -1090,7 +1094,7 @@ func (l localSide) side() joinSide {
 	}
 }
 
-// localEntry is a folder's entry, by its name and its Lstat.
+// localEntry is a folder's entry, by its name and its Lstat, or what a link followed points to (follows).
 type localEntry struct {
 	name string
 	info os.FileInfo
@@ -1111,29 +1115,78 @@ func (l localSide) read(rel string) []localEntry {
 		return nil
 	}
 	dir := filepath.Join(l.root, filepath.FromSlash(rel))
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-		if err != nil && !os.IsNotExist(err) {
-			l.sy.errors <- copyError{error: err} // not an empty folder: the run fails, and deletes nothing
+	if info, err := l.stat(dir); err != nil || !info.IsDir() {
+		// Not an empty folder: the run fails, and deletes nothing. With follow, one that is gone isn't either: what a link
+		// leads to may be a disk no longer mounted.
+		if err != nil && (l.follow || !os.IsNotExist(err)) {
+			l.unread(rel, err)
 		}
 		return nil
 	}
 	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
-		l.sy.errors <- copyError{error: err}
+		l.unread(rel, err)
 	}
 	out := make([]localEntry, 0, len(dirEntries))
+	var gone error
 	for _, d := range dirEntries {
 		info, err := d.Info()
-		if err != nil {
-			if !os.IsNotExist(err) {
-				l.sy.errors <- copyError{error: err}
-			}
+		if os.IsNotExist(err) {
+			gone = err
 			continue
 		}
-		out = append(out, localEntry{name: d.Name(), info: info})
+		if err != nil {
+			l.unread(rel, err)
+			continue
+		}
+		out = append(out, l.follows(rel, localEntry{name: d.Name(), info: info}))
+	}
+	if gone != nil && l.follow && linkAbove(l.root, rel) != "" {
+		// Removed since the folder was listed, or all of what the link leads to has gone: which can't be told, so it is a
+		// failure, once for the folder.
+		l.unread(rel, gone)
 	}
 	sortEntries(out)
 	return out
+}
+
+// dir is the path of folder rel ("" or ending in "/") as reached makes it, for names.
+func (l localSide) dir(rel string) string {
+	if rel == "" {
+		return l.root
+	}
+	return filepath.Join(l.root, filepath.FromSlash(rel))
+}
+
+// unread reports a failure to read folder rel, or an entry in it.
+func (l localSide) unread(rel string, err error) {
+	l.leaveOut(filepath.FromSlash(rel))
+	l.sy.errors <- copyError{error: err}
+}
+
+func (l localSide) leaveOut(path string) {
+	if l.onLeftOut != nil {
+		l.onLeftOut(path)
+	}
+}
+
+// stat is the Lstat of folder dir, or with follow its Stat: it may have been reached through a link.
+func (l localSide) stat(dir string) (os.FileInfo, error) {
+	if l.follow {
+		return os.Stat(dir)
+	}
+	return os.Lstat(dir)
+}
+
+// follows is folder rel's entry e as the walk takes it: with follow, a link is the file or folder it points to, by the
+// link's name (followLink). One that can't be followed stays a link, which entry gives to onLink to report.
+func (l localSide) follows(rel string, e localEntry) localEntry {
+	if l.follow && isLink(e.info) {
+		if target, err := followLink(l.root, filepath.FromSlash(rel+e.name)); err == nil {
+			e.info = target
+		}
+	}
+	return e
 }
 
 // entry is a file's entry, false for anything else: a folder, a symbolic link (the source's goes to onLink), a file
@@ -1144,21 +1197,23 @@ func (l localSide) entry(rel string, e localEntry) (joinEntry, bool) {
 
 // entryCounted is entry; a source file not yet counted unless count (marked uncounted, for a level's merge to count).
 func (l localSide) entryCounted(rel string, e localEntry, count bool) (joinEntry, bool) {
-	mode := e.info.Mode()
 	path := filepath.FromSlash(rel + e.name)
-	if mode&(os.ModeSymlink|os.ModeIrregular) != 0 {
+	if isLink(e.info) {
 		if l.onLink != nil {
 			l.onLink(path)
 		}
+		l.leaveOut(path)
 		return joinEntry{}, false
 	}
-	if !mode.IsRegular() {
+	if !e.info.Mode().IsRegular() {
+		l.leaveOut(path)
 		return joinEntry{}, false
 	}
 	if !l.source {
 		return joinEntry{name: rel + e.name, ods: newObjDateSize(e.info.ModTime(), e.info.Size())}, true
 	}
 	if !fileSelected(l.sy.sel, l.root, path, e.info) {
+		l.leaveOut(path)
 		return joinEntry{}, false
 	}
 	if count {
@@ -1170,10 +1225,8 @@ func (l localSide) entryCounted(rel string, e localEntry, count bool) (joinEntry
 // count counts the source's level entry e as found.
 func (l localSide) count(e *joinEntry) { l.sy.rep.found(1, e.file.info.Size()) }
 
-// isFolder reports whether the entry is a folder the walk goes into: not a link to one.
-func (e localEntry) isFolder() bool {
-	return e.info.IsDir() && e.info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0
-}
+// isFolder reports whether the entry is a folder the walk goes into: not a link to one, unless it is followed.
+func (e localEntry) isFolder() bool { return e.info.IsDir() && !isLink(e.info) }
 
 // level lists a level of root: its own files and folders (sub ""), whose names start with q, or folder sub's.
 func (l localSide) level(sub string) joinProducer {
@@ -1186,7 +1239,11 @@ func (l localSide) level(sub string) joinProducer {
 		if sub != "" {
 			read = l.takeTop // as ranges may have read it, so that what can't be read is reported once
 		}
-		for _, e := range read(sub) {
+		entries := read(sub)
+		if l.follow {
+			l.names.keep(l.dir(sub), entries) // before any is handed on, for reached to know what was here
+		}
+		for _, e := range entries {
 			if sub == "" && !strings.HasPrefix(e.name, l.q) {
 				continue
 			}
@@ -1204,17 +1261,32 @@ func (l localSide) level(sub string) joinProducer {
 }
 
 // reached reports whether rel, a folder the other side has (ending in "/"), is a folder here by that same name: clean
-// (cleanFolder), not below a symbolic link (linkedBelow), and spelled so in each folder above it. On a file system
-// that ignores case (macOS's and Windows's by default), root/B would otherwise open folder b, whose files the walk
-// would then give as B/..., beside the b/... the walk of b gives, so --delete could remove a file the source has.
+// (cleanFolder), not below a symbolic link (linkedBelow; with follow, one not followed), and spelled so in each folder
+// above it. On a file system that ignores case (macOS's and Windows's by default), root/B would otherwise open folder
+// b, whose files the walk would then give as B/..., beside the b/... the walk of b gives, so --delete could remove a
+// file the source has.
+//
+// With follow, a folder the source had when its level was read may be gone by now, as when a link leads to a disk no
+// longer mounted. That isn't an empty side, or --delete would remove all its keys: the link is given to onLink, which
+// reports one that can't be followed, and a folder that has gone since its name was read is a failure.
 func (l localSide) reached(rel string) bool {
-	if !cleanFolder(rel) || linkedBelow(l.root, rel) {
+	if !cleanFolder(rel) {
+		return false
+	}
+	if l.follow {
+		if blocked, refused := linkBlocks(l.root, rel); blocked {
+			if refused != "" && l.onLink != nil {
+				l.onLink(refused)
+			}
+			return false
+		}
+	} else if linkedBelow(l.root, rel) {
 		return false
 	}
 	dir := l.root
 	for _, part := range strings.Split(strings.TrimSuffix(rel, "/"), "/") {
 		has, err := l.names.has(dir, part)
-		if err != nil && l.sy != nil {
+		if err != nil && l.sy != nil && (l.follow || !os.IsNotExist(err)) {
 			// A folder that can't be read isn't an empty one: the run fails, so nothing is deleted for it.
 			l.sy.errors <- copyError{error: err}
 		}
@@ -1234,7 +1306,7 @@ type folderNames struct {
 }
 
 // has reports whether folder dir holds an entry spelled name, byte for byte.
-// The error, if dir can't be read for another reason than not being there, is given once, when it is read.
+// The error, if dir can't be read, is given once, when it is read.
 func (n *folderNames) has(dir, name string) (bool, error) {
 	if n == nil {
 		names, err := readNames(dir)
@@ -1251,10 +1323,30 @@ func (n *folderNames) has(dir, name string) (bool, error) {
 	return names[name], err
 }
 
-// readNames reads the names folder dir holds: none if it isn't there, or can't be read (the error).
+// keep adds the folders among entries, folder dir's level, to the names it holds, so that has knows one that has gone
+// since.
+func (n *folderNames) keep(dir string, entries []localEntry) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	names, ok := n.byDir[dir]
+	if !ok {
+		names = make(map[string]bool)
+		n.byDir[dir] = names
+	}
+	for _, e := range entries {
+		if e.isFolder() {
+			names[e.name] = true
+		}
+	}
+}
+
+// readNames reads the names folder dir holds: none if it is a file, or can't be read (the error).
 func readNames(dir string) (map[string]bool, error) {
 	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+	if errors.Is(err, syscall.ENOTDIR) {
 		err = nil // nothing there: an empty side
 	}
 	names := make(map[string]bool, len(entries))

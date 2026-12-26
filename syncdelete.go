@@ -175,10 +175,19 @@ func (sy *BucketSyncer) selectedAtDest(k string) bool {
 	}
 }
 
+// sourceInfo is the local source's Lstat; with --follow-symlinks, where it is a link, what it points to.
+func (sy *BucketSyncer) sourceInfo() (os.FileInfo, error) {
+	if sy.links.follow {
+		return os.Stat(sy.source.Path)
+	}
+	return os.Lstat(sy.source.Path)
+}
+
 // checkDelete refuses a --delete that could delete what it shouldn't, before anything is copied: an S3 to S3 sync
 // whose source and destination overlap in one bucket (the destination's deletes would include the source), or a
 // local source that isn't a folder (everything else at the destination would go). A symbolic link to a folder is
-// refused too: the walk doesn't follow a linked root, so it would find no files and every key in scope would go.
+// refused too, without --follow-symlinks: the walk doesn't follow a linked root, so it would find no files and every key
+// in scope would go.
 func (sy *BucketSyncer) checkDelete() error {
 	if !sy.deleteExtra {
 		return nil
@@ -201,12 +210,13 @@ func (sy *BucketSyncer) checkDelete() error {
 		}
 	}
 	if sy.source.Scheme != "s3" {
-		info, err := os.Lstat(sy.source.Path)
+		info, err := sy.sourceInfo()
 		if err != nil {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("--delete: %s is a symbolic link: give the folder it points to", sy.source.Path)
+			return fmt.Errorf("--delete: %s is a symbolic link: give the folder it points to, or --follow-symlinks",
+				sy.source.Path)
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("--delete: %s is not a folder", sy.source.Path)
@@ -354,8 +364,8 @@ func endpointName(endpoint *string) string {
 //     key or file they leave out (attrOutSource), which the source still has.
 //   - S3 to local, a file that is the same file as a path the source has (keepSameFiles): a file system that stores
 //     names in another Unicode form than the key's (HFS+) gives the walk a name that doesn't match the key's.
-//   - local to S3, a key a symbolic link in the source names, or one under it (linkedKey): the walk neither uploads
-//     nor follows a link, so it can't say what the link's file or folder holds.
+//   - local to S3, a key a symbolic link in the source names, or one under it (linkedKey), where the walk didn't follow
+//     the link: it can't say what the link's file or folder holds.
 func (sy *BucketSyncer) deleteCandidates() []string {
 	scope := sy.deleteScope()
 	var folded map[string]bool
@@ -450,9 +460,13 @@ func (sy *BucketSyncer) linkedKept() {
 		sy.rep.done(objectEvent{op: opKept, src: h.local, dst: s3URI(sy.dest.Host, h.key), reason: reasonLink,
 			bytes: sy.destMap[h.key].size})
 	}
+	what := "is a symbolic link, which sync neither uploads nor follows"
+	if sy.links.follow {
+		what = "is a symbolic link that wasn't followed"
+	}
 	for _, local := range slices.Sorted(maps.Keys(perLink)) {
-		sy.rep.note(fmt.Sprintf("--delete: %s is a symbolic link, which sync neither uploads nor follows: %s under "+
-			"its name not deleted", local, plural(int64(perLink[local]), "key")))
+		sy.rep.note(fmt.Sprintf("--delete: %s %s: %s under its name not deleted", local, what,
+			plural(int64(perLink[local]), "key")))
 	}
 }
 

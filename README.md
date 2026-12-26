@@ -63,6 +63,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   `--newer-than` and `--older-than` by size and age, and `--start-after`/`--stop-at` to resume or split a job by key
   range. Keys with spaces, `#`, `%` and any
   Unicode are taken exactly as typed ([Wildcards and filters](#wildcards-and-filters)).
+- **A list of keys** (`--files-from`, `-` for stdin) for `cp`, `mv`, `rm` and `restore`: retry just what failed, or act on
+  the keys another tool chose, with no listing ([Working from a list of keys](#working-from-a-list-of-keys---files-from)).
 - **Checksums:** uploads send CRC32 checksums, or on AWS a [CRC64NVME one of the whole object](#checksums-of-objects-written-in-parts)
   for one uploaded in parts, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
@@ -362,7 +364,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Command or flag | IAM actions |
 |---|---|
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
-| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
 | `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
@@ -374,6 +376,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
 | `mv` | Those of `cp`, plus `s3:DeleteObject` on the source and `s3:GetObject` on an S3 destination (each copy is checked before its source goes) |
 | `rm`, `sync --delete` | `s3:DeleteObject`; `rm` of one key with a size or date filter, `s3:GetObject` too |
+| `--files-from` | No listing. `cp` and `mv` from S3, and `restore`, read each key with a `HeadObject`: `s3:GetObject`, and `s3:ListBucket` on the bucket, without which a key that isn't there fails as access denied (403) rather than missing |
 | `rm --multi-part`, `--multi-part-only` | `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload`; with `--dry-run`, `s3:ListMultipartUploadParts` for their size (without it, a note says so). `--multi-part` on one key also reads whether its object is there: `s3:GetObject`, and `s3:ListBucket`, without which it deletes as if it were |
 | `--version-id` | `s3:GetObjectVersion` (`cp`, `cat`, `head`, `restore`, and `rm`'s filters), `s3:GetObjectVersionTagging` (`head`, and `cp` of a version with tags), `s3:DeleteObjectVersion` (`rm`) |
 | `rm --all-versions` | `s3:ListBucketVersions` and `s3:DeleteObjectVersion` |
@@ -490,7 +493,7 @@ Errors go to stderr. The exit code is:
 
 - `0`: success.
 - `1`: the command ran, but some or all objects failed (each failure is listed, then how many there were). A source
-  file that can't be opened or read counts as a failed object.
+  file that can't be opened or read counts as a failed object, and so does a link `--follow-symlinks` can't follow.
 - `2`: a usage or setup error, found before any object was touched: bad arguments, an AWS profile that can't be
   loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region; and
   `restore`'s refusals after its plan, before any restore is requested (a missing `--days`, a declined question). A failure
@@ -630,7 +633,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 |---|---|---|
 | `schema` | every object | The schema's version, `2` ([what changed from `1`](#upgrading-schema-2)). It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
 | `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `abort` (`rm --multi-part` or `--multi-part-only`: a multipart upload), `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `folder` (`ls --folders`: a folder, with its `src` and `key` alone), `bucket` (`ls` with no argument), `multipart_upload` (`ls --multi-part`), `error` or `summary` |
-| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
+| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, or a `--files-from` key that couldn't be read, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`, `s3://bucket/key:name` for one to S3). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's; with `reason` `link`, the destination's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
@@ -915,6 +918,7 @@ Please raise an issue if theres a specific feature you. would like considered or
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
+      --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout, or s3://bucket/key to upload it) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE (or s3://bucket/key with an S3 --tar, once the archive is uploaded).
       --tar-split=SIZE          With --tar s3://bucket/name.tar: write name-00001.tar, name-00002.tar and on, each a whole archive of up to SIZE, then name-index.json. For a source over 5 TiB, the most for one archive. SIZE needs its unit, from 1GiB to 5TiB: 1TiB is a good start.
@@ -929,6 +933,8 @@ Please raise an issue if theres a specific feature you. would like considered or
       --older-than=WHEN         Work only on objects or files modified before WHEN.
       --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --files-from=FILE         Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there fails on its own, and the others go ahead. (README: Working from a list of keys)
+      --[no-]from0              The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -954,6 +960,9 @@ wrote `y.txt/x.txt`, and `s3://bucket/dir/x.txt` into `s3://bucket/p/` wrote `p/
 nothing changed: the destination is a folder. A version restore written for v0.7.0 or earlier, which named the bucket
 (`s3kor cp --version-id ID s3://bucket/reports/q1.csv s3://bucket/`), now writes `q1.csv` at the bucket's top and
 still exits 0, leaving `reports/q1.csv` as it was: name the key itself or its folder, as below.
+
+A recursive copy of a local folder skips its symbolic links, with a note, unless given `--follow-symlinks`
+([Symbolic links](#symbolic-links---follow-symlinks)).
 
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
 A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
@@ -1307,7 +1316,10 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
+      --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --version-id=VERSION-ID   Refused (exit 2): a move of one version would delete it for good. Run cp --version-id, then rm --version-id.
+      --files-from=FILE         Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there fails on its own, and the others go ahead. (README: Working from a list of keys)
+      --[no-]from0              The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
 Args:
   <source>       file or s3 location
@@ -1351,7 +1363,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 - A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure,
   as does an uploaded file whose size or modification time has changed since it was opened (an edit within the file
   system's timestamp resolution, a second or two on HFS+ and FAT, that keeps the size isn't seen). A symbolic link
-  given as the source uploads its target, and the link is removed; the target stays.
+  given as the source uploads its target, and the link is removed; the target stays. `mv -r` skips the links in a
+  folder, or with `--follow-symlinks` does the same for each ([Symbolic links](#symbolic-links---follow-symlinks)).
 - An S3 source's delete is conditional on the version copied: it sends `If-Match` with the ETag of the version read (a
   download) or copied (S3 to S3), so an object overwritten between its copy and the delete isn't deleted. It's kept as
   it is now and reported as a failure (`412 Precondition Failed`; exit 1), and its copy, of the older data, stays at the
@@ -1404,6 +1417,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --older-than=WHEN     Work only on objects or files modified before WHEN.
       --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --files-from=FILE     Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there counts as deleted, as S3 doesn't say. (README: Working from a list of keys)
+      --[no-]from0          The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
 Args:
   <S3Uri>  S3 URL
@@ -1413,7 +1428,8 @@ It is possible to remove all versions of an object recursively in a single comma
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
 everything under the prefix. Wildcards, `--include`, `--exclude` and `--raw` narrow either
 ([Wildcards and filters](#wildcards-and-filters)): `rm 's3://bucket/logs/*.gz'` deletes the `.gz` keys in `logs/`
-and nothing below it. A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
+and nothing below it. `--files-from` deletes exactly the keys a list names
+([Working from a list of keys](#working-from-a-list-of-keys---files-from)). A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
 ([--dry-run](#--dry-run)).
 
 `--multi-part` also aborts the in-progress multipart uploads of the keys
@@ -1715,7 +1731,8 @@ An object in `GLACIER` (Glacier Flexible Retrieval), `DEEP_ARCHIVE`, or an Intel
 read until it's restored ([Errors and exit codes](#errors-and-exit-codes)). `s3kor restore s3://bucket/key` asks S3 to
 restore it, as `aws s3api restore-object` does; with `-r`, every archived object under the prefix, `--concurrent` at a
 time, selected with the same wildcards and filters as `rm` ([Wildcards and filters](#wildcards-and-filters)).
-`--version-id` restores one version of one object.
+`--version-id` restores one version of one object, and `--files-from` the keys a list names
+([Working from a list of keys](#working-from-a-list-of-keys---files-from)).
 
 A restore costs money, and the cost grows with the data, so `restore` always plans first, in one walk, and asks before
 it sends any request:
@@ -1836,6 +1853,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
       --older-than=WHEN     Work only on objects or files modified before WHEN.
       --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --files-from=FILE     Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there fails on its own, and the others go ahead. (README: Working from a list of keys)
+      --[no-]from0          The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
 Args:
   <S3Uri>  s3://bucket/key, or with -r s3://bucket/prefix
@@ -1871,6 +1890,7 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
       --[no-]size-only          Copy only what differs in size from its destination, whatever the modification times
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
+      --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
@@ -1993,8 +2013,8 @@ The safety rules:
 - Refused before anything is copied (exit `2`): an S3 to S3 sync within one bucket whose source and destination
   overlap (the deletes could take the source), and a local source that is a file, not a folder, or a symbolic link
   (the walk doesn't follow a linked source folder, so it would find nothing and every key in scope would go: give the
-  folder it points to). With `--dest-profile`, two buckets of the same name are taken as different ones only when
-  their endpoints are clearly different: public host names under different domains (the last two parts of the name),
+  folder it points to, or `--follow-symlinks`). With `--dest-profile`, two buckets of the same name are taken as
+  different ones only when their endpoints are clearly different: public host names under different domains (the last two parts of the name),
   with AWS's own endpoints counting as one domain. Otherwise they could be one bucket, and the check applies:
   endpoints under one domain (two regions of a provider), an IP address, a name of one or two parts (`localhost`,
   `nas.lan`), or one under no public top-level domain (`.internal`, `.local`, `.svc`). As one bucket can also be
@@ -2009,11 +2029,12 @@ The safety rules:
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
   folder (the folder itself may be one): such a file is a failure instead. Folders left empty are kept.
-- Symbolic links (and Windows directory junctions) in a local source are neither uploaded nor followed (the walk
-  takes regular files only), and what they name is never deleted: a key at a link's path, and every key under it (a
-  linked folder's), stays, even where `--exclude` leaves the link out. Each such key gets a `kept` record
-  (`"reason":"link"`, counted as the summary's `linked`, and `N not deleted (a link in the source)` in its line),
-  and stderr a note per link. `compare` still reports such a key as only in the destination.
+- What a symbolic link in a local source that wasn't followed names is never deleted ([Symbolic
+  links](#symbolic-links---follow-symlinks)): a key at a link's path, and every key under it (a linked folder's),
+  stays, even where `--exclude` leaves the link out. Each such key gets a `kept` record (`"reason":"link"`, counted as
+  the summary's `linked`, and `N not deleted (a link in the source)` in its line), and stderr a note per link.
+  `compare` still reports such a key as only in the destination. With `--follow-symlinks`, a followed link's keys are
+  the files it leads to, so one with no such file any more is deleted.
 - A local file whose name matches, but for case, a source key that had no file of exactly its own name is kept: on a
   case-insensitive file system (macOS and Windows by default) it is the file the download just wrote. A key that had
   one keeps only that file: on a case-sensitive file system, a file `A` beside an `a` the source has is deleted, as it
@@ -2030,6 +2051,47 @@ The safety rules:
   a local `a/bx`, which is deleted.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
+
+### Symbolic links (--follow-symlinks)
+
+`cp -r`, `mv -r`, `sync` and `compare` skip the symbolic links in a local source folder, and Windows directory
+junctions, which are treated as links throughout. If there were any, a note on stderr says how many, and the exit code
+isn't affected. A link that `--exclude` leaves out isn't counted, unless an `--include` comes after that `--exclude`: the
+link may lead to a folder with files the `--include` selects. `--output=silent` has no note, except from `compare`. A source folder that is
+itself a link is skipped too: give the folder it points to. (`aws s3 cp` and `aws s3 sync` follow links unless given
+`--no-follow-symlinks`.)
+
+With `--follow-symlinks` a link is taken as what it points to, under the link's own name: `photos/new`, a link to
+`/data/2026`, is copied as `photos/new/...`. The size and date filters go by the file, not the link.
+
+- **Outside the source folder:** a link is followed wherever it points, so a folder that others can write to can send
+  any file you can read to the bucket.
+- **Loops:** a link to a folder it is itself in, the source folder or one below it, isn't followed, and a note counts
+  those. Only that is a loop: a folder that several links lead to is copied once under each name, so many links between
+  a few folders can make many copies, and a link to a folder that holds the source folder copies the source again
+  under the link's name, once.
+- **Dangling links**, and any other that can't be followed, are failures (exit `1`, `2` for `compare`), each named with
+  where it points, as a file that can't be read is: the rest is still copied, and `sync --delete` deletes nothing. Leave
+  one out with an `--exclude` after any `--include`.
+- A link to anything but a file or a folder (a device, a socket) is skipped, as such a file itself is, with a note.
+- **`mv`** removes the links, never what they point to: that can be outside the source folder, or in use by something
+  else. A link to a file is removed once the file is uploaded and checked. Files reached through a link to a folder all
+  stay, and the link is removed once all of them have been moved; if one failed or was left out, the link stays too,
+  with a note. Every removal waits until all the uploads have ended, as a link may lead to another file of the source,
+  so `mv` keeps a record of each file in memory until then. A source folder that is itself a link is treated the same.
+- **A folder that disappears** during the run is a failure with the flag, wherever it is, and so is a file that does in
+  a folder behind a link: a link may lead to a disk no longer mounted. Without the flag they are left out.
+- **`sync --delete`** keeps the keys under a link that wasn't followed ([above](#deleting-with---delete)), and as after
+  any failure, deletes nothing if a folder disappears. But a linked folder that is empty when it is read, such as the
+  mount point of a disk that isn't mounted, is an empty folder, whose keys go: `--max-delete` limits that.
+
+`--follow-symlinks` is for a local source: from S3 it has no effect, and a note says so. A download still writes
+through a link in the destination folder. Without `-r`, a link given as the source of `cp` or `mv` is always followed,
+if it points to a file.
+
+With `--files-from`, a listed path that is a link, or goes through one, needs `--follow-symlinks` too, or fails
+([Working from a list of keys](#working-from-a-list-of-keys---files-from)). No link is a loop there, as a listed path has
+an end.
 
 ### Memory and key order (--no-merge-join)
 
@@ -2180,8 +2242,9 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
 
    Watch stderr. A pair can't be compared by content when the two sides share no checksum and their ETags aren't
    both MD5s (SSE-KMS or SSE-C objects, or a provider whose ETags aren't MD5s), or when they were uploaded in
-   parts of different sizes and have no checksum of the whole object in common. Such a pair falls back, with a warning, to the date rule in `sync`;
-   `compare --strict` names it and exits `2` (without `--strict`, `compare` goes by its size alone and can exit `0`). A copy
+   parts of different sizes and have no checksum of the whole object in common. Such a pair falls back, with a
+   warning, to the date rule in `sync`; `compare --strict` names it and exits `2` (without `--strict`, `compare` goes
+   by its size alone and can exit `0`). A copy
    with `--dest-profile` uploads large objects in 5 MiB parts ([Supports different AWS account
    credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so an object the
    source holds in parts of another size usually can't be compared by content, unless both sides are on AWS and the
@@ -2298,8 +2361,8 @@ Compared 120 keys in 1.2s: 117 the same, 1 differ (4.0 KiB), 1 only in source (3
 summary: the fields every summary has (`objects` and `bytes` count every key compared; `skipped`, `kept` and
 `deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
 Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
-for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
-other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been
+for `sync` ([Wildcards and filters](#wildcards-and-filters)). Give it `--follow-symlinks` if the copy had it. A local
+source must be a folder. After any failure other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been
 listed in full. `--dry-run` is refused: `compare` changes nothing.
 
 ```
@@ -2311,6 +2374,7 @@ listed in full. `--dry-run` is refused: `compare` changes nothing.
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone
       --[no-]strict             With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone
       --[no-]merge-join         Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)
+      --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
@@ -2582,6 +2646,85 @@ too in `du` (the other commands refused it). Now both are wildcards: `rm s3://bu
 match, not those the prefix `k*` or `k?` starts. A script naming keys that
 contain `*` or `?` needs `--raw`. A pattern that matches nothing is not an error: the command does nothing and exits
 `0` (`mv` and `rm` included).
+
+## Working from a list of keys (--files-from)
+
+`cp`, `mv`, `rm` and `restore` take `--files-from=FILE` (`-` for stdin) to work on the keys the list names and on
+nothing else: to retry what an earlier run failed, to act on a set that a query or another tool chose, or to skip
+listing a very large bucket when the keys are already known. Nothing is listed.
+
+```
+s3kor cp --files-from keys.txt s3://bucket/photos/ ./photos
+s3kor rm --files-from keys.txt s3://bucket/photos/
+find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucket/photos
+```
+
+- **The list** has one key per line, in UTF-8. Each is relative to the source, taken exactly as written: with
+  `s3://bucket/photos/`, the line `2026/a.jpg` is the key `photos/2026/a.jpg`. `*` and `?` are part of the key. Blank
+  lines (spaces and tabs included) are skipped, the CR of a Windows line end is dropped, and there are no comments and no
+  quoting. For a key with a newline in it, or one ending in a CR, give `--from0` and a list with a NUL after each key
+  (as `find -print0` writes); then only an item with nothing in it is skipped.
+- **An empty list does nothing** and exits `0`, as does one of only blank lines. It never means everything under the
+  source. An empty file name (`--files-from ""`, an unset variable) is refused (exit `2`).
+- **The source** is the folder the keys are in: a bucket, or a path ending in `/` (`s3://bucket/photos` is refused, as it
+  would mean every key starting `photos` elsewhere), or for an upload a local folder. The copies are named as `-r` from
+  the same source names them.
+- **A listed key that isn't there** fails on its own (exit `1`), and the others go ahead. **But not with `rm`:** S3 answers a
+  delete of a missing key as any other, and asking first would need a request, and read access, for each key. So such a
+  key counts as deleted, as it does with `rm` of one key and `aws s3 rm`, and a versioned bucket gives it a delete
+  marker. A note on stderr says so. If the list may be wrong, check it first: `s3kor --dry-run cp --files-from
+  keys.txt s3://bucket/photos/ .` reads each key and fails those that aren't there; `rm`'s own `--dry-run` doesn't look.
+- **A list that can't be read** is refused (exit `2`) before anything starts. If reading fails part way, the run fails
+  (exit `1`): `cp` and `mv` finish the keys read so far, `rm` has deleted only whole batches of 1,000 before it, and
+  `restore` restores nothing. A key the failure cut short is never used. But a command that dies while feeding `-` only
+  ends the list early, which s3kor can't tell from its end: use a file, or `set -o pipefail`.
+- **A local source's paths** may start with `./`. One that is absolute or goes above the source through `..` fails, as does
+  one naming a folder: list the files in it.
+- **Symbolic links** in a local source are followed only with `--follow-symlinks`, as with `-r`
+  ([Symbolic links](#symbolic-links---follow-symlinks)). Without it, a listed path that is a link, or goes through one, fails
+  (exit `1`) rather than being skipped with a note, since the list names it: `find . -type f` lists none, and a retry of a
+  run that had the flag needs it too. A source folder that is itself a link is refused (exit `2`), unless given with a `/`
+  after it. With the flag, `mv` removes a listed link to a file, never the file. A file listed through a link to a folder is
+  uploaded and stays, and so does that link, with a note, as the list may not name everything in the folder. A source
+  folder that is itself a link is such a link too, with a `/` after it or not: `mv` with the flag then removes nothing.
+- **List a key once:** `sort -u` a list that may have any twice. `cp` copies such a key twice, and two downloads write
+  one file at once, so if either fails, the file may be missing or incomplete (the run exits `1`). `mv` from S3 fails
+  the second; from a local folder it either fails or uploads the file again. `restore` restores and counts it once. `rm`
+  sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete marker.
+- **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
+  GET. `rm` sends only its deletes, up to 1,000 keys in each.
+- **Memory** doesn't grow with the list, but for `mv`'s record of what it moves, as with `-r`, and what `restore`
+  keeps: every key it has read, and its plan.
+- **Refused with it** (exit `2`): `-r`, wildcards in the source (give `--raw` if they're part of its name),
+  `--include`, `--exclude`, the size and date filters, `--start-after`, `--stop-at`, `--version-id`, `--all-versions`,
+  `--multi-part`, `--multi-part-only`, `--upload-id`, `--tar`, and `-` as `cp`'s source or destination.
+  `restore --files-from -` needs `--yes`, `--status` or `--dry-run`, since its question reads stdin too. `sync` doesn't
+  take a list: with `--delete`, part of a source would delete the rest of the destination.
+
+To retry what failed, run with `--output=json` and pick the failed objects from its records with
+[jq](https://jqlang.org): an `error` record names the object in `src` for a download, `rm` or `restore`, and in `dst` for
+an upload. For an S3 to S3 copy it is `dst`, or `src` where a listed key couldn't be read; a multipart copy gives both
+([JSON output](#json-output)).
+
+```
+s3kor --output=json cp -r s3://bucket/photos/ ./photos > run.json
+jq -r 'select(.op == "error") | .src // empty | ltrimstr("s3://bucket/photos/")' run.json > failed.txt
+s3kor cp --files-from failed.txt s3://bucket/photos/ ./photos
+
+s3kor --output=json cp -r ./photos s3://bucket/photos > run.json
+jq -r 'select(.op == "error") | .dst // empty | ltrimstr("s3://bucket/photos/")' run.json > failed.txt
+s3kor cp --files-from failed.txt ./photos s3://bucket/photos
+
+s3kor --output=json cp -r s3://bucket/photos/ s3://other/backup > run.json
+jq -r 'select(.op == "error") | .src // .dst // empty | ltrimstr("s3://bucket/photos/") | ltrimstr("s3://other/backup/")' run.json > failed.txt
+s3kor cp --files-from failed.txt s3://bucket/photos/ s3://other/backup
+```
+
+Some errors name no object, so look at those yourself: `jq 'select(.op == "error" and .src == null and .dst == null)'
+run.json`. They are a file that couldn't be opened, a listed path of a local
+source that wasn't there or was refused (a link without `--follow-symlinks`, say), a listing that failed, and a whole request of `rm`'s that failed, one
+error for up to 1,000 keys: run `rm` again with the list it had. For keys with newlines, use `jq --raw-output0`
+(jq 1.7) and `--from0`.
 
 ## Not supported yet
 
