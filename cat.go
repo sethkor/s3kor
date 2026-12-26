@@ -16,7 +16,8 @@ var (
 		"to 5GiB, e.g. 64MiB.")
 	catVersionID = versionIDFlag(catCmd.Flag("version-id", "Write this version of the object rather than its current one").
 			PlaceHolder("ID"))
-	catForce = catCmd.Flag("force", "Write to stdout even when it's a terminal.").Bool()
+	catForce        = catCmd.Flag("force", "Write to stdout even when it's a terminal.").Bool()
+	catMaxBandwidth = maxBandwidthFlag(catCmd)
 )
 
 func init() {
@@ -31,6 +32,7 @@ func init() {
 
 // runCat writes the object to stdout (copyS3ToStdout).
 func runCat(sess *awsSession, rep reporter) error {
+	sess.limitBandwidth(*catMaxBandwidth)
 	if err := refuseTerminal(*catForce, "give --force"); err != nil {
 		return err
 	}

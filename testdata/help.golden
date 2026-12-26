@@ -474,6 +474,11 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
+      --max-bandwidth=RATE       Use at most RATE of the link, in bytes per
+                                 second, e.g. 20MB/s (powers of 1,024, as sizes
+                                 are): one limit for the whole run, applied
+                                 to what it uploads and to what it downloads
+                                 separately (README: Limiting bandwidth)
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -533,6 +538,11 @@ Flags:
       --version-id=ID            Write this version of the object rather than
                                  its current one
       --[no-]force               Write to stdout even when it's a terminal.
+      --max-bandwidth=RATE       Use at most RATE of the link, in bytes per
+                                 second, e.g. 20MB/s (powers of 1,024, as sizes
+                                 are): one limit for the whole run, applied
+                                 to what it uploads and to what it downloads
+                                 separately (README: Limiting bandwidth)
 
 Args:
   <S3Uri>  s3://bucket/key
@@ -685,6 +695,11 @@ Flags:
                                  destination's whole listing in memory instead,
                                  for a store that doesn't list keys in order
                                  (README: Memory and key order)
+      --max-bandwidth=RATE       Use at most RATE of the link, in bytes per
+                                 second, e.g. 20MB/s (powers of 1,024, as sizes
+                                 are): one limit for the whole run, applied
+                                 to what it uploads and to what it downloads
+                                 separately (README: Limiting bandwidth)
       --max-delete=N             With --delete, delete nothing (and exit 1) if
                                  there are more than N to delete
 
@@ -1176,6 +1191,11 @@ Flags:
       --version-id=VERSION-ID    Refused (exit 2): a move of one version would
                                  delete it for good. Run cp --version-id,
                                  then rm --version-id.
+      --max-bandwidth=RATE       Use at most RATE of the link, in bytes per
+                                 second, e.g. 20MB/s (powers of 1,024, as sizes
+                                 are): one limit for the whole run, applied
+                                 to what it uploads and to what it downloads
+                                 separately (README: Limiting bandwidth)
 
 Args:
   <source>       file or s3 location

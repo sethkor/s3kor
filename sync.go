@@ -42,6 +42,7 @@ var (
 	syncSkipArchived            = skipArchivedFlag(syncOp)
 	syncSelect                  = selectFlagsFor(syncOp)
 	syncMergeJoin               = syncOp.Flag("merge-join", "Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)").Default("true").Bool()
+	syncMaxBandwidth            = maxBandwidthFlag(syncOp)
 )
 
 // syncMaxDeleteSet is whether --max-delete was given: 0 is a limit too.
@@ -53,6 +54,7 @@ func init() {
 
 // runSync copies what differs (s3sync.go).
 func runSync(sess *awsSession, rep reporter) error {
+	sess.limitBandwidth(*syncMaxBandwidth)
 	var err error
 	inputTemplate := flagsUploadTemplate(*syncACL, *syncStorageClass, *syncSSE, *syncSSEKMSKeyID)
 	var syncer *BucketSyncer

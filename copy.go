@@ -148,6 +148,9 @@ type BucketCopier struct {
 	selectFlags *selectFlags
 	sel         *selection
 
+	// bandwidth is --max-bandwidth, which its clients already keep to; nil without it (bandwidth.go).
+	bandwidth *bandwidth
+
 	// single is set for cp and mv without -r whose source names one file or one key (no wildcard, not a bucket, not
 	// ending in /), and toName when the destination then names the copy itself rather than a folder to put it in
 	// (singleDestination): as aws s3 cp does, cp s3://b/x.txt s3://b/y.txt writes y.txt. Without toName, a single
@@ -1285,7 +1288,8 @@ func destinationSession(sess *awsSession, destProfile string, accelerate bool, s
 			return nil, err
 		}
 		trackCredentials(&cfg, "--dest-profile", destProfile)
-		destSess := &awsSession{cfg: cfg, accelerate: accelerate, requestPayer: sess.requestPayer, insecure: sess.insecure}
+		destSess := &awsSession{cfg: cfg, accelerate: accelerate, requestPayer: sess.requestPayer, insecure: sess.insecure,
+			bandwidth: sess.bandwidth}
 		withEndpointRegion(destSess)
 		return destSess, checkAccelerate(destSess)
 	}
@@ -1356,6 +1360,16 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	for _, opt := range opts {
 		if err := opt(cp); err != nil {
 			return nil, err
+		}
+	}
+	if sess.bandwidth != nil {
+		if sourceURL.Scheme == "s3" && destURL.Scheme == "s3" && destProfile == "" && !cp.tarUpload {
+			rep.note("--max-bandwidth has no effect here: this copy runs inside AWS, not over your link")
+			sess = sess.unlimited()
+		} else {
+			cp.bandwidth = sess.bandwidth
+			threads = sess.bandwidth.copies(threads)
+			cp.threads = make(semaphore, threads)
 		}
 	}
 	if cp.sel, err = resolveSelection(&cp.source, cp.selectFlags, recursive); err != nil {

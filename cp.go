@@ -64,7 +64,8 @@ var (
 	cpExpectedSize = sizeFlag(cp, "expected-size", "With - as the source: stdin's size, or more, e.g. 200GiB. "+
 		"Parts are sized to fit it in S3's 10,000 parts (without it, a stream from stdin can be 10,000 parts of --part-size, "+
 		"64MiB for stdin by default: 625 GiB). The S3KOR_OPT_* storage classes choose by this size.")
-	cpSelect = selectFlagsFor(cp)
+	cpSelect       = selectFlagsFor(cp)
+	cpMaxBandwidth = maxBandwidthFlag(cp)
 )
 
 func init() {
@@ -108,6 +109,7 @@ func init() {
 
 // runCp copies the objects or files (copy.go), or with --tar archives them (tar.go).
 func runCp(sess *awsSession, rep reporter) error {
+	sess.limitBandwidth(*cpMaxBandwidth)
 	var err error
 	if *cpDestination == stdio {
 		if err = refuseTerminal(false, "use s3kor cat --force"); err != nil {

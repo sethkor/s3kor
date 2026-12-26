@@ -486,7 +486,7 @@ func (t *tarCopier) addLarge(cp *BucketCopier, object types.Object) {
 	if etag == nil {
 		etag = object.ETag
 	}
-	body := newPartReader(cp.svc, cp.source.Host, key, etag, size, transferPartSize, tarStreamParts)
+	body := newPartReader(cp.svc, cp.source.Host, key, etag, size, transferPartSize, cp.bandwidth.ranges(tarStreamParts))
 	defer body.close()
 	defer context.AfterFunc(t.ctx, body.close)()
 	if err := body.prime(); err != nil {
