@@ -65,7 +65,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   Unicode are taken exactly as typed ([Wildcards and filters](#wildcards-and-filters)).
 - **A list of keys** (`--files-from`, `-` for stdin) for `cp`, `mv`, `rm` and `restore`: retry just what failed, or act on
   the keys another tool chose, with no listing ([Working from a list of keys](#working-from-a-list-of-keys---files-from)).
-- **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
+- **Checksums:** uploads send CRC32 checksums, or on AWS a [CRC64NVME one of the whole object](#checksums-of-objects-written-in-parts)
+  for one uploaded in parts, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
 - **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object,
   `--output=json` for scripts, and `--log-file`. A key that would write outside the destination folder (`../`) is refused.
@@ -886,7 +887,8 @@ has one (`endpoint_url`), otherwise through AWS, in that profile's region: `--cu
 to the source only. The `AWS_ENDPOINT_URL` / `AWS_ENDPOINT_URL_S3` environment variables, if set, apply to both sides
 and take precedence over the profile's `endpoint_url`, so unset them for a copy between two different endpoints.
 
-The AWS SDK sends CRC32 checksums with uploads by default. For an S3-compatible server that rejects them, set
+Uploads to a custom endpoint, whole or in parts, send CRC32 checksums, the AWS SDK's default; on AWS, objects written
+in parts get [another one](#checksums-of-objects-written-in-parts). For an S3-compatible server that rejects them, set
 `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`: checksums then go only with requests that require one (such as
 `rm`'s DeleteObjects), and those are CRC32 too, never Content-MD5. `--accelerate` can't be used with a custom endpoint.
 
@@ -1949,6 +1951,25 @@ differ, an object whose HeadObject fails, such as one without `s3:GetObject`) fa
 `sync` prints one warning on stderr per run naming the first such object. The summary counts each pair as copied or
 up to date as usual.
 
+#### Checksums of objects written in parts
+
+On AWS, s3kor gives every object it writes in parts a CRC64NVME checksum of the whole object: uploads, copies between
+accounts with `--dest-profile`, and copies made by S3 in parts (over 5 GiB). It doesn't depend on the part size, so two such
+objects compare by content whatever parts each was written in, with SSE-KMS too. These keep the AWS SDK's default, a
+composite CRC32, for uploads and `--dest-profile` copies in parts: a custom endpoint (an `endpoint_url`, so a VPC
+endpoint's too), which may not know CRC64NVME, and a directory bucket, which doesn't have it. With
+`AWS_REQUEST_CHECKSUM_CALCULATION=when_required`, s3kor asks for no particular one, and AWS S3 adds its own.
+
+An object uploaded in parts by an earlier s3kor keeps its composite CRC32, and still compares with a local file by it.
+But it shares no checksum with an object that has a CRC64NVME one, and nor does an object in parts on a custom endpoint
+or in a directory bucket with one on AWS. Such a pair compares by its multipart ETags: by content when both have the
+same part size, but not when either is encrypted with SSE-KMS or its ETags aren't MD5s.
+
+**Upgrading:** in that last case, two copies that both had a composite CRC32 in the same part size could be compared
+before, and a new copy of one now can't: `sync --checksum` goes by date for it, with a warning, and
+`compare --checksum --strict` exits `2`. Where the older object is on AWS, uploading it again gives it the new
+checksum.
+
 ### Deleting with --delete
 
 `sync --delete` makes the destination a mirror: once the copies are done, it deletes what the destination has and the
@@ -2220,12 +2241,14 @@ with its own credentials and endpoint ([Custom Endpoints](#custom-endpoints)).
    ```
 
    Watch stderr. A pair can't be compared by content when the two sides share no checksum and their ETags aren't
-   both MD5s (SSE-KMS or SSE-C objects, or a provider whose ETags aren't MD5s), or when they were uploaded in parts
-   of different sizes. Such a pair falls back, with a warning, to the date rule in `sync`; `compare --strict` names it
-   and exits `2` (without `--strict`, `compare` goes by its size alone and can exit `0`). A copy
+   both MD5s (SSE-KMS or SSE-C objects, or a provider whose ETags aren't MD5s), or when they were uploaded in
+   parts of different sizes and have no checksum of the whole object in common. Such a pair falls back, with a
+   warning, to the date rule in `sync`; `compare --strict` names it and exits `2` (without `--strict`, `compare` goes
+   by its size alone and can exit `0`). A copy
    with `--dest-profile` uploads large objects in 5 MiB parts ([Supports different AWS account
    credentials](#supports-different-aws-account-credentials-for-source-and-destination-buckets)), so an object the
-   source holds in parts of another size usually can't be compared by content. Check each one `--strict` names by
+   source holds in parts of another size usually can't be compared by content, unless both sides are on AWS and the
+   source's has a [CRC64NVME checksum](#checksums-of-objects-written-in-parts) too. Check each one `--strict` names by
    hand: download it from both sides and compare the two files (`cmp`). In `compare`, a HeadObject that fails is a
    failure too (exit `2`); `sync` falls back for it, as for any pair it can't compare.
 5. Once your apps run on the new bucket and you no longer need the old one, empty it. This can't be undone, and it
@@ -2308,7 +2331,8 @@ sides as `sync` does, maps each source key onto the destination as `sync` would 
 - the same: counted, and printed only with `-v`.
 
 Modification times are never compared: with `--checksum`, a same-sized pair that can't be compared by content (an
-SSE-KMS or SSE-C object with no additional checksum, two objects in parts of different sizes, an object whose part
+SSE-KMS or SSE-C object with no additional checksum, two objects in parts of different sizes with no checksum of the
+whole object in common, an object whose part
 count doesn't fit its first part's size, a part size the server won't give) is the same by size alone, with a warning
 on stderr, where `sync` would fall back to size and modification time. `--strict` (with `--checksum` only) makes each
 such pair a failure instead, named on stderr (exit `2`), for a gate that must see every pair's content: a plain
