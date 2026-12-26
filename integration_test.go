@@ -1889,6 +1889,18 @@ func TestIntegrationLs(t *testing.T) {
 		}
 	})
 
+	t.Run("--long --humanize", func(t *testing.T) {
+		if out := s3kor(t, "ls", "-l", "--humanize", "s3://"+bucket+"/sub/b").stdout; !strings.HasSuffix(out, "\t12 B\tSTANDARD\tsub/b.txt\n") {
+			t.Errorf("listed %q, want sub/b.txt with its size as 12 B", out)
+		}
+	})
+
+	t.Run("--long of the buckets", func(t *testing.T) {
+		if out := s3kor(t, "ls", "-l").stdout; !strings.Contains(out, "\t"+bucket+"\n") {
+			t.Errorf("listed %q, want a line ending in a tab and %s", out, bucket)
+		}
+	})
+
 	t.Run("--folders", func(t *testing.T) {
 		for _, tc := range []struct {
 			args []string

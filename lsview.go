@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -128,16 +127,16 @@ func (v lsView) folderLine(name string) string {
 	return v.longLine(nil, nil, longFolder, name)
 }
 
-// writeLongVersions writes --all-versions --long's lines for a page: the versions, then the delete markers, as without
+// printLongVersions prints --all-versions --long's lines for a page: the versions, then the delete markers, as without
 // --long, each with its version ID before the key.
-func (v lsView) writeLongVersions(out io.Writer, versions []types.ObjectVersion, markers []types.DeleteMarkerEntry) {
+func (bl *BucketLister) printLongVersions(versions []types.ObjectVersion, markers []types.DeleteMarkerEntry) {
 	for _, o := range versions {
 		size := aws.ToInt64(o.Size)
-		_, _ = fmt.Fprintln(out, v.longLine(o.LastModified, &size, string(o.StorageClass), aws.ToString(o.VersionId),
+		bl.printLine(bl.view.longLine(o.LastModified, &size, string(o.StorageClass), aws.ToString(o.VersionId),
 			aws.ToString(o.Key)))
 	}
 	for _, m := range markers {
-		_, _ = fmt.Fprintln(out, v.longLine(m.LastModified, nil, longDeleteMarker, aws.ToString(m.VersionId),
+		bl.printLine(bl.view.longLine(m.LastModified, nil, longDeleteMarker, aws.ToString(m.VersionId),
 			aws.ToString(m.Key)))
 	}
 }
@@ -183,7 +182,9 @@ func (bl *BucketLister) listLevel() error {
 	input.StartAfter = nonEmpty(levelStartAfter(rl.startAfter(), prefix))
 	var listed int64 // folders
 	err := bl.eachLevelPage(input, rl, func(objects []types.Object, folders []types.CommonPrefix) error {
-		for len(objects)+len(folders) > 0 { // each list is in key order: merged, so is the output
+		// Each list is in key order, so merged the output is too. (On a server that sorts folders by their names without
+		// the /, lines can come in its order instead.)
+		for len(objects)+len(folders) > 0 {
 			if len(folders) == 0 || len(objects) > 0 && aws.ToString(objects[0].Key) < aws.ToString(folders[0].Prefix) {
 				o := objects[0]
 				objects = objects[1:]

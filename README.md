@@ -1261,7 +1261,7 @@ Defaults to `STANDARD`
   without `s3:GetObjectTagging` on the source, a `cp` or `sync` that uploads or copies in parts leaves them out.)
 - S3 lists a directory bucket only by whole folders. For a source or destination that doesn't end in `/`, one object's
   key included, s3kor lists everything in the folder it is in, subfolders too, and picks out what matches: for
-  `s3://bucket--x-s3/file.txt`, the whole bucket. That takes longer, and more list requests, the more there is.
+  `s3://bucket--x-s3/file.txt`, the whole bucket (`ls --folders` lists only that folder's own level). That takes longer, and more list requests, the more there is.
 
 The credentials need `s3express:CreateSession` on the bucket ([IAM permissions](#iam-permissions)).
 
@@ -1516,7 +1516,10 @@ $ s3kor ls --folders -l s3://my-photos/
 ```
 
 A prefix is matched as plain `ls` matches it, so `s3://my-photos/2024` gives `2024/` itself, and `s3://my-photos/2024/` what is
-in it. How it goes with the other flags:
+in it. A folder made in the S3 console is an empty object whose key ends in `/`: `ls --folders s3://my-photos/2024/`
+lists `2024/` itself first if it has one, as plain `ls` does. It is an object, not a folder below, and `-l` or `--output=json` tells the two apart.
+
+How it goes with the other flags:
 
 - `--include` and `--exclude` match a folder by its name below the source's folder, with its `/`: `--exclude '2023/*'` leaves `2023/` out, and
   `--exclude '*.html'` leaves out no folder. They don't look inside a folder: `--exclude '*' --include '*.jpg'` leaves
@@ -1531,7 +1534,7 @@ in it. How it goes with the other flags:
 - In a directory bucket (S3 Express One Zone), the listing is in no order, and S3 also gives a folder that holds only an
   unfinished multipart upload.
 
-It needs `s3:ListBucket` with a delimiter: a policy that refuses that refuses `ls --folders` (exit `1`).
+It needs `s3:ListBucket` with a delimiter: under a policy that denies it, `ls --folders` fails (exit `1`).
 
 #### Unfinished multipart uploads (--multi-part)
 
@@ -2508,7 +2511,7 @@ several machines or terminals.
 
 - `--start-after KEY` keeps the keys after KEY, not KEY itself. For an S3 source it goes to the listing as
   `ListObjectsV2`'s `StartAfter` (`ListObjectVersions`' `KeyMarker` with `--all-versions`), so the keys before it
-  are never listed.
+  are never listed ([`ls --folders`](#one-level---folders) may start a little before, at a folder that holds KEY).
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
   That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
   One Zone, a name ending in `--x-s3`, or an access point alias for one, ending in `--xa-s3`) doesn't, so there the

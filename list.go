@@ -44,6 +44,8 @@ type BucketLister struct {
 	// view and out are ls's: how its lines look (lsview.go), and where they go (nil for stdout).
 	view lsView
 	out  io.Writer
+	// writeErr is the first failure to write a line of --long; plain ls has never reported one.
+	writeErr error
 
 	errMu   sync.Mutex
 	listErr error // a listing failure, for listings run in a goroutine; see listError
@@ -223,7 +225,7 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		if bl.json != nil {
 			bl.listedVersions(result.Versions, result.DeleteMarkers)
 		} else if bl.view.long {
-			bl.view.writeLongVersions(bl.stdout(), result.Versions, result.DeleteMarkers)
+			bl.printLongVersions(result.Versions, result.DeleteMarkers)
 		}
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			// Handed on before the next page is listed: in key order, and the listing runs no further ahead of its
@@ -251,8 +253,15 @@ func (bl *BucketLister) stdout() io.Writer {
 	return bl.out
 }
 
+// printLine writes a line of ls's. Only the goroutine that prints calls it, and List reads writeErr once that is done.
+func (bl *BucketLister) printLine(line string) {
+	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil && bl.view.long && bl.writeErr == nil {
+		bl.writeErr = err
+	}
+}
+
 // Prints objets found in the list operation. With json or --long, versions are reported as they are listed
-// (listedVersions, writeLongVersions), so here they are only drained.
+// (listedVersions, printLongVersions), so here they are only drained.
 func (bl *BucketLister) printAllObjects(versions bool) {
 	if versions {
 		for item := range bl.versions {
@@ -260,7 +269,7 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 				continue
 			}
 			for _, object := range item {
-				_, _ = fmt.Fprintln(bl.stdout(), aws.ToString(object.VersionId)+" "+aws.ToString(object.Key))
+				bl.printLine(aws.ToString(object.VersionId) + " " + aws.ToString(object.Key))
 			}
 		}
 	} else {
@@ -271,7 +280,7 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 						string(object.StorageClass), nil))
 					continue
 				}
-				_, _ = fmt.Fprintln(bl.stdout(), bl.view.objectLine(object))
+				bl.printLine(bl.view.objectLine(object))
 			}
 		}
 	}
@@ -474,6 +483,9 @@ func (bl *BucketLister) List(versions bool) error {
 		err = bl.listObjects(false)
 	}
 	<-printed
+	if err == nil {
+		err = bl.writeErr
+	}
 
 	return err
 

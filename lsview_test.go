@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -151,6 +152,38 @@ func TestLsFolders(t *testing.T) {
 				t.Errorf("listings %q, want %q", b.lists, tc.lists)
 			}
 		})
+	}
+}
+
+// A folder's own marker object, whose key is the prefix, is listed as the object it is, not as a folder.
+func TestLsFoldersMarker(t *testing.T) {
+	b := &fakeBucket{keys: []string{"a/", "a/1", "a/2/", "a/2/x"}, pageSize: 10}
+	bl, out := lsLister(t, &fakeS3{answer: b.answer}, "s3://bkt/a/", nil, false, lsView{folders: true, long: true})
+	if err := bl.listLevel(); err != nil {
+		t.Fatal(err)
+	}
+	if want := "-\t1\tSTANDARD\ta/\n-\t1\tSTANDARD\ta/1\n-\t-\tFOLDER\ta/2/\n"; out.String() != want {
+		t.Errorf("printed %q, want %q", out.String(), want)
+	}
+}
+
+// fullDisk refuses every write.
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// A line of --long or --folders that can't be written fails the run.
+func TestLsViewWriteFails(t *testing.T) {
+	b := &fakeBucket{keys: []string{"a.txt", "a/1"}, pageSize: 10}
+	bl, _ := lsLister(t, &fakeS3{answer: b.answer}, "s3://bkt/", nil, false, lsView{long: true})
+	bl.out = fullDisk{}
+	if err := bl.List(false); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("--long: error %v, want the write's", err)
+	}
+	bl, _ = lsLister(t, &fakeS3{answer: b.answer}, "s3://bkt/", nil, false, lsView{folders: true})
+	bl.out = fullDisk{}
+	if err := bl.listLevel(); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("--folders: error %v, want the write's", err)
 	}
 }
 
