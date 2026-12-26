@@ -575,15 +575,14 @@ A run that fails after tagging leaves the tag. If it has no release yet, not eve
 been tagged since, the owner's "Re-run failed jobs" goes on from there. Otherwise delete any draft and release again
 with the next version. If only the Homebrew step failed (the release is out), copy the cask from that step's log into
 `Casks/s3kor.rb` in sethkor/homebrew-tap; a migration or formula delete that didn't happen is done by the next release.
-If the Scoop step failed, copy the manifest from its log into `bucket/s3kor.json` there; if it failed because the
-manifest lacks the amd64 or arm64 build, add that build to it first. Two failures leave no manifest in the log:
-GoReleaser wrote none (the step says so), or the Homebrew step failed, so the Scoop step didn't run. Then the tap keeps
-the previous version's manifest, and the next release replaces it (or write it by hand from the previous one, with this
-version, its URLs and the hashes from `checksums.txt`). The winget pull request is a job of its own, which runs only
-once the release job has succeeded. If it failed, the owner re-runs that job alone ("Re-run failed jobs", within
-GitHub's 30 days; it refuses anyone else): it still has this release's manifests, and moves on from whatever it had
-done. If it can't be made to work, or the release job failed before it, leave it: the next release's pull request brings
-winget up to date.
+The Scoop step runs even then. If it failed, copy the manifest from its log into `bucket/s3kor.json` there; if it
+failed because the manifest lacks the amd64 or arm64 build, add that build to it first. If GoReleaser wrote no manifest
+(the step says so), there's none in the log. Then the tap keeps the previous version's manifest, and the next release
+replaces it (or write it by hand from the previous one, with this version, its URLs and the hashes from
+`checksums.txt`). The winget pull request is a job of its own, which runs only once the release job has succeeded,
+every step of it. If it failed, the owner re-runs that job alone ("Re-run failed jobs", within GitHub's 30 days; it
+refuses anyone else): it still has this release's manifests, and moves on from whatever it had done. If it can't be
+made to work, or the release job failed before it, leave it: the next release's pull request brings winget up to date.
 
 So give a pull request a title that reads well as a line of release notes. Fix a mistake with a new version, not by
 editing the release: with immutable releases on, a published release can't be changed. The Homebrew token (it
