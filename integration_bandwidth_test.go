@@ -33,6 +33,20 @@ func TestIntegrationMaxBandwidth(t *testing.T) {
 		}
 		return res
 	}
+	checkFiles := func(t *testing.T, dir string) {
+		t.Helper()
+		var got []byte
+		for _, name := range []string{"big", "small0", "small1", "small2", "small3", "small4", "small5"} {
+			b, err := os.ReadFile(filepath.Join(dir, "p", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, b...)
+		}
+		if !bytes.Equal(got, data) {
+			t.Errorf("the files in %s aren't what was uploaded", dir)
+		}
+	}
 
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "big"), data[:size/2], 0o600); err != nil { // in parts
@@ -47,17 +61,7 @@ func TestIntegrationMaxBandwidth(t *testing.T) {
 	uri, down := "s3://"+bucket+"/p", t.TempDir()
 	atLeast(t, "the upload", "sync", src, uri)
 	atLeast(t, "the download", "cp", "-r", uri+"/", down)
-	var got []byte
-	for _, name := range []string{"big", "small0", "small1", "small2", "small3", "small4", "small5"} {
-		b, err := os.ReadFile(filepath.Join(down, "p", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, b...)
-	}
-	if !bytes.Equal(got, data) {
-		t.Error("the files aren't what was uploaded")
-	}
+	checkFiles(t, down)
 
 	// A list's keys are read first, and their downloads share the limit just the same.
 	list, listed := filepath.Join(t.TempDir(), "keys"), t.TempDir()
@@ -65,6 +69,7 @@ func TestIntegrationMaxBandwidth(t *testing.T) {
 		t.Fatal(err)
 	}
 	atLeast(t, "the download of a list", "cp", "--files-from", list, uri+"/", listed)
+	checkFiles(t, listed)
 
 	putObject(t, bucket, "whole", data)
 	if res := atLeast(t, "cat", "cat", "s3://"+bucket+"/whole"); res.stdout != string(data) {

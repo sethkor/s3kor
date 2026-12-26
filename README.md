@@ -2819,8 +2819,9 @@ find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucke
   one file at once, so if either fails, the file may be missing or incomplete (the run exits `1`). `mv` from S3 fails
   the second; from a local folder it either fails or uploads the file again. `restore` restores and counts it once. `rm`
   sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete marker.
-- **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once (fewer on
-  a slow `--max-bandwidth`), billed as a GET. `rm` sends only its deletes, up to 1,000 keys in each.
+- **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
+  GET. A slow `--max-bandwidth` on `cp` or `mv` lowers that ([Limiting bandwidth](#limiting-bandwidth---max-bandwidth)).
+  `rm` sends only its deletes, up to 1,000 keys in each.
 - **Memory** doesn't grow with the list, but for `mv`'s record of what it moves, as with `-r`, and what `restore`
   keeps: every key it has read, and its plan.
 - **Refused with it** (exit `2`): `-r`, wildcards in the source (give `--raw` if they're part of its name),
