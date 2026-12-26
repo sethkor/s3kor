@@ -27,7 +27,7 @@ func newObjectTimes(rep reporter) *objectTimes {
 // with, and an object replaced between the two is then newer than its file, so it is downloaded again.
 //
 // A failure is a note, once per run, not a failed download: the file is complete, and its time is the download's,
-// which is newer than the object's, so it still counts as up to date.
+// newer than the object's unless this machine's clock is behind, so it still counts as up to date.
 func (o *objectTimes) set(path string, modified *time.Time) {
 	if o == nil || modified == nil || modified.IsZero() {
 		return
@@ -44,23 +44,25 @@ func (o *objectTimes) set(path string, modified *time.Time) {
 // whole second on HFS+ and ext3, an even one on FAT), rounding down, and a file older than its object would be
 // downloaded by every sync: then the time is rounded up to what it can keep.
 func (o *objectTimes) apply(path string, modified time.Time) error {
+	err := fmt.Errorf("the file system doesn't keep %s", modified.UTC().Format(time.RFC3339Nano))
 	for _, t := range []time.Time{modified, roundUp(modified, time.Second), roundUp(modified, 2*time.Second)} {
-		if err := o.chtimes(path, time.Time{}, t); err != nil {
-			return err
+		if setErr := o.chtimes(path, time.Time{}, t); setErr != nil {
+			err = setErr
+			break
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			err = statErr
+			break
 		}
 		if !info.ModTime().Before(modified) {
 			return nil
 		}
 	}
-	// Nothing it keeps is late enough: the time it had, near enough, which is newer than the object's.
-	if err := o.chtimes(path, time.Time{}, time.Now()); err != nil {
-		return err
-	}
-	return fmt.Errorf("the file system doesn't keep %s", modified.UTC().Format(time.RFC3339Nano))
+	// Back to the time it had, near enough, in case one tried above was kept as an earlier one. Where no time could be set,
+	// this can't be either, and it has its own still.
+	_ = o.chtimes(path, time.Time{}, time.Now())
+	return err
 }
 
 // roundUp is t rounded up to a multiple of d since the Unix epoch, d being whole seconds.
