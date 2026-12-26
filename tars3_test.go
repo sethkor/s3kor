@@ -43,7 +43,7 @@ func (r tarToS3) run(t *testing.T) error {
 		}
 		return r.dest.Do(req)
 	})
-	if r.template.ACL == "" {
+	if r.template.StorageClass == "" {
 		r.template = uploadTemplate()
 	}
 	cp, err := NewTarUploader(false, "s3://bucket/", "s3://dest/arc.tar", r.manifest, 4, r.rep,
