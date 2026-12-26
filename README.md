@@ -1932,7 +1932,7 @@ supported: a file of its object's size that is newer than it is kept.
 
 `sync` from S3 to a local folder gives each file it downloads its object's Last-Modified as its modification time, once
 the file is completely written, as `aws s3 sync` does. So the folder shows when its files changed, and syncing it back
-up copies only what you have changed since (but for the two cases below). `cp` and `mv` leave each file the time of its
+up copies only what you have changed since (but for the exceptions below). `cp` and `mv` leave each file the time of its
 download.
 
 - An equal time (and size) counts as up to date between S3 and a local folder, in both directions. From S3 to S3 it
@@ -1944,12 +1944,13 @@ download.
   it. `--checksum` catches either.
 - Where the file system can't keep the object's time exactly, the file's is rounded up, so it is never older than its
   object: on FAT that is about half of all objects, by a second.
-- A file already there and up to date keeps the time it has, and a folder made for a folder marker isn't given one.
+- A file already there and up to date keeps the time it has, and a folder made for a folder marker isn't given one. So
+  a file that `cp`, or an older s3kor, downloaded has the time of that download: syncing it back up uploads it.
 - If the time can't be set (another user owns the file, say), the file keeps the time of its download, which is up to
   date for another sync down. A note on stderr says so, once, and the exit code isn't affected.
-- Synced back up, a file of either of those two kinds is newer than its object, so it is uploaded again. The object is
-  then newer than the file, so in a folder synced both ways the same files can be copied on every round: `--checksum`
-  or `--size-only` avoids that.
+- Synced back up, a file whose time was rounded up or couldn't be set is newer than its object, so it is uploaded
+  again. The object is then newer than the file, so in a folder synced both ways the same files can be copied on every
+  round: `--checksum` or `--size-only` avoids that.
 - With `--delete`, `--newer-than` and `--older-than` go by a local file's modification time: for a file `sync`
   downloaded that is its object's, not the download's.
 
