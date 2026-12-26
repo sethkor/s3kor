@@ -51,6 +51,7 @@ var (
 	cpProps                 = objectPropsFlagsFor(cp)
 	cpOverwrite             = overwriteFlagsFor(cp)
 	cpSkipArchived          = skipArchivedFlag(cp)
+	cpFollowSymlinks        = followSymlinksFlag(cp)
 	cpTar                   = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout, "+
 		"or s3://bucket/key to upload it) instead of a folder. No destination argument then.").PlaceHolder("FILE"))
 	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE "+
@@ -138,6 +139,7 @@ func runCp(sess *awsSession, rep reporter) error {
 			withUploadFlagsGiven(&cpGiven),
 			withOverwrite(cpOverwrite),
 			withSkipArchived(*cpSkipArchived),
+			withFollowSymlinks(*cpFollowSymlinks),
 			withParallelListing(*cpParallelListing),
 			withStreams(),
 			withExpectedSize(*cpExpectedSize),

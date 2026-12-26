@@ -425,6 +425,11 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
+      --[no-]follow-symlinks     Follow the symbolic links in a local source
+                                 folder: each is taken as the file or folder
+                                 it points to, under its own name. Without
+                                 it they are skipped, with a note (README:
+                                 Symbolic links).
       --tar=FILE                 With -r from S3: write the objects as
                                  one tar archive to FILE (- for stdout,
                                  or s3://bucket/key to upload it) instead of a
@@ -653,6 +658,11 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
+      --[no-]follow-symlinks     Follow the symbolic links in a local source
+                                 folder: each is taken as the file or folder
+                                 it points to, under its own name. Without
+                                 it they are skipped, with a note (README:
+                                 Symbolic links).
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
@@ -760,6 +770,11 @@ Flags:
                                  destination's whole listing in memory instead,
                                  for a store that doesn't list keys in order
                                  (README: Memory and key order)
+      --[no-]follow-symlinks     Follow the symbolic links in a local source
+                                 folder: each is taken as the file or folder
+                                 it points to, under its own name. Without
+                                 it they are skipped, with a note (README:
+                                 Symbolic links).
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
@@ -1173,6 +1188,11 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
+      --[no-]follow-symlinks     Follow the symbolic links in a local source
+                                 folder: each is taken as the file or folder
+                                 it points to, under its own name. Without
+                                 it they are skipped, with a note (README:
+                                 Symbolic links).
       --version-id=VERSION-ID    Refused (exit 2): a move of one version would
                                  delete it for good. Run cp --version-id,
                                  then rm --version-id.

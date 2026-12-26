@@ -155,6 +155,11 @@ type BucketCopier struct {
 	// p/x.txt), and an upload keeps the file's name. sync is always recursive, so it has neither.
 	single bool
 	toName bool
+
+	// links is what the walk of a local source does with symbolic links (--follow-symlinks, symlinks.go).
+	links sourceLinks
+	// uploadsDone, when set (mv -r --follow-symlinks), is called once every upload has ended, before errors is closed.
+	uploadsDone func()
 }
 
 // withSelection gives the copier the command's --include, --exclude and --raw. Without it, a wildcard in an S3 key is
@@ -474,6 +479,9 @@ func (cp *BucketCopier) processFiles() {
 		u.start(file)
 	}
 	u.wait() // don't continue until every upload has ended
+	if cp.uploadsDone != nil {
+		cp.uploadsDone()
+	}
 	close(cp.errors)
 
 }
@@ -1160,7 +1168,7 @@ func (cp *BucketCopier) copyFileToS3() {
 
 	if cp.recursive {
 
-		go walkFiles(cp.source.Path, cp.sel, cp.files, cp.fileCounter, cp.errors)
+		go cp.walkSource(cp.linkNotFollowed)
 		cp.reportTotals(func() { foundFiles(cp.rep, cp.fileCounter) })
 		cp.processFiles()
 
@@ -1250,6 +1258,7 @@ func (cp *BucketCopier) copy() error {
 // finish reports the listers' failures with the others, ends the report and returns the copy's error: the list of
 // failures, or nil.
 func (cp *BucketCopier) finish(listers ...*BucketLister) error {
+	cp.linkNotes()
 	for _, l := range listers {
 		if note := l.filteredOutNote(); note != "" {
 			cp.rep.note(note)

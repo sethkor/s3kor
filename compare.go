@@ -27,6 +27,7 @@ var (
 	compareChecksumOn      = compareCmd.Flag("checksum", "Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone").Default("false").Bool()
 	compareStrict          = compareCmd.Flag("strict", "With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone").Default("false").Bool()
 	compareMergeJoin       = compareCmd.Flag("merge-join", "Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)").Default("true").Bool()
+	compareFollowSymlinks  = followSymlinksFlag(compareCmd)
 	compareSelect          = selectFlagsFor(compareCmd)
 )
 
@@ -49,7 +50,8 @@ func runCompare(sess *awsSession, rep reporter) error {
 	}
 	sy, err := NewSync(*pDetectRegion, *compareSource, *compareDestination, *compareConcurrent, out, sess,
 		transfermanager.UploadObjectInput{}, *compareDestProfile, false,
-		withParallelListing(*compareParallelListing), withSelection(compareSelect))
+		withParallelListing(*compareParallelListing), withFollowSymlinks(*compareFollowSymlinks),
+		withSelection(compareSelect))
 	if err != nil {
 		return out.setupFailed(err)
 	}
@@ -135,17 +137,17 @@ func (sy *BucketSyncer) compare() error {
 
 // checkCompareSource refuses a local source that isn't a folder, before anything is listed: everything else under
 // the destination would be reported as only there. A symbolic link to a folder is refused too, as sync --delete
-// refuses it: the walk doesn't follow a linked root, so it would find no files.
+// refuses it: without --follow-symlinks the walk doesn't follow a linked root, so it would find no files.
 func (sy *BucketSyncer) checkCompareSource() error {
 	if sy.source.Scheme == "s3" {
 		return nil
 	}
-	info, err := os.Lstat(sy.source.Path)
+	info, err := sy.sourceInfo()
 	if err != nil {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("compare: %s is a symbolic link: give the folder it points to", sy.source.Path)
+		return fmt.Errorf("compare: %s is a symbolic link: give the folder it points to, or --follow-symlinks", sy.source.Path)
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("compare: %s is not a folder", sy.source.Path)
