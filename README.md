@@ -1864,8 +1864,9 @@ download.
 - A file already there and up to date keeps the time it has, and a folder made for a folder marker isn't given one.
 - If the time can't be set (another user owns the file, say), the file keeps the time of its download, which is up to
   date for another sync down. A note on stderr says so, once, and the exit code isn't affected.
-- Synced back up, a file of either of those two kinds is newer than its object, so it is uploaded again, once;
-  `--checksum` or `--size-only` avoids that.
+- Synced back up, a file of either of those two kinds is newer than its object, so it is uploaded again. The object is
+  then newer than the file, so in a folder synced both ways the same files can be copied on every round: `--checksum`
+  or `--size-only` avoids that.
 - With `--delete`, `--newer-than` and `--older-than` go by a local file's modification time: for a file `sync`
   downloaded that is its object's, not the download's.
 
