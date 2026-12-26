@@ -239,7 +239,7 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		}
 		o.UseAccelerate = s.accelerate
 		// A whole GetObject (getWhole, copy.go) validates the object's full checksum, but the SDK skips a composite
-		// one (an object uploaded in parts) and a ranged GET (the transfer manager's parts of a large object,
+		// one (an object uploaded in parts, but for a full-object checksum: multipartchecksum.go) and a ranged GET (the transfer manager's parts of a large object,
 		// dest.go's chunks), and logs a line to stderr for every response it skips
 		// (https://github.com/sethkor/s3kor/issues/73).
 		o.DisableLogOutputChecksumValidationSkipped = true
@@ -329,7 +329,8 @@ func getAwsSession(rep reporter) (*awsSession, error) {
 // PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Transfer sizes"), or the part size
 // and threshold of --part-size and --multipart-threshold (sizes). Downloads use
 // ranged GETs of a part's size, as s3manager did, whatever parts the object was uploaded in. It sends checksums as
-// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default. optFns apply after.
+// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default, but for
+// uploads in parts on AWS (fullChecksumClient). optFns apply after.
 func newTransferManager(svc *s3.Client, sizes transferSizes, optFns ...func(*transfermanager.Options)) *transfermanager.Client {
 	return transfermanager.New(svc, append([]func(*transfermanager.Options){func(o *transfermanager.Options) {
 		o.PartSizeBytes = sizes.partSize()
@@ -337,6 +338,7 @@ func newTransferManager(svc *s3.Client, sizes transferSizes, optFns ...func(*tra
 		o.Concurrency = transferConcurrency
 		o.GetObjectType = tmtypes.GetObjectRanges
 		o.RequestChecksumCalculation = svc.Options().RequestChecksumCalculation
+		o.S3 = fullChecksumClient{o.S3, svc}
 	}}, optFns...)...)
 }
 

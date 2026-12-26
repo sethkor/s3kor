@@ -968,6 +968,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 	cm := NewCopyerWithClient(cp.destSvc, func(c *Copyer) {
 		c.SourceS3 = cp.svc
 		c.TagsRequired = cp.requireTags
+		c.FullChecksum = fullObjectChecksums(cp.destSvc, cp.dest.Host)
 	})
 
 	return func(object types.Object) {
