@@ -21,7 +21,8 @@ var (
 	rmVersionID       = versionIDFlag(rm.Flag("version-id", "Delete this version of the object for good (or this delete "+
 		"marker: if it's the current version, the version before it becomes current), rather than adding a delete "+
 		"marker; without -r or --all-versions").PlaceHolder("ID"))
-	rmSelect = selectFlagsFor(rm)
+	rmSelect  = selectFlagsFor(rm)
+	rmKeyList = keyListFlagsFor(rm, "A listed key that isn't there counts as deleted, as S3 doesn't say. ")
 )
 
 func init() {
@@ -63,9 +64,23 @@ func checkRmUploads(also, only, allVersions bool, versionID, uploadID string) er
 	return nil
 }
 
-// runRm deletes the objects (delete.go).
+// runRm deletes the objects (delete.go), or those --files-from lists (keylist.go).
 func runRm(sess *awsSession, rep reporter) error {
-	var err error
+	list, err := rmKeyList.open(*rmPath, *rmRecursive, rmSelect, ruledOut{"all-versions", *rmAllVersions},
+		ruledOut{"version-id", *rmVersionID != ""}, ruledOut{"multi-part", *rmMultiParts},
+		ruledOut{"multi-part-only", *rmMultiPartOnly}, ruledOut{"upload-id", *rmUploadID != ""})
+	defer list.close()
+	if err != nil {
+		return asSetupError(err)
+	}
+	if list != nil {
+		deleter, err := newListDeleter(*pDetectRegion, *rmPath, rep, *rmConcurrent, sess)
+		if err != nil {
+			return asSetupError(err)
+		}
+		deleter.dryRun = *pDryRun
+		return deleter.deleteListed(list)
+	}
 	var deleter *BucketDeleter
 	if err = checkRmUploads(*rmMultiParts, *rmMultiPartOnly, *rmAllVersions, *rmVersionID, *rmUploadID); err == nil && *rmVersionID != "" {
 		_, _, err = versionedObject(*rmPath, *rmRecursive || *rmAllVersions, rmSelect)

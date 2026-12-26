@@ -230,6 +230,16 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
+      --files-from=FILE          Work on the keys that FILE lists (- for
+                                 stdin), and on nothing else: one per line,
+                                 each relative to the source, * and ? part
+                                 of the key. An empty list does nothing. A
+                                 listed key that isn't there counts as deleted,
+                                 as S3 doesn't say. (README: Working from a list
+                                 of keys)
+      --[no-]from0               The --files-from list has a NUL after each
+                                 key rather than a newline, so a key can have
+                                 newlines in it.
 
 Args:
   <S3Uri>  S3 URL
@@ -474,6 +484,16 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
+      --files-from=FILE          Work on the keys that FILE lists (- for
+                                 stdin), and on nothing else: one per line,
+                                 each relative to the source, * and ? part
+                                 of the key. An empty list does nothing.
+                                 A listed key that isn't there fails on its own,
+                                 and the others go ahead. (README: Working from
+                                 a list of keys)
+      --[no-]from0               The --files-from list has a NUL after each
+                                 key rather than a newline, so a key can have
+                                 newlines in it.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -1176,6 +1196,16 @@ Flags:
       --version-id=VERSION-ID    Refused (exit 2): a move of one version would
                                  delete it for good. Run cp --version-id,
                                  then rm --version-id.
+      --files-from=FILE          Work on the keys that FILE lists (- for
+                                 stdin), and on nothing else: one per line,
+                                 each relative to the source, * and ? part
+                                 of the key. An empty list does nothing.
+                                 A listed key that isn't there fails on its own,
+                                 and the others go ahead. (README: Working from
+                                 a list of keys)
+      --[no-]from0               The --files-from list has a NUL after each
+                                 key rather than a newline, so a key can have
+                                 newlines in it.
 
 Args:
   <source>       file or s3 location
@@ -1332,6 +1362,16 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
+      --files-from=FILE          Work on the keys that FILE lists (- for
+                                 stdin), and on nothing else: one per line,
+                                 each relative to the source, * and ? part
+                                 of the key. An empty list does nothing.
+                                 A listed key that isn't there fails on its own,
+                                 and the others go ahead. (README: Working from
+                                 a list of keys)
+      --[no-]from0               The --files-from list has a NUL after each
+                                 key rather than a newline, so a key can have
+                                 newlines in it.
 
 Args:
   <S3Uri>  s3://bucket/key, or with -r s3://bucket/prefix

@@ -63,6 +63,8 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   `--newer-than` and `--older-than` by size and age, and `--start-after`/`--stop-at` to resume or split a job by key
   range. Keys with spaces, `#`, `%` and any
   Unicode are taken exactly as typed ([Wildcards and filters](#wildcards-and-filters)).
+- **A list of keys** (`--files-from`, `-` for stdin) for `cp`, `mv`, `rm` and `restore`: retry just what failed, or act on
+  the keys another tool chose, with no listing ([Working from a list of keys](#working-from-a-list-of-keys---files-from)).
 - **Checksums:** uploads send CRC32 checksums, and a download of an object of up to 5 MiB is checked against S3's
   checksum where it has one.
 - **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object,
@@ -361,7 +363,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Command or flag | IAM actions |
 |---|---|
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
-| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
 | `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
@@ -373,6 +375,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
 | `mv` | Those of `cp`, plus `s3:DeleteObject` on the source and `s3:GetObject` on an S3 destination (each copy is checked before its source goes) |
 | `rm`, `sync --delete` | `s3:DeleteObject`; `rm` of one key with a size or date filter, `s3:GetObject` too |
+| `--files-from` | No listing. `cp` and `mv` from S3, and `restore`, read each key with a `HeadObject`: `s3:GetObject`, and `s3:ListBucket` on the bucket, without which a key that isn't there fails as access denied (403) rather than missing |
 | `rm --multi-part`, `--multi-part-only` | `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload`; with `--dry-run`, `s3:ListMultipartUploadParts` for their size (without it, a note says so). `--multi-part` on one key also reads whether its object is there: `s3:GetObject`, and `s3:ListBucket`, without which it deletes as if it were |
 | `--version-id` | `s3:GetObjectVersion` (`cp`, `cat`, `head`, `restore`, and `rm`'s filters), `s3:GetObjectVersionTagging` (`head`, and `cp` of a version with tags), `s3:DeleteObjectVersion` (`rm`) |
 | `rm --all-versions` | `s3:ListBucketVersions` and `s3:DeleteObjectVersion` |
@@ -926,6 +929,8 @@ Please raise an issue if theres a specific feature you. would like considered or
       --older-than=WHEN         Work only on objects or files modified before WHEN.
       --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --files-from=FILE         Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there fails on its own, and the others go ahead. (README: Working from a list of keys)
+      --[no-]from0              The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -1295,6 +1300,8 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --version-id=VERSION-ID   Refused (exit 2): a move of one version would delete it for good. Run cp --version-id, then rm --version-id.
+      --files-from=FILE         Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there fails on its own, and the others go ahead. (README: Working from a list of keys)
+      --[no-]from0              The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
 Args:
   <source>       file or s3 location
@@ -1391,6 +1398,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
       --older-than=WHEN     Work only on objects or files modified before WHEN.
       --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --files-from=FILE     Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there counts as deleted, as S3 doesn't say. (README: Working from a list of keys)
+      --[no-]from0          The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
 Args:
   <S3Uri>  S3 URL
@@ -1400,7 +1409,8 @@ It is possible to remove all versions of an object recursively in a single comma
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
 everything under the prefix. Wildcards, `--include`, `--exclude` and `--raw` narrow either
 ([Wildcards and filters](#wildcards-and-filters)): `rm 's3://bucket/logs/*.gz'` deletes the `.gz` keys in `logs/`
-and nothing below it. A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
+and nothing below it. `--files-from` deletes exactly the keys a list names
+([Working from a list of keys](#working-from-a-list-of-keys---files-from)). A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
 ([--dry-run](#--dry-run)).
 
 `--multi-part` also aborts the in-progress multipart uploads of the keys
@@ -1645,7 +1655,8 @@ An object in `GLACIER` (Glacier Flexible Retrieval), `DEEP_ARCHIVE`, or an Intel
 read until it's restored ([Errors and exit codes](#errors-and-exit-codes)). `s3kor restore s3://bucket/key` asks S3 to
 restore it, as `aws s3api restore-object` does; with `-r`, every archived object under the prefix, `--concurrent` at a
 time, selected with the same wildcards and filters as `rm` ([Wildcards and filters](#wildcards-and-filters)).
-`--version-id` restores one version of one object.
+`--version-id` restores one version of one object, and `--files-from` the keys a list names
+([Working from a list of keys](#working-from-a-list-of-keys---files-from)).
 
 A restore costs money, and the cost grows with the data, so `restore` always plans first, in one walk, and asks before
 it sends any request:
@@ -1766,6 +1777,8 @@ Then, once S3 has restored them, `cp`, `mv` or `sync` reads them as usual.
       --older-than=WHEN     Work only on objects or files modified before WHEN.
       --start-after=KEY     Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY         Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --files-from=FILE     Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there fails on its own, and the others go ahead. (README: Working from a list of keys)
+      --[no-]from0          The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
 Args:
   <S3Uri>  s3://bucket/key, or with -r s3://bucket/prefix
@@ -2491,6 +2504,70 @@ too in `du` (the other commands refused it). Now both are wildcards: `rm s3://bu
 match, not those the prefix `k*` or `k?` starts. A script naming keys that
 contain `*` or `?` needs `--raw`. A pattern that matches nothing is not an error: the command does nothing and exits
 `0` (`mv` and `rm` included).
+
+## Working from a list of keys (--files-from)
+
+`cp`, `mv`, `rm` and `restore` take `--files-from=FILE` (`-` for stdin) to work on the keys the list names and on
+nothing else: to retry what an earlier run failed, to act on a set that a query or another tool chose, or to skip
+listing a very large bucket when the keys are already known. Nothing is listed.
+
+```
+s3kor cp --files-from keys.txt s3://bucket/photos/ ./photos
+s3kor rm --files-from keys.txt s3://bucket/photos/
+find . -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucket/photos
+```
+
+- **The list** has one key per line, in UTF-8. Each is relative to the source, taken exactly as written: with
+  `s3://bucket/photos/`, the line `2026/a.jpg` is the key `photos/2026/a.jpg`. `*` and `?` are part of the key. Blank
+  lines (spaces and tabs included) are skipped, the CR of a Windows line end is dropped, and there are no comments and no
+  quoting. For a key with a newline in it, or one ending in a CR, give `--from0` and a list with a NUL after each key
+  (as `find -print0` writes); then only an item with nothing in it is skipped.
+- **An empty list does nothing** and exits `0`, as does one of only blank lines. It never means everything under the
+  source. An empty file name (`--files-from ""`, an unset variable) is refused (exit `2`).
+- **The source** is the folder the keys are in: a bucket, or a path ending in `/` (`s3://bucket/photos` is refused, as it
+  would mean every key starting `photos` elsewhere), or for an upload a local folder. The copies are named as `-r` from
+  the same source names them.
+- **A listed key that isn't there** fails on its own (exit `1`), and the others go ahead. **But not with `rm`:** S3 answers a
+  delete of a missing key as any other, and asking first would need a request, and read access, for each key. So such a
+  key counts as deleted, as it does with `rm` of one key and `aws s3 rm`, and a versioned bucket gives it a delete
+  marker. A note on stderr says so. If the list may be wrong, check it first: `s3kor --dry-run cp --files-from
+  keys.txt s3://bucket/photos/ .` reads each key and fails those that aren't there; `rm`'s own `--dry-run` doesn't look.
+- **A list that can't be read** is refused (exit `2`) before anything starts. If reading fails part way, the run fails
+  (exit `1`): `cp` and `mv` finish the keys read so far, `rm` has deleted only whole batches of 1,000 before it, and
+  `restore` restores nothing. A key the failure cut short is never used. But a command that dies while feeding `-` only
+  ends the list early, which s3kor can't tell from its end: use a file, or `set -o pipefail`.
+- **A local source's paths** may start with `./`. One that is absolute or goes above the source through `..` fails, as does
+  one naming a folder: list the files in it. A listed symbolic link is followed, as one given as the source is.
+- **A key listed twice** is copied twice; `mv` fails the second, as its source has gone or is being moved; `restore`
+  restores it once. `rm` sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete marker.
+  `sort -u` the list if it may have any.
+- **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
+  GET. `rm` sends only its deletes, up to 1,000 keys in each.
+- **Memory** doesn't grow with the list, but for `mv`'s record of its destinations and the archived objects in
+  `restore`'s plan, as with `-r`.
+- **Refused with it** (exit `2`): `-r`, wildcards in the source (give `--raw` if they're part of its name),
+  `--include`, `--exclude`, the size and date filters, `--start-after`, `--stop-at`, `--version-id`, `--all-versions`,
+  `--multi-part`, `--multi-part-only`, `--upload-id`, `--tar`, and `-` as `cp`'s source or destination.
+  `restore --files-from -` needs `--yes`, `--status` or `--dry-run`, since its question reads stdin too. `sync` doesn't
+  take a list: with `--delete`, part of a source would delete the rest of the destination.
+
+To retry what failed, run with `--output=json` and pick the failed objects from its records with
+[jq](https://jqlang.org): an `error` record names the object in `src` for a download, `rm` or `restore`, and in `dst` for an
+upload or an S3 to S3 copy ([JSON output](#json-output)).
+
+```
+s3kor --output=json cp -r s3://bucket/photos/ ./photos > run.json
+jq -r 'select(.op == "error") | .src // empty | ltrimstr("s3://bucket/photos/")' run.json > failed.txt
+s3kor cp --files-from failed.txt s3://bucket/photos/ ./photos
+
+s3kor --output=json cp -r ./photos s3://bucket/photos > run.json
+jq -r 'select(.op == "error") | .dst // empty | ltrimstr("s3://bucket/photos/")' run.json > failed.txt
+s3kor cp --files-from failed.txt ./photos s3://bucket/photos
+```
+
+Some errors name no object (a file that couldn't be opened, a listing that failed), so look at those yourself: `jq
+'select(.op == "error" and .src == null and .dst == null)' run.json`. For keys with newlines, use `jq --raw-output0`
+(jq 1.7) and `--from0`.
 
 ## Not supported yet
 

@@ -148,6 +148,9 @@ type BucketCopier struct {
 	selectFlags *selectFlags
 	sel         *selection
 
+	// list, when set (--files-from), is what to copy, rather than what is under the source (keylist.go).
+	list *keyList
+
 	// single is set for cp and mv without -r whose source names one file or one key (no wildcard, not a bucket, not
 	// ending in /), and toName when the destination then names the copy itself rather than a folder to put it in
 	// (singleDestination): as aws s3 cp does, cp s3://b/x.txt s3://b/y.txt writes y.txt. Without toName, a single
@@ -1137,7 +1140,7 @@ func isFolderMarker(object types.Object) bool {
 func (cp *BucketCopier) copyS3ToS3() {
 	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
 	// List Objects
-	go listObjectsReported(cp.srcLister, true, "source")
+	go cp.findObjects()
 
 	if cp.serverSide {
 		cp.threads = make(semaphore, serverSideCopies(cp.srcLister.threads))
@@ -1160,7 +1163,7 @@ func (cp *BucketCopier) copyFileToS3() {
 
 	if cp.recursive {
 
-		go walkFiles(cp.source.Path, cp.sel, cp.files, cp.fileCounter, cp.errors)
+		go cp.findFiles()
 		cp.reportTotals(func() { foundFiles(cp.rep, cp.fileCounter) })
 		cp.processFiles()
 
@@ -1195,8 +1198,9 @@ func (cp *BucketCopier) copyS3ToFile() {
 	if !cp.toName {
 		if cp.recursive {
 			// Like aws s3 cp --recursive, a local destination folder that doesn't exist yet is created
-			// (https://github.com/sethkor/s3kor/issues/73); not by a --dry-run, which changes nothing.
-			if !cp.dryRun {
+			// (https://github.com/sethkor/s3kor/issues/73); not by a --dry-run, which changes nothing, nor for a
+			// --files-from list, which may be empty: each download makes its own folder.
+			if !cp.dryRun && cp.list == nil {
 				err = os.MkdirAll(cp.dest.Path, 0o755)
 			}
 		} else {
@@ -1212,7 +1216,7 @@ func (cp *BucketCopier) copyS3ToFile() {
 	}
 
 	cp.reportTotals(func() { foundObjects(cp.rep, cp.srcLister.sizeChan) })
-	go listObjectsReported(cp.srcLister, true, "source")
+	go cp.findObjects()
 	cp.downloadAllObjects()
 	cp.ewg.Wait()
 }
