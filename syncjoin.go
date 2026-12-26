@@ -1245,18 +1245,28 @@ func (l localSide) level(sub string) joinProducer {
 // above it. On a file system that ignores case (macOS's and Windows's by default), root/B would otherwise open folder
 // b, whose files the walk would then give as B/..., beside the b/... the walk of b gives, so --delete could remove a
 // file the source has.
+//
+// With follow, a folder the source had when its level was read may be gone by now, as when a link leads to a disk no
+// longer mounted. That isn't an empty side, or --delete would remove all its keys: the link is given to onLink, which
+// reports one that can't be followed, and a folder that has gone since its name was read is a failure.
 func (l localSide) reached(rel string) bool {
-	blocked := linkedBelow
-	if l.follow {
-		blocked = linkBlocks
+	if !cleanFolder(rel) {
+		return false
 	}
-	if !cleanFolder(rel) || blocked(l.root, rel) {
+	if l.follow {
+		if blocked, refused := linkBlocks(l.root, rel); blocked {
+			if refused != "" && l.onLink != nil {
+				l.onLink(refused)
+			}
+			return false
+		}
+	} else if linkedBelow(l.root, rel) {
 		return false
 	}
 	dir := l.root
 	for _, part := range strings.Split(strings.TrimSuffix(rel, "/"), "/") {
 		has, err := l.names.has(dir, part)
-		if err != nil && l.sy != nil {
+		if err != nil && l.sy != nil && (l.follow || !os.IsNotExist(err)) {
 			// A folder that can't be read isn't an empty one: the run fails, so nothing is deleted for it.
 			l.sy.errors <- copyError{error: err}
 		}
@@ -1276,7 +1286,7 @@ type folderNames struct {
 }
 
 // has reports whether folder dir holds an entry spelled name, byte for byte.
-// The error, if dir can't be read for another reason than not being there, is given once, when it is read.
+// The error, if dir can't be read, is given once, when it is read.
 func (n *folderNames) has(dir, name string) (bool, error) {
 	if n == nil {
 		names, err := readNames(dir)
@@ -1293,10 +1303,10 @@ func (n *folderNames) has(dir, name string) (bool, error) {
 	return names[name], err
 }
 
-// readNames reads the names folder dir holds: none if it isn't there, or can't be read (the error).
+// readNames reads the names folder dir holds: none if it is a file, or can't be read (the error).
 func readNames(dir string) (map[string]bool, error) {
 	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+	if errors.Is(err, syscall.ENOTDIR) {
 		err = nil // nothing there: an empty side
 	}
 	names := make(map[string]bool, len(entries))

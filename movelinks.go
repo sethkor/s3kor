@@ -44,7 +44,8 @@ func followMove(cp *BucketCopier) {
 	if !ok || !cp.links.follow || !cp.recursive {
 		return
 	}
-	m := &linkMoves{moveReporter: mover, root: cp.source.Path, links: make(map[string]*linkMove)}
+	// Cleaned, as the system follows a link named with a slash after it: link/ is the folder, link is the link.
+	m := &linkMoves{moveReporter: mover, root: filepath.Clean(cp.source.Path), links: make(map[string]*linkMove)}
 	mover.keepSource = m.keepSource
 	cp.rep = m
 	cp.links.moves = m
@@ -119,10 +120,14 @@ func (m *linkMoves) leftOut(path string) {
 
 // keepSource reports whether the source file at path, uploaded and checked, is to stay because it was reached through a
 // link, and counts it as moved. The links are looked for again: a folder may have been replaced by one since the walk.
+// A source that is one file isn't kept: if it is a link, that is what is removed.
 func (m *linkMoves) keepSource(path string) bool {
 	rel, err := filepath.Rel(m.root, path)
 	if err != nil {
 		return true
+	}
+	if rel == "." {
+		return false
 	}
 	link := linkAbove(m.root, filepath.Dir(rel))
 	if link == "" {

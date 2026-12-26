@@ -1911,8 +1911,8 @@ The safety rules:
 - Refused before anything is copied (exit `2`): an S3 to S3 sync within one bucket whose source and destination
   overlap (the deletes could take the source), and a local source that is a file, not a folder, or a symbolic link
   (the walk doesn't follow a linked source folder, so it would find nothing and every key in scope would go: give the
-  folder it points to, or `--follow-symlinks`). With `--dest-profile`, two buckets of the same name are taken as different ones only when
-  their endpoints are clearly different: public host names under different domains (the last two parts of the name),
+  folder it points to, or `--follow-symlinks`). With `--dest-profile`, two buckets of the same name are taken as
+  different ones only when their endpoints are clearly different: public host names under different domains (the last two parts of the name),
   with AWS's own endpoints counting as one domain. Otherwise they could be one bucket, and the check applies:
   endpoints under one domain (two regions of a provider), an IP address, a name of one or two parts (`localhost`,
   `nas.lan`), or one under no public top-level domain (`.internal`, `.local`, `.svc`). As one bucket can also be
@@ -1953,8 +1953,9 @@ The safety rules:
 ### Symbolic links (--follow-symlinks)
 
 `cp -r`, `mv -r`, `sync` and `compare` skip the symbolic links in a local source folder, and Windows directory
-junctions, which are treated as links throughout. If there were any, a note on stderr says how many (not with
-`--output=silent`, nor for a link `--exclude` leaves out), and the exit code isn't affected. A source folder that is
+junctions, which are treated as links throughout. If there were any, a note on stderr says how many, and the exit code
+isn't affected. A link that `--exclude` leaves out isn't counted, unless an `--include` comes after that `--exclude`: the
+link may lead to a folder with files the `--include` selects. `--output=silent` has no note, except from `compare`. A source folder that is
 itself a link is skipped too: give the folder it points to. (`aws s3 cp` and `aws s3 sync` follow links unless given
 `--no-follow-symlinks`.)
 
@@ -1969,7 +1970,7 @@ With `--follow-symlinks` a link is taken as what it points to, under the link's 
   under the link's name, once.
 - **Dangling links**, and any other that can't be followed, are failures (exit `1`, `2` for `compare`), each named with
   where it points, as a file that can't be read is: the rest is still copied, and `sync --delete` deletes nothing. Leave
-  one out with `--exclude`.
+  one out with an `--exclude` after any `--include`.
 - A link to anything but a file or a folder (a device, a socket) is skipped, as such a file itself is, with a note.
 - **`mv`** removes the links, never what they point to: that can be outside the source folder, or in use by something
   else. A link to a file is removed once the file is uploaded and checked. Files reached through a link to a folder all
@@ -2247,8 +2248,8 @@ Compared 120 keys in 1.2s: 117 the same, 1 differ (4.0 KiB), 1 only in source (3
 summary: the fields every summary has (`objects` and `bytes` count every key compared; `skipped`, `kept` and
 `deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
 Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
-for `sync` ([Wildcards and filters](#wildcards-and-filters)). Give it `--follow-symlinks` if the copy had it. A local source must be a folder. After any failure
-other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been
+for `sync` ([Wildcards and filters](#wildcards-and-filters)). Give it `--follow-symlinks` if the copy had it. A local
+source must be a folder. After any failure other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been
 listed in full. `--dry-run` is refused: `compare` changes nothing.
 
 ```

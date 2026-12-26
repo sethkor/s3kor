@@ -147,7 +147,8 @@ func (sy *BucketSyncer) checkCompareSource() error {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("compare: %s is a symbolic link: give the folder it points to, or --follow-symlinks", sy.source.Path)
+		return fmt.Errorf("compare: %s is a symbolic link: give the folder it points to, or --follow-symlinks",
+			sy.source.Path)
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("compare: %s is not a folder", sy.source.Path)
