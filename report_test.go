@@ -1145,7 +1145,7 @@ func TestNoJSON(t *testing.T) {
 			t.Errorf("%s takes --output=json, want it refused", c)
 		}
 	}
-	for _, c := range []string{"cp", "mv", "sync", "rm", "ls"} {
+	for _, c := range []string{"cp", "mv", "sync", "rm", "undelete", "ls"} {
 		if noJSON(c) {
 			t.Errorf("%s refuses --output=json", c)
 		}

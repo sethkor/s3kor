@@ -11,6 +11,7 @@ import (
 // its run function in commands from init. A new command adds its line here and everything else in its own file.
 var (
 	rm         = app.Command("rm", "remove")
+	undelCmd   = app.Command("undelete", "Bring back deleted objects in a versioned bucket, by removing the delete markers on top of their newest version")
 	ls         = app.Command("ls", "list")
 	cp         = app.Command("cp", "copy")
 	catCmd     = app.Command("cat", "Write an object to stdout, fetched in ranges of --part-size, several at once")
