@@ -466,7 +466,7 @@ func (cp *BucketCopier) copyS3ToStdout() {
 	bucket, key := cp.source.Host, cp.source.Path[1:] // as pinVersion reads it, so --version-id applies
 	src := s3URI(bucket, key)
 	size, reported, err := streamObject(context.Background(), cp.svc, bucket, key, cp.sizes.partSize(),
-		cp.sizes.streamParts(cap(cp.threads)), cp.stdout, cp.rep)
+		cp.bandwidth.ranges(cp.sizes.streamParts(cap(cp.threads))), cp.stdout, cp.rep)
 	if err != nil {
 		cp.errors <- copyError{error: fmt.Errorf("%s: %w", src, err)}
 		return

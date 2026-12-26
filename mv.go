@@ -50,7 +50,8 @@ var (
 	mvFollowSymlinks        = followSymlinksFlag(mvCmd)
 	_                       = mvCmd.Flag("version-id", "Refused (exit 2): a move of one version would delete it for "+
 		"good. Run cp --version-id, then rm --version-id.").PlaceHolder("VERSION-ID").Action(refuseMvVersionID).String()
-	mvKeyList = keyListFlagsFor(mvCmd, listedMissingHelp)
+	mvMaxBandwidth = maxBandwidthFlag(mvCmd)
+	mvKeyList      = keyListFlagsFor(mvCmd, listedMissingHelp)
 )
 
 // errMvVersionID is mv --version-id's refusal (https://github.com/sethkor/s3kor/issues/142): a move of one version
@@ -71,6 +72,7 @@ func init() {
 
 // runMv copies, then deletes each source once its copy is checked (move.go).
 func runMv(sess *awsSession, rep reporter) error {
+	sess.limitBandwidth(*mvMaxBandwidth)
 	list, err := mvKeyList.open(*mvSource, *mvRecursive, *mvFollowSymlinks, mvSelect)
 	defer list.close()
 	if err != nil {

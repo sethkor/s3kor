@@ -50,6 +50,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   CI runs every command end to end against [SeaweedFS](https://github.com/seaweedfs/seaweedfs) and
   [moto](https://github.com/getmoto/moto) through a custom endpoint.
 - **`--detect-region`** finds each bucket's region for you.
+- **`--max-bandwidth=RATE`** keeps a run to part of your link ([Limiting bandwidth](#limiting-bandwidth---max-bandwidth)).
 - **Archive a bucket to one tar stream** (`cp -r --tar FILE|-|s3://bucket/key`), with a SHA-256 manifest of every object;
   straight into S3, another account's too, without touching a disk.
 - **Pipelines:** `cp - s3://bucket/key` uploads stdin in parts as it arrives, and `cat` (or `cp s3://bucket/key -`)
@@ -943,6 +944,7 @@ Please raise an issue if theres a specific feature you. would like considered or
       --older-than=WHEN         Work only on objects or files modified before WHEN.
       --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
+      --max-bandwidth=RATE      Use at most RATE of the link, in bytes per second, e.g. 20MB/s (powers of 1,024, as sizes are): one limit for the whole run, applied to what it uploads and to what it downloads separately (README: Limiting bandwidth)
       --files-from=FILE         Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there fails on its own, and the others go ahead. (README: Working from a list of keys)
       --[no-]from0              The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
@@ -1328,6 +1330,7 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
       --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --version-id=VERSION-ID   Refused (exit 2): a move of one version would delete it for good. Run cp --version-id, then rm --version-id.
+      --max-bandwidth=RATE      Use at most RATE of the link, in bytes per second, e.g. 20MB/s (powers of 1,024, as sizes are): one limit for the whole run, applied to what it uploads and to what it downloads separately (README: Limiting bandwidth)
       --files-from=FILE         Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each relative to the source, * and ? part of the key. An empty list does nothing. A listed key that isn't there fails on its own, and the others go ahead. (README: Working from a list of keys)
       --[no-]from0              The --files-from list has a NUL after each key rather than a newline, so a key can have newlines in it.
 
@@ -1754,6 +1757,7 @@ s3kor cat --version-id ID s3://bucket/config.json | jq .
       --part-size=SIZE      Size of the ranges the object is fetched in: 5MiB (the default) to 5GiB, e.g. 64MiB.
       --version-id=ID       Write this version of the object rather than its current one
       --[no-]force          Write to stdout even when it's a terminal.
+      --max-bandwidth=RATE  Use at most RATE of the link, in bytes per second, e.g. 20MB/s (powers of 1,024, as sizes are): one limit for the whole run, applied to what it uploads and to what it downloads separately (README: Limiting bandwidth)
 
 Args:
   <S3Uri>  s3://bucket/key
@@ -1969,6 +1973,7 @@ destination unless given `--delete`. A file it downloads gets its object's Last-
       --start-after=KEY         Work only on keys after KEY (not KEY itself): an S3 source's whole key, or a local source's path below its folder, compared byte by byte as S3 sorts keys. Resumes a job after the last key it did.
       --stop-at=KEY             Work only on keys up to and including KEY; the S3 listing stops there. Splits a job: --stop-at KEY on one run, --start-after KEY on the next.
       --[no-]merge-join         Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)
+      --max-bandwidth=RATE      Use at most RATE of the link, in bytes per second, e.g. 20MB/s (powers of 1,024, as sizes are): one limit for the whole run, applied to what it uploads and to what it downloads separately (README: Limiting bandwidth)
       --max-delete=N            With --delete, delete nothing (and exit 1) if there are more than N to delete
 
 Args:
@@ -2508,6 +2513,33 @@ goes in 64 MiB parts unless `--part-size` or `--expected-size` says otherwise ([
 whole, so a high threshold uses more memory too. Server-side S3 to S3 copies (no `--dest-profile`) and `--tar` keep
 their own part sizes. At the default part size, downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](#concurrency).
 
+### Limiting bandwidth (--max-bandwidth)
+`cp`, `mv`, `sync` and `cat`.
+
+```
+s3kor sync --max-bandwidth=2MB/s ./photos s3://bucket/photos
+s3kor cat --max-bandwidth=500KB/s s3://bucket/logs/app.log.gz | gunzip | grep ERROR
+```
+
+`--max-bandwidth=RATE` keeps a run from filling a link that others use. The rate is in **bytes** per second: a size as
+`--part-size` takes it (`20MB`, `20mb`, `500KiB`, powers of 1,024), with or without `/s`. A rate in bits (`100Mbit/s`, `100Mb/s`,
+`100Mbps`) is refused, so divide a link's advertised speed by 8: 20 megabits per second is about `2400KB/s`. The least is
+`8KB/s`.
+
+- **One limit for the whole run:** every object, part and retry shares it. What a run uploads and what it downloads are
+  limited separately, each to the rate, so a copy with `--dest-profile`, which downloads each object and uploads it again,
+  can use the rate both ways at once.
+- **What counts** is the content of requests and responses, listings included, but not the headers and encryption
+  around them, which add a few percent for large objects and more for very small ones. The average keeps to the rate, but
+  the operating system sends in bursts.
+- **No effect on an S3 to S3 copy that runs inside AWS** (without `--dest-profile`), which doesn't use your link. s3kor
+  says so on stderr, unless the output is silent.
+- **Fewer objects at once on a slow limit:** S3 closes a connection that sends nothing for about 20 seconds, so s3kor
+  copies at most one object at once for each 80 KB/s of the limit, whatever `-c` says, and at least one: 12 at `1MB/s`,
+  and the default 256 from `20MB/s` up. A large object still goes in up to 5 parts at once. `cat`, `cp` to `-` and the large
+  objects of `--tar` fetch one range at once for each 1 MB/s, and at least 2, so that the first of an object isn't
+  held up by the ranges after it.
+
 ### Object properties (--content-type, --metadata, --tags and more)
 `cp`, `mv` and `sync`.
 
@@ -2788,7 +2820,8 @@ find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucke
   the second; from a local folder it either fails or uploads the file again. `restore` restores and counts it once. `rm`
   sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete marker.
 - **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
-  GET. `rm` sends only its deletes, up to 1,000 keys in each.
+  GET. A slow `--max-bandwidth` on `cp` or `mv` lowers that ([Limiting bandwidth](#limiting-bandwidth---max-bandwidth)).
+  `rm` sends only its deletes, up to 1,000 keys in each.
 - **Memory** doesn't grow with the list, but for `mv`'s record of what it moves, as with `-r`, and what `restore`
   keeps: every key it has read, and its plan.
 - **Refused with it** (exit `2`): `-r`, wildcards in the source (give `--raw` if they're part of its name),

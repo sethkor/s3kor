@@ -225,6 +225,7 @@ type awsSession struct {
 	accelerate   bool
 	requestPayer bool
 	insecure     bool
+	bandwidth    *bandwidth // --max-bandwidth, shared with --dest-profile's session; nil without it (bandwidth.go)
 }
 
 // s3Client makes an S3 client from the session; optFns are applied last. A client with a custom endpoint, from
@@ -250,6 +251,9 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		traceListing(o)
 		if n := maxConnections(runtime.GOOS, threadLimit()); n > 0 {
 			limitConnections(o, n)
+		}
+		if s.bandwidth != nil {
+			o.HTTPClient = s.bandwidth.client(o.HTTPClient) // last: what's above sets up the SDK's own client
 		}
 	}}, optFns...)
 	return s3.NewFromConfig(s.cfg, fns...)
