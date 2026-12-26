@@ -27,8 +27,8 @@ func makeLinks(t *testing.T, root string, links map[string]string) {
 // merge-join's.
 var linkRuns = []string{"cp -r", "sync", "sync --no-merge-join"}
 
-// dryRunUpload runs one of linkRuns from src to s3://bucket/p, which has no objects, as a dry run, and gives the keys it
-// would upload, below p/.
+// dryRunUpload runs one of linkRuns from src to s3://bucket/p, which has no objects, as a dry run, and gives the keys
+// it would upload, below p/.
 func dryRunUpload(t *testing.T, run, src string, opts ...copierOption) ([]string, *recordingReporter, error) {
 	t.Helper()
 	rec := &recordingReporter{}
@@ -167,7 +167,8 @@ func TestFollowSymlinksLocalSide(t *testing.T) {
 	if got, want := names(t, side.level("ld/")), []string{"ld/e/", "ld/g"}; !slices.Equal(got, want) {
 		t.Errorf("level ld/ %q, want %q", got, want)
 	}
-	if got, want := names(t, side.span([]string{"d/up/", "lo/sub/", "lo/sub/back/", "no/"})), []string{"lo/sub/y"}; !slices.Equal(got, want) {
+	folders := []string{"d/up/", "lo/sub/", "lo/sub/back/", "no/"}
+	if got, want := names(t, side.span(folders)), []string{"lo/sub/y"}; !slices.Equal(got, want) {
 		t.Errorf("folders walked %q, want %q", got, want)
 	}
 	if len(cp.errors) != 0 {
@@ -427,17 +428,27 @@ func TestFollowSymlinksMoveKeepsLink(t *testing.T) {
 	}
 }
 
-// mv of a source folder that is itself a link removes that link, and nothing in the folder.
+// mv of a source folder that is itself a link removes that link, and nothing in the folder, with a slash after the name
+// too, which the system takes as the folder. One that is a link to a file removes the link.
 func TestFollowSymlinksMoveSource(t *testing.T) {
-	outside, dir := t.TempDir(), t.TempDir()
-	writeTree(t, outside, []string{"d/x"})
-	makeLinks(t, dir, map[string]string{"link": outside})
-	keys, _, err := moveLinks(t, filepath.Join(dir, "link"), "")
-	if err != nil || !slices.Equal(keys, []string{"d/x"}) {
-		t.Errorf("uploaded %q, %v; want d/x", keys, err)
-	}
-	if exists(filepath.Join(dir, "link")) || !exists(filepath.Join(outside, "d", "x")) {
-		t.Error("want the link removed and the folder's file kept")
+	for _, tc := range []struct {
+		target, source string
+		want           []string
+	}{
+		{"", "link", []string{"d/x", "f"}},
+		{"", "link" + string(filepath.Separator), []string{"d/x", "f"}},
+		{"f", "link", []string{"link"}},
+	} {
+		outside, dir := t.TempDir(), t.TempDir()
+		writeTree(t, outside, []string{"d/x", "f"})
+		makeLinks(t, dir, map[string]string{"link": filepath.Join(outside, tc.target)})
+		keys, rec, err := moveLinks(t, dir+string(filepath.Separator)+tc.source, "")
+		if err != nil || !slices.Equal(keys, tc.want) || len(rec.notes) != 0 {
+			t.Errorf("%s to %q: uploaded %q, notes %q, %v; want %q alone", tc.source, tc.target, keys, rec.notes, err, tc.want)
+		}
+		if exists(filepath.Join(dir, "link")) || !exists(filepath.Join(outside, "d", "x")) || !exists(filepath.Join(outside, "f")) {
+			t.Errorf("%s to %q: want the link removed, and what it points to kept", tc.source, tc.target)
+		}
 	}
 }
 
@@ -470,6 +481,98 @@ func TestFollowSymlinksGone(t *testing.T) {
 		side := localSide{sy: &BucketSyncer{BucketCopier: cp}, root: src, source: true, follow: follow}
 		if got := side.read("ld/"); len(got) != 0 || (len(cp.errors) == 1) != follow {
 			t.Errorf("follow %v: read %v and %d failures, want a failure with it alone", follow, got, len(cp.errors))
+		}
+	}
+}
+
+// The same where the merge-join asks for the folder by name, having read its link in the level above: each way it asks
+// reports the link, or a folder gone from below one, rather than take the source to have nothing there.
+func TestFollowSymlinksGoneByName(t *testing.T) {
+	src, outside := t.TempDir(), t.TempDir()
+	makeLinks(t, src, map[string]string{"gone": "nowhere", "ld": outside})
+	for name, ask := range map[string]func(side localSide, folder string){
+		"level":    func(side localSide, folder string) { names(t, side.level(folder)) },
+		"span":     func(side localSide, folder string) { names(t, side.span([]string{folder})) },
+		"tail":     func(side localSide, folder string) { names(t, side.tail(folder+"x/")) },
+		"inFolder": func(side localSide, folder string) { side.inFolder(folder, nil) },
+	} {
+		cp := &BucketCopier{errors: make(chan copyError, 10), rep: &recordingReporter{}}
+		cp.source.Path, cp.links.follow = src, true
+		side := localSide{sy: &BucketSyncer{BucketCopier: cp}, root: src, source: true, follow: true,
+			onLink: cp.linkNotFollowed, first: &topLevel{levels: map[string][]localEntry{}},
+			names: &folderNames{byDir: map[string]map[string]bool{}}}
+		writeTree(t, outside, []string{"was/x"})
+		if got := names(t, side.level("ld/")); !slices.Equal(got, []string{"ld/was/"}) {
+			t.Fatalf("level ld/ %q, want ld/was/", got)
+		}
+		if err := os.RemoveAll(filepath.Join(outside, "was")); err != nil { // as when a disk is unmounted
+			t.Fatal(err)
+		}
+		ask(side, "gone/")
+		if len(cp.errors) != 1 {
+			t.Errorf("%s of a link to a folder that has gone: %d failures, want 1", name, len(cp.errors))
+		}
+		ask(side, "gone/")
+		ask(side, "no/")
+		ask(side, "ld/no/")
+		if len(cp.errors) != 1 {
+			t.Errorf("%s: %d failures once asked for it again, and for folders never there, want 1", name, len(cp.errors))
+		}
+		ask(side, "ld/was/")
+		if len(cp.errors) != 2 {
+			t.Errorf("%s of a folder that has gone below a link: %d failures, want 1 more", name, len(cp.errors)-1)
+		}
+	}
+}
+
+// sync --delete --follow-symlinks where the join goes by folder, or by key range, from a source of links: it deletes what
+// the links don't hold, and nothing once one can't be followed.
+func TestFollowSymlinksJoins(t *testing.T) {
+	outside := t.TempDir()
+	writeTree(t, outside, []string{"x", "sub/y"})
+	file := filepath.Join(outside, "x")
+	for _, tc := range []struct {
+		name  string
+		links map[string]string
+		keys  []string
+		want  []string
+	}{
+		{"by folder", map[string]string{"la": outside, "lb": outside, "lc": outside},
+			[]string{"la/gone", "la/sub/y", "la/x", "lb/sub/gone", "lb/sub/y", "lb/x", "lc/sub/y", "lc/x", "ld/z"},
+			[]string{"la/gone", "lb/sub/gone", "ld/z"}},
+		{"by key range", map[string]string{"a": file, "b": file, "c": file, "d": file, "e": file},
+			[]string{"a", "b", "bb", "c", "d", "dd", "e", "ee"}, []string{"bb", "dd", "ee"}},
+	} {
+		for _, dangling := range []bool{false, true} {
+			src := t.TempDir()
+			makeLinks(t, src, tc.links)
+			want := tc.want
+			if dangling {
+				makeLinks(t, src, map[string]string{"zz": "nowhere"})
+				want = nil
+			}
+			stub, rec := &bucketsStub{pageSize: 2, buckets: map[string][]stubObject{}}, &recordingReporter{}
+			for _, key := range tc.keys {
+				stub.buckets["dst"] = append(stub.buckets["dst"], stubObject{"p/" + key, "2099-01-01T00:00:00.000Z"})
+			}
+			sy, err := NewSync(false, src, "s3://dst/p", 4, rec, offlineSessionWith(t, stub.client()), uploadTemplate(), "",
+				false, withFollowSymlinks(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.withDelete(-1)
+			waitOrFail(t, func() { err = sy.sync() })
+			if (err != nil) != dangling {
+				t.Errorf("%s, dangling %v: %v", tc.name, dangling, err)
+			}
+			var deleted []string
+			for _, key := range stub.deleted {
+				deleted = append(deleted, strings.TrimPrefix(key, "dst/p/"))
+			}
+			slices.Sort(deleted)
+			if !slices.Equal(deleted, want) {
+				t.Errorf("%s, dangling %v: deleted %q, want %q", tc.name, dangling, deleted, want)
+			}
 		}
 	}
 }

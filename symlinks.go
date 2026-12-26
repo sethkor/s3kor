@@ -96,22 +96,27 @@ func followLink(root, rel string) (os.FileInfo, error) {
 	return info, nil
 }
 
-// linkBlocks reports whether a folder from root down to root/rel is a link that --follow-symlinks doesn't go into.
-func linkBlocks(root, rel string) bool {
+// linkBlocks reports whether a folder from root down to root/rel is a link that --follow-symlinks doesn't go into:
+// refused is that link's path below root, "" if it is one to a file, which has nothing below it.
+func linkBlocks(root, rel string) (blocked bool, refused string) {
 	at := ""
 	for part := range strings.SplitSeq(strings.TrimSuffix(rel, "/"), "/") {
 		at = filepath.Join(at, part)
 		info, err := os.Lstat(filepath.Join(root, at))
 		if err != nil {
-			return false // missing: an empty side anyway
+			return false, "" // reached finds out why
 		}
 		if isLink(info) {
-			if target, err := followLink(root, at); err != nil || !target.IsDir() {
-				return true
+			target, err := followLink(root, at)
+			if err != nil {
+				return true, at
+			}
+			if !target.IsDir() {
+				return true, ""
 			}
 		}
 	}
-	return false
+	return false, ""
 }
 
 // linkSelected reports whether a link that isn't followed is worth a word: false if the key range, or an --exclude with
