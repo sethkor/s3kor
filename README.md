@@ -632,7 +632,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 |---|---|---|
 | `schema` | every object | The schema's version, `2` ([what changed from `1`](#upgrading-schema-2)). It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
 | `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `abort` (`rm --multi-part` or `--multi-part-only`: a multipart upload), `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `bucket` (`ls` with no argument), `multipart_upload` (`ls --multi-part`), `error` or `summary` |
-| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
+| `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, or a `--files-from` key that couldn't be read, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`, `s3://bucket/key:name` for one to S3). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's; with `reason` `link`, the destination's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
@@ -2538,9 +2538,10 @@ find . -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucket/photos
   ends the list early, which s3kor can't tell from its end: use a file, or `set -o pipefail`.
 - **A local source's paths** may start with `./`. One that is absolute or goes above the source through `..` fails, as does
   one naming a folder: list the files in it. A listed symbolic link is followed, as one given as the source is.
-- **A key listed twice** is copied twice; `mv` fails the second, as its source has gone or is being moved; `restore`
-  restores it once. `rm` sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete marker.
-  `sort -u` the list if it may have any.
+- **List a key once:** `sort -u` a list that may have any twice. `cp` copies such a key twice, and two downloads write
+  one file at once, so if either fails, the file may be missing or incomplete (the run exits `1`). `mv` from S3 fails
+  the second; from a local folder it either fails or uploads the file again. `restore` restores it once. `rm` sends it
+  once per batch of 1,000, and in a versioned bucket each delete adds a delete marker.
 - **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
   GET. `rm` sends only its deletes, up to 1,000 keys in each.
 - **Memory** doesn't grow with the list, but for `mv`'s record of its destinations and the archived objects in
@@ -2552,8 +2553,9 @@ find . -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucket/photos
   take a list: with `--delete`, part of a source would delete the rest of the destination.
 
 To retry what failed, run with `--output=json` and pick the failed objects from its records with
-[jq](https://jqlang.org): an `error` record names the object in `src` for a download, `rm` or `restore`, and in `dst` for an
-upload or an S3 to S3 copy ([JSON output](#json-output)).
+[jq](https://jqlang.org): an `error` record names the object in `src` for a download, `rm` or `restore`, and in `dst` for
+an upload. For an S3 to S3 copy it is `dst`, or `src` where a listed key couldn't be read; a multipart copy gives both
+([JSON output](#json-output)).
 
 ```
 s3kor --output=json cp -r s3://bucket/photos/ ./photos > run.json
@@ -2563,10 +2565,15 @@ s3kor cp --files-from failed.txt s3://bucket/photos/ ./photos
 s3kor --output=json cp -r ./photos s3://bucket/photos > run.json
 jq -r 'select(.op == "error") | .dst // empty | ltrimstr("s3://bucket/photos/")' run.json > failed.txt
 s3kor cp --files-from failed.txt ./photos s3://bucket/photos
+
+s3kor --output=json cp -r s3://bucket/photos/ s3://other/backup > run.json
+jq -r 'select(.op == "error") | .src // .dst // empty | ltrimstr("s3://bucket/photos/") | ltrimstr("s3://other/backup/")' run.json > failed.txt
+s3kor cp --files-from failed.txt s3://bucket/photos/ s3://other/backup
 ```
 
-Some errors name no object (a file that couldn't be opened, a listing that failed), so look at those yourself: `jq
-'select(.op == "error" and .src == null and .dst == null)' run.json`. For keys with newlines, use `jq --raw-output0`
+Some errors name no object, so look at those yourself: `jq 'select(.op == "error" and .src == null and .dst == null)'
+run.json`. They are a file that couldn't be opened, a listing that failed, and a whole request of `rm`'s that failed, one
+error for up to 1,000 keys: run `rm` again with the list it had. For keys with newlines, use `jq --raw-output0`
 (jq 1.7) and `--from0`.
 
 ## Not supported yet

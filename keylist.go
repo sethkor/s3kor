@@ -226,7 +226,7 @@ func (l *keyList) next() (item string, ok bool, err error) {
 				return "", false, fmt.Errorf("line %d has a NUL in it, which no key has: give --from0 if the list has a NUL "+
 					"after each key, or save it as UTF-8", l.read)
 			}
-			if strings.TrimSpace(item) == "" {
+			if strings.Trim(item, " \t") == "" {
 				continue
 			}
 		}
@@ -254,8 +254,8 @@ func listedKeyError(uri string, err error) error {
 	return objectError{err: fmt.Errorf("%s: %w", uri, err), src: uri}
 }
 
-// errNoSuchObject is a listed key that isn't there.
-var errNoSuchObject = errors.New("no such object")
+// errNoSuchObject is a listed key that isn't there. A HeadObject has no body, so its 404 doesn't say whether the bucket is.
+var errNoSuchObject = errors.New("no such object (or bucket)")
 
 // withKeyList makes the copier copy list's keys, or a local source's files, rather than what a listing or walk finds
 // (nil: no list).

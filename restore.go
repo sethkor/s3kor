@@ -402,9 +402,13 @@ func (r *restorer) check(c planCounts) error {
 			"copy stays readable, billed as STANDARD storage meanwhile", plural(c.needDays, "object"))
 	}
 	if c.noExpedited > 0 && types.Tier(r.tier) == types.TierExpedited {
+		leaveOut := "with --exclude"
+		if r.list != nil {
+			leaveOut = "of the list"
+		}
 		return fmt.Errorf("--tier Expedited can't restore the %s in DEEP_ARCHIVE or Intelligent-Tiering's Deep "+
-			"Archive Access tier: give --tier Standard or Bulk, or leave them out with --exclude",
-			plural(c.noExpedited, "object"))
+			"Archive Access tier: give --tier Standard or Bulk, or leave them out %s",
+			plural(c.noExpedited, "object"), leaveOut)
 	}
 	return nil
 }

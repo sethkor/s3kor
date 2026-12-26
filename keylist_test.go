@@ -188,7 +188,7 @@ func TestKeyListNext(t *testing.T) {
 		{name: "blank lines between", list: "\na\n\nb\n\n", want: []string{"a", "b"}},
 		{name: "CRLF", list: "a\r\nb\r\nc\r", want: []string{"a", "b", "c"}},
 		{name: "one CR is the line end's, another the key's", list: "a\r\r\n", want: []string{"a\r"}},
-		{name: "spaces kept", list: " a \n", want: []string{" a "}},
+		{name: "spaces kept", list: " a \n\u3000\n", want: []string{" a ", "\u3000"}},
 		{name: "a byte order mark", list: "\uFEFFa\n\uFEFFb\n", want: []string{"a", "\uFEFFb"}},
 		{name: "not a pattern, a comment or a quote", list: "a*?\n#b\n\"c\"\n", want: []string{"a*?", "#b", `"c"`}},
 		{name: "twice", list: "a\na\n", want: []string{"a", "a"}},
@@ -490,10 +490,10 @@ func TestCpFilesFromS3(t *testing.T) {
 		if exitCode(err) != exitFailed || failureCount(err) != 1 || !strings.Contains(err.Error(), "s3://b/p/gone: no such object") {
 			t.Errorf("exit %d, %v; want 1 and the missing key", exitCode(err), err)
 		}
-		if len(rec.failures) == 1 {
-			if src, _, _ := failedObject(rec.failures[0]); src != "s3://b/p/gone" {
-				t.Errorf("the failure's src is %q", src)
-			}
+		if len(rec.failures) != 1 {
+			t.Errorf("failures %v, want one", rec.failures)
+		} else if src, _, _ := failedObject(rec.failures[0]); src != "s3://b/p/gone" {
+			t.Errorf("the failure's src is %q", src)
 		}
 		if len(rec.events) != 2 || rec.objects != 2 || rec.bytes != int64(len("body of b/p/a.txt")+len("body of b/p/sub/b.txt")) {
 			t.Errorf("%d events, %d objects of %d bytes found; want 2 of each", len(rec.events), rec.objects, rec.bytes)
