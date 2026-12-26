@@ -34,10 +34,10 @@ type BucketSyncer struct {
 	// goroutines, under excludedMu.
 	excludedAt map[string]struct{}
 	excludedMu sync.Mutex
-	// linked holds, local to S3 with --delete, each symbolic link the walk found below the source folder: its
-	// destination key, to the link's local path. --delete keeps that key and every key under it (linkedKept), as the
-	// walk neither uploads nor follows a link (https://github.com/sethkor/s3kor/issues/146). The walk adds to it in
-	// its own goroutines, under excludedMu.
+	// linked holds, local to S3 with --delete, each symbolic link the walk found below the source folder and didn't
+	// follow: its destination key, to the link's local path. --delete keeps that key and every key under it
+	// (linkedKept), as the walk doesn't say what it leads to (https://github.com/sethkor/s3kor/issues/146). The walk
+	// adds to it in its own goroutines, under excludedMu.
 	linked   map[string]string
 	linkHits []linkHit // what deleteCandidates kept for linked, which linkedKept reports
 
@@ -86,7 +86,7 @@ var minNanoTime, maxNanoTime = time.Unix(0, math.MinInt64+1), time.Unix(0, math.
 
 // modifiedNanos is t in Unix nanoseconds. A missing time (zero) is older than any other, so it never skips a copy, and
 // a time UnixNano can't hold is clamped to its range, so it keeps its order rather than wrapping: two such times
-// compare equal, and an equal time copies.
+// compare equal, which sameTime doesn't take for the same time.
 func modifiedNanos(t time.Time) int64 {
 	switch {
 	case t.IsZero():
@@ -219,13 +219,14 @@ func (sy *BucketSyncer) syncFileToS3() {
 		return
 	}
 
-	var onLink func(string)
+	onLink := sy.linkNotFollowed
 	// sync --delete only: compare (seen without deleteExtra) still reports a key under a link as only in the
 	// destination, never as agreement. Recorded before the selection, so a link --exclude leaves out still keeps its
 	// keys: what --delete can't see, it doesn't delete.
 	if sy.deleteExtra {
 		sy.linked = make(map[string]string)
 		onLink = func(path string) {
+			sy.linkNotFollowed(path)
 			local, key := sy.uploadPaths(fileJob{path: path})
 			sy.excludedMu.Lock()
 			sy.linked[key] = local
@@ -268,7 +269,7 @@ func (sy *BucketSyncer) mapFileToS3(onLink func(string),
 	wg.Add(1)
 	go sy.obj2Map(&wg)
 
-	go walkFilesLinks(sy.source.Path, sy.sel, sy.files, sy.fileCounter, sy.errors, onLink)
+	go sy.walkSource(onLink)
 	sy.reportTotals(func() { foundFiles(sy.rep, sy.fileCounter) })
 
 	//wait here until the destination listing is complete
@@ -481,6 +482,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 	}
 
 	sy.files = make(chan fileJob, bigChanSize)
+	sy.times = newObjectTimes(sy.rep)
 
 	// Some BucketCopier attributes not used for syncing We should zero them so the gc frees
 	// them up

@@ -16,7 +16,7 @@ import (
 
 func init() {
 	wantFlags["compare"] = append([]string{"quiet q false", "concurrent c 30", "dest-profile  ", "checksum  false",
-		"strict  false", "merge-join  true", "parallel-listing  true"},
+		"strict  false", "follow-symlinks  false", "merge-join  true", "parallel-listing  true"},
 		selectFlagNames...)
 }
 

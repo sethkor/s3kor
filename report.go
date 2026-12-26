@@ -98,7 +98,7 @@ const reasonArchived = "archived"
 const reasonNoVersion = "no_version"
 
 // reasonLink is a kept record's reason when sync --delete keeps a destination key because a symbolic link in the
-// local source names it, or a folder it is under (linkedKept): the walk neither uploads nor follows links.
+// local source that wasn't followed (--follow-symlinks) names it, or a folder it is under (linkedKept).
 const reasonLink = "link"
 
 // layout is what the progress bars show: an object count, and a byte count where the totals are known.

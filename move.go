@@ -135,6 +135,8 @@ type moveReporter struct {
 	// unconditional is set once the endpoint has answered 501 to a delete's If-Match: deleteObject sends no more, but
 	// for a source checkNotSource found gone.
 	unconditional atomic.Bool
+	// keepSource, when set (linkMoves), reports whether a local source whose copy has been checked is to stay.
+	keepSource func(path string) bool
 }
 
 func (m *moveReporter) done(ev objectEvent) {
@@ -212,6 +214,9 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 			return err
 		}
 		return m.deleteObject(ctx, bucket, key, ev, gone)
+	}
+	if m.keepSource != nil && m.keepSource(ev.src) {
+		return nil
 	}
 	if err := os.Remove(ev.src); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)

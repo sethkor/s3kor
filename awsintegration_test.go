@@ -572,8 +572,9 @@ type awsHead struct {
 	ServerSideEncryption string
 	SSEKMSKeyId          string
 	VersionId            string
-	ChecksumCRC32        string
+	ChecksumCRC64NVME    string
 	ChecksumType         string
+	LastModified         string // RFC 3339, as the aws CLI gives it
 }
 
 func awsHeadObject(t *testing.T, bucket, key string, args ...string) awsHead {
@@ -584,6 +585,15 @@ func awsHeadObject(t *testing.T, bucket, key string, args ...string) awsHead {
 		h.StorageClass = "STANDARD"
 	}
 	return h
+}
+
+// checkFullChecksum checks that an object s3kor wrote in parts has a full-object CRC64NVME checksum
+// (https://github.com/sethkor/s3kor/issues/368).
+func checkFullChecksum(t *testing.T, h awsHead) {
+	t.Helper()
+	if h.ChecksumCRC64NVME == "" || h.ChecksumType != "FULL_OBJECT" || partSuffix(h.ETag) == "" {
+		t.Errorf("CRC64NVME %q (%s), ETag %s; want a full-object checksum, in parts", h.ChecksumCRC64NVME, h.ChecksumType, h.ETag)
+	}
 }
 
 func awsObjectTags(t *testing.T, bucket, key string) map[string]string {
@@ -890,8 +900,8 @@ func partSuffix(etag string) string {
 	return ""
 }
 
-// TestAWSSyncChecksum: sync --checksum against objects in parts, whose checksums are composite (a checksum of the
-// parts' checksums, with -N), which the emulators don't all give.
+// TestAWSSyncChecksum: sync --checksum against objects in parts, whose CRC64NVME checksum is of the whole object
+// whatever their part size; the emulators, on a custom endpoint, get a composite CRC32 instead.
 func TestAWSSyncChecksum(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
@@ -904,7 +914,25 @@ func TestAWSSyncChecksum(t *testing.T) {
 	}
 	s3korAWS(t, "sync", dir, s3uri(awsMain, p))
 	h := awsHeadObject(t, awsMain, p+"big.bin")
-	t.Logf("uploaded: ETag %s, CRC32 %q (%s)", h.ETag, h.ChecksumCRC32, h.ChecksumType)
+	checkFullChecksum(t, h)
+
+	// The same content in parts of another size, and in one CopyObject: the ETags differ, the checksum doesn't, so
+	// compare can tell that they match.
+	s3korAWS(t, "cp", "--part-size", "6MiB", file, s3uri(awsMain, p+"other/"))
+	other := awsHeadObject(t, awsMain, p+"other/big.bin")
+	checkFullChecksum(t, other)
+	if other.ETag == h.ETag || other.ChecksumCRC64NVME != h.ChecksumCRC64NVME {
+		t.Errorf("in 6 MiB parts: ETag %s, CRC64NVME %s; in 5 MiB parts: %s, %s; want only the ETags to differ",
+			other.ETag, other.ChecksumCRC64NVME, h.ETag, h.ChecksumCRC64NVME)
+	}
+	s3korAWS(t, "cp", s3uri(awsMain, p+"big.bin"), s3uri(awsMain, p+"one/"))
+	s3korAWS(t, "compare", "--checksum", "--strict", dir, s3uri(awsMain, p+"other/"))
+	s3korAWS(t, "compare", "--checksum", "--strict", s3uri(awsMain, p+"other/"), s3uri(awsMain, p+"one/"))
+
+	// The golden object in parts has a composite CRC32, as s3kor's uploads had before: a local copy still compares by it.
+	parts, down := s3uri(awsStaging, stagingset.GoldenPrefix+"multipart/"), t.TempDir()
+	s3korAWS(t, "sync", parts, down)
+	s3korAWS(t, "compare", "--checksum", "--strict", parts, down)
 
 	// Touched, not changed: newer than the object, so only the checksum says it's the same.
 	later := time.Now().Add(time.Hour)
@@ -927,7 +955,40 @@ func TestAWSSyncChecksum(t *testing.T) {
 	}
 }
 
-// TestAWSSync: up and down, a repeat transferring nothing.
+// checkFileTimes fails unless the files in dir are those times names, by their paths below dir, each modified at its time
+// (RFC 3339) to the nanosecond: S3's are whole seconds, which the runner's file system keeps.
+func checkFileTimes(t *testing.T, dir string, times map[string]string) {
+	t.Helper()
+	if files, want := awsFiles(t, dir), slices.Sorted(maps.Keys(times)); len(files) == 0 || !slices.Equal(files, want) {
+		t.Fatalf("files %q, want %q", files, want)
+	}
+	for f, listed := range times {
+		modified, err := time.Parse(time.RFC3339, listed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f))); err != nil || !info.ModTime().Equal(modified) {
+			t.Errorf("%s: %v, %v; want it modified at its object's Last-Modified, %s", f, info, err, modified)
+		}
+	}
+}
+
+// listTimes is the Last-Modified of each object under prefix, by its key below it, from a listing: the one sync sets.
+func listTimes(t *testing.T, bucket, prefix string) map[string]string {
+	t.Helper()
+	var out struct {
+		Contents []struct{ Key, LastModified string }
+	}
+	awsJSON(t, &out, "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", prefix)
+	times := make(map[string]string)
+	for _, o := range out.Contents {
+		times[strings.TrimPrefix(o.Key, prefix)] = o.LastModified
+	}
+	return times
+}
+
+// TestAWSSync: up and down, a repeat transferring nothing; a file synced down has its object's time
+// (https://github.com/sethkor/s3kor/issues/366), so that syncing it back up transfers nothing either.
 func TestAWSSync(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
@@ -944,8 +1005,33 @@ func TestAWSSync(t *testing.T) {
 		src := s3uri(awsMain, golden(stagingset.GoldenPrefix))
 		s3korAWS(t, "sync", src, dir)
 		checkDir(t, downloaded(dir, golden(stagingset.GoldenPrefix)), stagingset.GoldenPrefix)
+		checkFileTimes(t, downloaded(dir, golden(stagingset.GoldenPrefix)), listTimes(t, awsMain, golden(stagingset.GoldenPrefix)))
 		if s := summary(t, s3korAWS(t, "sync", "--output", "json", src, dir)); count(s.Objects) != 0 {
 			t.Errorf("a repeat sync down copied %d objects, want 0", count(s.Objects))
+		}
+	})
+	// Under a prefix of its own, not the golden set, which other tests read: a failure here writes the objects again.
+	t.Run("down and back up", func(t *testing.T) {
+		prefix, dir := p+"trip/", t.TempDir()
+		s3korAWS(t, "sync", awsLocalTree(t), s3uri(awsMain, prefix))
+		s3korAWS(t, "sync", s3uri(awsMain, prefix), dir)
+		synced := downloaded(dir, prefix)
+		checkDir(t, synced, stagingset.GoldenPrefix+"tree/")
+		// HeadObject's times here, as every object is in one part. One in parts, as the golden set has, might not give the
+		// same second there as in a listing, so "down" takes the listing's.
+		times := make(map[string]string)
+		for _, f := range goldenUnder(stagingset.GoldenPrefix + "tree/") {
+			times[f] = awsHeadObject(t, awsMain, prefix+f).LastModified
+		}
+		checkFileTimes(t, synced, times)
+		if s := summary(t, s3korAWS(t, "sync", "--output", "json", s3uri(awsMain, prefix), dir)); count(s.Objects) != 0 {
+			t.Errorf("a repeat sync down copied %d objects, want 0", count(s.Objects))
+		}
+		// An equal time is up to date for an upload too (equalTimeSkips). If that is ever for downloads alone, this
+		// becomes the number of files, int64(len(times)).
+		wantUp := int64(0)
+		if s := summary(t, s3korAWS(t, "sync", "--output", "json", synced, s3uri(awsMain, prefix))); count(s.Objects) != wantUp {
+			t.Errorf("syncing back up copied %d objects, want %d", count(s.Objects), wantUp)
 		}
 	})
 }
@@ -1337,6 +1423,7 @@ func TestAWSBigCopy(t *testing.T) {
 	if h.ContentLength != big.Size || partSuffix(h.ETag) == "" {
 		t.Errorf("copy: %d bytes, ETag %s; want %d bytes, in parts", h.ContentLength, h.ETag, big.Size)
 	}
+	checkFullChecksum(t, h)
 	s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p))
 	var vers struct{ Versions, DeleteMarkers []struct{ Key string } }
 	awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMain, "--prefix", p)

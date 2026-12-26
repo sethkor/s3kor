@@ -42,6 +42,7 @@ var (
 	restoreVersionID    *string
 	restoreSelect       *selectFlags
 	restorePath         *string
+	restoreKeyList      *keyListFlags
 
 	restoreParallelListing *bool
 )
@@ -70,6 +71,7 @@ func init() {
 	restoreVersionID = versionIDFlag(restoreCmd.Flag("version-id", "Restore this version of the object; without -r").
 		PlaceHolder("ID"))
 	restoreSelect = selectFlagsFor(restoreCmd)
+	restoreKeyList = keyListFlagsFor(restoreCmd, listedMissingHelp)
 	restorePath = restoreCmd.Arg("S3Uri", "s3://bucket/key, or with -r s3://bucket/prefix").Required().String()
 	addCommand(restoreCmd, command{run: runRestore, quiet: restoreQuiet})
 }
@@ -100,6 +102,8 @@ type restoreOptions struct {
 	estimate bool // --estimate: price the plan (estimate.go)
 	// serialListing is --no-parallel-listing (BucketLister.serial).
 	serialListing bool
+	// list, when set (--files-from), is the keys to restore, under the source (keylist.go).
+	list *keyList
 }
 
 // runRestore is restore.
@@ -116,15 +120,26 @@ func runRestore(sess *awsSession, rep reporter) error {
 	if restoreDaysSet && *restoreDays < 1 {
 		return asSetupError(fmt.Errorf("--days must be at least 1, not %d", *restoreDays))
 	}
-	if !*restoreYes && !*restoreStatus && !*pDryRun && !isConsole(os.Stdin) {
+	asks := !*restoreYes && !*restoreStatus && !*pDryRun
+	if asks && restoreKeyList.file == stdio {
+		return asSetupError(errors.New("--files-from - reads the list from stdin, where restore would read the answer to " +
+			"its question: give --yes to restore without asking"))
+	}
+	if asks && !isConsole(os.Stdin) {
 		// Refused before the walk, whose HeadObjects are billed: it couldn't end in a restore. isConsole, not
 		// isTerminal: stdin on /dev/null (NUL on Windows), as under cron or systemd, is a character device too.
 		return asSetupError(errNoTerminalYes)
 	}
+	list, err := restoreKeyList.open(*restorePath, *restoreRecursive, false, restoreSelect,
+		ruledOut{"version-id", *restoreVersionID != ""})
+	defer list.close()
+	if err != nil {
+		return asSetupError(err)
+	}
 	r, err := newRestorer(sess, *pDetectRegion, *restorePath, restoreOptions{recursive: *restoreRecursive,
 		versionID: *restoreVersionID, days: *restoreDays, tier: *restoreTier, threads: *restoreConcurrent,
 		selFlags: restoreSelect, status: *restoreStatus, dryRun: *pDryRun, yes: *restoreYes,
-		estimate: *restoreEstimateFlag, serialListing: !*restoreParallelListing})
+		estimate: *restoreEstimateFlag, serialListing: !*restoreParallelListing, list: list})
 	if err != nil {
 		return asSetupError(err)
 	}
@@ -219,7 +234,7 @@ func newRestorer(sess *awsSession, detectRegion bool, uri string, o restoreOptio
 	if err != nil {
 		return nil, err
 	}
-	if !o.recursive && !sel.hasPattern() && (len(u.Path) < 2 || strings.HasSuffix(u.Path, "/")) {
+	if o.list == nil && !o.recursive && !sel.hasPattern() && (len(u.Path) < 2 || strings.HasSuffix(u.Path, "/")) {
 		return nil, errors.New("must pass an object in the bucket to restore, not just the bucket name or a folder, " +
 			"or use --recursive instead")
 	}
@@ -387,15 +402,20 @@ func (r *restorer) check(c planCounts) error {
 			"copy stays readable, billed as STANDARD storage meanwhile", plural(c.needDays, "object"))
 	}
 	if c.noExpedited > 0 && types.Tier(r.tier) == types.TierExpedited {
+		leaveOut := "with --exclude"
+		if r.list != nil {
+			leaveOut = "of the list"
+		}
 		return fmt.Errorf("--tier Expedited can't restore the %s in DEEP_ARCHIVE or Intelligent-Tiering's Deep "+
-			"Archive Access tier: give --tier Standard or Bulk, or leave them out with --exclude",
-			plural(c.noExpedited, "object"))
+			"Archive Access tier: give --tier Standard or Bulk, or leave them out %s",
+			plural(c.noExpedited, "object"), leaveOut)
 	}
 	return nil
 }
 
-// plan walks what the restore names: the one object, with a HeadObject, or a listing, each archived object then read
-// with a HeadObject for its restore state. A listing that fails is returned; HeadObject failures go in the plan.
+// plan walks what the restore names: the one object, or each of --files-from's, with a HeadObject, or a listing, each
+// archived object then read with a HeadObject for its restore state. A listing (or list) that fails is returned;
+// HeadObject failures go in the plan.
 func (r *restorer) plan() (*restorePlan, error) {
 	p := &restorePlan{}
 	var mu sync.Mutex
@@ -412,7 +432,9 @@ func (r *restorer) plan() (*restorePlan, error) {
 		}
 	}
 	var err error
-	if !r.recursive && !r.sel.hasPattern() {
+	if r.list != nil {
+		err = r.planKeys(add)
+	} else if !r.recursive && !r.sel.hasPattern() {
 		r.planOne(strings.TrimPrefix(r.source.Path, "/"), add)
 	} else {
 		err = r.planListed(add)

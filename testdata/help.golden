@@ -237,6 +237,16 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
+      --files-from=FILE          Work on the keys that FILE lists (- for
+                                 stdin), and on nothing else: one per line,
+                                 each relative to the source, * and ? part
+                                 of the key. An empty list does nothing. A
+                                 listed key that isn't there counts as deleted,
+                                 as S3 doesn't say. (README: Working from a list
+                                 of keys)
+      --[no-]from0               The --files-from list has a NUL after each
+                                 key rather than a newline, so a key can have
+                                 newlines in it.
 
 Args:
   <S3Uri>  S3 URL
@@ -528,6 +538,11 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
+      --[no-]follow-symlinks     Follow the symbolic links in a local source
+                                 folder: each is taken as the file or folder
+                                 it points to, under its own name. Without
+                                 it they are skipped, with a note (README:
+                                 Symbolic links).
       --tar=FILE                 With -r from S3: write the objects as
                                  one tar archive to FILE (- for stdout,
                                  or s3://bucket/key to upload it) instead of a
@@ -577,6 +592,16 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
+      --files-from=FILE          Work on the keys that FILE lists (- for
+                                 stdin), and on nothing else: one per line,
+                                 each relative to the source, * and ? part
+                                 of the key. An empty list does nothing.
+                                 A listed key that isn't there fails on its own,
+                                 and the others go ahead. (README: Working from
+                                 a list of keys)
+      --[no-]from0               The --files-from list has a NUL after each
+                                 key rather than a newline, so a key can have
+                                 newlines in it.
 
 Args:
   <source>         file or s3 location, or - for stdin
@@ -760,6 +785,11 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
+      --[no-]follow-symlinks     Follow the symbolic links in a local source
+                                 folder: each is taken as the file or folder
+                                 it points to, under its own name. Without
+                                 it they are skipped, with a note (README:
+                                 Symbolic links).
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
@@ -868,6 +898,11 @@ Flags:
                                  destination's whole listing in memory instead,
                                  for a store that doesn't list keys in order
                                  (README: Memory and key order)
+      --[no-]follow-symlinks     Follow the symbolic links in a local source
+                                 folder: each is taken as the file or folder
+                                 it points to, under its own name. Without
+                                 it they are skipped, with a note (README:
+                                 Symbolic links).
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
@@ -1288,9 +1323,24 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
+      --[no-]follow-symlinks     Follow the symbolic links in a local source
+                                 folder: each is taken as the file or folder
+                                 it points to, under its own name. Without
+                                 it they are skipped, with a note (README:
+                                 Symbolic links).
       --version-id=VERSION-ID    Refused (exit 2): a move of one version would
                                  delete it for good. Run cp --version-id,
                                  then rm --version-id.
+      --files-from=FILE          Work on the keys that FILE lists (- for
+                                 stdin), and on nothing else: one per line,
+                                 each relative to the source, * and ? part
+                                 of the key. An empty list does nothing.
+                                 A listed key that isn't there fails on its own,
+                                 and the others go ahead. (README: Working from
+                                 a list of keys)
+      --[no-]from0               The --files-from list has a NUL after each
+                                 key rather than a newline, so a key can have
+                                 newlines in it.
 
 Args:
   <source>       file or s3 location
@@ -1449,6 +1499,16 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
+      --files-from=FILE          Work on the keys that FILE lists (- for
+                                 stdin), and on nothing else: one per line,
+                                 each relative to the source, * and ? part
+                                 of the key. An empty list does nothing.
+                                 A listed key that isn't there fails on its own,
+                                 and the others go ahead. (README: Working from
+                                 a list of keys)
+      --[no-]from0               The --files-from list has a NUL after each
+                                 key rather than a newline, so a key can have
+                                 newlines in it.
 
 Args:
   <S3Uri>  s3://bucket/key, or with -r s3://bucket/prefix
