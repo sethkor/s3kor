@@ -161,6 +161,7 @@ type s3Request struct {
 	query  url.Values
 	payer  string // its x-amz-request-payer header
 	signed bool   // whether it has an Authorization header
+	header http.Header
 }
 
 func (s3r s3Request) String() string {
@@ -172,7 +173,8 @@ func (rc *recorder) add(r *http.Request) {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	rc.reqs = append(rc.reqs, s3Request{method: r.Method, bucket: bucket, key: key, query: r.URL.Query(),
-		payer: r.Header.Get("X-Amz-Request-Payer"), signed: r.Header.Get("Authorization") != ""})
+		payer: r.Header.Get("X-Amz-Request-Payer"), signed: r.Header.Get("Authorization") != "",
+		header: r.Header.Clone()})
 }
 
 func (rc *recorder) take() []s3Request {
