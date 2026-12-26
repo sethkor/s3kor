@@ -12,7 +12,7 @@ import (
 // destinationHelp is cp's and mv's help on where a single source goes (https://github.com/sethkor/s3kor/issues/143).
 const destinationHelp = "Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder."
 
-// cpGiven is which of cp's upload flags were given. It's declared before the flags that set it: Go initialises
+// cpGiven is whether cp's --storage-class was given. It's declared before the flags that set it: Go initialises
 // package variables in order, and a flag waiting for this one would move to the end of --help.
 var cpGiven uploadFlagsGiven
 
@@ -25,9 +25,9 @@ var (
 	cpRecursive       = cp.Flag("recursive", "Recursively copy").Short('r').Default("False").Bool()
 	cpConcurrent      = concurrentFlag(cp, DefaultTransferConcurrent, transferConcurrentHelp)
 	cpParallelListing = parallelListingFlag(cp)
-	cpSSE             = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").IsSetByUser(&cpGiven.sse).Enum("AES256", "aws:kms")
+	cpSSE             = cp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.").PlaceHolder("AES256|aws:kms").Enum("AES256", "aws:kms")
 	cpSSEKMSKeyID     = cp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	cpACL             = cp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).IsSetByUser(&cpGiven.acl).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+	cpACL             = cp.Flag("acl", "Object ACL. Without it, none is sent.").Enum(string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
 		string(types.ObjectCannedACLBucketOwnerRead),
