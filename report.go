@@ -40,6 +40,8 @@ const (
 	opList     op = "list"  // ls, in the json output only
 	// opRestore is restore's: a restore requested (restore.go). What needed none is an opSkip with a reason.
 	opRestore op = "restore"
+	// opUndelete is undelete's: a key's delete markers removed, so its newest version is current again (undelete.go).
+	opUndelete op = "undelete"
 
 	// compare's (compare.go): a key only one side has, a pair that differs, and a pair that is the same.
 	opOnlySource op = "only_source"
@@ -74,7 +76,8 @@ type objectEvent struct {
 	// dstBytes is the destination's size, in compare's differs event.
 	dstBytes int64
 	// reason is why an opSkip skipped an object other than being up to date: reasonArchived, or restore's
-	// reasonNotArchived, reasonAlreadyRestored, reasonExpiryExtended or reasonInProgress. Empty otherwise.
+	// reasonNotArchived, reasonAlreadyRestored, reasonExpiryExtended or reasonInProgress, or undelete's reasonNoVersion.
+	// Empty otherwise.
 	reason string
 	// storageClass is an archived skip's storage class (archivedTier's, without the access tier), where S3's error
 	// gave it, or the object's storage class in restore's events; empty otherwise.
@@ -83,11 +86,16 @@ type objectEvent struct {
 	uploadID string
 	parts    int64
 	counted  bool // parts and bytes are known, even if 0
+	// markers is how many delete markers an opUndelete removed.
+	markers int64
 }
 
 // reasonArchived is a skip's reason under --skip-archived: S3 refused to read the source because it's archived
 // (skipIfArchived).
 const reasonArchived = "archived"
+
+// reasonNoVersion is a skip's reason in undelete: the key has a delete marker, but no version left to bring back.
+const reasonNoVersion = "no_version"
 
 // reasonLink is a kept record's reason when sync --delete keeps a destination key because a symbolic link in the
 // local source that wasn't followed (--follow-symlinks) names it, or a folder it is under (linkedKept).
@@ -101,7 +109,7 @@ const (
 	layoutCountAndBytes
 )
 
-// reporter is how cp, mv, sync, rm and rb --force say what they do: one interface, with an implementation per --output mode. Every
+// reporter is how cp, mv, sync, rm, undelete and rb --force say what they do: one interface, with an implementation per --output mode. Every
 // method but start and finish may be called from many goroutines at once. A command calls start once before any other
 // event and finish once after the last one. ls reports only in json mode, through jsonReporter's listed, and its
 // stream is closed by jsonReporter.end, as is that of a command stopped by a setup error.
@@ -199,6 +207,10 @@ type tally struct {
 	failures                                                                   atomic.Int64
 	dryRun                                                                     atomic.Bool // set by a --dry-run event, or up front (markDryRun)
 	restore                                                                    atomic.Bool // restore's run, set up front (markRestore)
+	// undelete's (undelete.go): keys brought back, the delete markers that took, and keys with no version left. None of
+	// them is in objects.
+	undeleted, markers, noVersion atomic.Int64
+	undelete                      atomic.Bool // undelete's run, set up front (markUndelete)
 }
 
 func (t *tally) begin() { t.started = time.Now() }
@@ -212,8 +224,14 @@ func (t *tally) add(ev objectEvent) {
 		t.restoreRequested.Add(1)
 		t.bytes.Add(ev.bytes)
 		return
+	case opUndelete:
+		t.undeleted.Add(1)
+		t.markers.Add(ev.markers)
+		return
 	case opSkip:
 		switch ev.reason {
+		case reasonNoVersion:
+			t.noVersion.Add(1)
 		case reasonArchived:
 			t.archived.Add(1)
 		case reasonNotArchived:
@@ -282,6 +300,23 @@ func (t *tally) restoreSummary(done string, elapsed time.Duration) string {
 	return s
 }
 
+// undeleteSummary is undelete's closing line: "Done: 12 objects undeleted in 1.2s (14 delete markers removed), 3 skipped
+// (no version left)", with "Dry run" and "to undelete" under --dry-run.
+func (t *tally) undeleteSummary(done string, elapsed time.Duration) string {
+	what, removed := " undeleted", " removed"
+	if t.dryRun.Load() {
+		what, removed = " to undelete", " to remove"
+	}
+	s := done + ": " + plural(t.undeleted.Load(), "object") + what + " in " + elapsed.Round(10*time.Millisecond).String()
+	if n := t.markers.Load(); n > 0 {
+		s += " (" + plural(n, "delete marker") + removed + ")"
+	}
+	if n := t.noVersion.Load(); n > 0 {
+		s += fmt.Sprintf(", %d skipped (no version left)", n)
+	}
+	return s
+}
+
 // summary is the closing line: objects and bytes done, the time taken and the average speed, then what was deleted,
 // up to date, not overwritten, skipped as archived and failed, where there were any. Deletes alone (rm) are "N objects
 // deleted", and aborted uploads alone "N multipart uploads aborted". A --dry-run says "Dry run" for "Done" and "to delete" for "deleted", and gives no speed: nothing moved.
@@ -297,6 +332,9 @@ func (t *tally) summary(elapsed time.Duration, color bool) string {
 	objects, bytes, deleted := t.objects.Load(), t.bytes.Load(), t.deleted.Load()
 	if t.restoring() {
 		return t.withFailures(t.restoreSummary(done, elapsed), color)
+	}
+	if t.undelete.Load() {
+		return t.withFailures(t.undeleteSummary(done, elapsed), color)
 	}
 	onlyDeletes := objects == 0 && deleted > 0
 	onlyAborts := objects == 0 && deleted == 0 && t.aborted.Load() > 0
@@ -413,6 +451,9 @@ func (c *chattyReporter) done(ev objectEvent) {
 	if ev.uploadID != "" {
 		line += " (upload ID " + ev.uploadID + ")"
 	}
+	if ev.markers > 1 {
+		line += " (" + plural(ev.markers, "delete marker") + ")"
+	}
 	if ev.dryRun {
 		line = "(dryrun) " + line // as the aws CLI marks it
 	}
@@ -438,6 +479,9 @@ func (c *chattyReporter) markRestore() { c.t.restore.Store(true) }
 
 // addNotArchived counts n objects that needed no restore, without an event each (restoreMarker).
 func (c *chattyReporter) addNotArchived(n int64) { c.t.notArchived.Add(n) }
+
+// markUndelete makes the summary undelete's, whatever the events (undeleteReporter).
+func (c *chattyReporter) markUndelete() { c.t.undelete.Store(true) }
 
 func (c *chattyReporter) note(msg string) { c.println(c.errOut, "s3kor: "+msg) }
 
@@ -535,6 +579,9 @@ func (p *prettyReporter) markRestore() { p.t.restore.Store(true) }
 // addNotArchived counts n objects that needed no restore, without an event each (restoreMarker).
 func (p *prettyReporter) addNotArchived(n int64) { p.t.notArchived.Add(n) }
 
+// markUndelete makes the summary undelete's, whatever the events (undeleteReporter).
+func (p *prettyReporter) markUndelete() { p.t.undelete.Store(true) }
+
 // info prints restore's plan or status text, but no detail lines (infoReporter). restore prints it before start, or
 // without one, so it doesn't run into the bars.
 func (p *prettyReporter) info(text string, detail bool, _ *jsonRecord) {
@@ -602,7 +649,9 @@ type jsonRecord struct {
 	// restore's: an archived Intelligent-Tiering object's tier, and a restored copy's expiry (RFC 3339, UTC).
 	ArchiveStatus string `json:"archive_status,omitempty"`
 	Expiry        string `json:"expiry,omitempty"`
-	DryRun        bool   `json:"dry_run,omitempty"` // --dry-run: an object event that would happen, and the summary
+	// Markers is an undelete record's: the delete markers removed; and, in undelete's summary, all of them.
+	Markers *int64 `json:"markers,omitempty"`
+	DryRun  bool   `json:"dry_run,omitempty"` // --dry-run: an object event that would happen, and the summary
 
 	// The summary's.
 	Objects *int64 `json:"objects,omitempty"`
@@ -619,6 +668,9 @@ type jsonRecord struct {
 	Deleted *int64 `json:"deleted,omitempty"`
 	// Aborted is the multipart uploads rm --multi-part aborted, given only where there were any.
 	Aborted *int64 `json:"aborted,omitempty"`
+	// undelete's: the keys brought back (to bring back, with dry_run), and, where there were any, those with no version left.
+	Undeleted *int64 `json:"undeleted,omitempty"`
+	NoVersion *int64 `json:"no_version,omitempty"`
 	// restore's: restores requested (to request, with dry_run), and the objects that needed none: already restored, a
 	// restore in progress, not archived; with --status, those archived and not started; and the restores whose 200
 	// moved an existing copy's expiry. Each is given only where there were any, but in --status's summary, which gives
@@ -685,9 +737,13 @@ func (j *jsonReporter) done(ev objectEvent) {
 	if ev.counted {
 		rec.Parts = &ev.parts
 	}
-	// A delete doesn't know the size (a kept object's is the source's), and an archived skip's is
-	// for the size bar only. An abort knows it only with its parts.
-	if ev.op != opDelete && ev.reason != reasonArchived && (ev.op != opAbort || ev.counted) {
+	if ev.op == opUndelete {
+		rec.Markers = &ev.markers
+	}
+	// A delete doesn't know the size (a kept object's is the source's), nor does undelete, its skips included, and an
+	// archived skip's is for the size bar only. An abort knows it only with its parts.
+	if ev.op != opDelete && ev.op != opUndelete && ev.reason != reasonNoVersion && ev.reason != reasonArchived &&
+		(ev.op != opAbort || ev.counted) {
 		rec.Size = &ev.bytes
 	}
 	j.write(rec)
@@ -757,6 +813,9 @@ func (j *jsonReporter) markDryRun() { j.t.dryRun.Store(true) }
 // markRestore makes the summary restore's: its objects are the restores requested (restoreMarker).
 func (j *jsonReporter) markRestore() { j.t.restore.Store(true) }
 
+// markUndelete makes the summary undelete's (undeleteReporter).
+func (j *jsonReporter) markUndelete() { j.t.undelete.Store(true) }
+
 // addNotArchived counts n objects that needed no restore, without a record each (restoreMarker).
 func (j *jsonReporter) addNotArchived(n int64) { j.t.notArchived.Add(n) }
 
@@ -783,7 +842,13 @@ func (j *jsonReporter) finish() {
 	if j.t.restoring() {
 		objects = j.t.restoreRequested.Load() // with bytes, their size
 	}
+	var undeleted *int64
+	if j.t.undelete.Load() {
+		n := j.t.undeleted.Load()
+		undeleted = &n
+	}
 	j.finishWith(jsonRecord{Objects: &objects, Bytes: &bytes, Skipped: &skipped, Kept: &kept, Deleted: &deleted,
+		Undeleted: undeleted, Markers: nonZero(j.t.markers.Load()), NoVersion: nonZero(j.t.noVersion.Load()),
 		Archived: nonZero(j.t.archived.Load()), Linked: nonZero(j.t.linked.Load()), Aborted: nonZero(j.t.aborted.Load()), Failed: &failed, DryRun: j.t.dryRun.Load(),
 		Requested: nonZero(j.t.restoreRequested.Load()), AlreadyRestored: nonZero(j.t.alreadyRestored.Load()),
 		InProgress: nonZero(j.t.inProgress.Load()), NotArchived: nonZero(j.t.notArchived.Load()),

@@ -1122,7 +1122,7 @@ func TestAWSOverwrite(t *testing.T) {
 	}
 }
 
-// TestAWSVersions: --version-id on cp, cat, head and rm, delete markers, and rm -r --all-versions.
+// TestAWSVersions: --version-id on cp, cat, head and rm, delete markers, undelete, and rm -r --all-versions.
 func TestAWSVersions(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
@@ -1163,6 +1163,23 @@ func TestAWSVersions(t *testing.T) {
 	}
 	if out := s3korAWS(t, "ls", "--all-versions", s3uri(awsMain, p)).stdout; strings.Count(out, "v.txt") != 2 {
 		t.Errorf("ls --all-versions: want 2 versions of v.txt in\n%s", out)
+	}
+
+	// undelete removes the two markers above "three", and leaves the one below it.
+	s3korAWS(t, "rm", s3uri(awsMain, key))
+	runOK(t, runS3korAWS(t, []byte("three\n"), "cp", "-", s3uri(awsMain, key)))
+	s3korAWS(t, "rm", s3uri(awsMain, key))
+	s3korAWS(t, "rm", s3uri(awsMain, key))
+	if out := s3korAWS(t, "undelete", "-r", "-v", s3uri(awsMain, p)).stdout; !strings.Contains(out, "v.txt (2 delete markers)\n") {
+		t.Errorf("undelete: want the 2 markers on top removed, printed\n%s", out)
+	}
+	if out := s3korAWS(t, "cat", s3uri(awsMain, key)).stdout; out != "three\n" {
+		t.Errorf("after undelete: %q, want %q", out, "three\n")
+	}
+	vers.Versions, vers.DeleteMarkers = nil, nil
+	awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMain, "--prefix", key)
+	if len(vers.DeleteMarkers) != 1 || len(vers.Versions) != 3 {
+		t.Errorf("after undelete: %+v, want three versions and the marker below the newest", vers)
 	}
 
 	s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p))

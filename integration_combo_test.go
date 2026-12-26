@@ -416,6 +416,11 @@ func TestIntegrationComboRequestPayer(t *testing.T) {
 			b, _ := withVersions(t)
 			return []string{"rm", "-r", "--all-versions", "s3://" + b + "/"}
 		}},
+		{"undelete -r", false, func(t *testing.T) []string {
+			b, _ := withVersions(t)
+			s3kor(t, "rm", "s3://"+b+"/v.txt")
+			return []string{"undelete", "-r", "s3://" + b + "/"}
+		}},
 		{"mb", false, func(t *testing.T) []string {
 			name := unusedBucketName(t)
 			t.Cleanup(func() {

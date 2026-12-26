@@ -1138,14 +1138,14 @@ func TestQuietCopyManyPages(t *testing.T) {
 	}
 }
 
-// The commands that print their own result refuse --output=json; cp, mv, sync, rm and ls take it.
+// The commands that print their own result refuse --output=json; cp, mv, sync, rm, undelete and ls take it.
 func TestNoJSON(t *testing.T) {
 	for _, c := range []string{"mb", "rb", "du", "head", "presign"} {
 		if !noJSON(c) {
 			t.Errorf("%s takes --output=json, want it refused", c)
 		}
 	}
-	for _, c := range []string{"cp", "mv", "sync", "rm", "ls"} {
+	for _, c := range []string{"cp", "mv", "sync", "rm", "undelete", "ls"} {
 		if noJSON(c) {
 			t.Errorf("%s refuses --output=json", c)
 		}
