@@ -99,7 +99,7 @@ type BucketCopier struct {
 	template      transfermanager.UploadObjectInput
 	optimize      *string
 	flagTemplate  transfermanager.UploadObjectInput // template as the flags give it, before directoryBucketTemplate
-	given         uploadFlagsGiven                  // which upload flags were given, for a directory bucket (directoryBucketTemplate)
+	given         uploadFlagsGiven                  // whether --storage-class was given, for a directory bucket (directoryBucketTemplate)
 	srcLister     *BucketLister
 	totals        sync.WaitGroup // the goroutines reporting the totals (reportTotals)
 	errors        chan copyError

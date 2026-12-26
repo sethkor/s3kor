@@ -7,7 +7,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// mvGiven is which of mv's upload flags were given. It's declared before the flags that set it: Go initialises
+// mvGiven is whether mv's --storage-class was given. It's declared before the flags that set it: Go initialises
 // package variables in order, and a flag waiting for this one would move to the end of --help.
 var mvGiven uploadFlagsGiven
 
@@ -20,10 +20,10 @@ var (
 	mvRecursive       = mvCmd.Flag("recursive", "Recursively move").Short('r').Default("false").Bool()
 	mvConcurrent      = concurrentFlag(mvCmd, DefaultTransferConcurrent, transferConcurrentHelp)
 	mvParallelListing = parallelListingFlag(mvCmd)
-	mvSSE             = mvCmd.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").
-				Default("AES256").IsSetByUser(&mvGiven.sse).Enum("AES256", "aws:kms")
+	mvSSE             = mvCmd.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.").
+				PlaceHolder("AES256|aws:kms").Enum("AES256", "aws:kms")
 	mvSSEKMSKeyID = mvCmd.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	mvACL         = mvCmd.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).IsSetByUser(&mvGiven.acl).Enum(
+	mvACL         = mvCmd.Flag("acl", "Object ACL. Without it, none is sent.").Enum(
 		string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),

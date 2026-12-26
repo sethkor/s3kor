@@ -621,7 +621,7 @@ type jsonRecord struct {
 	Op     string `json:"op"`
 	Src    string `json:"src,omitempty"`
 	Dst    string `json:"dst,omitempty"`
-	// Key is the object's key, in a list record: src's key without the bucket.
+	// Key is the object's key, in a list record, or the folder's: src's key without the bucket.
 	Key          string `json:"key,omitempty"`
 	VersionID    string `json:"version_id,omitempty"`
 	Size         *int64 `json:"size,omitempty"`     // bytes; left out for a delete and a delete marker
@@ -656,6 +656,7 @@ type jsonRecord struct {
 	// The summary's.
 	Objects *int64 `json:"objects,omitempty"`
 	Buckets *int64 `json:"buckets,omitempty"` // ls with no argument: the buckets listed
+	Folders *int64 `json:"folders,omitempty"` // ls --folders: the folders listed; objects are those beside them
 	Uploads *int64 `json:"uploads,omitempty"` // ls --multi-part: the uploads listed; bytes is their parts'
 	Bytes   *int64 `json:"bytes,omitempty"`
 	Skipped *int64 `json:"skipped,omitempty"`

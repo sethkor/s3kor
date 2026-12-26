@@ -14,7 +14,8 @@ import (
 )
 
 func init() {
-	wantFlags["ls"] = append([]string{"all-versions  false", "multi-part  false", "concurrent c 30"}, selectFlagNames...)
+	wantFlags["ls"] = append([]string{"all-versions  false", "multi-part  false", "long l false", "humanize  false",
+		"folders  false", "concurrent c 30"}, selectFlagNames...)
 }
 
 // bucketPages answers ListBuckets with two pages, the last bucket with no Region or date, as a server that doesn't
@@ -50,7 +51,7 @@ func TestLsBuckets(t *testing.T) {
 		sess := offlineSessionWith(t, fake)
 		sess.cfg.Region = region
 		var out bytes.Buffer
-		if err := listBuckets(sess, &out, nil); err != nil {
+		if err := listBuckets(sess, &out, false, nil); err != nil {
 			t.Fatalf("region %q: %v", region, err)
 		}
 		if got, want := out.String(), "alpha\nbeta\ngamma\n"; got != want {
@@ -67,7 +68,7 @@ func TestLsNoBuckets(t *testing.T) {
 		return 200, nil, `<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>`
 	}})
 	var out bytes.Buffer
-	if err := listBuckets(sess, &out, nil); err != nil || out.Len() != 0 {
+	if err := listBuckets(sess, &out, false, nil); err != nil || out.Len() != 0 {
 		t.Errorf("printed %q, %v; want nothing", out.String(), err)
 	}
 }
@@ -77,7 +78,7 @@ func TestLsNoBuckets(t *testing.T) {
 func TestLsBucketsJSON(t *testing.T) {
 	var out, plain bytes.Buffer
 	j := newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
-	if err := listBuckets(offlineSessionWith(t, &fakeS3{answer: bucketPages}), &plain, j); err != nil {
+	if err := listBuckets(offlineSessionWith(t, &fakeS3{answer: bucketPages}), &plain, false, j); err != nil {
 		t.Fatal(err)
 	}
 	j.end(nil) // as switchCommand does: no second summary
@@ -102,7 +103,7 @@ func TestLsBucketsJSON(t *testing.T) {
 // that counts it.
 func TestLsBucketsFails(t *testing.T) {
 	denied := func(*http.Request) (int, http.Header, string) { return 403, nil, s3Error("AccessDenied") }
-	err := listBuckets(offlineSessionWith(t, &fakeS3{answer: denied}), io.Discard, nil)
+	err := listBuckets(offlineSessionWith(t, &fakeS3{answer: denied}), io.Discard, false, nil)
 	if err == nil || !strings.Contains(err.Error(), "AccessDenied") || exitCode(err) != exitFailed {
 		t.Errorf("error %v, exit %d; want AccessDenied, exit %d", err, exitCode(err), exitFailed)
 	}
@@ -114,7 +115,7 @@ func TestLsBucketsFails(t *testing.T) {
 			return denied(r)
 		}
 		return bucketPages(r)
-	}}), io.Discard, j)
+	}}), io.Discard, false, j)
 	if err == nil {
 		t.Fatal("no error from a refused second page")
 	}
@@ -164,7 +165,7 @@ func TestLsBucketsUnsigned(t *testing.T) {
 		}}
 		sess := offlineSessionWith(t, fake)
 		sess.endpoint = endpoint
-		err := runLsBuckets(sess, nil)
+		err := runLsBuckets(sess, false, nil)
 		if refused := err != nil && exitCode(err) == exitUsage && len(fake.calls) == 0; refused != (endpoint == nil) {
 			t.Errorf("endpoint %q: error %v after %d requests", aws.ToString(endpoint), err, len(fake.calls))
 		}

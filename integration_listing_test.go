@@ -143,6 +143,16 @@ func TestIntegrationParallelListing(t *testing.T) {
 		}
 	})
 
+	t.Run("ls --folders lists one level, in one request", func(t *testing.T) {
+		res := s3kor(t, "ls", "--folders", "s3://"+bucket+"/")
+		if w := "alpha/\nbeta/\ngamma/\ntop1\ntop2\n"; res.stdout != w {
+			t.Errorf("listed\n%s\nwant\n%s", res.stdout, w)
+		}
+		if n := delimited(res); n != 1 || len(res.reqs) != 1 {
+			t.Errorf("%d requests, %d with a delimiter; want one, with it: %v", len(res.reqs), n, res.reqs)
+		}
+	})
+
 	t.Run("ls keeps key order", func(t *testing.T) {
 		res := s3kor(t, "ls", "s3://"+bucket+"/")
 		var got []string
@@ -203,6 +213,10 @@ func TestIntegrationFlatListing(t *testing.T) {
 	if got := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n"); !slices.Equal(got, want) || ranges(res) != 0 {
 		t.Errorf("ls listed %d keys, %d requests from a start-after; want the bucket's %d in key order, serially",
 			len(got), ranges(res), len(want))
+	}
+	res = s3kor(t, "ls", "--folders", "s3://"+bucket+"/") // a level of several pages, none of it folders
+	if got := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n"); !slices.Equal(got, want) {
+		t.Errorf("ls --folders listed %d keys, want the bucket's %d in key order", len(got), len(want))
 	}
 	dst := t.TempDir()
 	s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/", dst)
