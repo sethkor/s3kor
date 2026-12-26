@@ -226,6 +226,7 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			bl.listedVersions(result.Versions, result.DeleteMarkers)
 		} else if bl.view.long {
 			bl.printLongVersions(result.Versions, result.DeleteMarkers)
+			past = past || bl.writeErr != nil // written from this goroutine
 		}
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			// Handed on before the next page is listed: in key order, and the listing runs no further ahead of its
@@ -253,10 +254,16 @@ func (bl *BucketLister) stdout() io.Writer {
 	return bl.out
 }
 
-// printLine writes a line of ls's. Only the goroutine that prints calls it, and List reads writeErr once that is done.
+// printLine writes a line of ls's. With --long, the first that can't be written stops the listing, and no more are
+// tried. One goroutine calls it: List's printer, or with --all-versions --long the listing's own (printLongVersions).
+// List reads writeErr once both are done.
 func (bl *BucketLister) printLine(line string) {
-	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil && bl.view.long && bl.writeErr == nil {
+	if bl.writeErr != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil && bl.view.long {
 		bl.writeErr = err
+		bl.stop() // no effect on a versions listing, which checks writeErr after each page
 	}
 }
 

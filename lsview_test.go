@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,23 +169,59 @@ func TestLsFoldersMarker(t *testing.T) {
 	}
 }
 
-// fullDisk refuses every write.
-type fullDisk struct{}
+// fullDisk refuses every write, and counts them.
+type fullDisk struct{ writes int }
 
-func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+func (d *fullDisk) Write([]byte) (int, error) {
+	d.writes++
+	return 0, errors.New("disk full")
+}
 
 // A line of --long or --folders that can't be written fails the run.
 func TestLsViewWriteFails(t *testing.T) {
 	b := &fakeBucket{keys: []string{"a.txt", "a/1"}, pageSize: 10}
 	bl, _ := lsLister(t, &fakeS3{answer: b.answer}, "s3://bkt/", nil, false, lsView{long: true})
-	bl.out = fullDisk{}
+	bl.out = &fullDisk{}
 	if err := bl.List(false); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Errorf("--long: error %v, want the write's", err)
 	}
 	bl, _ = lsLister(t, &fakeS3{answer: b.answer}, "s3://bkt/", nil, false, lsView{folders: true})
-	bl.out = fullDisk{}
+	bl.out = &fullDisk{}
 	if err := bl.listLevel(); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Errorf("--folders: error %v, want the write's", err)
+	}
+}
+
+// After a line of --long that can't be written, no other is tried and the listing stops: an object listing is by
+// then at most three pages ahead of the printer (two in the channel, at lsLister's -c of 2, and one waiting to go in), a
+// versions listing none.
+func TestLsLongWriteStops(t *testing.T) {
+	const most = 50 // pages; the listing would go on to there
+	for _, tc := range []struct {
+		versions bool
+		pages    int // the most to list
+	}{{false, 4}, {true, 1}} {
+		var pages atomic.Int64
+		answer := func(r *http.Request) (int, http.Header, string) {
+			n := pages.Add(1)
+			if tc.versions {
+				return 200, nil, fmt.Sprintf(`<ListVersionsResult><IsTruncated>%v</IsTruncated><NextKeyMarker>k%03d</NextKeyMarker>`+
+					`<Version><Key>k%03[2]d</Key><VersionId>v</VersionId><Size>1</Size></Version>`+
+					`<DeleteMarker><Key>k%03[2]d</Key><VersionId>m</VersionId></DeleteMarker></ListVersionsResult>`, n < most, n)
+			}
+			return 200, nil, fmt.Sprintf(`<ListBucketResult><IsTruncated>%v</IsTruncated><NextContinuationToken>t%d</NextContinuationToken>`+
+				`<Contents><Key>k%03[2]d</Key><Size>1</Size></Contents></ListBucketResult>`, n < most, n)
+		}
+		bl, _ := lsLister(t, &fakeS3{answer: answer}, "s3://bkt/", nil, tc.versions, lsView{long: true})
+		disk := &fullDisk{}
+		bl.out = disk
+		if err := bl.List(tc.versions); err == nil || !strings.Contains(err.Error(), "disk full") {
+			t.Errorf("versions %v: error %v, want the write's", tc.versions, err)
+		}
+		if got := int(pages.Load()); got > tc.pages || disk.writes != 1 {
+			t.Errorf("versions %v: listed %d pages and tried %d writes, want at most %d pages and 1 write",
+				tc.versions, got, disk.writes, tc.pages)
+		}
 	}
 }
 
