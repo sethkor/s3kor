@@ -367,7 +367,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
-| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL, except to a directory bucket: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
+| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` with `--acl` only (without it no ACL is sent), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
 | Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
 | `--tar-split` | `s3:GetObject` and `s3:ListBucket` on the destination too, to look for an earlier run's index and archives. Without `s3:ListBucket` the set is still written (with `--no-clobber` it isn't), and a note says that archives left behind weren't looked for |
 | S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
@@ -379,7 +379,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `mb`, `rb` | `s3:CreateBucket`, `s3:DeleteBucket`. `rb --force` empties the bucket first: those of `rm -r --multi-part`, plus `s3:GetBucketVersioning`, and `--all-versions`' unless the bucket has never had versioning; they're needed too when its versioning can't be read |
 | `restore` | `s3:ListBucket` (with `-r` or a wildcard), `s3:GetObject` (the plan's `HeadObject`s), `s3:RestoreObject`. `--estimate` adds `pricing:GetProducts` (on `*`) |
 | `presign` | None to make the URL, which works only if the identity that signed it has the action itself (`s3:GetObject`, or `s3:PutObject` for `--put`) |
-| SSE-KMS (a bucket whose default encryption is SSE-KMS, or `--sse-kms-key-id`) | On the KMS key: `kms:Decrypt` to read; `kms:GenerateDataKey` to write, and `kms:Decrypt` too for a multipart upload or copy |
+| SSE-KMS (a bucket whose default encryption is SSE-KMS, `--sse aws:kms` or `--sse-kms-key-id`) | On the KMS key: `kms:Decrypt` to read; `kms:GenerateDataKey` to write, and `kms:Decrypt` too for a multipart upload or copy |
 | A directory bucket (S3 Express One Zone), read or written | `s3express:CreateSession` on the bucket (`arn:aws:s3express:region:account:bucket/name`), instead of the `s3:` object and listing actions there |
 | `--dest-profile` | The source profile needs the reading actions above on the source, and the destination profile the writing ones on the destination, since s3kor downloads with one and uploads with the other (`compare` only reads, with both) |
 | Transfer Acceleration (`--accelerate`), `--request-payer` | None of their own |
@@ -421,7 +421,7 @@ and `sync --delete`):
       "Effect": "Allow",
       "Action": [
         "s3:GetObject", "s3:GetObjectTagging",
-        "s3:PutObject", "s3:PutObjectAcl", "s3:PutObjectTagging",
+        "s3:PutObject", "s3:PutObjectTagging",
         "s3:DeleteObject", "s3:AbortMultipartUpload"
       ],
       "Resource": "arn:aws:s3:::my-bucket/*"
@@ -430,7 +430,7 @@ and `sync --delete`):
 }
 ```
 
-Add the `*Version` actions for `--version-id` and `--all-versions`, `s3:ListMultipartUploadParts` on the objects (and,
+Add `s3:PutObjectAcl` for `--acl`, the `*Version` actions for `--version-id` and `--all-versions`, `s3:ListMultipartUploadParts` on the objects (and,
 to the read-only policy, `s3:ListBucketMultipartUploads` on the bucket) for `ls --multi-part`, `du --multi-part` and a `--dry-run` of `rm --multi-part`, `s3:RestoreObject`
 for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
 
@@ -903,10 +903,10 @@ Please raise an issue if theres a specific feature you. would like considered or
   -r, --[no-]recursive          Recursively copy
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
-      --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
+      --sse=AES256|aws:kms      Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
-      --acl=private             Object ACL
+      --acl=ACL                 Object ACL. Without it, none is sent.
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
@@ -1239,9 +1239,20 @@ If you ever need to copy objects to an account which you don't own and need a se
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
 
 ### ACL
-Sets the ACL for the object when the command is performed. Every upload and copy sends one (except to a [directory bucket](#directory-buckets-s3-express-one-zone)), `private` unless this says otherwise, so the IAM policy needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
+Sets the ACL for the object when the command is performed, which needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
 
-Defaults to `private`
+Without it no ACL is sent: S3 then makes the object `private`, or in a bucket with ACLs turned off, the default for new buckets, leaves access to the bucket's policy. That holds for a copy too, which doesn't keep the source object's ACL. A [directory bucket](#directory-buckets-s3-express-one-zone) takes no ACL.
+
+### Encryption (--sse, --sse-kms-key-id)
+`--sse AES256` encrypts what is written with S3's own keys (SSE-S3), `--sse aws:kms` with the account's AWS-managed KMS key, and `--sse-kms-key-id` with the KMS key it names.
+
+Without either flag no encryption is asked for, so the bucket's default encryption applies: SSE-S3 on AWS unless the bucket is set to another. A copy gets it too, whatever encryption the source object has. A flag takes precedence over the bucket's default, so `--sse AES256` writes SSE-S3 objects to a bucket that defaults to SSE-KMS.
+
+**Upgrading:** earlier versions of s3kor sent `AES256` and the ACL `private` with every write (except to a directory bucket), whether or not the flags were given. `--sse AES256` and `--acl private` still send them. Without the flags:
+
+- In a bucket that defaults to SSE-KMS, new objects are now encrypted with KMS, so writing them needs `kms:GenerateDataKey` on the key (and `kms:Decrypt` for an upload or copy in parts), and reading them `kms:Decrypt`.
+- A bucket policy that refuses a write without the `x-amz-server-side-encryption` header (or without `x-amz-acl`) now refuses these: give the flag, or on AWS drop that rule, since AWS S3 encrypts every new object anyway.
+- An S3-compatible store that encrypted objects because of that header, but doesn't by default, now stores new objects unencrypted: give `--sse AES256` there to keep them encrypted.
 
 ### Storage Class
 The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`, and for `cp` and `mv` the `S3KOR_OPT_*` classes [above](#copy---cp).
@@ -1251,11 +1262,10 @@ Defaults to `STANDARD`
 ### Directory buckets (S3 Express One Zone)
 `cp`, `mv` and `sync` write to a directory bucket (`--x-s3`) as to any other, but for what S3 doesn't take there:
 
-- No ACL is sent, and no storage class unless you give `--storage-class ONEZONE_IA` (the class of a directory bucket in
-  a Local Zone), so an object gets the bucket's own class. Giving `--acl`, `--tags` or any other `--storage-class` is
+- No storage class is sent unless you give `--storage-class ONEZONE_IA` (the class of a directory bucket in a Local
+  Zone), so an object gets the bucket's own class. Giving `--acl`, `--tags` or any other `--storage-class` is
   refused before anything is written.
-- No encryption is sent unless you give `--sse` or `--sse-kms-key-id`: the bucket's default encryption applies, and S3
-  wants a request that names one to match it.
+- If you give `--sse` or `--sse-kms-key-id`, S3 wants it to match the bucket's default encryption.
 - An S3 to S3 copy of an object that has tags fails, since the copy can't keep them. (Where s3kor can't see the tags,
   without `s3:GetObjectTagging` on the source, a `cp` or `sync` that uploads or copies in parts leaves them out.)
 - S3 lists a directory bucket only by whole folders. For a source or destination that doesn't end in `/`, one object's
@@ -1276,10 +1286,10 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
   -r, --[no-]recursive          Recursively move
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
-      --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
+      --sse=AES256|aws:kms      Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
-      --acl=private             Object ACL
+      --acl=ACL                 Object ACL. Without it, none is sent.
       --storage-class=STANDARD  Storage Class
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
@@ -1789,10 +1799,10 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
-      --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
+      --sse=AES256|aws:kms      Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
-      --acl=private             Object ACL
+      --acl=ACL                 Object ACL. Without it, none is sent.
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
@@ -2137,10 +2147,10 @@ Before you start:
 - Only each object's current version is copied: older versions and delete markers stay behind.
 - Bucket settings aren't copied: set up versioning, lifecycle rules, the bucket policy and CORS on the new bucket
   yourself.
-- Every upload sends an ACL, server-side encryption and a storage class: `--acl` (default `private`), `--sse`
-  (default `AES256`) and `--storage-class` (default `STANDARD`). The source object's own ACL, encryption and class
-  aren't kept. You can pick other values from each flag's list, but not leave them out, so a provider that rejects
-  one of them fails every upload, and one that ignores them applies its own.
+- The source object's own ACL, encryption and storage class aren't kept. An ACL is sent only with `--acl`,
+  and encryption only with `--sse` or `--sse-kms-key-id`, so without them the provider applies its own; a provider may reject or ignore one you give. Every upload
+  sends a storage class, `STANDARD` unless `--storage-class` gives another, so a provider that rejects it fails every
+  upload.
 - A feature a provider doesn't support may fail, such as object tags, which a copy sends whenever the source object
   has them: Backblaze B2 refuses an upload with tags.
 
