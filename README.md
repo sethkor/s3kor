@@ -2002,8 +2002,10 @@ With `--follow-symlinks` a link is taken as what it points to, under the link's 
   stay, and the link is removed once all of them have been moved; if one failed or was left out, the link stays too,
   with a note. Every removal waits until all the uploads have ended, as a link may lead to another file of the source,
   so `mv` keeps a record of each file in memory until then. A source folder that is itself a link is treated the same.
-- **`sync --delete`** keeps the keys under a link that wasn't followed ([above](#deleting-with---delete)). It deletes
-  nothing if a folder a link leads to disappears during the run, but one that is empty when it is read, such as the
+- **A folder that disappears** during the run is a failure with the flag, wherever it is, and so is a file that does in
+  a folder behind a link: a link may lead to a disk no longer mounted. Without the flag they are left out.
+- **`sync --delete`** keeps the keys under a link that wasn't followed ([above](#deleting-with---delete)), and as after
+  any failure, deletes nothing if a folder disappears. But a linked folder that is empty when it is read, such as the
   mount point of a disk that isn't mounted, is an empty folder, whose keys go: `--max-delete` limits that.
 
 `--follow-symlinks` is for a local source: from S3 it has no effect, and a note says so. A download still writes
