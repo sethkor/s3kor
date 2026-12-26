@@ -1251,7 +1251,8 @@ Without either flag no encryption is asked for, so the bucket's default encrypti
 **Upgrading:** earlier versions of s3kor sent `AES256` and the ACL `private` with every write (except to a directory bucket), whether or not the flags were given. `--sse AES256` and `--acl private` still send them. Without the flags:
 
 - In a bucket that defaults to SSE-KMS, new objects are now encrypted with KMS, so writing them needs `kms:GenerateDataKey` on the key (and `kms:Decrypt` for an upload or copy in parts), and reading them `kms:Decrypt`.
-- A bucket policy that refuses a write without the `x-amz-server-side-encryption` header (or without `x-amz-acl`) now refuses these: give the flag, or drop that rule, since S3 encrypts every new object anyway.
+- A bucket policy that refuses a write without the `x-amz-server-side-encryption` header (or without `x-amz-acl`) now refuses these: give the flag, or on AWS drop that rule, since AWS S3 encrypts every new object anyway.
+- An S3-compatible store that encrypted objects because of that header, but doesn't by default, now stores new objects unencrypted: give `--sse AES256` there to keep them encrypted.
 
 ### Storage Class
 The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`, and for `cp` and `mv` the `S3KOR_OPT_*` classes [above](#copy---cp).
