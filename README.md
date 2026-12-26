@@ -489,7 +489,7 @@ Errors go to stderr. The exit code is:
 
 - `0`: success.
 - `1`: the command ran, but some or all objects failed (each failure is listed, then how many there were). A source
-  file that can't be opened or read counts as a failed object.
+  file that can't be opened or read counts as a failed object, and so does a link `--follow-symlinks` can't follow.
 - `2`: a usage or setup error, found before any object was touched: bad arguments, an AWS profile that can't be
   loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region; and
   `restore`'s refusals after its plan, before any restore is requested (a missing `--days`, a declined question). A failure
@@ -913,6 +913,7 @@ Please raise an issue if theres a specific feature you. would like considered or
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
       --[no-]accelerate         Upload to the destination bucket through S3 Transfer Acceleration, which the bucket must have enabled
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
+      --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --tar=FILE                With -r from S3: write the objects as one tar archive to FILE (- for stdout, or s3://bucket/key to upload it) instead of a folder. No destination argument then.
       --tar-manifest=FILE       With --tar: also write the archive's manifest to FILE (or s3://bucket/key with an S3 --tar, once the archive is uploaded).
       --tar-split=SIZE          With --tar s3://bucket/name.tar: write name-00001.tar, name-00002.tar and on, each a whole archive of up to SIZE, then name-index.json. For a source over 5 TiB, the most for one archive. SIZE needs its unit, from 1GiB to 5TiB: 1TiB is a good start.
@@ -952,6 +953,9 @@ wrote `y.txt/x.txt`, and `s3://bucket/dir/x.txt` into `s3://bucket/p/` wrote `p/
 nothing changed: the destination is a folder. A version restore written for v0.7.0 or earlier, which named the bucket
 (`s3kor cp --version-id ID s3://bucket/reports/q1.csv s3://bucket/`), now writes `q1.csv` at the bucket's top and
 still exits 0, leaving `reports/q1.csv` as it was: name the key itself or its folder, as below.
+
+A recursive copy of a local folder skips its symbolic links, with a note, unless given `--follow-symlinks`
+([Symbolic links](#symbolic-links---follow-symlinks)).
 
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
 A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
@@ -1305,6 +1309,7 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
       --[no-]if-size-differ     Overwrite a destination that exists only if its size differs from the source's.
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
+      --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --version-id=VERSION-ID   Refused (exit 2): a move of one version would delete it for good. Run cp --version-id, then rm --version-id.
 
 Args:
@@ -1349,7 +1354,8 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 - A copy that fails, or that the check finds the wrong size or can't read, keeps its source and counts as a failure,
   as does an uploaded file whose size or modification time has changed since it was opened (an edit within the file
   system's timestamp resolution, a second or two on HFS+ and FAT, that keeps the size isn't seen). A symbolic link
-  given as the source uploads its target, and the link is removed; the target stays.
+  given as the source uploads its target, and the link is removed; the target stays. `mv -r` skips the links in a
+  folder, or with `--follow-symlinks` does the same for each ([Symbolic links](#symbolic-links---follow-symlinks)).
 - An S3 source's delete is conditional on the version copied: it sends `If-Match` with the ETag of the version read (a
   download) or copied (S3 to S3), so an object overwritten between its copy and the delete isn't deleted. It's kept as
   it is now and reported as a failure (`412 Precondition Failed`; exit 1), and its copy, of the older data, stays at the
@@ -1869,6 +1875,7 @@ copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing 
       --[no-]size-only          Copy only what differs in size from its destination, whatever the modification times
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)
       --[no-]skip-archived      Skip a source object S3 won't read until it's restored (GLACIER, DEEP_ARCHIVE, an Intelligent-Tiering archive tier), with a note, rather than failing it (exit 1).
+      --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.
@@ -1972,8 +1979,8 @@ The safety rules:
 - Refused before anything is copied (exit `2`): an S3 to S3 sync within one bucket whose source and destination
   overlap (the deletes could take the source), and a local source that is a file, not a folder, or a symbolic link
   (the walk doesn't follow a linked source folder, so it would find nothing and every key in scope would go: give the
-  folder it points to). With `--dest-profile`, two buckets of the same name are taken as different ones only when
-  their endpoints are clearly different: public host names under different domains (the last two parts of the name),
+  folder it points to, or `--follow-symlinks`). With `--dest-profile`, two buckets of the same name are taken as
+  different ones only when their endpoints are clearly different: public host names under different domains (the last two parts of the name),
   with AWS's own endpoints counting as one domain. Otherwise they could be one bucket, and the check applies:
   endpoints under one domain (two regions of a provider), an IP address, a name of one or two parts (`localhost`,
   `nas.lan`), or one under no public top-level domain (`.internal`, `.local`, `.svc`). As one bucket can also be
@@ -1988,11 +1995,12 @@ The safety rules:
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
   folder (the folder itself may be one): such a file is a failure instead. Folders left empty are kept.
-- Symbolic links (and Windows directory junctions) in a local source are neither uploaded nor followed (the walk
-  takes regular files only), and what they name is never deleted: a key at a link's path, and every key under it (a
-  linked folder's), stays, even where `--exclude` leaves the link out. Each such key gets a `kept` record
-  (`"reason":"link"`, counted as the summary's `linked`, and `N not deleted (a link in the source)` in its line),
-  and stderr a note per link. `compare` still reports such a key as only in the destination.
+- What a symbolic link in a local source that wasn't followed names is never deleted ([Symbolic
+  links](#symbolic-links---follow-symlinks)): a key at a link's path, and every key under it (a linked folder's),
+  stays, even where `--exclude` leaves the link out. Each such key gets a `kept` record (`"reason":"link"`, counted as
+  the summary's `linked`, and `N not deleted (a link in the source)` in its line), and stderr a note per link.
+  `compare` still reports such a key as only in the destination. With `--follow-symlinks`, a followed link's keys are
+  the files it leads to, so one with no such file any more is deleted.
 - A local file whose name matches, but for case, a source key that had no file of exactly its own name is kept: on a
   case-insensitive file system (macOS and Windows by default) it is the file the download just wrote. A key that had
   one keeps only that file: on a case-sensitive file system, a file `A` beside an `a` the source has is deleted, as it
@@ -2009,6 +2017,43 @@ The safety rules:
   a local `a/bx`, which is deleted.
 - The summary counts copies, deletes and up-to-date objects separately ([Output](#output)), and `--dry-run` lists
   the deletes without making them.
+
+### Symbolic links (--follow-symlinks)
+
+`cp -r`, `mv -r`, `sync` and `compare` skip the symbolic links in a local source folder, and Windows directory
+junctions, which are treated as links throughout. If there were any, a note on stderr says how many, and the exit code
+isn't affected. A link that `--exclude` leaves out isn't counted, unless an `--include` comes after that `--exclude`: the
+link may lead to a folder with files the `--include` selects. `--output=silent` has no note, except from `compare`. A source folder that is
+itself a link is skipped too: give the folder it points to. (`aws s3 cp` and `aws s3 sync` follow links unless given
+`--no-follow-symlinks`.)
+
+With `--follow-symlinks` a link is taken as what it points to, under the link's own name: `photos/new`, a link to
+`/data/2026`, is copied as `photos/new/...`. The size and date filters go by the file, not the link.
+
+- **Outside the source folder:** a link is followed wherever it points, so a folder that others can write to can send
+  any file you can read to the bucket.
+- **Loops:** a link to a folder it is itself in, the source folder or one below it, isn't followed, and a note counts
+  those. Only that is a loop: a folder that several links lead to is copied once under each name, so many links between
+  a few folders can make many copies, and a link to a folder that holds the source folder copies the source again
+  under the link's name, once.
+- **Dangling links**, and any other that can't be followed, are failures (exit `1`, `2` for `compare`), each named with
+  where it points, as a file that can't be read is: the rest is still copied, and `sync --delete` deletes nothing. Leave
+  one out with an `--exclude` after any `--include`.
+- A link to anything but a file or a folder (a device, a socket) is skipped, as such a file itself is, with a note.
+- **`mv`** removes the links, never what they point to: that can be outside the source folder, or in use by something
+  else. A link to a file is removed once the file is uploaded and checked. Files reached through a link to a folder all
+  stay, and the link is removed once all of them have been moved; if one failed or was left out, the link stays too,
+  with a note. Every removal waits until all the uploads have ended, as a link may lead to another file of the source,
+  so `mv` keeps a record of each file in memory until then. A source folder that is itself a link is treated the same.
+- **A folder that disappears** during the run is a failure with the flag, wherever it is, and so is a file that does in
+  a folder behind a link: a link may lead to a disk no longer mounted. Without the flag they are left out.
+- **`sync --delete`** keeps the keys under a link that wasn't followed ([above](#deleting-with---delete)), and as after
+  any failure, deletes nothing if a folder disappears. But a linked folder that is empty when it is read, such as the
+  mount point of a disk that isn't mounted, is an empty folder, whose keys go: `--max-delete` limits that.
+
+`--follow-symlinks` is for a local source: from S3 it has no effect, and a note says so. A download still writes
+through a link in the destination folder. Without `-r`, a link given as the source of `cp` or `mv` is always followed,
+if it points to a file.
 
 ### Memory and key order (--no-merge-join)
 
@@ -2275,8 +2320,8 @@ Compared 120 keys in 1.2s: 117 the same, 1 differ (4.0 KiB), 1 only in source (3
 summary: the fields every summary has (`objects` and `bytes` count every key compared; `skipped`, `kept` and
 `deleted` are 0), and `same`, `differs`, `only_source` and `only_dest` with the bytes of each (`same_bytes` and so on).
 Wildcards, `--include`/`--exclude`, the size and date filters and `--start-after`/`--stop-at` select keys as they do
-for `sync` ([Wildcards and filters](#wildcards-and-filters)). A local source must be a folder. After any failure
-other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been
+for `sync` ([Wildcards and filters](#wildcards-and-filters)). Give it `--follow-symlinks` if the copy had it. A local
+source must be a folder. After any failure other than a `--strict` one, nothing is reported as only in the destination, since the source may not have been
 listed in full. `--dry-run` is refused: `compare` changes nothing.
 
 ```
@@ -2288,6 +2333,7 @@ listed in full. `--dry-run` is refused: `compare` changes nothing.
       --[no-]checksum           Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), as sync --checksum does; without it, pairs are compared by size alone
       --[no-]strict             With --checksum, a same-sized pair that can't be compared by content (README: Comparing with --checksum) is a failure, exit 2, rather than the same by size alone
       --[no-]merge-join         Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)
+      --[no-]follow-symlinks    Follow the symbolic links in a local source folder: each is taken as the file or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw                Take * and ? in an S3 key as part of the key, not as wildcards.

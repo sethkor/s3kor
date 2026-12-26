@@ -222,7 +222,7 @@ func (a *walkAhead) run() {
 // of more than maxEntries, or the walk's stop. It reports nothing.
 func (a *walkAhead) readAhead(rel string) ([]localEntry, bool) {
 	dir := filepath.Join(a.side.root, filepath.FromSlash(rel))
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+	if info, err := a.side.stat(dir); err != nil || !info.IsDir() {
 		return nil, false
 	}
 	f, err := os.Open(dir)
@@ -247,7 +247,7 @@ func (a *walkAhead) readAhead(rel string) ([]localEntry, bool) {
 		if err != nil || a.stopped.Load() {
 			return nil, false
 		}
-		out = append(out, localEntry{name: d.Name(), info: info})
+		out = append(out, a.side.follows(rel, localEntry{name: d.Name(), info: info}))
 	}
 	sortEntries(out)
 	return out, true

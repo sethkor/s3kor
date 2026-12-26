@@ -47,6 +47,7 @@ var (
 	mvSelect                = selectFlagsFor(mvCmd)
 	mvOverwrite             = overwriteFlagsFor(mvCmd)
 	mvSkipArchived          = skipArchivedFlag(mvCmd)
+	mvFollowSymlinks        = followSymlinksFlag(mvCmd)
 	_                       = mvCmd.Flag("version-id", "Refused (exit 2): a move of one version would delete it for "+
 		"good. Run cp --version-id, then rm --version-id.").PlaceHolder("VERSION-ID").Action(refuseMvVersionID).String()
 )
@@ -78,10 +79,12 @@ func runMv(sess *awsSession, rep reporter) error {
 		withUploadFlagsGiven(&mvGiven),
 		withOverwrite(mvOverwrite),
 		withSkipArchived(*mvSkipArchived),
+		withFollowSymlinks(*mvFollowSymlinks),
 		withParallelListing(*mvParallelListing),
 		withSelection(mvSelect))
 	err = asSetupError(err)
 	if err == nil {
+		followMove(mover)
 		err = mover.copy()
 	}
 	if err == nil {

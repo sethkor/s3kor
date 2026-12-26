@@ -40,9 +40,9 @@ func upLoadFile(sourceDir string, sel *selection, files chan<- fileJob, fileSize
 			zap.S().Debug(err)
 			return err // cwalk collects it and carries on; walkFiles reports it
 		}
-		// A symbolic link is neither uploaded nor followed (cwalk uses Lstat); onLink, where set, is told of it, and of
-		// a Windows directory junction, which Go reports as ModeIrregular.
-		if onLink != nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		// A symbolic link is neither uploaded nor followed (cwalk uses Lstat; --follow-symlinks has a walk of its own,
+		// walkFollowing); onLink, where set, is told of it (isLink).
+		if onLink != nil && isLink(info) {
 			onLink(path)
 		}
 
@@ -103,7 +103,8 @@ func walkFiles(sourceDir string, sel *selection, files chan<- fileJob, filecount
 }
 
 // walkFilesLinks is walkFiles, telling onLink (if not nil) of each symbolic link below sourceDir, by its path
-// relative to sourceDir, from the walk's goroutines: sync --delete keeps what is under one (linkedKept).
+// relative to sourceDir ("": sourceDir itself), from the walk's goroutines: they are counted (linkNotFollowed), and
+// sync --delete keeps what is under one (linkedKept).
 func walkFilesLinks(sourceDir string, sel *selection, files chan<- fileJob, filecount chan<- int64,
 	errs chan<- copyError, onLink func(path string)) {
 	var logger = zap.S()

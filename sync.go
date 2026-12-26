@@ -40,6 +40,7 @@ var (
 	syncSizeOnly                = syncOp.Flag("size-only", "Copy only what differs in size from its destination, whatever the modification times").Default("false").Bool()
 	syncChecksum                = syncOp.Flag("checksum", "Compare same-sized pairs by content (an S3 checksum or ETag, reading local files), not modification times (README: Comparing with --checksum)").Default("false").Bool()
 	syncSkipArchived            = skipArchivedFlag(syncOp)
+	syncFollowSymlinks          = followSymlinksFlag(syncOp)
 	syncSelect                  = selectFlagsFor(syncOp)
 	syncMergeJoin               = syncOp.Flag("merge-join", "Compare the two sides as they are listed, in key order; --no-merge-join holds the destination's whole listing in memory instead, for a store that doesn't list keys in order (README: Memory and key order)").Default("true").Bool()
 )
@@ -70,6 +71,7 @@ func runSync(sess *awsSession, rep reporter) error {
 		withObjectProps(syncProps),
 		withUploadFlagsGiven(&syncGiven),
 		withSkipArchived(*syncSkipArchived),
+		withFollowSymlinks(*syncFollowSymlinks),
 		withParallelListing(*syncParallelListing),
 		withSelection(syncSelect))
 	err = asSetupError(err)
