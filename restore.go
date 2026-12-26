@@ -440,9 +440,6 @@ func (r *restorer) plan() (*restorePlan, error) {
 		err = r.planListed(add)
 	}
 	slices.SortFunc(p.items, func(a, b restoreItem) int { return strings.Compare(a.key, b.key) })
-	if r.list != nil {
-		p.items = oncePerKey(p.items)
-	}
 	return p, err
 }
 

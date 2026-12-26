@@ -661,6 +661,28 @@ func TestRestoreFilesFrom(t *testing.T) {
 		t.Errorf("events %v, %d not archived; want 2 and 1", rec.events, rec.notArchived)
 	}
 
+	if stub.heads != 3 {
+		t.Errorf("%d HeadObjects of keys that are there, want one each for g, s and d", stub.heads)
+	}
+
+	// A key listed twice is read and counted once, whether it isn't archived, isn't there, or isn't one S3 can have, and
+	// --status fails it once too.
+	for _, status := range []bool{false, true} {
+		stub, rec = newStub(), &recordingReporter{}
+		err = runRestoreStub(t, stub, rec, "s3://bucket/", restoreOptions{days: 1, status: status,
+			list: newKeyList(stdio, strings.NewReader("s\ngone\n\xff\ns\n\xff\ngone\ns\n"), false)})
+		if exitCode(err) != exitFailed || failureCount(err) != 2 || len(rec.failures) != 2 {
+			t.Errorf("status %v: exit %d, %v, failures %v; want 1, with gone and the invalid key failed once each", status,
+				exitCode(err), err, rec.failures)
+		}
+		if stub.heads != 1 || len(stub.restored()) != 0 {
+			t.Errorf("status %v: s read %d times, restored %q; want once and none", status, stub.heads, stub.restored())
+		}
+		if !status && rec.notArchived != 1 {
+			t.Errorf("%d not archived, want 1", rec.notArchived)
+		}
+	}
+
 	// Nothing is restored from part of a list.
 	stub = newStub()
 	err = runRestoreStub(t, stub, &recordingReporter{}, "s3://bucket/", restoreOptions{days: 1,

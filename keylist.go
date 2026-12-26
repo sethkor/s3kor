@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -20,8 +19,9 @@ import (
 )
 
 // --files-from: cp, mv, rm and restore work on a list of keys rather than on a listing
-// (https://github.com/sethkor/s3kor/issues/371). The list is read as it is worked on, never held whole. An empty one
-// does nothing: no code here falls back to the source's prefix, which would be everything under it.
+// (https://github.com/sethkor/s3kor/issues/371). The list is read as it is worked on, never held whole, though
+// restore keeps the keys it has read (planKeys). An empty one does nothing: no code here falls back to the source's
+// prefix, which would be everything under it.
 
 const (
 	// maxListedItem is the longest line (or NUL-separated item) of a list: over any S3 key (maxKeyLength) or local path,
@@ -462,13 +462,19 @@ func deletableKey(key string) error {
 }
 
 // planKeys is planListed for --files-from: it reads each listed key with a HeadObject, --concurrent at once, whatever
-// its class, which only that says.
+// its class, which only that says. A key listed twice is read once, so the plan, and what is reported of it, has it
+// once, whether it is archived, isn't, or can't be read.
 func (r *restorer) planKeys(add func(restoreItem, error)) error {
 	prefix := strings.TrimPrefix(r.source.Path, "/")
 	threads := make(semaphore, r.threads)
 	var wg sync.WaitGroup
+	seen := map[string]bool{}
 	err := r.list.each(func(item string) {
 		key, err := listedKey(prefix, item)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
 		if err != nil {
 			add(restoreItem{}, listedKeyError(s3URI(r.source.Host, key), err))
 			return
@@ -487,9 +493,4 @@ func (r *restorer) planKeys(add func(restoreItem, error)) error {
 	})
 	wg.Wait()
 	return err
-}
-
-// oncePerKey leaves one item for each key of items, sorted by key: a key listed twice is restored, and priced, once.
-func oncePerKey(items []restoreItem) []restoreItem {
-	return slices.CompactFunc(items, func(a, b restoreItem) bool { return a.key == b.key })
 }
