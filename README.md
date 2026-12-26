@@ -1785,11 +1785,12 @@ Features available:
 - [X] Sync S3 to S3
 - [X] Copy S3 to S3 in another account with seperate credentials
 
-`sync` copies every source object or file except one whose destination has the same size and a newer modification
-time (Last-Modified on S3), or, from S3 to a local folder, a folder marker (an empty object whose key ends in `/`)
+`sync` copies every source object or file except one whose destination has the same size and a modification time
+(Last-Modified on S3) that is newer or, unless both sides are S3, the same; or, from S3 to a local folder, a folder marker (an empty object whose key ends in `/`)
 whose folder already exists. `--size-only` or `--checksum` changes that rule ([Choosing what sync
 copies](#choosing-what-sync-copies---size-only---checksum)). It deletes nothing from the destination unless given
-`--delete`.
+`--delete`. A file it downloads gets its object's Last-Modified as its modification time ([Modification times in
+sync](#modification-times-in-sync)).
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
@@ -1834,15 +1835,36 @@ For a pair of the same size:
 
 | Mode | Copies a same-sized pair when | Misses | Costs |
 |---|---|---|---|
-| default | the destination is not newer than the source | an edit that keeps the size, if the destination is still newer | nothing beyond the listings |
+| default | the destination is older than the source, or as old if both are S3 | an edit that keeps the size, if the destination still isn't older | nothing beyond the listings |
 | `--size-only` | never | every edit that keeps the size | nothing beyond the listings |
 | `--checksum` | their content differs | only what it can't compare, which falls back to the default rule (below) | a HeadObject per object, and reading the local file |
 
 `--size-only` (as in `aws s3 sync`) suits a destination whose modification times mean nothing, such as files
 restored from a backup. `--checksum` catches an edit that keeps the size, and doesn't copy a file again only because it
 was touched. They can't be given together (exit `2`). A folder marker is skipped when its folder exists, whatever the
-mode. `--exact-timestamps` isn't supported: a download doesn't set the local file's modification time to the
-object's, so the times never match.
+mode. `--exact-timestamps` (as in `aws s3 sync`, where a download is skipped only if the two times are equal) isn't
+supported: a file of its object's size that is newer than it is kept.
+
+### Modification times in sync
+
+`sync` from S3 to a local folder gives each file it downloads its object's Last-Modified as its modification time, once
+the file is completely written, as `aws s3 sync` does. So the folder shows when its files changed, and syncing it back
+up copies only what you have changed since. `cp` and `mv` leave each file the time of its download.
+
+- An equal time (and size) counts as up to date between S3 and a local folder, in both directions. From S3 to S3 it
+  doesn't: a copy has a time of its own, in whole seconds, so an equal one can mean a source written again in the second
+  it was copied.
+- So a local edit that keeps the size isn't uploaded if it also leaves the file its object's exact time. S3's times are
+  whole seconds, so where the file system keeps fractions of a second that takes a tool that sets the time. Where it
+  keeps whole seconds (HFS+, ext3) or even ones (FAT), an edit within a second or two of the object's own time can do
+  it. `--checksum` catches either.
+- Where the file system can't keep the object's time exactly, the file's is rounded up, so it is never older than its
+  object.
+- A file already there and up to date keeps the time it has, and a folder made for a folder marker isn't given one.
+- If the time can't be set (another user owns the file, say), the file keeps the time of its download, which is up to
+  date too. A note on stderr says so, once, and the exit code isn't affected.
+- With `--delete`, `--newer-than` and `--older-than` go by a local file's modification time: for a file `sync`
+  downloaded that is its object's, not the download's.
 
 ### Comparing with --checksum
 

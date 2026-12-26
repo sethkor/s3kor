@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -44,7 +45,11 @@ func TestQuickVerdict(t *testing.T) {
 	}{
 		{"default: destination newer, same size", compareTimeAndSize, dest(now, 5), older, 5, verdictSkip},
 		{"default: source newer (a touch)", compareTimeAndSize, dest(now, 5), newer, 5, verdictCopy},
-		{"default: same time", compareTimeAndSize, dest(now, 5), now, 5, verdictCopy},
+		{"default: same time", compareTimeAndSize, dest(now, 5), now, 5, verdictSkip},
+		{"default: same time, size differs", compareTimeAndSize, dest(now, 6), now, 5, verdictCopy},
+		{"default: neither has a time", compareTimeAndSize, dest(time.Time{}, 5), time.Time{}, 5, verdictCopy},
+		{"default: both past what UnixNano holds", compareTimeAndSize, dest(time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC), 5),
+			time.Date(2600, 1, 1, 0, 0, 0, 0, time.UTC), 5, verdictCopy},
 		// UnixNano wraps outside about 1678 to 2262: a destination dated before that is still older, and one after it
 		// still newer.
 		{"default: destination in 1500", compareTimeAndSize, dest(time.Date(1500, 1, 1, 0, 0, 0, 0, time.UTC), 5), now, 5, verdictCopy},
@@ -59,8 +64,37 @@ func TestQuickVerdict(t *testing.T) {
 		{"checksum: size differs", compareChecksum, dest(now, 6), older, 5, verdictCopy},
 	}
 	for _, tt := range tests {
-		if got := tt.mode.quick(tt.dest, tt.srcModified, tt.srcSize); got != tt.want {
+		if got := tt.mode.quick(tt.dest, tt.srcModified, tt.srcSize, true); got != tt.want {
 			t.Errorf("%s: quick = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/366: a same-sized pair with the same time is up to date when one side is
+// local, and copied from S3 to S3, where a copy always has a time of its own.
+func TestEqualTimeSkips(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		name, source, dest string
+		want               string
+	}{
+		{"download", "s3", "", "skip"},
+		{"upload", "", "s3", "skip"},
+		{"S3 to S3", "s3", "s3", "copy"},
+	} {
+		// --checksum's fallback, for a pair it can't compare by content, follows the same rule as the default mode.
+		for _, mode := range []compareMode{compareTimeAndSize, compareChecksum} {
+			sy := &BucketSyncer{BucketCopier: &BucketCopier{source: url.URL{Scheme: tt.source}, dest: url.URL{Scheme: tt.dest},
+				threads: make(semaphore, 1), rep: &recordingReporter{}}}
+			sy.withCompare(mode)
+			var got string
+			sy.decide(true, newObjDateSize(now, 5), now, 5, "k", func() string { return "dst/k" },
+				func() (checksum.Result, string) { return checksum.Unknown, "a reason" },
+				func() { got = "copy" }, func() { got = "skip" })
+			sy.checker.wait()
+			if got != tt.want {
+				t.Errorf("%s, mode %d: %s, want %s", tt.name, mode, got, tt.want)
+			}
 		}
 	}
 }

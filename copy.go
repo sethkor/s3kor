@@ -160,6 +160,8 @@ type BucketCopier struct {
 	links sourceLinks
 	// uploadsDone, when set (mv -r --follow-symlinks), is called once every upload has ended, before errors is closed.
 	uploadsDone func()
+	// times gives each downloaded file its object's modification time: sync's, nil for cp and mv (filetime.go).
+	times *objectTimes
 }
 
 // withSelection gives the copier the command's --include, --exclude and --raw. Without it, a wildcard in an S3 key is
@@ -667,6 +669,9 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
+		}
+		if theFile.regular {
+			cp.times.set(theFilePath, object.LastModified)
 		}
 		cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath, bytes: size,
 			reported: reported, etag: aws.ToString(etag)})
