@@ -281,6 +281,15 @@ Flags:
                                  the key or prefix, not the objects: when each
                                  started, its storage class, parts, size so far,
                                  upload ID and key
+  -l, --[no-]long                Before each key, its modification time (UTC),
+                                 size in bytes and storage class, with tabs
+                                 between (README: List); without an S3 URL,
+                                 each bucket's creation date and Region
+      --[no-]humanize            With --long, sizes in binary units (KiB, MiB,
+                                 GiB), rather than bytes
+      --[no-]folders             List one level only: the folders directly under
+                                 the prefix, each ending in /, and the objects
+                                 beside them
   -c, --concurrent=30            Maximum number of objects to work on at once.
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
@@ -370,13 +379,15 @@ Flags:
                                  one page at a time instead, for a store that
                                  doesn't list keys in byte order (README:
                                  Concurrency)
-      --sse=AES256               Specifies server-side encryption of the object
+      --sse=AES256|aws:kms       Specifies server-side encryption of the object
                                  in S3. Valid values are AES256 and aws:kms.
+                                 Without it, the bucket's default encryption
+                                 applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID  
                                  The AWS KMS key ID that should be used to
                                  server-side encrypt the object in S3. Implies
                                  --sse=aws:kms.
-      --acl=private              Object ACL
+      --acl=ACL                  Object ACL. Without it, none is sent.
       --storage-class=STANDARD   Storage Class
       --dest-profile=DEST-PROFILE  
                                  Destination bucket AWS credentials/config file
@@ -598,13 +609,15 @@ Flags:
                                  one page at a time instead, for a store that
                                  doesn't list keys in byte order (README:
                                  Concurrency)
-      --sse=AES256               Specifies server-side encryption of the object
+      --sse=AES256|aws:kms       Specifies server-side encryption of the object
                                  in S3. Valid values are AES256 and aws:kms.
+                                 Without it, the bucket's default encryption
+                                 applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID  
                                  The AWS KMS key ID that should be used to
                                  server-side encrypt the object in S3. Implies
                                  --sse=aws:kms.
-      --acl=private              Object ACL
+      --acl=ACL                  Object ACL. Without it, none is sent.
       --storage-class=STANDARD   Storage Class
       --dest-profile=DEST-PROFILE  
                                  Destination bucket AWS credentials/config file
@@ -1112,13 +1125,15 @@ Flags:
                                  one page at a time instead, for a store that
                                  doesn't list keys in byte order (README:
                                  Concurrency)
-      --sse=AES256               Specifies server-side encryption of the object
+      --sse=AES256|aws:kms       Specifies server-side encryption of the object
                                  in S3. Valid values are AES256 and aws:kms.
+                                 Without it, the bucket's default encryption
+                                 applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID  
                                  The AWS KMS key ID that should be used to
                                  server-side encrypt the object in S3. Implies
                                  --sse=aws:kms.
-      --acl=private              Object ACL
+      --acl=ACL                  Object ACL. Without it, none is sent.
       --storage-class=STANDARD   Storage Class
       --part-size=SIZE           Size of the parts that uploads and downloads
                                  go in: 5MiB (the default) to 5GiB, e.g. 64MiB.

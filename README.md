@@ -361,13 +361,13 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Command or flag | IAM actions |
 |---|---|
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
-| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
 | `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
 | `--all-versions` (`ls`, `du`, `rm`) | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
-| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` (every upload and copy sends an ACL, except to a directory bucket: `--acl`, `private` by default), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
+| Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` with `--acl` only (without it no ACL is sent), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
 | Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
 | `--tar-split` | `s3:GetObject` and `s3:ListBucket` on the destination too, to look for an earlier run's index and archives. Without `s3:ListBucket` the set is still written (with `--no-clobber` it isn't), and a note says that archives left behind weren't looked for |
 | S3-to-S3 copies, tags | Tags are copied when the source has some: `s3:GetObjectTagging` on the source (without it, a multipart copy or a download-and-upload skips the tags silently, and `mv` fails rather than lose them) and `s3:PutObjectTagging` on the destination. `--tags` needs `s3:PutObjectTagging` |
@@ -379,7 +379,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `mb`, `rb` | `s3:CreateBucket`, `s3:DeleteBucket`. `rb --force` empties the bucket first: those of `rm -r --multi-part`, plus `s3:GetBucketVersioning`, and `--all-versions`' unless the bucket has never had versioning; they're needed too when its versioning can't be read |
 | `restore` | `s3:ListBucket` (with `-r` or a wildcard), `s3:GetObject` (the plan's `HeadObject`s), `s3:RestoreObject`. `--estimate` adds `pricing:GetProducts` (on `*`) |
 | `presign` | None to make the URL, which works only if the identity that signed it has the action itself (`s3:GetObject`, or `s3:PutObject` for `--put`) |
-| SSE-KMS (a bucket whose default encryption is SSE-KMS, or `--sse-kms-key-id`) | On the KMS key: `kms:Decrypt` to read; `kms:GenerateDataKey` to write, and `kms:Decrypt` too for a multipart upload or copy |
+| SSE-KMS (a bucket whose default encryption is SSE-KMS, `--sse aws:kms` or `--sse-kms-key-id`) | On the KMS key: `kms:Decrypt` to read; `kms:GenerateDataKey` to write, and `kms:Decrypt` too for a multipart upload or copy |
 | A directory bucket (S3 Express One Zone), read or written | `s3express:CreateSession` on the bucket (`arn:aws:s3express:region:account:bucket/name`), instead of the `s3:` object and listing actions there |
 | `--dest-profile` | The source profile needs the reading actions above on the source, and the destination profile the writing ones on the destination, since s3kor downloads with one and uploads with the other (`compare` only reads, with both) |
 | Transfer Acceleration (`--accelerate`), `--request-payer` | None of their own |
@@ -421,7 +421,7 @@ and `sync --delete`):
       "Effect": "Allow",
       "Action": [
         "s3:GetObject", "s3:GetObjectTagging",
-        "s3:PutObject", "s3:PutObjectAcl", "s3:PutObjectTagging",
+        "s3:PutObject", "s3:PutObjectTagging",
         "s3:DeleteObject", "s3:AbortMultipartUpload"
       ],
       "Resource": "arn:aws:s3:::my-bucket/*"
@@ -430,7 +430,7 @@ and `sync --delete`):
 }
 ```
 
-Add the `*Version` actions for `--version-id` and `--all-versions`, `s3:ListMultipartUploadParts` on the objects (and,
+Add `s3:PutObjectAcl` for `--acl`, the `*Version` actions for `--version-id` and `--all-versions`, `s3:ListMultipartUploadParts` on the objects (and,
 to the read-only policy, `s3:ListBucketMultipartUploads` on the bucket) for `ls --multi-part`, `du --multi-part` and a `--dry-run` of `rm --multi-part`, `s3:RestoreObject`
 for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
 
@@ -609,7 +609,7 @@ failure with its own error, and exits `1`.
 #### JSON output
 
 `--output=json` prints one JSON object per line ([JSON Lines](https://jsonlines.org)) on stdout, for `cp`, `mv`,
-`sync`, `rm`, `restore` and `ls`: one per object (or, for `ls` with no argument, bucket, and for `ls --multi-part`, upload) listed, aborted (`rm --multi-part`, `--multi-part-only`), copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last; `restore` starts with a `plan` record, and `restore --status` gives a `status` record per archived object. Nothing
+`sync`, `rm`, `restore` and `ls`: one per object (or, for `ls` with no argument, bucket, for `ls --folders`, folder too, and for `ls --multi-part`, upload) listed, aborted (`rm --multi-part`, `--multi-part-only`), copied, moved, skipped, kept, deleted or restored (or, with `--dry-run` on `cp`, `sync`, `rm` or `restore`, that would be), one per error, then a summary, always last; `restore` starts with a `plan` record, and `restore --status` gives a `status` record per archived object. Nothing
 else goes to stdout: no progress bars, no colour. Errors are also printed on stderr as in every mode, notes go to
 stderr, and the exit codes are the same ([Errors and exit codes](#errors-and-exit-codes)).
 
@@ -628,12 +628,12 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | Field | In | What |
 |---|---|---|
 | `schema` | every object | The schema's version, `2` ([what changed from `1`](#upgrading-schema-2)). It goes up when a script that read the old output could now get a wrong answer: a field or an `op` is removed, a field changes meaning, a count covers less or more than it did, a value moves from one `reason` to another, or a kind of record stops being written. New fields, new `op` values and new `reason` values for cases that weren't reported before can be added without it, so ignore what you don't know. |
-| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `abort` (`rm --multi-part` or `--multi-part-only`: a multipart upload), `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `bucket` (`ls` with no argument), `multipart_upload` (`ls --multi-part`), `error` or `summary` |
+| `op` | every object | `upload`, `download`, `copy`, `move` (`mv`: copied, checked, source deleted), `skip` (`sync`: already up to date; with a `reason`, skipped for that reason instead), `kept` (`cp`: the destination exists and `--no-clobber` or an `--if-*` flag kept it; `sync --delete`, with `reason` `link`: a key not deleted because a symbolic link in the local source names it or a folder it's under), `delete`, `abort` (`rm --multi-part` or `--multi-part-only`: a multipart upload), `restore` (`restore`: a restore requested), `plan` (`restore`: what it would restore, first, before any), `status` (`restore --status`: one object's state), `list` (`ls`), `folder` (`ls --folders`: a folder, with its `src` and `key` alone), `bucket` (`ls` with no argument), `multipart_upload` (`ls --multi-part`), `error` or `summary` |
 | `src` | objects, `error` | What was copied, skipped, deleted or listed: a local path or `s3://bucket/key` (for a `link` record, the link's path). In an `error`, the S3 object a download or multipart copy read, or that `rm` couldn't delete, where the failure is one object's |
 | `dst` | `upload`, `download`, `copy`, `move`, `kept`, `error` | Where it went (`FILE:name` for `--tar FILE`, `s3://bucket/key:name` for one to S3). In an `error`, the S3 object an upload or copy was writing |
 | `size` | objects but `delete` | Bytes (a `kept` object's: the source's; with `reason` `link`, the destination's). Not in a `delete` (rm doesn't know it) or a delete marker |
 | `version_id` | `delete`, `copy`, `download`, `kept`, `list`, `error` | The version deleted (`rm --all-versions` or `--version-id`), copied or downloaded (`cp --version-id`), listed (`ls --all-versions`) or refused |
-| `key` | `list`, `multipart_upload` | The key, without the bucket |
+| `key` | `list`, `folder`, `multipart_upload` | The key (a folder's ends in `/`), without the bucket |
 | `bucket`, `created`, `region` | `bucket` | The bucket's name, when it was created (RFC 3339 in UTC) and its Region; the last two left out where the server doesn't send them |
 | `upload_id`, `started`, `parts` | `multipart_upload`, `abort` | The upload's ID, when it started (RFC 3339 in UTC) and how many parts it has so far; its `size` is their bytes. An `abort` has no `started`, and `parts` and `size` only under `--dry-run`. `parts` and `size` are left out where the parts couldn't be listed |
 | `mtime` | `list` | Last modified, RFC 3339 in UTC |
@@ -649,6 +649,7 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 | `estimate` | `plan` | `--estimate`'s: `{"currency":"USD","region":...,"total":...,"complete":...,"items":[...]}`. Each item has `storage_class` (and `archive_status`), `part` (`retrieval`, `requests` or `restored copy`), `quantity` (GB, or requests), `usage_type` (the one priced, as listed, or the one looked for), and either its `unit`, `price_per_unit` and `cost`, or `no_estimate` and why. `complete` is false when a part has no price, so `total` is a lower bound. Without an estimate at all: `no_estimate` and why, and no `total`. No `estimate` field after a failed listing, or for a restore it refuses (without `--dry-run`) |
 | `tier`, `days`, `days_needed`, `classes` | `plan` | `restore`'s plan: the tier and `--days` it would use (`days` left out when not given), how many of the objects need `--days`, and the objects to restore by class: `[{"storage_class":"GLACIER","objects":2,"bytes":128}]`, Intelligent-Tiering's with its `archive_status` |
 | `buckets` | `summary` | Buckets listed (`ls` with no argument, whose `objects` and `bytes` are `0`); left out otherwise, and when that is refused before it lists |
+| `folders` | `summary` | Folders listed (`ls --folders`, whose `objects` and `bytes` are the objects beside them); left out otherwise, and when that is refused before it lists |
 | `uploads` | `summary` | Uploads listed (`ls --multi-part`, whose `objects` is `0` and `bytes` their parts' size); left out otherwise, and when that is refused before it lists |
 | `deleted` | `summary` | Objects deleted (`rm`, `sync --delete`; to delete, with `dry_run`) |
 | `aborted` | `summary` | Multipart uploads aborted (`rm --multi-part` or `--multi-part-only`; to abort, with `dry_run`); left out when there were none |
@@ -903,10 +904,10 @@ Please raise an issue if theres a specific feature you. would like considered or
   -r, --[no-]recursive          Recursively copy
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
-      --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
+      --sse=AES256|aws:kms      Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
-      --acl=private             Object ACL
+      --acl=ACL                 Object ACL. Without it, none is sent.
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
@@ -1243,9 +1244,20 @@ If you ever need to copy objects to an account which you don't own and need a se
 Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
 
 ### ACL
-Sets the ACL for the object when the command is performed. Every upload and copy sends one (except to a [directory bucket](#directory-buckets-s3-express-one-zone)), `private` unless this says otherwise, so the IAM policy needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
+Sets the ACL for the object when the command is performed, which needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
 
-Defaults to `private`
+Without it no ACL is sent: S3 then makes the object `private`, or in a bucket with ACLs turned off, the default for new buckets, leaves access to the bucket's policy. That holds for a copy too, which doesn't keep the source object's ACL. A [directory bucket](#directory-buckets-s3-express-one-zone) takes no ACL.
+
+### Encryption (--sse, --sse-kms-key-id)
+`--sse AES256` encrypts what is written with S3's own keys (SSE-S3), `--sse aws:kms` with the account's AWS-managed KMS key, and `--sse-kms-key-id` with the KMS key it names.
+
+Without either flag no encryption is asked for, so the bucket's default encryption applies: SSE-S3 on AWS unless the bucket is set to another. A copy gets it too, whatever encryption the source object has. A flag takes precedence over the bucket's default, so `--sse AES256` writes SSE-S3 objects to a bucket that defaults to SSE-KMS.
+
+**Upgrading:** earlier versions of s3kor sent `AES256` and the ACL `private` with every write (except to a directory bucket), whether or not the flags were given. `--sse AES256` and `--acl private` still send them. Without the flags:
+
+- In a bucket that defaults to SSE-KMS, new objects are now encrypted with KMS, so writing them needs `kms:GenerateDataKey` on the key (and `kms:Decrypt` for an upload or copy in parts), and reading them `kms:Decrypt`.
+- A bucket policy that refuses a write without the `x-amz-server-side-encryption` header (or without `x-amz-acl`) now refuses these: give the flag, or on AWS drop that rule, since AWS S3 encrypts every new object anyway.
+- An S3-compatible store that encrypted objects because of that header, but doesn't by default, now stores new objects unencrypted: give `--sse AES256` there to keep them encrypted.
 
 ### Storage Class
 The type of storage to use for the object. Valid choices are: `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`, and for `cp` and `mv` the `S3KOR_OPT_*` classes [above](#copy---cp).
@@ -1255,16 +1267,15 @@ Defaults to `STANDARD`
 ### Directory buckets (S3 Express One Zone)
 `cp`, `mv` and `sync` write to a directory bucket (`--x-s3`) as to any other, but for what S3 doesn't take there:
 
-- No ACL is sent, and no storage class unless you give `--storage-class ONEZONE_IA` (the class of a directory bucket in
-  a Local Zone), so an object gets the bucket's own class. Giving `--acl`, `--tags` or any other `--storage-class` is
+- No storage class is sent unless you give `--storage-class ONEZONE_IA` (the class of a directory bucket in a Local
+  Zone), so an object gets the bucket's own class. Giving `--acl`, `--tags` or any other `--storage-class` is
   refused before anything is written.
-- No encryption is sent unless you give `--sse` or `--sse-kms-key-id`: the bucket's default encryption applies, and S3
-  wants a request that names one to match it.
+- If you give `--sse` or `--sse-kms-key-id`, S3 wants it to match the bucket's default encryption.
 - An S3 to S3 copy of an object that has tags fails, since the copy can't keep them. (Where s3kor can't see the tags,
   without `s3:GetObjectTagging` on the source, a `cp` or `sync` that uploads or copies in parts leaves them out.)
 - S3 lists a directory bucket only by whole folders. For a source or destination that doesn't end in `/`, one object's
   key included, s3kor lists everything in the folder it is in, subfolders too, and picks out what matches: for
-  `s3://bucket--x-s3/file.txt`, the whole bucket. That takes longer, and more list requests, the more there is.
+  `s3://bucket--x-s3/file.txt`, the whole bucket (`ls --folders` lists only that folder's own level). That takes longer, and more list requests, the more there is.
 
 The credentials need `s3express:CreateSession` on the bucket ([IAM permissions](#iam-permissions)).
 
@@ -1280,10 +1291,10 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
   -r, --[no-]recursive          Recursively move
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
-      --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
+      --sse=AES256|aws:kms      Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
-      --acl=private             Object ACL
+      --acl=ACL                 Object ACL. Without it, none is sent.
       --storage-class=STANDARD  Storage Class
       --include=PATTERN ...     Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ...     Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
@@ -1441,8 +1452,8 @@ Remember when using `--all-versions` to delete all versions of an object at once
 When deleting a large number of objects, the final outcome may not be reflected by `ls` immediately due to eventual consistency.
 
 ## List - ls
-`ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
-folders, and prints no sizes or dates. Its output is in key order (S3's UTF-8 binary order; a directory bucket's
+`ls` prints the key of every object under the prefix, one per line, all the way down, with no sizes or dates (so a
+script can read it): `--long` adds those, and `--folders` lists one level, its folders and the objects beside them. Its output is in key order (S3's UTF-8 binary order; a directory bucket's
 listing has none): `ls` lists one page of 1,000 keys at a time, never folders or key ranges in parallel as the other commands do
 ([Concurrency](#concurrency)). `--output=json` gives each object's size, date, ETag, storage class and, with
 `--all-versions`, version ID ([JSON output](#json-output)). Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
@@ -1457,8 +1468,8 @@ my-backups
 my-photos
 ```
 
-`--output=json` adds each bucket's creation date and Region. The flags that select keys (`--all-versions`, `--include`,
-`--exclude`, `--raw`, the size and date filters, `--start-after`, `--stop-at`) are refused without a bucket, and so is
+`--long`, or `--output=json`, adds each bucket's creation date and Region. The flags that select keys (`--all-versions`, `--include`,
+`--exclude`, `--raw`, the size and date filters, `--start-after`, `--stop-at`), `--folders` and `--humanize` are refused without a bucket, and so is
 `--no-sign-request`, except with a custom endpoint. `-c` and `--detect-region` have no effect there. Any Region gives
 the whole list, so with none set `ls` asks `us-east-1`; AWS GovCloud (US) and China credentials don't work there, so
 set one of their own Regions ([Tested with](#tested-with)). Directory buckets (S3 Express One Zone) aren't in the list: S3
@@ -1469,6 +1480,9 @@ You can list all versions if you like, the version id is outputted first:
 ```
       --[no-]all-versions   List all versions
       --[no-]multi-part     List the multipart uploads in progress under the key or prefix, not the objects: when each started, its storage class, parts, size so far, upload ID and key
+  -l, --[no-]long           Before each key, its modification time (UTC), size in bytes and storage class, with tabs between (README: List); without an S3 URL, each bucket's creation date and Region
+      --[no-]humanize       With --long, sizes in binary units (KiB, MiB, GiB), rather than bytes
+      --[no-]folders        List one level only: the folders directly under the prefix, each ending in /, and the objects beside them
   -c, --concurrent=30       Maximum number of objects to work on at once.
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
@@ -1483,6 +1497,60 @@ You can list all versions if you like, the version id is outputted first:
 Args:
   [<S3Uri>]  S3 URL. Without one, ls lists your buckets.
 ```
+
+#### Dates and sizes (--long)
+
+`ls --long` (`-l`) puts the modification time (UTC), the size in bytes (`--humanize`: in binary units, as `du` gives them) and the storage
+class before each key, with tabs between. The key is last, as it may hold anything:
+
+```
+$ s3kor ls -l --humanize s3://my-photos/2024/
+2026-12-01T03:04:05Z	50.9 KiB	STANDARD	2024/a.jpg
+2026-12-01T03:04:07Z	1.6 GiB	GLACIER	2024/raw.tar
+```
+
+With `--all-versions`, the version ID comes before the key, and a delete marker has `-` for its size and
+`DELETE_MARKER` for its storage class. Without an S3 URL, each bucket's creation date and Region come before its name. A `-` also stands
+for a date (or Region) the server doesn't send. `--output=json` already has all of it, with sizes in bytes, so `--long` and `--humanize` are refused with it, as they are
+with `--multi-part`, whose lines have their own.
+
+#### One level (--folders)
+
+`ls --folders` lists what is directly under the prefix, as `aws s3 ls` does: the folders (S3's common prefixes), each
+ending in `/`, and the objects beside them. It asks S3 for that level alone, so on a large bucket it is far quicker than listing
+everything. Names are whole keys, in key order, one page of 1,000 at a time:
+
+```
+$ s3kor ls --folders s3://my-photos/
+2023/
+2024/
+index.html
+$ s3kor ls --folders -l s3://my-photos/
+-	-	FOLDER	2023/
+-	-	FOLDER	2024/
+2026-12-01T03:04:05Z	1204	STANDARD	index.html
+```
+
+A prefix is matched as plain `ls` matches it, so `s3://my-photos/2024` gives `2024/` itself, and `s3://my-photos/2024/` what is
+in it. A folder made in the S3 console is an empty object whose key ends in `/`: `ls --folders s3://my-photos/2024/`
+lists `2024/` itself first if it has one, as plain `ls` does. It is an object, not a folder below, and `-l` or `--output=json` tells the two apart.
+
+How it goes with the other flags:
+
+- `--include` and `--exclude` match a folder by its name below the source's folder, with its `/`: `--exclude '2023/*'` leaves `2023/` out, and
+  `--exclude '*.html'` leaves out no folder. They don't look inside a folder: `--exclude '*' --include '*.jpg'` leaves
+  out every folder, whatever it holds.
+- A wildcard matches folders with or without the `/`, so `'s3://my-photos/202?'` lists `2023/` and `2024/`, and
+  `'s3://my-photos/*/'` the folders alone. One that looks below the level (`**`, or a `/` with more after it) is refused (exit `2`).
+- `--start-after` and `--stop-at` keep a folder that could hold a key inside the range: `--start-after 2024/` still lists `2024/`.
+- `--min-size`, `--max-size`, `--newer-than` and `--older-than` are refused, as a folder has no size or date of its own, and
+  so are `--all-versions` and `--multi-part` (exit `2`).
+- `--output=json` gives a folder a record of its own, `"op":"folder"` with its `src` and `key`, and counts them in the summary's
+  `folders`, apart from `objects`.
+- In a directory bucket (S3 Express One Zone), the listing is in no order, and S3 also gives a folder that holds only an
+  unfinished multipart upload.
+
+It needs `s3:ListBucket` with a delimiter: under a policy that denies it, `ls --folders` fails (exit `1`).
 
 #### Unfinished multipart uploads (--multi-part)
 
@@ -1796,10 +1864,10 @@ destination unless given `--delete`. A file it downloads gets its object's Last-
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
   -c, --concurrent=256          Maximum number of objects or files to copy at once: the main tuning knob for many small objects. Capped at 80% of the open file limit (ulimit -n). At the default --part-size, downloads of objects over 5 MiB share at most 5 parts per thread, 200 in all; uploads of files over 5 MiB run at most 28 at once, smaller ones share 512 MiB.
       --[no-]parallel-listing   List a large prefix by several folders or key ranges at once; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
-      --sse=AES256              Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.
+      --sse=AES256|aws:kms      Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.
       --sse-kms-key-id=SSE-KMS-KEY-ID
                                 The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.
-      --acl=private             Object ACL
+      --acl=ACL                 Object ACL. Without it, none is sent.
       --storage-class=STANDARD  Storage Class
       --dest-profile=DEST-PROFILE
                                 Destination bucket AWS credentials/config file profile to use if different from --profile
@@ -2208,10 +2276,10 @@ Before you start:
 - Only each object's current version is copied: older versions and delete markers stay behind.
 - Bucket settings aren't copied: set up versioning, lifecycle rules, the bucket policy and CORS on the new bucket
   yourself.
-- Every upload sends an ACL, server-side encryption and a storage class: `--acl` (default `private`), `--sse`
-  (default `AES256`) and `--storage-class` (default `STANDARD`). The source object's own ACL, encryption and class
-  aren't kept. You can pick other values from each flag's list, but not leave them out, so a provider that rejects
-  one of them fails every upload, and one that ignores them applies its own.
+- The source object's own ACL, encryption and storage class aren't kept. An ACL is sent only with `--acl`,
+  and encryption only with `--sse` or `--sse-kms-key-id`, so without them the provider applies its own; a provider may reject or ignore one you give. Every upload
+  sends a storage class, `STANDARD` unless `--storage-class` gives another, so a provider that rejects it fails every
+  upload.
 - A feature a provider doesn't support may fail, such as object tags, which a copy sends whenever the source object
   has them: Backblaze B2 refuses an upload with tags.
 
@@ -2525,7 +2593,7 @@ several machines or terminals.
 
 - `--start-after KEY` keeps the keys after KEY, not KEY itself. For an S3 source it goes to the listing as
   `ListObjectsV2`'s `StartAfter` (`ListObjectVersions`' `KeyMarker` with `--all-versions`), so the keys before it
-  are never listed.
+  are never listed ([`ls --folders`](#one-level---folders) may start a little before, at a folder that holds KEY).
 - `--stop-at KEY` keeps the keys up to and including KEY, and the listing stops at the first page that goes past it.
   That early stop needs a listing in key order, which a general purpose bucket gives. A directory bucket (S3 Express
   One Zone, a name ending in `--x-s3`, or an access point alias for one, ending in `--xa-s3`) doesn't, so there the

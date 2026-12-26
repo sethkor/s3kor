@@ -69,6 +69,31 @@ func TestAWSParallelListing(t *testing.T) {
 			t.Errorf("ls listed %d keys, want the prefix's %d in key order", len(got), len(want))
 		}
 	})
+	t.Run("ls --folders", func(t *testing.T) {
+		var level []string // d/'s folders and keys, in key order
+		for _, k := range want {
+			if name, ok := strings.CutPrefix(k, "d/"); ok {
+				if folder, _, below := strings.Cut(name, "/"); below {
+					name = folder + "/"
+				}
+				level = append(level, p+"d/"+name)
+			}
+		}
+		level = slices.Compact(level)
+		ls := func(args ...string) []string {
+			return strings.Fields(s3korAWS(t, append(append([]string{"ls", "--folders"}, args...), s3uri(awsMain, p+"d/"))...).stdout)
+		}
+		if got := ls(); !slices.Equal(got, level) {
+			t.Errorf("listed %q, want %q", got, level)
+		}
+		// A --start-after inside a folder, or at its name, still gives the folder.
+		from := level[slices.Index(level, p+"d/t030/"):]
+		for _, after := range []string{"d/t030/", "d/t030/a"} {
+			if got := ls("--start-after", p+after); !slices.Equal(got, from) {
+				t.Errorf("--start-after %s: listed %q, want %q", after, got, from)
+			}
+		}
+	})
 	t.Run("rm -r: every key", func(t *testing.T) { // current objects, listed by folder; the run's cleanup takes the rest
 		s3korAWS(t, "rm", "-r", "-q", s3uri(awsMain, p))
 		if left := listKeys(t, awsMain, p); len(left) != 0 {
