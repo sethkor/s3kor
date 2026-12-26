@@ -225,6 +225,12 @@ locked version are refused by S3, which s3kor must report as a failure (exit 1).
 (`s3:GetObjectRetention`), but not set, change or bypass one, so a run can't lock anything for longer. Each run leaves
 three objects, about 5 MiB in all, under a prefix of its own.
 
+**A slow limit** (`awsbandwidth_test.go`): `TestAWSMaxBandwidth` uploads 12 MiB to `main` in three parts at once, then
+downloads it in one request, at `--max-bandwidth 256KB/s`: about 48 seconds each way, over twice the 20 seconds or so
+that S3 lets a connection sit idle. It checks the content, and that neither took less time than the rate allows. A
+connection that S3 dropped and s3kor tried again doesn't fail it, but shows in its log, which has the time and the
+retries.
+
 Not covered, on purpose: `--acl` (the buckets have ACLs off), `--no-sign-request` (it would need a public bucket),
 `--accelerate`, a customer-managed KMS key (it costs money every month), a bucket that defaults to SSE-KMS,
 Object Lock's `COMPLIANCE` mode and legal holds (they could leave objects nobody can delete), and `--dest-profile`
