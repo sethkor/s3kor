@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +41,11 @@ type BucketLister struct {
 	threads  int
 	// json, for ls --output=json, takes the listing instead of the plain lines: a record per object or version.
 	json *jsonReporter
+	// view and out are ls's: how its lines look (lsview.go), and where they go (nil for stdout).
+	view lsView
+	out  io.Writer
+	// writeErr is the first failure to write a line of --long; plain ls has never reported one.
+	writeErr error
 
 	errMu   sync.Mutex
 	listErr error // a listing failure, for listings run in a goroutine; see listError
@@ -217,6 +224,9 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		}
 		if bl.json != nil {
 			bl.listedVersions(result.Versions, result.DeleteMarkers)
+		} else if bl.view.long {
+			bl.printLongVersions(result.Versions, result.DeleteMarkers)
+			past = past || bl.writeErr != nil // written from this goroutine
 		}
 		if len(result.Versions)+len(result.DeleteMarkers) > 0 {
 			// Handed on before the next page is listed: in key order, and the listing runs no further ahead of its
@@ -236,16 +246,37 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	return err
 }
 
-// Prints objets found in the list operation. With json, versions are reported as they are listed (listedVersions),
-// so here they are only drained.
+// stdout is where ls writes its lines.
+func (bl *BucketLister) stdout() io.Writer {
+	if bl.out == nil {
+		return os.Stdout
+	}
+	return bl.out
+}
+
+// printLine writes a line of ls's. With --long, the first that can't be written stops the listing, and no more are
+// tried. One goroutine calls it: List's printer, or with --all-versions --long the listing's own (printLongVersions).
+// List reads writeErr once both are done.
+func (bl *BucketLister) printLine(line string) {
+	if bl.writeErr != nil {
+		return
+	}
+	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil && bl.view.long {
+		bl.writeErr = err
+		bl.stop() // no effect on a versions listing, which checks writeErr after each page
+	}
+}
+
+// Prints objets found in the list operation. With json or --long, versions are reported as they are listed
+// (listedVersions, printLongVersions), so here they are only drained.
 func (bl *BucketLister) printAllObjects(versions bool) {
 	if versions {
 		for item := range bl.versions {
-			if bl.json != nil {
+			if bl.json != nil || bl.view.long {
 				continue
 			}
 			for _, object := range item {
-				fmt.Println(aws.ToString(object.VersionId) + " " + aws.ToString(object.Key))
+				bl.printLine(aws.ToString(object.VersionId) + " " + aws.ToString(object.Key))
 			}
 		}
 	} else {
@@ -256,7 +287,7 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 						string(object.StorageClass), nil))
 					continue
 				}
-				fmt.Println(aws.ToString(object.Key))
+				bl.printLine(bl.view.objectLine(object))
 			}
 		}
 	}
@@ -459,6 +490,9 @@ func (bl *BucketLister) List(versions bool) error {
 		err = bl.listObjects(false)
 	}
 	<-printed
+	if err == nil {
+		err = bl.writeErr
+	}
 
 	return err
 
