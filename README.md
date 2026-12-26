@@ -2795,7 +2795,8 @@ find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucke
   `--include`, `--exclude`, the size and date filters, `--start-after`, `--stop-at`, `--version-id`, `--all-versions`,
   `--multi-part`, `--multi-part-only`, `--upload-id`, `--tar`, and `-` as `cp`'s source or destination.
   `restore --files-from -` needs `--yes`, `--status` or `--dry-run`, since its question reads stdin too. `sync` doesn't
-  take a list: with `--delete`, part of a source would delete the rest of the destination.
+  take a list: with `--delete`, part of a source would delete the rest of the destination. Nor does `undelete`: to undo an
+  `rm` of a wrong list, give it `-r` and `--newer-than` ([Undelete](#undelete---undelete)).
 
 To retry what failed, run with `--output=json` and pick the failed objects from its records with
 [jq](https://jqlang.org): an `error` record names the object in `src` for a download, `rm` or `restore`, and in `dst` for
