@@ -1011,6 +1011,12 @@ func TestIntegrationMultipart(t *testing.T) {
 		if parts < 2 {
 			t.Errorf("uploaded in %d parts, want several: %v", parts, res.reqs)
 		}
+		// Not AWS: the upload keeps the SDK's CRC32 (https://github.com/sethkor/s3kor/issues/368).
+		for _, r := range writes(res.reqs) {
+			if got := r.header.Get("X-Amz-Checksum-Algorithm"); r.query.Has("uploads") && got != "CRC32" {
+				t.Errorf("created with checksum algorithm %q, want CRC32", got)
+			}
+		}
 		if got := getObject(t, bucket, "mp/big.bin"); !bytes.Equal(got, big) {
 			t.Fatalf("mp/big.bin: %d bytes, sha256 %s; want %d bytes, sha256 %s", len(got), sum(got), len(big), sum(big))
 		}

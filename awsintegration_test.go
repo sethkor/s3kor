@@ -572,7 +572,7 @@ type awsHead struct {
 	ServerSideEncryption string
 	SSEKMSKeyId          string
 	VersionId            string
-	ChecksumCRC32        string
+	ChecksumCRC64NVME    string
 	ChecksumType         string
 	LastModified         string // RFC 3339, as the aws CLI gives it
 }
@@ -585,6 +585,15 @@ func awsHeadObject(t *testing.T, bucket, key string, args ...string) awsHead {
 		h.StorageClass = "STANDARD"
 	}
 	return h
+}
+
+// checkFullChecksum checks that an object s3kor wrote in parts has a full-object CRC64NVME checksum
+// (https://github.com/sethkor/s3kor/issues/368).
+func checkFullChecksum(t *testing.T, h awsHead) {
+	t.Helper()
+	if h.ChecksumCRC64NVME == "" || h.ChecksumType != "FULL_OBJECT" || partSuffix(h.ETag) == "" {
+		t.Errorf("CRC64NVME %q (%s), ETag %s; want a full-object checksum, in parts", h.ChecksumCRC64NVME, h.ChecksumType, h.ETag)
+	}
 }
 
 func awsObjectTags(t *testing.T, bucket, key string) map[string]string {
@@ -891,8 +900,8 @@ func partSuffix(etag string) string {
 	return ""
 }
 
-// TestAWSSyncChecksum: sync --checksum against objects in parts, whose checksums are composite (a checksum of the
-// parts' checksums, with -N), which the emulators don't all give.
+// TestAWSSyncChecksum: sync --checksum against objects in parts, whose CRC64NVME checksum is of the whole object
+// whatever their part size; the emulators, on a custom endpoint, get a composite CRC32 instead.
 func TestAWSSyncChecksum(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
@@ -905,7 +914,25 @@ func TestAWSSyncChecksum(t *testing.T) {
 	}
 	s3korAWS(t, "sync", dir, s3uri(awsMain, p))
 	h := awsHeadObject(t, awsMain, p+"big.bin")
-	t.Logf("uploaded: ETag %s, CRC32 %q (%s)", h.ETag, h.ChecksumCRC32, h.ChecksumType)
+	checkFullChecksum(t, h)
+
+	// The same content in parts of another size, and in one CopyObject: the ETags differ, the checksum doesn't, so
+	// compare can tell that they match.
+	s3korAWS(t, "cp", "--part-size", "6MiB", file, s3uri(awsMain, p+"other/"))
+	other := awsHeadObject(t, awsMain, p+"other/big.bin")
+	checkFullChecksum(t, other)
+	if other.ETag == h.ETag || other.ChecksumCRC64NVME != h.ChecksumCRC64NVME {
+		t.Errorf("in 6 MiB parts: ETag %s, CRC64NVME %s; in 5 MiB parts: %s, %s; want only the ETags to differ",
+			other.ETag, other.ChecksumCRC64NVME, h.ETag, h.ChecksumCRC64NVME)
+	}
+	s3korAWS(t, "cp", s3uri(awsMain, p+"big.bin"), s3uri(awsMain, p+"one/"))
+	s3korAWS(t, "compare", "--checksum", "--strict", dir, s3uri(awsMain, p+"other/"))
+	s3korAWS(t, "compare", "--checksum", "--strict", s3uri(awsMain, p+"other/"), s3uri(awsMain, p+"one/"))
+
+	// The golden object in parts has a composite CRC32, as s3kor's uploads had before: a local copy still compares by it.
+	parts, down := s3uri(awsStaging, stagingset.GoldenPrefix+"multipart/"), t.TempDir()
+	s3korAWS(t, "sync", parts, down)
+	s3korAWS(t, "compare", "--checksum", "--strict", parts, down)
 
 	// Touched, not changed: newer than the object, so only the checksum says it's the same.
 	later := time.Now().Add(time.Hour)
@@ -1379,6 +1406,7 @@ func TestAWSBigCopy(t *testing.T) {
 	if h.ContentLength != big.Size || partSuffix(h.ETag) == "" {
 		t.Errorf("copy: %d bytes, ETag %s; want %d bytes, in parts", h.ContentLength, h.ETag, big.Size)
 	}
+	checkFullChecksum(t, h)
 	s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p))
 	var vers struct{ Versions, DeleteMarkers []struct{ Key string } }
 	awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMain, "--prefix", p)

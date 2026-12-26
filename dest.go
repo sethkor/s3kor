@@ -118,7 +118,7 @@ func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *ty
 	input.PartNumber = aws.Int32(chunk.num)
 
 	// The uploader's client: the destination's.
-	resp, err := rp.destSvc.UploadPart(context.Background(), &input)
+	resp, err := rp.destSvc.UploadPart(context.Background(), &input) // sends input.ChecksumAlgorithm, or the SDK's CRC32
 	if err != nil {
 		rp.errors <- copyError{error: err}
 		return
@@ -126,9 +126,10 @@ func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *ty
 	rp.rep.progress((chunk.finish - chunk.start) + 1)
 
 	cmu.Parts[chunk.num-1] = types.CompletedPart{
-		ETag:          resp.ETag,
-		PartNumber:    aws.Int32(chunk.num),
-		ChecksumCRC32: resp.ChecksumCRC32, // nil without a checksum
+		ETag:              resp.ETag,
+		PartNumber:        aws.Int32(chunk.num),
+		ChecksumCRC32:     resp.ChecksumCRC32, // the one the part was sent with; nil without a checksum
+		ChecksumCRC64NVME: resp.ChecksumCRC64NVME,
 	}
 
 }
@@ -147,6 +148,10 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 		Bucket:   aws.String(rp.dest.Host),
 		Key:      key,
 		UploadId: uploadID,
+	}
+	var checksumType types.ChecksumType
+	if fullObjectChecksums(rp.destSvc, rp.dest.Host) { // as remoteCopyObject created the upload
+		input.ChecksumAlgorithm, checksumType = types.ChecksumAlgorithmCrc64nvme, types.ChecksumTypeFullObject
 	}
 
 	for chunk := range chunks {
@@ -179,6 +184,7 @@ func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *str
 				Key:             key,
 				UploadId:        uploadID,
 				IfNoneMatch:     ifNoneMatch,
+				ChecksumType:    checksumType,
 			})
 			return err
 		})
@@ -338,9 +344,11 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 	if rp.optimize != nil {
 		params.StorageClass = types.StorageClass(rp.optimizeStorageClass(aws.ToInt64(object.Size)))
 	}
-	// The parts carry the SDK's default CRC32 unless checksums are only sent where required, and S3 expects a
-	// multipart upload's parts to match the algorithm it was created with (as feature/s3/transfermanager does).
-	if rp.destSvc.Options().RequestChecksumCalculation != aws.RequestChecksumCalculationWhenRequired {
+	// S3 expects a multipart upload's parts to match the algorithm it was created with: CRC64NVME on AWS
+	// (fullObjectChecksums), else the SDK's default CRC32, or none where checksums are only sent when required.
+	if fullObjectChecksums(rp.destSvc, rp.dest.Host) {
+		params.ChecksumAlgorithm, params.ChecksumType = types.ChecksumAlgorithmCrc64nvme, types.ChecksumTypeFullObject
+	} else if rp.destSvc.Options().RequestChecksumCalculation != aws.RequestChecksumCalculationWhenRequired {
 		params.ChecksumAlgorithm = types.ChecksumAlgorithmCrc32
 	}
 	params.Bucket = aws.String(rp.dest.Host)

@@ -195,6 +195,10 @@ type Copyer struct {
 	// TagsRequired, when set (mv), reads the source's tags with requiredSourceTagging: even when its HeadObject gave no
 	// tag count, failing the copy, before its upload is created, if they can't be read.
 	TagsRequired bool
+
+	// FullChecksum, when set, asks S3 for a full-object CRC64NVME checksum of the copy (fullObjectChecksums). S3 works out
+	// each part's itself, as it reads the part, and gives it with the part copied.
+	FullChecksum bool
 }
 
 // CopyAPIClient is the S3 API the Copyer uses (aws-sdk-go v1's s3iface.S3API, which v2 doesn't have).
@@ -525,6 +529,10 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 		params.Tagging = tagging
 	}
 
+	if u.cfg.FullChecksum {
+		params.ChecksumAlgorithm, params.ChecksumType = types.ChecksumAlgorithmCrc64nvme, types.ChecksumTypeFullObject
+	}
+
 	// Create the multipart
 	resp, err := u.cfg.S3.CreateMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
 	if err != nil {
@@ -615,6 +623,9 @@ func (u *multicopyer) send(c copyChunk) error {
 	}
 
 	completed := types.CompletedPart{ETag: resp.CopyPartResult.ETag, PartNumber: aws.Int32(c.num)}
+	if u.cfg.FullChecksum {
+		completed.ChecksumCRC64NVME = resp.CopyPartResult.ChecksumCRC64NVME
+	}
 	if u.cfg.PartCopied != nil {
 		u.cfg.PartCopied(c.finish - c.start + 1) // the range is inclusive
 	}
@@ -676,6 +687,9 @@ func (u *multicopyer) complete() *s3.CompleteMultipartUploadOutput {
 		UploadId:        &u.uploadID,
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: u.parts},
 		IfNoneMatch:     u.in.Input.IfNoneMatch, // --no-clobber
+	}
+	if u.cfg.FullChecksum {
+		params.ChecksumType = types.ChecksumTypeFullObject
 	}
 	resp, err := u.cfg.S3.CompleteMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
 	if err != nil {

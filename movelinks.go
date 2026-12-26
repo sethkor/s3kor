@@ -10,13 +10,14 @@ import (
 	"sync"
 )
 
-// linkMoves is mv -r --follow-symlinks' reporter (https://github.com/sethkor/s3kor/issues/365). mv removes what it has
+// linkMoves is mv --follow-symlinks' reporter, with -r or --files-from (https://github.com/sethkor/s3kor/issues/365). mv removes what it has
 // moved, and through a link that would be something outside the source folder, which mv wasn't given, or a file the
 // source also has under its own name. So mv removes links, never what they point to:
 //   - a link to a file is removed once the file is uploaded, as mv of one link does.
 //   - a file reached through a link to a folder stays. The link, the first on the file's path, is removed once every
 //     file the walk found below it has been moved and none was left out: by a filter, a failure, or a link in there not
-//     followed. One with no files stays too, as an empty folder does.
+//     followed. One with no files stays too, as an empty folder does. With --files-from the link always stays: the
+//     list needn't name all that is below it.
 //
 // And every removal waits until all the uploads have ended: a link may point to another file or folder of the source,
 // which it would no longer find once that has been moved. The wait keeps an objectEvent for each file in memory.
@@ -31,14 +32,14 @@ type linkMoves struct {
 	lastDir, lastLink string // linkAbove's last answer (walked), under mu: folders read ahead call leftOut too
 }
 
-// linkMove is a link to a folder: how many files the walk found below it, how many of those have been moved, and
+// linkMove is a link to a folder: how many files the walk (or list) found below it, how many of those have been moved, and
 // whether anything there was left out.
 type linkMove struct {
 	found, moved int
 	leftOut      bool
 }
 
-// followMove makes a recursive mv from a local folder with --follow-symlinks remove links, not what they point to.
+// followMove makes a mv with -r or --files-from from a local folder with --follow-symlinks remove links, not what they point to.
 func followMove(cp *BucketCopier) {
 	mover, ok := cp.rep.(*moveReporter)
 	if !ok || !cp.links.follow || !cp.recursive {
@@ -79,7 +80,7 @@ func linkAbove(root, rel string) string {
 	return ""
 }
 
-// walked is the link the walk went through to reach the file or link at path, below the source folder; nil: none.
+// walked is the link the walk (or listed path) went through to reach the file or link at path, below the source folder; nil: none.
 func (m *linkMoves) walked(path string) *linkMove {
 	if dir := filepath.Dir(path); dir != m.lastDir {
 		m.lastDir, m.lastLink = dir, linkAbove(m.root, dir)
@@ -100,7 +101,7 @@ func (m *linkMoves) link(path string) *linkMove {
 	return l
 }
 
-// foundFile hears of each file the walk sends to be moved, by its path below the source folder.
+// foundFile hears of each file the walk or list sends to be moved, by its path below the source folder.
 func (m *linkMoves) foundFile(path string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -155,6 +156,11 @@ func (m *linkMoves) removeSources() {
 	for _, link := range slices.Sorted(maps.Keys(m.links)) {
 		l := m.links[link]
 		if l.found == 0 {
+			continue
+		}
+		if m.cp.list != nil {
+			m.note(fmt.Sprintf("%s: a link to a folder, not removed, nor the listed files in the folder: the list may not "+
+				"name all that is there", link))
 			continue
 		}
 		if l.leftOut || l.moved != l.found {
