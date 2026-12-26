@@ -132,7 +132,8 @@ func runListed(t *testing.T, stub *fakeS3, rep reporter, list io.Reader, args ..
 		strs[p] = *p
 	}
 	bools := map[*bool]bool{}
-	for _, p := range []*bool{cpRecursive, mvRecursive, rmRecursive, rmAllVersions, rmMultiParts, rmMultiPartOnly,
+	for _, p := range []*bool{cpRecursive, mvRecursive, cpFollowSymlinks, mvFollowSymlinks, rmRecursive, rmAllVersions,
+		rmMultiParts, rmMultiPartOnly,
 		restoreRecursive, restoreYes, restoreStatus, pDryRun} {
 		bools[p] = *p
 	}
@@ -328,12 +329,12 @@ func TestFilesFromRefusals(t *testing.T) {
 		"--start-after": {keys: keyRange{startAfter: "a"}},
 		"--min-size":    {attrs: attrFilter{hasMin: true, minSize: 1}},
 	} {
-		if _, err := f.open("s3://b/", false, sf); err == nil || !strings.Contains(err.Error(), "leave the others out of the list") {
+		if _, err := f.open("s3://b/", false, false, sf); err == nil || !strings.Contains(err.Error(), "leave the others out of the list") {
 			t.Errorf("%s: %v, want refused", name, err)
 		}
 	}
 	// --raw is for a source whose name has a * in it.
-	if l, err := f.open("s3://b/a*/", false, &selectFlags{raw: true}); err != nil || l == nil {
+	if l, err := f.open("s3://b/a*/", false, false, &selectFlags{raw: true}); err != nil || l == nil {
 		t.Errorf("--raw: %v, %v", l, err)
 	} else {
 		l.close()
@@ -616,6 +617,95 @@ func TestFilesFromLocal(t *testing.T) {
 		for name, want := range map[string]bool{"x.txt": false, "sub/y.txt": false, "z.txt": true} {
 			if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); (err == nil) != want {
 				t.Errorf("%s there: %v, want %v", name, err == nil, want)
+			}
+		}
+	})
+}
+
+// A listed path that is a symbolic link, or goes through one, fails without --follow-symlinks, by name, rather than being
+// skipped with a note. With it cp uploads what is there, and mv removes the links to files alone, once every upload has
+// ended: never a file behind a link to a folder, nor that link, as the list needn't name all that is there.
+func TestFilesFromLinks(t *testing.T) {
+	tree := func(t *testing.T) (src, outside string) {
+		t.Helper()
+		src, outside = t.TempDir(), t.TempDir()
+		writeTree(t, src, []string{"a", "sub/y"})
+		writeTree(t, outside, []string{"x", "d/g"})
+		makeLinks(t, src, map[string]string{"b": "a", "lf": filepath.Join(outside, "x"), "ld": outside, "sub/up": src,
+			"gone": "nowhere"})
+		return src, outside
+	}
+	run := func(t *testing.T, list string, args ...string) ([]string, *recordingReporter, error) {
+		t.Helper()
+		stub, rec := newListedS3(), &recordingReporter{}
+		err := runListed(t, stub.fake, rec, strings.NewReader(list), append(args, "s3://b/", "--files-from", "-")...)
+		return stub.names(), rec, err
+	}
+
+	for _, cmd := range []string{"cp", "mv"} {
+		t.Run(cmd+" without the flag", func(t *testing.T) {
+			src, outside := tree(t)
+			links := []string{"b", "ld", "ld/x", "ld/none", "sub/up/a", "gone"}
+			got, rec, err := run(t, "a\n"+strings.Join(links, "\n"), cmd, src)
+			if exitCode(err) != exitFailed || len(rec.failures) != len(links) || slices.ContainsFunc(rec.failures, func(err error) bool {
+				return !strings.Contains(err.Error(), "is a symbolic link: give --follow-symlinks")
+			}) {
+				t.Errorf("exit %d, failures %v; want 1, and each of %q", exitCode(err), rec.failures, links)
+			}
+			if want := []string{"b/a"}; !slices.Equal(got, want) || noteWith(rec, "symbolic link") {
+				t.Errorf("uploaded %q, notes %q; want %q and none on links", got, rec.notes, want)
+			}
+			if !exists(filepath.Join(outside, "x")) || !exists(filepath.Join(src, "ld")) || exists(filepath.Join(src, "a")) != (cmd == "cp") {
+				t.Error("a link, or what it points to, was removed, or a's move wasn't finished")
+			}
+		})
+	}
+
+	t.Run("cp", func(t *testing.T) {
+		src, _ := tree(t)
+		got, rec, err := run(t, "a\nb\nlf\nld/x\nld/d/g\nsub/up/a\nld\ngone\n", "cp", "--follow-symlinks", src)
+		if want := []string{"b/a", "b/b", "b/ld/d/g", "b/ld/x", "b/lf", "b/sub/up/a"}; !slices.Equal(got, want) {
+			t.Errorf("uploaded %q, want %q", got, want)
+		}
+		if exitCode(err) != exitFailed || len(rec.failures) != 2 || !strings.Contains(err.Error(), "ld: not copied: it names a folder") ||
+			!strings.Contains(err.Error(), "a symbolic link to nowhere, which can't be followed") {
+			t.Errorf("exit %d, %v; want 1, for ld and gone", exitCode(err), err)
+		}
+	})
+
+	t.Run("mv", func(t *testing.T) {
+		src, outside := tree(t)
+		got, rec, err := run(t, "a\nb\nlf\nld/x\nld/d/g\n", "mv", "--follow-symlinks", src)
+		if want := []string{"b/a", "b/b", "b/ld/d/g", "b/ld/x", "b/lf"}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("uploaded %q, %v; want %q", got, err, want)
+		}
+		for path, want := range map[string]bool{
+			filepath.Join(src, "a"): false, filepath.Join(src, "b"): false, filepath.Join(src, "lf"): false,
+			filepath.Join(src, "ld"): true, filepath.Join(src, "sub", "y"): true,
+			filepath.Join(outside, "x"): true, filepath.Join(outside, "d", "g"): true,
+		} {
+			if _, err := os.Lstat(path); (err == nil) != want {
+				t.Errorf("%s there: %v, want %v", path, err == nil, want)
+			}
+		}
+		if !noteWith(rec, filepath.Join(src, "ld"), "not removed, nor the listed files in the folder") {
+			t.Errorf("notes %q, want one on ld", rec.notes)
+		}
+	})
+
+	// The source folder itself: refused as a link, but not as the folder link/ names.
+	t.Run("the source", func(t *testing.T) {
+		src, _ := tree(t)
+		top := t.TempDir()
+		makeLinks(t, top, map[string]string{"link": src})
+		link := filepath.Join(top, "link")
+		if got, _, err := run(t, "a\n", "cp", link); exitCode(err) != exitUsage || len(got) != 0 ||
+			!strings.Contains(err.Error(), "is a symbolic link") {
+			t.Errorf("%s: uploaded %q, %v; want refused", link, got, err)
+		}
+		for _, args := range [][]string{{"cp", "--follow-symlinks", link}, {"cp", link + string(filepath.Separator)}} {
+			if got, _, err := run(t, "a\n", args...); err != nil || !slices.Equal(got, []string{"b/a"}) {
+				t.Errorf("%q: uploaded %q, %v; want a", args, got, err)
 			}
 		}
 	})

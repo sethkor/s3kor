@@ -66,7 +66,7 @@ func checkRmUploads(also, only, allVersions bool, versionID, uploadID string) er
 
 // runRm deletes the objects (delete.go), or those --files-from lists (keylist.go).
 func runRm(sess *awsSession, rep reporter) error {
-	list, err := rmKeyList.open(*rmPath, *rmRecursive, rmSelect, ruledOut{"all-versions", *rmAllVersions},
+	list, err := rmKeyList.open(*rmPath, *rmRecursive, false, rmSelect, ruledOut{"all-versions", *rmAllVersions},
 		ruledOut{"version-id", *rmVersionID != ""}, ruledOut{"multi-part", *rmMultiParts},
 		ruledOut{"multi-part-only", *rmMultiPartOnly}, ruledOut{"upload-id", *rmUploadID != ""})
 	defer list.close()

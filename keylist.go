@@ -82,8 +82,8 @@ type ruledOut struct {
 }
 
 // open checks the rest of the command line against the list, and opens it: nil without --files-from. It comes before
-// any request.
-func (f *keyListFlags) open(source string, recursive bool, sf *selectFlags, others ...ruledOut) (*keyList, error) {
+// any request. follow is --follow-symlinks.
+func (f *keyListFlags) open(source string, recursive, follow bool, sf *selectFlags, others ...ruledOut) (*keyList, error) {
 	if !f.given() {
 		if f.nul {
 			return nil, errors.New("--from0 says how the --files-from list is written: it needs --files-from")
@@ -103,7 +103,7 @@ func (f *keyListFlags) open(source string, recursive bool, sf *selectFlags, othe
 		return nil, errors.New("--files-from names every key to work on, so it can't be used with --include, --exclude, " +
 			"the size and date filters, --start-after or --stop-at: leave the others out of the list")
 	}
-	if err := listSource(source, sf.raw); err != nil {
+	if err := listSource(source, sf.raw, follow); err != nil {
 		return nil, err
 	}
 	if f.file == stdio {
@@ -127,8 +127,8 @@ var errManyToStream = errors.New("--files-from names many keys, and - is one str
 
 // listSource refuses a source that doesn't say which folder the listed keys are in: an S3 one must be a bucket or end
 // in / (s3://b/logs would otherwise read as the keys starting logs, as everywhere else), without wildcards; a local one
-// must be a folder.
-func listSource(source string, raw bool) error {
+// must be a folder, not a symbolic link to one without --follow-symlinks (follow), as sync --delete refuses it.
+func listSource(source string, raw, follow bool) error {
 	if source == stdio {
 		return errManyToStream
 	}
@@ -137,7 +137,14 @@ func listSource(source string, raw bool) error {
 		return err
 	}
 	if u.Scheme != "s3" {
-		info, err := os.Stat(u.Path)
+		info, err := os.Lstat(u.Path)
+		if err == nil && isLink(info) {
+			if !follow {
+				return fmt.Errorf("%s is a symbolic link: with --files-from, give the folder it points to, or "+
+					"--follow-symlinks", source)
+			}
+			info, err = os.Stat(u.Path)
+		}
 		if err != nil {
 			return err
 		}
@@ -326,16 +333,20 @@ func headListedKey(svc *s3.Client, bucket, prefix, item string) (types.Object, e
 // findFiles gives the local source's files to the upload: the walk's, or --files-from's.
 func (cp *BucketCopier) findFiles() {
 	if cp.list == nil {
-		walkFiles(cp.source.Path, cp.sel, cp.files, cp.fileCounter, cp.errors)
+		cp.walkSource(cp.linkNotFollowed)
 		return
 	}
 	defer close(cp.files) // after every failure is sent, as walkFiles
 	defer close(cp.fileCounter)
 	err := cp.list.each(func(item string) {
-		file, err := listedFile(cp.source.Path, item)
+		file, err := listedFile(cp.source.Path, item, cp.links.follow)
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
+		}
+		if m := cp.links.moves; m != nil {
+			m.foundFile(file.path)
+			m.leftOut(file.path) // the list needn't name all that a link leads to, so mv never removes that link
 		}
 		cp.fileCounter <- file.info.Size()
 		cp.files <- file
@@ -346,17 +357,25 @@ func (cp *BucketCopier) findFiles() {
 }
 
 // listedFile is the file that item names under the local folder dir, as the walk would give it: its path relative to
-// dir, cleaned (./a//b is a/b). A path that would leave dir (absolute, or through ..) is refused, by its text: a
-// symbolic link inside dir is followed, as it is for a single file given as the source.
-func listedFile(dir, item string) (fileJob, error) {
+// dir, cleaned (./a//b is a/b). A path that would leave dir (absolute, or through ..) is refused, by its text. So is one
+// that is a symbolic link, or goes through one, without --follow-symlinks (follow): the walk skips those with a note,
+// but a path that the list names must not go uncopied and exit 0.
+func listedFile(dir, item string, follow bool) (fileJob, error) {
 	path := filepath.FromSlash(item)
 	if !filepath.IsLocal(path) {
 		return fileJob{}, fmt.Errorf("%s: not copied: a listed file's path must be relative to %s, and stay inside it", item, dir)
 	}
 	folder := os.IsPathSeparator(path[len(path)-1])
 	path = filepath.Clean(path)
+	link := linkOnPath(dir, path)
+	if link != "" && !follow {
+		return fileJob{}, fmt.Errorf("%s: not copied: %s is a symbolic link: give --follow-symlinks to follow it", item,
+			filepath.Join(dir, link))
+	}
 	info, err := os.Stat(filepath.Join(dir, path))
 	switch {
+	case err != nil && link == path:
+		return fileJob{}, linkError(filepath.Join(dir, path), err)
 	case err != nil:
 		return fileJob{}, err
 	case info.IsDir() || folder:
@@ -365,6 +384,23 @@ func listedFile(dir, item string) (fileJob, error) {
 		return fileJob{}, fmt.Errorf("%s: not copied: it isn't a regular file", item)
 	}
 	return fileJob{path: path, info: info}, nil
+}
+
+// linkOnPath is the first symbolic link (isLink) on path, itself included, below the folder dir, by its path below dir;
+// "" if there is none, or path ends before one.
+func linkOnPath(dir, path string) string {
+	at := ""
+	for part := range strings.SplitSeq(path, string(filepath.Separator)) {
+		at = filepath.Join(at, part)
+		info, err := os.Lstat(filepath.Join(dir, at))
+		if err != nil {
+			return ""
+		}
+		if isLink(info) {
+			return at
+		}
+	}
+	return ""
 }
 
 // newListDeleter makes rm --files-from's deleter: like NewBucketDeleter's, but for deleteListed alone. It is never

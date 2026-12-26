@@ -106,6 +106,39 @@ func TestIntegrationFilesFrom(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/365: links are followed with --follow-symlinks, and mv never removes what is
+	// behind one.
+	t.Run("mv through links", func(t *testing.T) {
+		bucket, src, outside := newBucket(t, false), localTree(t), t.TempDir()
+		file := filepath.Join(outside, "x.txt")
+		if err := os.WriteFile(file, []byte("x-ray\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for name, target := range map[string]string{"ld": outside, "lf": file} {
+			if err := os.Symlink(target, filepath.Join(src, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list := []byte("a.txt\nld/x.txt\nlf\n")
+		res := runS3korIn(t, nil, list, "cp", "--files-from", "-", src, "s3://"+bucket)
+		if res.code != exitFailed || !strings.Contains(res.stderr, "s3kor: 2 failed") || !strings.Contains(res.stderr, "give --follow-symlinks") {
+			t.Errorf("cp without --follow-symlinks: exit %d, stderr %q; want 1, for the two links", res.code, res.stderr)
+		}
+		res = runS3korIn(t, nil, list, "mv", "--follow-symlinks", "--files-from", "-", src, "s3://"+bucket)
+		if res.code != 0 || !strings.Contains(res.stderr, "not removed, nor the listed files in the folder") {
+			t.Errorf("mv: exit %d, stderr %q; want 0 and the note on ld", res.code, res.stderr)
+		}
+		if got, want := keys(t, bucket, ""), []string{"a.txt", "ld/x.txt", "lf"}; !slices.Equal(got, want) {
+			t.Errorf("uploaded %q, want %q", got, want)
+		}
+		for path, want := range map[string]bool{file: true, filepath.Join(src, "ld"): true, filepath.Join(src, "lf"): false,
+			filepath.Join(src, "a.txt"): false} {
+			if _, err := os.Lstat(path); (err == nil) != want {
+				t.Errorf("%s there: %v, want %v", path, err == nil, want)
+			}
+		}
+	})
+
 	// README's retry: the failed objects of a JSON report, relative to the source, are the next run's list.
 	t.Run("retry what failed", func(t *testing.T) {
 		bucket := newBucket(t, false)

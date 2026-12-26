@@ -9,7 +9,7 @@ import (
 
 func init() {
 	wantFlags["cp"] = slices.Concat([]string{"recursive r False", "tar  ", "tar-manifest  ", "tar-split  ", "version-id  ", "expected-size  ", "parallel-listing  true"}, uploadFlags,
-		transferSizeFlagNames, objectPropsFlagNames, overwriteFlagNames, []string{"skip-archived  "}, selectFlagNames, keyListFlagNames)
+		transferSizeFlagNames, objectPropsFlagNames, overwriteFlagNames, []string{"skip-archived  ", "follow-symlinks  false"}, selectFlagNames, keyListFlagNames)
 }
 
 // https://github.com/sethkor/s3kor/issues/159: cp without -r lists every key its source prefixes, so runCp refuses

@@ -130,7 +130,7 @@ func runRestore(sess *awsSession, rep reporter) error {
 		// isTerminal: stdin on /dev/null (NUL on Windows), as under cron or systemd, is a character device too.
 		return asSetupError(errNoTerminalYes)
 	}
-	list, err := restoreKeyList.open(*restorePath, *restoreRecursive, restoreSelect,
+	list, err := restoreKeyList.open(*restorePath, *restoreRecursive, false, restoreSelect,
 		ruledOut{"version-id", *restoreVersionID != ""})
 	defer list.close()
 	if err != nil {

@@ -47,6 +47,7 @@ var (
 	mvSelect                = selectFlagsFor(mvCmd)
 	mvOverwrite             = overwriteFlagsFor(mvCmd)
 	mvSkipArchived          = skipArchivedFlag(mvCmd)
+	mvFollowSymlinks        = followSymlinksFlag(mvCmd)
 	_                       = mvCmd.Flag("version-id", "Refused (exit 2): a move of one version would delete it for "+
 		"good. Run cp --version-id, then rm --version-id.").PlaceHolder("VERSION-ID").Action(refuseMvVersionID).String()
 	mvKeyList = keyListFlagsFor(mvCmd, listedMissingHelp)
@@ -70,7 +71,7 @@ func init() {
 
 // runMv copies, then deletes each source once its copy is checked (move.go).
 func runMv(sess *awsSession, rep reporter) error {
-	list, err := mvKeyList.open(*mvSource, *mvRecursive, mvSelect)
+	list, err := mvKeyList.open(*mvSource, *mvRecursive, *mvFollowSymlinks, mvSelect)
 	defer list.close()
 	if err != nil {
 		return asSetupError(err)
@@ -83,11 +84,13 @@ func runMv(sess *awsSession, rep reporter) error {
 		withUploadFlagsGiven(&mvGiven),
 		withOverwrite(mvOverwrite),
 		withSkipArchived(*mvSkipArchived),
+		withFollowSymlinks(*mvFollowSymlinks),
 		withParallelListing(*mvParallelListing),
 		withSelection(mvSelect),
 		withKeyList(list))
 	err = asSetupError(err)
 	if err == nil {
+		followMove(mover)
 		err = mover.copy()
 	}
 	if err == nil {
