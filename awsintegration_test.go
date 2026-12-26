@@ -574,6 +574,7 @@ type awsHead struct {
 	VersionId            string
 	ChecksumCRC32        string
 	ChecksumType         string
+	LastModified         string // RFC 3339, as the aws CLI gives it
 }
 
 func awsHeadObject(t *testing.T, bucket, key string, args ...string) awsHead {
@@ -927,7 +928,40 @@ func TestAWSSyncChecksum(t *testing.T) {
 	}
 }
 
-// TestAWSSync: up and down, a repeat transferring nothing.
+// checkFileTimes fails unless the files in dir are those times names, by their paths below dir, each modified at its time
+// (RFC 3339) to the nanosecond: S3's are whole seconds, which the runner's file system keeps.
+func checkFileTimes(t *testing.T, dir string, times map[string]string) {
+	t.Helper()
+	if files, want := awsFiles(t, dir), slices.Sorted(maps.Keys(times)); len(files) == 0 || !slices.Equal(files, want) {
+		t.Fatalf("files %q, want %q", files, want)
+	}
+	for f, listed := range times {
+		modified, err := time.Parse(time.RFC3339, listed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f))); err != nil || !info.ModTime().Equal(modified) {
+			t.Errorf("%s: %v, %v; want it modified at its object's Last-Modified, %s", f, info, err, modified)
+		}
+	}
+}
+
+// listTimes is the Last-Modified of each object under prefix, by its key below it, from a listing: the one sync sets.
+func listTimes(t *testing.T, bucket, prefix string) map[string]string {
+	t.Helper()
+	var out struct {
+		Contents []struct{ Key, LastModified string }
+	}
+	awsJSON(t, &out, "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", prefix)
+	times := make(map[string]string)
+	for _, o := range out.Contents {
+		times[strings.TrimPrefix(o.Key, prefix)] = o.LastModified
+	}
+	return times
+}
+
+// TestAWSSync: up and down, a repeat transferring nothing; a file synced down has its object's time
+// (https://github.com/sethkor/s3kor/issues/366), so that syncing it back up transfers nothing either.
 func TestAWSSync(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
@@ -944,8 +978,33 @@ func TestAWSSync(t *testing.T) {
 		src := s3uri(awsMain, golden(stagingset.GoldenPrefix))
 		s3korAWS(t, "sync", src, dir)
 		checkDir(t, downloaded(dir, golden(stagingset.GoldenPrefix)), stagingset.GoldenPrefix)
+		checkFileTimes(t, downloaded(dir, golden(stagingset.GoldenPrefix)), listTimes(t, awsMain, golden(stagingset.GoldenPrefix)))
 		if s := summary(t, s3korAWS(t, "sync", "--output", "json", src, dir)); count(s.Objects) != 0 {
 			t.Errorf("a repeat sync down copied %d objects, want 0", count(s.Objects))
+		}
+	})
+	// Under a prefix of its own, not the golden set, which other tests read: a failure here writes the objects again.
+	t.Run("down and back up", func(t *testing.T) {
+		prefix, dir := p+"trip/", t.TempDir()
+		s3korAWS(t, "sync", awsLocalTree(t), s3uri(awsMain, prefix))
+		s3korAWS(t, "sync", s3uri(awsMain, prefix), dir)
+		synced := downloaded(dir, prefix)
+		checkDir(t, synced, stagingset.GoldenPrefix+"tree/")
+		// HeadObject's times here, as every object is in one part. One in parts, as the golden set has, might not give the
+		// same second there as in a listing, so "down" takes the listing's.
+		times := make(map[string]string)
+		for _, f := range goldenUnder(stagingset.GoldenPrefix + "tree/") {
+			times[f] = awsHeadObject(t, awsMain, prefix+f).LastModified
+		}
+		checkFileTimes(t, synced, times)
+		if s := summary(t, s3korAWS(t, "sync", "--output", "json", s3uri(awsMain, prefix), dir)); count(s.Objects) != 0 {
+			t.Errorf("a repeat sync down copied %d objects, want 0", count(s.Objects))
+		}
+		// An equal time is up to date for an upload too (equalTimeSkips). If that is ever for downloads alone, this
+		// becomes the number of files, int64(len(times)).
+		wantUp := int64(0)
+		if s := summary(t, s3korAWS(t, "sync", "--output", "json", synced, s3uri(awsMain, prefix))); count(s.Objects) != wantUp {
+			t.Errorf("syncing back up copied %d objects, want %d", count(s.Objects), wantUp)
 		}
 	})
 }
