@@ -45,12 +45,13 @@ const bucketsPerPage = 1000
 // too (checkBucket).
 const bucketListRegion = "us-east-1"
 
-// runLsBuckets lists the buckets on stdout: their names, or a record each with --output=json (jsonRep not nil).
-func runLsBuckets(sess *awsSession, jsonRep *jsonReporter) error {
+// runLsBuckets lists the buckets on stdout: their names, with long (--long) each after its creation date and Region, or a
+// record each with --output=json (jsonRep not nil).
+func runLsBuckets(sess *awsSession, long bool, jsonRep *jsonReporter) error {
 	if err := checkLsBuckets(*lsAllVersions, lsSelect, *pNoSignRequest && !sess.hasCustomEndpoint()); err != nil {
 		return asSetupError(err)
 	}
-	return listBuckets(sess, os.Stdout, jsonRep)
+	return listBuckets(sess, os.Stdout, long, jsonRep)
 }
 
 // checkLsBuckets refuses what can't apply to a list of buckets: the flags that select keys, and, to AWS, an unsigned
@@ -69,7 +70,7 @@ func checkLsBuckets(versions bool, sf *selectFlags, unsigned bool) error {
 }
 
 // listBuckets writes each page's buckets as it comes, in S3's order.
-func listBuckets(sess *awsSession, out io.Writer, jsonRep *jsonReporter) error {
+func listBuckets(sess *awsSession, out io.Writer, long bool, jsonRep *jsonReporter) error {
 	var opts []func(*s3.Options)
 	if sess.cfg.Region == "" {
 		opts = append(opts, withRegion(bucketListRegion))
@@ -89,7 +90,7 @@ func listBuckets(sess *awsSession, out io.Writer, jsonRep *jsonReporter) error {
 		for _, b := range page.Buckets {
 			if jsonRep != nil {
 				jsonRep.write(bucketRecord(b))
-			} else if _, err = fmt.Fprintln(out, aws.ToString(b.Name)); err != nil {
+			} else if _, err = fmt.Fprintln(out, bucketLine(b, long)); err != nil {
 				break
 			}
 			listed++
@@ -99,6 +100,20 @@ func listBuckets(sess *awsSession, out io.Writer, jsonRep *jsonReporter) error {
 		jsonRep.finishBuckets(listed, err)
 	}
 	return err
+}
+
+// bucketLine is b's line: its name, with long after its creation date and Region, with tabs between. Either is - where
+// the server doesn't send it.
+func bucketLine(b types.Bucket, long bool) string {
+	name := aws.ToString(b.Name)
+	if !long {
+		return name
+	}
+	region := aws.ToString(b.BucketRegion)
+	if region == "" {
+		region = "-"
+	}
+	return longTime(b.CreationDate) + "\t" + region + "\t" + name
 }
 
 // bucketRecord is b's --output=json record. Region is left out where the server doesn't send it.

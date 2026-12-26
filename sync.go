@@ -4,7 +4,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// syncGiven is which of sync's upload flags were given. It's declared before the flags that set it: Go initialises
+// syncGiven is whether sync's --storage-class was given. It's declared before the flags that set it: Go initialises
 // package variables in order, and a flag waiting for this one would move to the end of --help.
 var syncGiven uploadFlagsGiven
 
@@ -15,9 +15,9 @@ var (
 	syncQuiet           = syncOp.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	syncConcurrent      = concurrentFlag(syncOp, DefaultTransferConcurrent, transferConcurrentHelp)
 	syncParallelListing = parallelListingFlag(syncOp)
-	syncSSE             = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms.").Default("AES256").IsSetByUser(&syncGiven.sse).Enum("AES256", "aws:kms")
+	syncSSE             = syncOp.Flag("sse", "Specifies server-side encryption of the object in S3. Valid values are AES256 and aws:kms. Without it, the bucket's default encryption applies.").PlaceHolder("AES256|aws:kms").Enum("AES256", "aws:kms")
 	syncSSEKMSKeyID     = syncOp.Flag("sse-kms-key-id", "The AWS KMS key ID that should be used to server-side encrypt the object in S3. Implies --sse=aws:kms.").String()
-	syncACL             = syncOp.Flag("acl", "Object ACL").Default(string(types.ObjectCannedACLPrivate)).IsSetByUser(&syncGiven.acl).Enum(string(types.ObjectCannedACLAuthenticatedRead),
+	syncACL             = syncOp.Flag("acl", "Object ACL. Without it, none is sent.").Enum(string(types.ObjectCannedACLAuthenticatedRead),
 		string(types.ObjectCannedACLAwsExecRead),
 		string(types.ObjectCannedACLBucketOwnerFullControl),
 		string(types.ObjectCannedACLBucketOwnerRead),

@@ -432,8 +432,10 @@ func switchCommand(command string) (err error) {
 	return c.run(sess, rep)
 }
 
-// flagsUploadTemplate is the upload input that cp, mv and sync build from their flags. A KMS key ID means SSE-KMS with that
-// key: S3 wants ServerSideEncryption aws:kms and the key in SSEKMSKeyId, whatever --sse says.
+// flagsUploadTemplate is the upload input that cp, mv and sync build from their flags. An acl or sse of "", a flag not
+// given, sends no header, so the bucket's own encryption applies and a write needs no s3:PutObjectAcl
+// (https://github.com/sethkor/s3kor/issues/364). A KMS key ID means SSE-KMS with that key: S3 wants ServerSideEncryption
+// aws:kms and the key in SSEKMSKeyId, whatever --sse says.
 func flagsUploadTemplate(acl, storageClass, sse, kmsKeyID string) transfermanager.UploadObjectInput {
 	in := transfermanager.UploadObjectInput{
 		ACL:                  tmtypes.ObjectCannedACL(acl),

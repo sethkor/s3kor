@@ -223,7 +223,10 @@ object there from `main`, and checks that `head` shows each one's lock: `GOVERNA
 about a day after the upload. `rm` then adds a delete marker, and `rm --version-id` and `rm --all-versions` of the
 locked version are refused by S3, which s3kor must report as a failure (exit 1). The role may read a lock
 (`s3:GetObjectRetention`), but not set, change or bypass one, so a run can't lock anything for longer. Each run leaves
-three objects, about 5 MiB in all, under a prefix of its own.
+three objects, about 5 MiB in all, under a prefix of its own. The bucket, like the others, is set up outside this
+repository: versioned, Object Lock on with a default retention of `GOVERNANCE` for 1 day, and lifecycle rules that
+expire objects after a day, noncurrent versions a day later, and then their delete markers. Without the bucket, or the
+role's permission, the test fails rather than skips.
 
 **A slow limit** (`awsbandwidth_test.go`): `TestAWSMaxBandwidth` uploads 12 MiB to `main` in three parts at once, then
 downloads it in one request, at `--max-bandwidth 256KB/s`: about 48 seconds each way, over twice the 20 seconds or so
@@ -381,18 +384,18 @@ uses the same project and settings ("Listing benchmark" below). Both run the sam
 [tools/benchgate/run-bench.sh](tools/benchgate/run-bench.sh), which builds the base binary, runs `TestAWSBench` with
 it, and writes `bench/run.jsonl`, `context.json`, `benchmarks.json` and `benchmarks.md`.
 
-The projects (`s3kor-bench-small` and `s3kor-bench-medium`), their role and their buildspec are set up outside this
+The project (`s3kor-bench-medium`, a `general1.medium`), its role and its buildspec are set up outside this
 repository. The job overrides environment variables only (the role is denied the compute type, image, source and the
 rest), and the build fetches the commit named in `S3KOR_SHA`, a full 40-hex commit. Its build timeout is 45 minutes
 and its queued timeout 5, so the job waits at most 52 and sends `TestAWSBench` a Go timeout of at most 35m, leaving
 the build time for its cleanup and its upload; a cancelled job's cleanup stops its build. Known limits: a full run
-takes about 35 minutes, so on a small project the slowest benchmarks may be cut short (the gate reports them as
-holes; the first builds' phase times tell); and with no base (no release tag in the commit's history, or a base
-input that isn't a tag or commit here) the build compares against the newest `vX.Y.Z` tag, where GitHub's runner
-compares against nothing. Three repository variables (Settings → Secrets and variables → Actions → Variables) and
-one secret of the `aws-integration` environment, the results bucket, a secret because its name holds the account ID
-(as `S3KOR_INTEGRATION_ROLE_ARN` is). A release reaches it only because release.yml passes it to the called workflow
-by name, as it does the role's ARN: a new CodeBuild setting kept as a secret needs the same.
+takes about 35 minutes, so on a smaller project the slowest benchmarks may be cut short (the gate reports them as
+holes); and with no base (no release tag in the commit's history, or a base input that isn't a tag or commit here) the
+build compares against the newest `vX.Y.Z` tag, where GitHub's runner compares against nothing. Three repository
+variables (Settings → Secrets and variables → Actions → Variables) and one secret of the `aws-integration`
+environment, the results bucket, a secret because its name holds the account ID (as `S3KOR_INTEGRATION_ROLE_ARN` is).
+A release reaches it only because release.yml passes it to the called workflow by name, as it does the role's ARN: a
+new CodeBuild setting kept as a secret needs the same.
 
 | Name | What |
 |---|---|
@@ -416,8 +419,9 @@ A single run (one binary, as before the A/B) cost about US$0.13 in S3 requests a
 runners (about 0.6 GB: the runner is outside AWS), about US$4 a month nightly; the PR that added the set
 ([PR 202](https://github.com/sethkor/s3kor/pull/202)) gives the sums. An A/B run times two binaries in 5 rounds
 rather than one in 3, so it costs about 3× that: about US$0.40 a run on GitHub's runners, about US$12 a month nightly,
-plus each benchmarked release. On CodeBuild the data stays in the Region, so there is no transfer out, and the build's
-minutes are billed at the project's compute type's rate instead.
+plus each benchmarked release. On CodeBuild the data stays in the Region, so there is no transfer out. Besides the
+S3 requests, the build's minutes are billed: US$0.01 each for `general1.medium` (ap-southeast-2 list price, December
+2026), so at most US$0.45 for a build that uses all of its 45 minutes. A second look is a build of its own.
 
 To run the benchmarks yourself, as the tests above, from the repo's root (`S3KOR_BENCH_BASE` names the base, a tag or
 commit; leave it out for no A/B; `S3KOR_AWS_BENCH_N` sets the rounds, 5 by default; `S3KOR_AWS_BENCH_OPS`, a

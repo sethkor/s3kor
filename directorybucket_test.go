@@ -80,7 +80,8 @@ func (s *directoryStub) checkWrite(t *testing.T, suffix string, want map[string]
 			continue
 		}
 		found++
-		for _, header := range []string{"X-Amz-Acl", "X-Amz-Storage-Class", "X-Amz-Server-Side-Encryption", "X-Amz-Tagging"} {
+		for _, header := range []string{"X-Amz-Acl", "X-Amz-Storage-Class", "X-Amz-Server-Side-Encryption",
+			"X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "X-Amz-Tagging"} {
 			if got := h.Get(header); got != want[header] {
 				t.Errorf("%s: %s %q, want %q", name, header, got, want[header])
 			}
@@ -91,13 +92,13 @@ func (s *directoryStub) checkWrite(t *testing.T, suffix string, want map[string]
 	}
 }
 
-// defaultWriteHeaders is what a general purpose bucket is sent for uploadTemplate with class.
+// defaultWriteHeaders is what a general purpose bucket is sent for defaultUploadTemplate with class.
 func defaultWriteHeaders(class string) map[string]string {
-	return map[string]string{"X-Amz-Acl": "private", "X-Amz-Storage-Class": class, "X-Amz-Server-Side-Encryption": "AES256"}
+	return map[string]string{"X-Amz-Storage-Class": class}
 }
 
-// https://github.com/sethkor/s3kor/issues/337: every write to a directory bucket once sent the defaults of --acl,
-// --storage-class and --sse, and S3 refused it. A general purpose bucket still gets them.
+// https://github.com/sethkor/s3kor/issues/337: every write to a directory bucket once sent the default of
+// --storage-class (and those --acl and --sse then had), and S3 refused it. A general purpose bucket still gets it.
 func TestDirectoryBucketWrites(t *testing.T) {
 	src := t.TempDir()
 	sparseFiles(t, src, map[string]int64{"small.bin": 10, "large.bin": transferPartSize + 1})
@@ -108,12 +109,12 @@ func TestDirectoryBucketWrites(t *testing.T) {
 		var err error
 		if cmd == "sync" {
 			var sy *BucketSyncer
-			if sy, err = NewSync(false, source, dest, 4, nil, sess, uploadTemplate(), "", false); err == nil {
+			if sy, err = NewSync(false, source, dest, 4, nil, sess, defaultUploadTemplate(), "", false); err == nil {
 				waitOrFail(t, func() { err = sy.sync() })
 			}
 		} else {
 			var cp *BucketCopier
-			if cp, err = NewBucketCopier(false, source, dest, 4, nil, sess, uploadTemplate(), "", true, false); err == nil {
+			if cp, err = NewBucketCopier(false, source, dest, 4, nil, sess, defaultUploadTemplate(), "", true, false); err == nil {
 				waitOrFail(t, func() { err = cp.copy() })
 			}
 		}
@@ -150,7 +151,7 @@ func TestDirectoryBucketTar(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			stub := newDirectoryStub()
-			template, given := uploadTemplate(), uploadFlagsGiven{storageClass: tt.class != ""}
+			template, given := defaultUploadTemplate(), uploadFlagsGiven{storageClass: tt.class != ""}
 			if tt.class != "" {
 				template.StorageClass = tt.class
 			}
@@ -181,19 +182,21 @@ func TestDirectoryBucketFlags(t *testing.T) {
 		wantErr string
 	}{
 		{name: "none given", want: "||"},
-		{name: "--sse", given: uploadFlagsGiven{sse: true}, want: "||AES256"},
+		{name: "--sse", want: "||AES256",
+			change: func(in *input) { in.ServerSideEncryption = tmtypes.ServerSideEncryptionAes256 }},
 		{name: "--sse-kms-key-id", want: "||aws:kms",
-			change: func(in *input) { *in = flagsUploadTemplate("private", "STANDARD", "AES256", "key") }},
+			change: func(in *input) { *in = flagsUploadTemplate("", "STANDARD", "", "key") }},
 		{name: "a Local Zone's class", given: uploadFlagsGiven{storageClass: true}, want: "|ONEZONE_IA|",
 			change: func(in *input) { in.StorageClass = tmtypes.StorageClassOnezoneIa }},
 		{name: "--storage-class STANDARD", given: uploadFlagsGiven{storageClass: true}, wantErr: "--storage-class STANDARD"},
 		{name: "--storage-class S3KOR_OPT_IA", given: uploadFlagsGiven{storageClass: true},
 			change: func(in *input) { in.StorageClass = StorageClassOptimizeIA }, wantErr: "--storage-class S3KOR_OPT_IA"},
-		{name: "--acl private", given: uploadFlagsGiven{acl: true}, wantErr: "--acl private"},
+		{name: "--acl private", wantErr: "--acl private",
+			change: func(in *input) { in.ACL = tmtypes.ObjectCannedACLPrivate }},
 		{name: "--tags", change: func(in *input) { in.Tagging = aws.String("a=b") }, wantErr: "--tags"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			in := uploadTemplate()
+			in := defaultUploadTemplate()
 			if tt.change != nil {
 				tt.change(&in)
 			}
@@ -216,26 +219,40 @@ func TestDirectoryBucketFlags(t *testing.T) {
 	}
 }
 
-// A flag given with its default's value still counts as given.
+// What the commands' flags give: --acl and --sse have no default, so without them the template has neither
+// (https://github.com/sethkor/s3kor/issues/364), and --storage-class given with its default's value still counts as
+// given.
 func TestUploadFlagsGiven(t *testing.T) {
-	for cmd, given := range map[string]*uploadFlagsGiven{"cp": &cpGiven, "mv": &mvGiven, "sync": &syncGiven} {
+	for cmd, f := range map[string]struct {
+		given                *uploadFlagsGiven
+		acl, sse, class, key *string
+	}{
+		"cp":   {&cpGiven, cpACL, cpSSE, cpStorageClass, cpSSEKMSKeyID},
+		"mv":   {&mvGiven, mvACL, mvSSE, mvStorageClass, mvSSEKMSKeyID},
+		"sync": {&syncGiven, syncACL, syncSSE, syncStorageClass, syncSSEKMSKeyID},
+	} {
 		t.Run(cmd, func(t *testing.T) {
-			before := *given
-			t.Cleanup(func() { *given = before })
+			given, acl, sse, class := *f.given, *f.acl, *f.sse, *f.class
+			t.Cleanup(func() { *f.given, *f.acl, *f.sse, *f.class = given, acl, sse, class })
 			for _, tt := range []struct {
 				args []string
 				want uploadFlagsGiven
+				sent string // ACL|class|encryption in the template
 			}{
 				{[]string{"--acl", "private", "--sse=AES256", "--storage-class", "STANDARD"},
-					uploadFlagsGiven{acl: true, sse: true, storageClass: true}},
-				{nil, uploadFlagsGiven{}},
+					uploadFlagsGiven{storageClass: true}, "private|STANDARD|AES256"},
+				{nil, uploadFlagsGiven{}, "|STANDARD|"},
 			} {
-				*given = uploadFlagsGiven{}
+				*f.given, *f.acl, *f.sse = uploadFlagsGiven{}, "", "" // as at the start: a parse resets no flag without a default
 				if _, err := app.Parse(append([]string{cmd, "a", "s3://b/"}, tt.args...)); err != nil {
 					t.Fatal(err)
 				}
-				if *given != tt.want {
-					t.Errorf("%v: given %+v, want %+v", tt.args, *given, tt.want)
+				if *f.given != tt.want {
+					t.Errorf("%v: given %+v, want %+v", tt.args, *f.given, tt.want)
+				}
+				in := flagsUploadTemplate(*f.acl, *f.class, *f.sse, *f.key)
+				if got := fmt.Sprintf("%s|%s|%s", in.ACL, in.StorageClass, in.ServerSideEncryption); got != tt.sent {
+					t.Errorf("%v: ACL|class|encryption %q, want %q", tt.args, got, tt.sent)
 				}
 			}
 		})
