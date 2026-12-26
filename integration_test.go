@@ -1873,6 +1873,58 @@ func TestIntegrationLs(t *testing.T) {
 		}
 	})
 
+	t.Run("--long", func(t *testing.T) {
+		res := s3kor(t, "ls", "-l", "s3://"+bucket+"/sub/")
+		var got []string
+		for line := range strings.Lines(res.stdout) {
+			f := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+			if len(f) != 4 {
+				t.Fatalf("line %q, want a date, size, storage class and key, with tabs between", line)
+			}
+			if _, err := time.Parse(time.RFC3339, f[0]); err != nil {
+				t.Errorf("line %q: %v", line, err)
+			}
+			got = append(got, strings.Join(f[1:], " "))
+		}
+		if want := []string{"12 STANDARD sub/b.txt", "24 STANDARD sub/deeper/c.txt"}; !slices.Equal(got, want) {
+			t.Errorf("listed %q, want %q", got, want)
+		}
+	})
+
+	t.Run("--long --humanize", func(t *testing.T) {
+		if out := s3kor(t, "ls", "-l", "--humanize", "s3://"+bucket+"/sub/b").stdout; !strings.HasSuffix(out, "\t12 B\tSTANDARD\tsub/b.txt\n") {
+			t.Errorf("listed %q, want sub/b.txt with its size as 12 B", out)
+		}
+	})
+
+	t.Run("--long of the buckets", func(t *testing.T) {
+		if out := s3kor(t, "ls", "-l").stdout; !strings.Contains(out, "\t"+bucket+"\n") {
+			t.Errorf("listed %q, want a line ending in a tab and %s", out, bucket)
+		}
+	})
+
+	t.Run("--folders", func(t *testing.T) {
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"s3://" + bucket}, "a.txt\nsub/\n"},
+			{[]string{"s3://" + bucket + "/sub"}, "sub/\n"},
+			{[]string{"s3://" + bucket + "/sub/"}, "sub/b.txt\nsub/deeper/\n"},
+			{[]string{"s3://" + bucket + "/*/"}, "sub/\n"},
+			{[]string{"--exclude", "sub/*", "s3://" + bucket}, "a.txt\n"},
+			{[]string{"--start-after", "sub/b.txt", "s3://" + bucket}, "sub/\n"},
+			{[]string{"--stop-at", "a.txt", "s3://" + bucket}, "a.txt\n"},
+		} {
+			if res := s3kor(t, append([]string{"ls", "--folders"}, tc.args...)...); res.stdout != tc.want {
+				t.Errorf("%q: listed %q, want %q", tc.args, res.stdout, tc.want)
+			}
+		}
+		if res := runS3kor(t, nil, "ls", "--folders", "--all-versions", "s3://"+bucket); res.code != exitUsage || len(res.reqs) != 0 {
+			t.Errorf("--all-versions: exit %d after %v, want %d before any request", res.code, res.reqs, exitUsage)
+		}
+	})
+
 	t.Run("all versions", func(t *testing.T) {
 		versioned := newBucket(t, true)
 		putObject(t, versioned, "v.txt", []byte("1\n"))
