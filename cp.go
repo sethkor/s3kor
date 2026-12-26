@@ -51,6 +51,7 @@ var (
 	cpProps                 = objectPropsFlagsFor(cp)
 	cpOverwrite             = overwriteFlagsFor(cp)
 	cpSkipArchived          = skipArchivedFlag(cp)
+	cpFollowSymlinks        = followSymlinksFlag(cp)
 	cpTar                   = tarFlag(cp.Flag("tar", "With -r from S3: write the objects as one tar archive to FILE (- for stdout, "+
 		"or s3://bucket/key to upload it) instead of a folder. No destination argument then.").PlaceHolder("FILE"))
 	cpTarManifest = tarFlag(cp.Flag("tar-manifest", "With --tar: also write the archive's manifest to FILE "+
@@ -66,6 +67,7 @@ var (
 		"64MiB for stdin by default: 625 GiB). The S3KOR_OPT_* storage classes choose by this size.")
 	cpSelect       = selectFlagsFor(cp)
 	cpMaxBandwidth = maxBandwidthFlag(cp)
+	cpKeyList      = keyListFlagsFor(cp, listedMissingHelp)
 )
 
 func init() {
@@ -110,7 +112,15 @@ func init() {
 // runCp copies the objects or files (copy.go), or with --tar archives them (tar.go).
 func runCp(sess *awsSession, rep reporter) error {
 	sess.limitBandwidth(*cpMaxBandwidth)
-	var err error
+	if cpKeyList.given() && *cpDestination == stdio {
+		return asSetupError(errManyToStream)
+	}
+	list, err := cpKeyList.open(*cpSource, *cpRecursive, *cpFollowSymlinks, cpSelect, ruledOut{"tar", *cpTar != ""},
+		ruledOut{"version-id", *cpVersionID != ""})
+	defer list.close()
+	if err != nil {
+		return asSetupError(err)
+	}
 	if *cpDestination == stdio {
 		if err = refuseTerminal(false, "use s3kor cat --force"); err != nil {
 			return err
@@ -134,16 +144,18 @@ func runCp(sess *awsSession, rep reporter) error {
 		copier, err = NewTarCopier(*pDetectRegion, *cpSource, *cpTar, *cpTarManifest, *cpConcurrent, rep, sess, withSelection(cpSelect),
 			withSkipArchived(*cpSkipArchived), withParallelListing(*cpParallelListing))
 	} else if err == nil {
-		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive, *cpAccelerate,
+		copier, err = NewBucketCopier(*pDetectRegion, *cpSource, *cpDestination, *cpConcurrent, rep, sess, inputTemplate, *cpDestProfile, *cpRecursive || list != nil, *cpAccelerate,
 			withTransferSizes(transferSizes{part: *cpPartSize, threshold: *cpThreshold}),
 			withObjectProps(cpProps),
 			withUploadFlagsGiven(&cpGiven),
 			withOverwrite(cpOverwrite),
 			withSkipArchived(*cpSkipArchived),
+			withFollowSymlinks(*cpFollowSymlinks),
 			withParallelListing(*cpParallelListing),
 			withStreams(),
 			withExpectedSize(*cpExpectedSize),
-			withSelection(cpSelect))
+			withSelection(cpSelect),
+			withKeyList(list))
 		if err == nil && copier.srcLister != nil {
 			copier.srcLister.versionID = *cpVersionID // pinVersion has checked the source is one S3 object
 		}

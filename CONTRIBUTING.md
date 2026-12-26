@@ -41,8 +41,8 @@ When they do open:
 ## Integration tests
 
 `integration_test.go` runs every command, as the built binary, against a real S3 API: copies up, down and S3 to S3,
-sync in each direction (a repeat sync must transfer nothing), rm (with `--all-versions` and `--multi-part`), ls, and an
-object large enough to go in parts; `integration_combo_test.go` runs the flags in combination. CI runs them against two
+sync in each direction (a repeat sync must transfer nothing), rm (with `--all-versions` and `--multi-part`), undelete,
+ls, and an object large enough to go in parts; `integration_combo_test.go` runs the flags in combination. CI runs them against two
 servers in service containers, [SeaweedFS](https://github.com/seaweedfs/seaweedfs), which checks SigV4 signatures, and
 [moto](https://github.com/getmoto/moto), which follows S3's own behaviour more closely (Content-Type, conditional
 writes, versioning): the `integration (seaweedfs)` and `integration (moto)` jobs, which the `integration` check

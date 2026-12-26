@@ -47,9 +47,11 @@ var (
 	mvSelect                = selectFlagsFor(mvCmd)
 	mvOverwrite             = overwriteFlagsFor(mvCmd)
 	mvSkipArchived          = skipArchivedFlag(mvCmd)
+	mvFollowSymlinks        = followSymlinksFlag(mvCmd)
 	_                       = mvCmd.Flag("version-id", "Refused (exit 2): a move of one version would delete it for "+
 		"good. Run cp --version-id, then rm --version-id.").PlaceHolder("VERSION-ID").Action(refuseMvVersionID).String()
 	mvMaxBandwidth = maxBandwidthFlag(mvCmd)
+	mvKeyList      = keyListFlagsFor(mvCmd, listedMissingHelp)
 )
 
 // errMvVersionID is mv --version-id's refusal (https://github.com/sethkor/s3kor/issues/142): a move of one version
@@ -71,19 +73,26 @@ func init() {
 // runMv copies, then deletes each source once its copy is checked (move.go).
 func runMv(sess *awsSession, rep reporter) error {
 	sess.limitBandwidth(*mvMaxBandwidth)
-	var err error
+	list, err := mvKeyList.open(*mvSource, *mvRecursive, *mvFollowSymlinks, mvSelect)
+	defer list.close()
+	if err != nil {
+		return asSetupError(err)
+	}
 	var mover *BucketCopier
-	mover, err = newMover(*pDetectRegion, *mvSource, *mvDestination, *mvConcurrent, *mvRecursive, rep, sess,
+	mover, err = newMover(*pDetectRegion, *mvSource, *mvDestination, *mvConcurrent, *mvRecursive || list != nil, rep, sess,
 		flagsUploadTemplate(*mvACL, *mvStorageClass, *mvSSE, *mvSSEKMSKeyID),
 		withTransferSizes(transferSizes{part: *mvPartSize, threshold: *mvThreshold}),
 		withObjectProps(mvProps),
 		withUploadFlagsGiven(&mvGiven),
 		withOverwrite(mvOverwrite),
 		withSkipArchived(*mvSkipArchived),
+		withFollowSymlinks(*mvFollowSymlinks),
 		withParallelListing(*mvParallelListing),
-		withSelection(mvSelect))
+		withSelection(mvSelect),
+		withKeyList(list))
 	err = asSetupError(err)
 	if err == nil {
+		followMove(mover)
 		err = mover.copy()
 	}
 	if err == nil {

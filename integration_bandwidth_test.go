@@ -59,6 +59,13 @@ func TestIntegrationMaxBandwidth(t *testing.T) {
 		t.Error("the files aren't what was uploaded")
 	}
 
+	// A list's keys are read first, and their downloads share the limit just the same.
+	list, listed := filepath.Join(t.TempDir(), "keys"), t.TempDir()
+	if err := os.WriteFile(list, []byte("big\nsmall0\nsmall1\nsmall2\nsmall3\nsmall4\nsmall5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	atLeast(t, "the download of a list", "cp", "--files-from", list, uri+"/", listed)
+
 	putObject(t, bucket, "whole", data)
 	if res := atLeast(t, "cat", "cat", "s3://"+bucket+"/whole"); res.stdout != string(data) {
 		t.Errorf("cat wrote %d bytes, not the object", len(res.stdout))

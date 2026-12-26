@@ -197,6 +197,42 @@ func TestLimitedClient(t *testing.T) {
 	})
 }
 
+// A part sent with the CRC64NVME that uploads in parts have on AWS (multipartchecksum.go) reaches HTTP as it does without a
+// limit: the SDK writes that checksum after the body, as it is read.
+func TestLimitedPartChecksum(t *testing.T) {
+	const size, rate = 100 << 10, 10 << 10 // 10 seconds
+	send := func(t *testing.T, limit int64) (trailer, body string, length int64, took time.Duration) {
+		t.Helper()
+		sess := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			trailer, body, length = r.Header.Get("X-Amz-Trailer"), string(b), r.ContentLength
+			return okResponse(""), nil
+		}))
+		sess.limitBandwidth(limit)
+		start := time.Now()
+		client := fullChecksumClient{S3APIClient: sess.s3Client(), svc: sess.s3Client()}
+		if _, err := client.UploadPart(t.Context(), &s3.UploadPartInput{Bucket: aws.String("b"), Key: aws.String("k"),
+			UploadId: aws.String("u"), PartNumber: aws.Int32(1), Body: bytes.NewReader(bytes.Repeat([]byte("x"), size))}); err != nil {
+			t.Error(err)
+		}
+		return trailer, body, length, time.Since(start)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		wantTrailer, wantBody, wantLength, _ := send(t, 0)
+		trailer, body, length, took := send(t, rate)
+		if trailer != "x-amz-checksum-crc64nvme" || !strings.Contains(body, trailer+":") || took < 9*time.Second {
+			t.Errorf("trailer %q, sent in %v; want the CRC64NVME after the body, in about 10s", trailer, took)
+		}
+		if trailer != wantTrailer || body != wantBody || length != wantLength || int64(len(body)) != length {
+			t.Errorf("trailer %q, %d bytes of %d; without a limit %q, %d of %d", trailer, len(body), length, wantTrailer,
+				len(wantBody), wantLength)
+		}
+	})
+}
+
 // A slow limit fetches fewer ranges ahead of an object written out in order, and no limit changes nothing.
 func TestBandwidthRanges(t *testing.T) {
 	for _, tc := range []struct {

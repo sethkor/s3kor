@@ -33,14 +33,14 @@ var (
 	pProfile           = app.Flag("profile", "AWS credentials/config file profile to use").String()
 	pRegion            = app.Flag("region", "AWS region").String()
 	pDetectRegion      = app.Flag("detect-region", "Auto detect region for the buckets").Default("false").Bool()
-	pVerbose           = app.Flag("verbose", "For cp, mv, sync, rm, restore and rb --force, a line per object (chatty), unless --output or -q is given; for compare, a line for each key that is the same too").Short('v').Default("false").Bool()
+	pVerbose           = app.Flag("verbose", "For cp, mv, sync, rm, undelete, restore and rb --force, a line per object (chatty), unless --output or -q is given; for compare, a line for each key that is the same too").Short('v').Default("false").Bool()
 	pDebug             = app.Flag("debug", "Write a debug-level log: to --log-file if given, otherwise to stderr").Default("false").Bool()
 	pLogFile           = app.Flag("log-file", "Write a log to this file (appended to; debug level with --debug, info level without)").PlaceHolder("PATH").String()
 	pRequestPayer      = app.Flag("request-payer", "Agree to pay for requests to a Requester Pays bucket: requester.").PlaceHolder("requester").Enum("requester")
 	pNoSignRequest     = app.Flag("no-sign-request", "Send requests unsigned, without credentials, as for a public bucket.").Bool()
 	pNoVerifySSL       = app.Flag("no-verify-ssl", "Don't verify S3's TLS certificate, for an S3-compatible endpoint with a self-signed one (warns on stderr).").Bool()
-	pOutput            = app.Flag("output", "What cp, mv, sync, rm, restore, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm, restore, ls and compare only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
-	pDryRun            = app.Flag("dry-run", "For cp (not with - or --tar), sync, rm and restore, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
+	pOutput            = app.Flag("output", "What cp, mv, sync, rm, undelete, restore, rb --force and cat print (cat prints nothing but errors unless asked): silent (nothing but errors), summary (a summary line; the default when stdout isn't a terminal), pretty (progress bars and a summary; the default on a terminal), chatty (a line per object and a summary) or json (a JSON object per line, for scripts: cp, mv, sync, rm, undelete, restore, ls and compare only). -q is silent, -v chatty.").PlaceHolder("MODE").Enum(outputSilent, outputSummary, outputPretty, outputChatty, outputJSON)
+	pDryRun            = app.Flag("dry-run", "For cp (not with - or --tar), sync, rm, undelete and restore, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
 )
 
 // version variable which can be overidden at compile time
@@ -240,9 +240,9 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		}
 		o.UseAccelerate = s.accelerate
 		// A whole GetObject (getWhole, copy.go) validates the object's full checksum, but the SDK skips a composite
-		// one (an object uploaded in parts) and a ranged GET (the transfer manager's parts of a large object,
-		// dest.go's chunks), and logs a line to stderr for every response it skips
-		// (https://github.com/sethkor/s3kor/issues/73).
+		// one (an object uploaded in parts, but for a full-object checksum: multipartchecksum.go) and a ranged GET
+		// (the transfer manager's parts of a large object, dest.go's chunks), and logs a line to stderr for every
+		// response it skips (https://github.com/sethkor/s3kor/issues/73).
 		o.DisableLogOutputChecksumValidationSkipped = true
 		if s.requestPayer {
 			withRequestPayer(o)
@@ -333,7 +333,8 @@ func getAwsSession(rep reporter) (*awsSession, error) {
 // PutObject for an object of up to 5 MiB, as aws-sdk-go v1's s3manager did (README "Transfer sizes"), or the part size
 // and threshold of --part-size and --multipart-threshold (sizes). Downloads use
 // ranged GETs of a part's size, as s3manager did, whatever parts the object was uploaded in. It sends checksums as
-// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default. optFns apply after.
+// svc does (the SDK's default, or AWS_REQUEST_CHECKSUM_CALCULATION), rather than its own default, but for
+// uploads in parts on AWS (fullChecksumClient). optFns apply after.
 func newTransferManager(svc *s3.Client, sizes transferSizes, optFns ...func(*transfermanager.Options)) *transfermanager.Client {
 	return transfermanager.New(svc, append([]func(*transfermanager.Options){func(o *transfermanager.Options) {
 		o.PartSizeBytes = sizes.partSize()
@@ -341,6 +342,7 @@ func newTransferManager(svc *s3.Client, sizes transferSizes, optFns ...func(*tra
 		o.Concurrency = transferConcurrency
 		o.GetObjectType = tmtypes.GetObjectRanges
 		o.RequestChecksumCalculation = svc.Options().RequestChecksumCalculation
+		o.S3 = fullChecksumClient{o.S3, svc}
 	}}, optFns...)...)
 }
 
@@ -401,7 +403,7 @@ func switchCommand(command string) (err error) {
 		// mb, rb and mv change things but have no dry run: refused rather than run for real. (mv's reporter deletes
 		// each source when its copy is reported done, so a dry run's events would still delete.)
 		if command == mbCmd.FullCommand() || command == rbCmd.FullCommand() || command == mvCmd.FullCommand() {
-			return asSetupError(fmt.Errorf("--dry-run can't be used with %s: it works with cp, sync, rm and restore", command))
+			return asSetupError(fmt.Errorf("--dry-run can't be used with %s: it works with cp, sync, rm, undelete and restore", command))
 		}
 		if command == compareCmd.FullCommand() { // it changes nothing anyway
 			return asSetupError(errors.New("--dry-run can't be used with compare, which changes nothing"))
@@ -413,7 +415,7 @@ func switchCommand(command string) (err error) {
 		if streams(command) {
 			return asSetupError(errors.New("--dry-run can't be used with cat, or with - as cp's source or destination"))
 		}
-		if quiet != nil { // cp, sync, rm and restore: the commands with a -q have a dry run (mv and rb, which have one too, are refused above)
+		if quiet != nil { // cp, sync, rm, undelete and restore: the commands with a -q have a dry run (mv and rb, which have one too, are refused above)
 			rep.note("--dry-run: nothing will be changed")
 			if m, ok := rep.(dryRunMarker); ok {
 				m.markDryRun()

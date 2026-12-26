@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // putVersion puts body in a versioned bucket, with any extra put-object arguments, and returns the new version's ID.
@@ -227,5 +228,78 @@ func TestIntegrationVersionIDDestProfileHeaders(t *testing.T) {
 		if got, want := objectTags(t, other, key), map[string]string{"team": "first"}; !maps.Equal(got, want) {
 			t.Errorf("%s: tags %v, want the pinned version's %v", key, got, want)
 		}
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/367: undelete brings back what rm deleted, whatever the server's own way of
+// listing versions, and removes no version, nor a marker below the newest one.
+func TestIntegrationUndelete(t *testing.T) {
+	t.Parallel()
+	needServer(t)
+	bucket := newBucket(t, true)
+	uri := "s3://" + bucket + "/"
+	putObject(t, bucket, "twice.txt", []byte("twice\n"))
+	putObject(t, bucket, "again.txt", []byte("old\n"))
+	putObject(t, bucket, "live.txt", []byte("live\n"))
+	bare := putVersion(t, bucket, "bare.txt", []byte("bare\n"))
+	// moto lists versions apart from markers, with dates to the second, so undelete can only order those a second apart.
+	tick := func() { time.Sleep(1100 * time.Millisecond) }
+	tick()
+	for _, key := range []string{"twice.txt", "again.txt", "bare.txt"} {
+		s3kor(t, "rm", uri+key)
+	}
+	s3kor(t, "rm", "--version-id", bare, uri+"bare.txt")
+	tick()
+	putObject(t, bucket, "again.txt", []byte("new\n"))
+	tick()
+	s3kor(t, "rm", uri+"again.txt")
+	s3kor(t, "rm", uri+"twice.txt")
+	before := versions(t, bucket)
+	if len(before.Versions) != 4 || len(before.DeleteMarkers) != 5 {
+		t.Fatalf("setup: %+v, want 4 versions and 5 delete markers", before)
+	}
+
+	res := s3kor(t, "--dry-run", "undelete", "-r", "-v", uri)
+	if after := versions(t, bucket); !slices.Equal(after.Versions, before.Versions) ||
+		!slices.Equal(after.DeleteMarkers, before.DeleteMarkers) {
+		t.Errorf("--dry-run changed %+v to %+v", before, after)
+	}
+	if want := "(dryrun) undelete: " + uri + "twice.txt (2 delete markers)\n"; !strings.Contains(res.stdout, want) {
+		t.Errorf("--dry-run printed %q, want %q in it", res.stdout, want)
+	}
+
+	res = s3kor(t, "undelete", "-r", "-v", uri)
+	for _, want := range []string{"undelete: " + uri + "again.txt\n", "undelete: " + uri + "twice.txt (2 delete markers)\n",
+		"Done: 2 objects undeleted in ", "(3 delete markers removed), 1 skipped (no version left)\n"} {
+		if !strings.Contains(res.stdout, want) {
+			t.Errorf("printed %q, want %q in it", res.stdout, want)
+		}
+	}
+	for key, want := range map[string]string{"twice.txt": "twice\n", "again.txt": "new\n", "live.txt": "live\n"} {
+		if got := string(getObject(t, bucket, key)); got != want {
+			t.Errorf("%s is %q, want %q", key, got, want)
+		}
+	}
+	after := versions(t, bucket)
+	if !slices.Equal(after.Versions, before.Versions) {
+		t.Errorf("versions %+v, want the same as before, %+v", after.Versions, before.Versions)
+	}
+	var markers []string
+	for _, m := range after.DeleteMarkers {
+		markers = append(markers, m.Key)
+	}
+	slices.Sort(markers)
+	if want := []string{"again.txt", "bare.txt"}; !slices.Equal(markers, want) {
+		t.Errorf("delete markers left on %q, want %q: the one below again.txt's newest version, and bare.txt's", markers, want)
+	}
+
+	// One key.
+	s3kor(t, "rm", uri+"live.txt")
+	s3kor(t, "undelete", uri+"live.txt")
+	if got := string(getObject(t, bucket, "live.txt")); got != "live\n" {
+		t.Errorf("live.txt is %q, want it back", got)
+	}
+	if res := runS3kor(t, nil, "undelete", uri+"none.txt"); res.code != exitFailed {
+		t.Errorf("a key that isn't there: exit %d, want %d\nstderr: %s", res.code, exitFailed, res.stderr)
 	}
 }

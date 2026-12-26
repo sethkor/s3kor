@@ -193,6 +193,11 @@ func TestObjectVsObject(t *testing.T) {
 		{"SSE-KMS source, no checksum", remote(10, md5Whole, kms, nil, 0), remote(10, md5Whole, "", nil, 0), Unknown},
 		{"SSE-KMS destination, no checksum", remote(10, md5Whole, "", nil, 0), remote(10, md5Whole, kms, nil, 0), Unknown},
 		{"composite checksums, other part counts, ETags decide", remote(10, md5Whole, "", sums("CRC32", "x-2"), 5), remote(10, md5Whole, "", sums("CRC32", "y-3"), 4), Same},
+		// An object uploaded in parts with a composite CRC32 against one with a full-object CRC64NVME.
+		{"composite against full, same part size", remote(10, md5Parts4, "", sums("CRC32", "x-3"), 4), remote(10, md5Parts4, "", sums("CRC64NVME", "y"), 4), Same},
+		{"composite against full, same part size, differ", remote(10, md5Parts4, "", sums("CRC32", "x-3"), 4), remote(10, "00000000000000000000000000000000-3", "", sums("CRC64NVME", "y"), 4), Differs},
+		{"composite against full, other part sizes", remote(10, md5Parts4, "", sums("CRC32", "x-3"), 4), remote(10, "00000000000000000000000000000000-2", "", sums("CRC64NVME", "y"), 5), Unknown},
+		{"composite against full, SSE-KMS", remote(10, "a-3", kms, sums("CRC32", "x-3"), 4), remote(10, "b-3", kms, sums("CRC64NVME", "y"), 4), Unknown},
 	}
 	for _, tt := range tests {
 		if got, why := objectVsObject(tt.src, tt.dst); got != tt.want {
