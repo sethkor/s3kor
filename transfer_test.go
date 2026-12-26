@@ -116,15 +116,15 @@ func TestTransferSizesBudgets(t *testing.T) {
 }
 
 func TestSizeFlags(t *testing.T) {
-	// The values given on these command lines, and the string flags kingpin sets to their defaults on every parse
-	// (--sse, --acl, --storage-class), cp's and sync's, so no later test sees them. Bools reset to false are harmless.
+	// The values given on these command lines, and the string flag kingpin sets to its default on every parse
+	// (--storage-class), cp's and sync's, so no later test sees them. Bools reset to false are harmless.
 	cpPart, cpThresh, tarPath, recursive, source, dest := *cpPartSize, *cpThreshold, *cpTar, *cpRecursive, *cpSource, *cpDestination
 	syPart, sySource, syDest := *syncPartSize, *syncSource, *syncDestination
-	cpS, cpA, cpC, syS, syA, syC := *cpSSE, *cpACL, *cpStorageClass, *syncSSE, *syncACL, *syncStorageClass
+	cpC, syC := *cpStorageClass, *syncStorageClass
 	t.Cleanup(func() {
 		*cpPartSize, *cpThreshold, *cpTar, *cpRecursive, *cpSource, *cpDestination = cpPart, cpThresh, tarPath, recursive, source, dest
 		*syncPartSize, *syncSource, *syncDestination = syPart, sySource, syDest
-		*cpSSE, *cpACL, *cpStorageClass, *syncSSE, *syncACL, *syncStorageClass = cpS, cpA, cpC, syS, syA, syC
+		*cpStorageClass, *syncStorageClass = cpC, syC
 	})
 	if _, err := app.Parse([]string{"cp", "a", "s3://b", "--part-size", "64MiB", "--multipart-threshold", "1GB"}); err != nil {
 		t.Fatal(err)

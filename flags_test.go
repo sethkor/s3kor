@@ -30,6 +30,12 @@ func TestFlagsUploadTemplate(t *testing.T) {
 			t.Errorf("ACL %q, StorageClass %q", in.ACL, in.StorageClass)
 		}
 	})
+	t.Run("no flags", func(t *testing.T) {
+		in := flagsUploadTemplate("", "STANDARD", "", "")
+		if in.ACL != "" || in.ServerSideEncryption != "" || in.SSEKMSKeyID != nil {
+			t.Errorf("ACL %q, ServerSideEncryption %q, SSEKMSKeyID %v; want none", in.ACL, in.ServerSideEncryption, in.SSEKMSKeyID)
+		}
+	})
 	t.Run("no kms key", func(t *testing.T) {
 		in := flagsUploadTemplate("private", "STANDARD", "AES256", "")
 		if in.ServerSideEncryption != tmtypes.ServerSideEncryptionAes256 || in.SSEKMSKeyID != nil {
@@ -252,7 +258,7 @@ var wantFlags = map[string][]string{
 }
 
 // uploadFlags are the flags cp and sync share for what they write, but for the groups below.
-var uploadFlags = []string{"quiet q false", "concurrent c 256", "sse  AES256", "sse-kms-key-id  ", "acl  private",
+var uploadFlags = []string{"quiet q false", "concurrent c 256", "sse  ", "sse-kms-key-id  ", "acl  ",
 	"storage-class  STANDARD", "dest-profile  ", "accelerate  false"}
 
 // https://github.com/sethkor/s3kor/issues/42: s3kor keeps the aws CLI's flags, so a kingpin upgrade must leave every
