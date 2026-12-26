@@ -384,6 +384,16 @@ func TestUndeleteGrouped(t *testing.T) {
 	}
 }
 
+// S3 dates an object uploaded in parts from when its upload began, so a marker below it can have a later date. The order
+// listed tells, so it is left alone without a note.
+func TestUndeleteLaterMarkerBelow(t *testing.T) {
+	b := newVersionedBucket(t, "a m2* 9", "a v2 1", "a m1* 5", "a v1 0")
+	run := runUndeleteOn(t, b, "s3://bkt/", true, false, nil)
+	if got, want := b.ids(true), []string{"m2"}; !slices.Equal(got, want) || run.err != nil || run.notes != "" {
+		t.Errorf("removed %q (error %v, notes %q), want %q and no note", got, run.err, run.notes, want)
+	}
+}
+
 // --dry-run says what it would do, and sends no delete.
 func TestUndeleteDryRun(t *testing.T) {
 	b := newVersionedBucket(t, "a m2* 3", "a m1* 2", "a v1 1", "b m3* 2")
@@ -488,6 +498,15 @@ func TestUndeleteBatches(t *testing.T) {
 	}
 	if !strings.Contains(run.out, "(3500 delete markers removed)") {
 		t.Errorf("printed %q, want 3500 delete markers removed", run.out)
+	}
+
+	// The oldest markers go first, and none after a failure, so the newest is still there for --newer-than to go by.
+	b = &versionedBucket{t: t}
+	add("a", 2300)
+	b.refuse = map[string]string{"a-2299": "AccessDenied"}
+	run = runUndeleteOn(t, b, "s3://bkt/", true, false, nil)
+	if run.err == nil || len(b.deletes) != 1 || b.entries[0].gone || b.entries[1299].gone || !b.entries[1300].gone {
+		t.Errorf("the oldest refused: error %v after requests of %v markers, want one of the oldest 1000 alone", run.err, b.deletes)
 	}
 }
 

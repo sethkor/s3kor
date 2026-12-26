@@ -33,7 +33,8 @@ import (
 var (
 	undeleteQuiet     = undelCmd.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
 	undeleteRecursive = undelCmd.Flag("recursive", "Undelete every deleted key under the prefix. --newer-than "+
-		"and --older-than go by when its newest delete marker was made").Short('r').Default("false").Bool()
+		"and --older-than go by when its newest delete marker was made; --min-size and --max-size are refused, as a "+
+		"marker has no size").Short('r').Default("false").Bool()
 	undeleteConcurrent = concurrentFlag(undelCmd, DefaultConcurrent, "With -r or a wildcard: the most requests, each "+
 		"removing up to 1,000 delete markers, at once, starting at 3 and adapting to S3's throttling.")
 	undeletePath   = undelCmd.Arg("S3Uri", "S3 URL").Required().String()
@@ -73,7 +74,7 @@ func newDeleteMarker(m types.DeleteMarkerEntry) (deleteMarker, error) {
 	case nullVersion:
 		return deleteMarker{}, errors.New("not undeleted: its delete marker has the version ID null (made while the " +
 			"bucket's versioning was suspended), which an object uploaded meanwhile would take over; if nothing is " +
-			"writing to the key, remove the marker with rm --version-id null")
+			"writing to the key, remove the marker with rm --version-id null, then run undelete again")
 	default:
 		return deleteMarker{key: aws.ToString(m.Key), versionID: id}, nil
 	}
@@ -88,6 +89,10 @@ type undeleter struct {
 	threads   int // --concurrent: the most DeleteObjects calls in flight (deleteLimit)
 	svc       *s3.Client
 	rep       reporter
+
+	// interleaved: a page had a marker before a version, as S3 lists them and a server that lists a page's versions
+	// first never does. Then the order listed is the order made, whatever the dates.
+	interleaved bool
 
 	mu       sync.Mutex
 	failures deleteErrorList
@@ -183,14 +188,17 @@ func (u *undeleter) run() {
 			u.remove(full, limit)
 		})
 	}
-	listed, unsure := false, int64(0)
+	listed, unsure, unsureOrdered := false, int64(0), int64(0)
 	err := u.eachKey(one, func(v *keyVersions) {
 		listed = true
 		un, ok := u.decide(v, one != "")
 		if !ok {
 			return
 		}
-		if v.unsure() {
+		switch {
+		case v.unsure() && v.ordered:
+			unsureOrdered++
+		case v.unsure():
 			unsure++
 		}
 		if size+len(un.markers) > undeleteBatch {
@@ -205,6 +213,9 @@ func (u *undeleter) run() {
 		u.failed(fmt.Errorf("listing versions in s3://%s: %w", u.source.Host, err))
 	case one != "" && !listed:
 		u.notUndeleted(one, errors.New("no such key: it has no version and no delete marker"))
+	}
+	if !u.interleaved {
+		unsure += unsureOrdered
 	}
 	if unsure > 0 {
 		u.rep.note(plural(unsure, "key") + " had delete markers that the listing doesn't show to be above or below the " +
@@ -251,6 +262,9 @@ func (u *undeleter) decide(v *keyVersions, one bool) (un undeletion, ok bool) {
 		}
 		un.markers = append(un.markers, d)
 	}
+	// Oldest first: were only some of them removed, the newest, whose date --newer-than goes by, should still be there
+	// for the next run.
+	slices.Reverse(un.markers)
 	return un, true
 }
 
@@ -265,7 +279,9 @@ func (u *undeleter) remove(batch []undeletion, limit *deleteLimit) {
 			markers = append(markers, un.markers...)
 		}
 		for part := range slices.Chunk(markers, undeleteBatch) {
-			u.removeMarkers(part, limit, failed)
+			if u.removeMarkers(part, limit, failed); len(failed) > 0 {
+				break // there is another part only for a key with too many for one, whose newest markers then stay
+			}
 		}
 	}
 	for _, un := range batch {
@@ -367,7 +383,8 @@ func (v *keyVersions) onTop() []types.DeleteMarkerEntry {
 }
 
 // unsure reports whether a marker onTop leaves alone could be on top after all: where the dates decide, one as old as
-// the newest version, and where the order does, one that is newer than it all the same.
+// the newest version, and where the order does, one that is newer than it all the same. S3 has those too, below an object
+// uploaded in parts, whose date is when its upload began: run drops them once it knows the order can be trusted.
 func (v *keyVersions) unsure() bool {
 	if v.ordered {
 		return slices.ContainsFunc(v.below, func(m types.DeleteMarkerEntry) bool {
@@ -395,6 +412,9 @@ func (u *undeleter) eachKey(one string, do func(*keyVersions)) error {
 		page, err := pages.NextPage(context.Background(), withVersionOrder(&order))
 		if err != nil {
 			return err
+		}
+		if i := slices.Index(order, true); i >= 0 && slices.Contains(order[i:], false) {
+			u.interleaved = true
 		}
 		for _, e := range pageEntries(page, order) {
 			if one != "" && e.key != one || !u.sel.matchKey(e.key) {

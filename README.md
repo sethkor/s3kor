@@ -611,7 +611,7 @@ pretty colours the summary's `Done` and failures on a terminal, unless `NO_COLOR
 `TERM` is `dumb`. On Windows it turns on the console's virtual terminal processing for that, and leaves colour off
 where the console refuses it. Notes such as a flag having no effect go to stderr, except in silent mode.
 
-`rm` deletes in batches of up to 1,000 keys; a key S3 refuses within a batch (`AccessDenied`, say) is reported as a
+`rm` and `undelete` delete in batches of up to 1,000 keys or markers; a key S3 refuses within a batch (`AccessDenied`, say) is reported as a
 failure with its own error, and exits `1`.
 
 #### JSON output
@@ -1447,7 +1447,7 @@ When deleting a large number of objects, the final outcome may not be reflected 
 ## Undelete - undelete
 ```
   -q, --[no-]quiet          Print nothing but errors: --output=silent.
-  -r, --[no-]recursive      Undelete every deleted key under the prefix. --newer-than and --older-than go by when its newest delete marker was made
+  -r, --[no-]recursive      Undelete every deleted key under the prefix. --newer-than and --older-than go by when its newest delete marker was made; --min-size and --max-size are refused, as a marker has no size
   -c, --concurrent=30       With -r or a wildcard: the most requests, each removing up to 1,000 delete markers, at once, starting at 3 and adapting to S3's throttling.
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
@@ -1486,15 +1486,20 @@ s3kor undelete -r --newer-than 1h s3://bucket/photos/
   version nor a marker is a failure (exit `1`).
 - A bucket whose versioning is suspended makes delete markers with the version ID `null`, the ID an object uploaded there
   gets too. Removing such a marker could delete an object uploaded since the listing, so `undelete` fails that key
-  (exit `1`) and changes nothing on it. If nothing else is writing to the key, `rm --version-id null` removes the marker.
+  (exit `1`) and changes nothing on it. If nothing else is writing to the key, `rm --version-id null` removes the marker; then run
+  `undelete` again.
 - It needs `s3:ListBucketVersions` and `s3:DeleteObjectVersion`, as `rm --all-versions` does. A directory bucket keeps no
   versions, so one is refused (exit `2`).
 - If the listing fails part way, the keys listed in full before that are still undeleted, and the exit is `1`. Running it
   again is harmless.
+- If S3 refuses to remove some of a key's markers, that key fails. Its newest marker may be gone by then, and
+  `--newer-than` would go by the next one: undelete such a key again by name, without the date filter.
 
 Which markers are on top comes from the order S3 lists them in. A store that lists a page's versions apart from its
 markers leaves only their dates to go by; there, a marker as old as the newest version, to the second, is left alone
-unless it's the current one, and a note says to run `undelete` again if the key is still deleted.
+unless it's the current one, and a note says to run `undelete` again if the key is still deleted (it is counted as
+undeleted all the same). If such a store dates an object uploaded in parts from the start of its upload, a marker
+below it with a later date is removed too.
 
 ## List - ls
 `ls` prints the key of every object under the prefix, one per line, all the way down: it doesn't group keys into
@@ -2473,7 +2478,7 @@ s3kor sync --exclude '*.tmp' --exclude '.git/*' ./site s3://bucket/site/
 s3kor rm -r --exclude '*' --include '2023-*' s3://bucket/logs/             # logs/2023-... only
 ```
 
-They apply to every key the command would list, to `rm`'s one key without `-r` (an excluded key is left alone, with a
+They apply to every key the command would list, to `rm`'s or `undelete`'s one key without `-r` (an excluded key is left alone, with a
 note), to `--multi-part`'s uploads, and to `sync --delete`'s deletes ([Deleting with --delete](#deleting-with---delete)).
 
 **Size and date: `--min-size`, `--max-size`, `--newer-than` and `--older-than`**
@@ -2509,7 +2514,7 @@ has no size ([Undelete](#undelete---undelete)).
 `--min-size` or `--max-size` with `--multi-part` is refused (exit 2). For `sync`, they select the source's objects or
 files, and `--delete` applies them to the destination too (below). An object or file they leave out is left out of the
 summary, as one `--include`/`--exclude` leaves out is; one named on its own (a single local file, `mv` of one key,
-`cp --version-id`, `rm` or `restore` without `-r`) gets a note.
+`cp --version-id`, `rm`, `undelete` or `restore` without `-r`) gets a note.
 
 **Key range: `--start-after` and `--stop-at`** (https://github.com/sethkor/s3kor/issues/190) bound a command to
 the keys after one key and up to another: to resume a large job that stopped part way, or to split one across

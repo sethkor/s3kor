@@ -288,7 +288,8 @@ Flags:
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
   -r, --[no-]recursive           Undelete every deleted key under the prefix.
                                  --newer-than and --older-than go by when its
-                                 newest delete marker was made
+                                 newest delete marker was made; --min-size and
+                                 --max-size are refused, as a marker has no size
   -c, --concurrent=30            With -r or a wildcard: the most requests, each
                                  removing up to 1,000 delete markers, at once,
                                  starting at 3 and adapting to S3's throttling.
