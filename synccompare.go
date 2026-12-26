@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 type compareMode int
 
 const (
-	compareTimeAndSize compareMode = iota // the default: copy unless the destination is newer and the same size
+	compareTimeAndSize compareMode = iota // the default: copy unless the destination is up to date (upToDate)
 	compareSizeOnly                       // --size-only: copy only when the sizes differ
 	compareChecksum                       // --checksum: compare same-sized pairs by content
 )
@@ -41,13 +42,30 @@ const (
 	verdictCheck         // the same size: --checksum reads both sides to decide
 )
 
-// newerAndSameSize is the default rule's skip: the destination is newer than the source and the same size.
-func newerAndSameSize(dest objDateSize, srcModified time.Time, srcSize int64) bool {
-	return dest.modified > modifiedNanos(srcModified) && dest.size == srcSize
+// upToDate is the default rule's skip: the destination is the same size as the source and newer or, with equalSkips,
+// as old (equalTimeSkips).
+func upToDate(dest objDateSize, srcModified time.Time, srcSize int64, equalSkips bool) bool {
+	src := modifiedNanos(srcModified)
+	return dest.size == srcSize && (dest.modified > src || equalSkips && sameTime(dest.modified, src))
 }
 
-// quick is the verdict the listings give for a source against its destination, in mode m.
-func (m compareMode) quick(dest objDateSize, srcModified time.Time, srcSize int64) verdict {
+// sameTime reports whether two of modifiedNanos's values are the same known time: not two missing ones, nor two it
+// clamped to an end of its range, which needn't be the same.
+func sameTime(a, b int64) bool {
+	return a == b && a > math.MinInt64+1 && a < math.MaxInt64
+}
+
+// equalTimeSkips reports whether a destination as old as its source, and the same size, is up to date
+// (https://github.com/sethkor/s3kor/issues/366). It is when one side is local: a sync gives a file it downloads its
+// object's time, so an equal time is what an unchanged pair has, whether synced down again or back up. S3 to S3 copies
+// it, as a copy is always given a time of its own: an equal one, S3's being whole seconds, can be a source written
+// again in the second it was copied.
+func (sy *BucketSyncer) equalTimeSkips() bool {
+	return sy.source.Scheme != "s3" || sy.dest.Scheme != "s3"
+}
+
+// quick is the verdict the listings give for a source against its destination, in mode m; equalSkips is upToDate's.
+func (m compareMode) quick(dest objDateSize, srcModified time.Time, srcSize int64, equalSkips bool) verdict {
 	switch m {
 	case compareSizeOnly:
 		if dest.size == srcSize {
@@ -58,7 +76,7 @@ func (m compareMode) quick(dest objDateSize, srcModified time.Time, srcSize int6
 			return verdictCheck
 		}
 	default:
-		if newerAndSameSize(dest, srcModified, srcSize) {
+		if upToDate(dest, srcModified, srcSize, equalSkips) {
 			return verdictSkip
 		}
 	}
@@ -126,7 +144,7 @@ func (sy *BucketSyncer) decide(found bool, dest objDateSize, srcModified time.Ti
 		copyIt()
 		return
 	}
-	switch sy.mode.quick(dest, srcModified, srcSize) {
+	switch sy.mode.quick(dest, srcModified, srcSize, sy.equalTimeSkips()) {
 	case verdictSkip:
 		skip()
 		return
@@ -153,7 +171,7 @@ func (sy *BucketSyncer) decide(found bool, dest objDateSize, srcModified time.Ti
 			// the same.
 			sy.checker.fellBack(name, why, sy.reportOnly)
 			same = checksum.Differs
-			if sy.reportOnly || newerAndSameSize(dest, srcModified, srcSize) {
+			if sy.reportOnly || upToDate(dest, srcModified, srcSize, sy.equalTimeSkips()) {
 				same = checksum.Same
 			}
 		}

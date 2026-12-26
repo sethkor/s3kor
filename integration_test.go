@@ -1389,13 +1389,33 @@ func TestIntegrationSyncDownload(t *testing.T) {
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "from/")
 	out := filepath.Join(t.TempDir(), "made-by-sync")
+	time.Sleep(2100 * time.Millisecond) // so that the time of the download can't be taken for the object's
 
 	// Like cp, sync keeps each object's whole key under the destination folder.
+	before := time.Now()
 	s3kor(t, "sync", "s3://"+bucket+"/from", out)
 	checkFiles(t, filepath.Join(out, "from"))
 
+	// https://github.com/sethkor/s3kor/issues/366: each file has its object's time, so an equal time is up to date,
+	// synced down again or back up.
+	t.Run("files have their objects' time", func(t *testing.T) {
+		for name := range fixture {
+			info, err := os.Stat(filepath.Join(out, "from", filepath.FromSlash(name)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !info.ModTime().Before(before.Add(-time.Second)) {
+				t.Errorf("%s: modified at %s, want its object's time, before the sync began at %s", name, info.ModTime(), before)
+			}
+		}
+	})
 	t.Run("repeat transfers nothing", func(t *testing.T) {
 		checkNoTransfers(t, s3kor(t, "sync", "-q", "s3://"+bucket+"/from", out))
+		checkNoTransfers(t, s3kor(t, "sync", "--no-merge-join", "s3://"+bucket+"/from", out))
+	})
+	t.Run("syncing back up transfers nothing", func(t *testing.T) {
+		checkNoTransfers(t, s3kor(t, "sync", out, "s3://"+bucket))
+		checkNoTransfers(t, s3kor(t, "sync", "--no-merge-join", out, "s3://"+bucket))
 	})
 
 	t.Run("a changed object is downloaded again, alone", func(t *testing.T) {

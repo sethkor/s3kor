@@ -29,7 +29,7 @@ type linkMoves struct {
 	waiting []objectEvent        // uploaded, the source not yet removed
 	links   map[string]*linkMove // by the path of the link
 
-	lastDir, lastLink string // linkAbove's last answer, for foundFile and leftOut: only the walk's, or list's, goroutine calls them
+	lastDir, lastLink string // linkAbove's last answer (walked), under mu: folders read ahead call leftOut too
 }
 
 // linkMove is a link to a folder: how many files the walk (or list) found below it, how many of those have been moved, and

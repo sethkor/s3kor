@@ -86,7 +86,7 @@ var minNanoTime, maxNanoTime = time.Unix(0, math.MinInt64+1), time.Unix(0, math.
 
 // modifiedNanos is t in Unix nanoseconds. A missing time (zero) is older than any other, so it never skips a copy, and
 // a time UnixNano can't hold is clamped to its range, so it keeps its order rather than wrapping: two such times
-// compare equal, and an equal time copies.
+// compare equal, which sameTime doesn't take for the same time.
 func modifiedNanos(t time.Time) int64 {
 	switch {
 	case t.IsZero():
@@ -482,6 +482,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 	}
 
 	sy.files = make(chan fileJob, bigChanSize)
+	sy.times = newObjectTimes(sy.rep)
 
 	// Some BucketCopier attributes not used for syncing We should zero them so the gc frees
 	// them up
