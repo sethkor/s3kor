@@ -489,7 +489,6 @@ func TestFollowSymlinksGone(t *testing.T) {
 // reports the link, or a folder gone from below one, rather than take the source to have nothing there.
 func TestFollowSymlinksGoneByName(t *testing.T) {
 	src, outside := t.TempDir(), t.TempDir()
-	writeTree(t, outside, []string{"sub/x"})
 	makeLinks(t, src, map[string]string{"gone": "nowhere", "ld": outside})
 	for name, ask := range map[string]func(side localSide, folder string){
 		"level":    func(side localSide, folder string) { names(t, side.level(folder)) },
@@ -502,6 +501,13 @@ func TestFollowSymlinksGoneByName(t *testing.T) {
 		side := localSide{sy: &BucketSyncer{BucketCopier: cp}, root: src, source: true, follow: true,
 			onLink: cp.linkNotFollowed, first: &topLevel{levels: map[string][]localEntry{}},
 			names: &folderNames{byDir: map[string]map[string]bool{}}}
+		writeTree(t, outside, []string{"was/x"})
+		if got := names(t, side.level("ld/")); !slices.Equal(got, []string{"ld/was/"}) {
+			t.Fatalf("level ld/ %q, want ld/was/", got)
+		}
+		if err := os.RemoveAll(filepath.Join(outside, "was")); err != nil { // as when a disk is unmounted
+			t.Fatal(err)
+		}
 		ask(side, "gone/")
 		if len(cp.errors) != 1 {
 			t.Errorf("%s of a link to a folder that has gone: %d failures, want 1", name, len(cp.errors))
@@ -512,7 +518,6 @@ func TestFollowSymlinksGoneByName(t *testing.T) {
 		if len(cp.errors) != 1 {
 			t.Errorf("%s: %d failures once asked for it again, and for folders never there, want 1", name, len(cp.errors))
 		}
-		side.names.byDir[filepath.Join(src, "ld")] = map[string]bool{"was": true} // read before it went
 		ask(side, "ld/was/")
 		if len(cp.errors) != 2 {
 			t.Errorf("%s of a folder that has gone below a link: %d failures, want 1 more", name, len(cp.errors)-1)

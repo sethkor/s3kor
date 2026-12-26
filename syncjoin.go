@@ -1128,18 +1128,34 @@ func (l localSide) read(rel string) []localEntry {
 		l.unread(rel, err)
 	}
 	out := make([]localEntry, 0, len(dirEntries))
+	var gone error
 	for _, d := range dirEntries {
 		info, err := d.Info()
+		if os.IsNotExist(err) {
+			gone = err
+			continue
+		}
 		if err != nil {
-			if !os.IsNotExist(err) {
-				l.unread(rel, err)
-			}
+			l.unread(rel, err)
 			continue
 		}
 		out = append(out, l.follows(rel, localEntry{name: d.Name(), info: info}))
 	}
+	if gone != nil && l.follow && linkAbove(l.root, rel) != "" {
+		// Removed since the folder was listed, or all of what the link leads to has gone: which can't be told, so it is a
+		// failure, once for the folder.
+		l.unread(rel, gone)
+	}
 	sortEntries(out)
 	return out
+}
+
+// dir is the path of folder rel ("" or ending in "/") as reached makes it, for names.
+func (l localSide) dir(rel string) string {
+	if rel == "" {
+		return l.root
+	}
+	return filepath.Join(l.root, filepath.FromSlash(rel))
 }
 
 // unread reports a failure to read folder rel, or an entry in it.
@@ -1223,7 +1239,11 @@ func (l localSide) level(sub string) joinProducer {
 		if sub != "" {
 			read = l.takeTop // as ranges may have read it, so that what can't be read is reported once
 		}
-		for _, e := range read(sub) {
+		entries := read(sub)
+		if l.follow {
+			l.names.keep(l.dir(sub), entries) // before any is handed on, for reached to know what was here
+		}
+		for _, e := range entries {
 			if sub == "" && !strings.HasPrefix(e.name, l.q) {
 				continue
 			}
@@ -1301,6 +1321,26 @@ func (n *folderNames) has(dir, name string) (bool, error) {
 		n.byDir[dir] = names
 	}
 	return names[name], err
+}
+
+// keep adds the folders among entries, folder dir's level, to the names it holds, so that has knows one that has gone
+// since.
+func (n *folderNames) keep(dir string, entries []localEntry) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	names, ok := n.byDir[dir]
+	if !ok {
+		names = make(map[string]bool)
+		n.byDir[dir] = names
+	}
+	for _, e := range entries {
+		if e.isFolder() {
+			names[e.name] = true
+		}
+	}
 }
 
 // readNames reads the names folder dir holds: none if it is a file, or can't be read (the error).
