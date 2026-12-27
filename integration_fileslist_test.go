@@ -110,7 +110,7 @@ func TestIntegrationFilesFrom(t *testing.T) {
 			}
 			checkNotListed(t, res)
 		}
-		checkFiles(t, filepath.Join(dir, "p"))
+		checkFiles(t, dir)
 		checkObjects(t, other, "q/")
 
 		up := localTree(t)
@@ -179,7 +179,7 @@ func TestIntegrationFilesFrom(t *testing.T) {
 		bucket := newBucket(t, false)
 		putFixture(t, bucket, "p/")
 		uri, dir := "s3://"+bucket+"/p/", t.TempDir()
-		copied := filepath.Join(dir, "p", "a.txt")
+		copied := filepath.Join(dir, "a.txt")
 		res := runS3korIn(t, nil, []byte("a.txt\nlate.txt\nsub/b.txt\n"), "--output=json", "cp", "--files-from", "-", uri, dir)
 		if res.code != exitFailed {
 			t.Fatalf("exit %d, want %d\nstderr: %s", res.code, exitFailed, res.stderr)
@@ -204,7 +204,7 @@ func TestIntegrationFilesFrom(t *testing.T) {
 		if res := runS3korIn(t, nil, []byte(strings.Join(failed, "\n")), "cp", "--files-from", "-", uri, dir); res.code != 0 {
 			t.Errorf("the retry: exit %d\nstderr: %s", res.code, res.stderr)
 		}
-		if b, err := os.ReadFile(filepath.Join(dir, "p", "late.txt")); err != nil || string(b) != "late\n" {
+		if b, err := os.ReadFile(filepath.Join(dir, "late.txt")); err != nil || string(b) != "late\n" {
 			t.Errorf("late.txt: %q, %v", b, err)
 		}
 		if _, err := os.Stat(copied); !os.IsNotExist(err) {

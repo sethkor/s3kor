@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -33,6 +34,9 @@ const (
 	Unknown Result = iota // nothing both sides have can be compared: fall back to the default rule
 	Same
 	Differs
+	// Unproven: the values differ, but of an object with more parts than are read (maxPartChecks), so it may be that only
+	// the part sizes do. sync takes the pair as different, compare as Unknown.
+	Unproven
 	// Failed: reading either side failed (a HeadObject, or a local file that can't be opened or read). sync
 	// falls back as for Unknown; compare, which must not call a pair it never read the same, reports a failure.
 	Failed
@@ -66,7 +70,9 @@ type remoteObject struct {
 	etag string            // without its quotes
 	why  string            // why the ETag isn't an MD5 (SSE-KMS, SSE-C), or ""
 	sums map[string]string // checksumAlgo name to the value S3 gives: base64, with -N for a composite of N parts
-	// firstPart is the size of the object's part 1, for a value with -N: a HeadObject with PartNumber 1.
+	// part is the size of one of the object's parts, for a value with -N: a HeadObject with its PartNumber. firstPart is
+	// part 1's, read once.
+	part      func(num int) (int64, error)
 	firstPart func() (int64, error)
 }
 
@@ -98,9 +104,9 @@ func headRemote(ctx context.Context, svc ObjectHeader, bucket, key string) (*rem
 		}
 	}
 	etag := h.ETag
-	r.firstPart = sync.OnceValues(func() (int64, error) {
+	r.part = func(num int) (int64, error) {
 		p, err := svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key),
-			PartNumber: aws.Int32(1), IfMatch: etag})
+			PartNumber: aws.Int32(int32(num)), IfMatch: etag})
 		if err != nil {
 			return 0, err
 		}
@@ -108,7 +114,8 @@ func headRemote(ctx context.Context, svc ObjectHeader, bucket, key string) (*rem
 			return 0, errors.New("no part sizes")
 		}
 		return aws.ToInt64(p.ContentLength), nil
-	})
+	}
+	r.firstPart = sync.OnceValues(func() (int64, error) { return r.part(1) })
 	return r, nil
 }
 
@@ -139,6 +146,77 @@ func isMD5ETag(etag string) bool {
 // partSizeFits reports whether an object of size bytes in parts of part bytes (the last one shorter) has n parts.
 func partSizeFits(size, part int64, n int) bool {
 	return part > 0 && n > 0 && (size+part-1)/part == int64(n)
+}
+
+// partReads is how many parts' sizes sameParts reads at once, and maxPartChecks the most parts that it reads them for:
+// an object can have 10,000, and nothing less than each one's size shows that two layouts are the same.
+const (
+	partReads     = 16
+	maxPartChecks = 1000
+)
+
+var errManyParts = fmt.Errorf("more than %d parts, too many to read each one's size", maxPartChecks)
+
+// sameParts reports whether a and b give the same size for each of parts 2 to n-1. With the same first part and the
+// same size in all, that makes the last the same too, so values over the n parts that differ mean that the content
+// does. It is asked only of two that differ, as each part's size is a request. It starts at the end, where a layout
+// whose first part fits but isn't even is likeliest to show it. Of more than maxPartChecks parts it reads the last few
+// alone: errManyParts if they are the same.
+func sameParts(n int, a, b func(num int) (int64, error)) (bool, error) {
+	first := 2
+	if n > maxPartChecks {
+		first = n - partReads
+	}
+	var next atomic.Int64
+	next.Store(int64(n))
+	var uneven atomic.Bool
+	var failed error
+	var once sync.Once
+	var wg sync.WaitGroup
+	for range min(partReads, n-2) {
+		wg.Go(func() {
+			for {
+				num := int(next.Add(-1))
+				if num < first || uneven.Load() {
+					return
+				}
+				pa, errA := a(num)
+				pb, errB := b(num)
+				if err := errors.Join(errA, errB); err != nil {
+					once.Do(func() { failed = err })
+					uneven.Store(true)
+				} else if pa != pb {
+					uneven.Store(true)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n > maxPartChecks && !uneven.Load() {
+		return false, errManyParts
+	}
+	return !uneven.Load(), failed
+}
+
+// provenDifferent is nil if a file's value in the form of want, which differs from it, shows that the content does, or
+// why it doesn't: where want has -N, the object's parts must all be of the first one's size, as the file's were taken.
+func (r *remoteObject) provenDifferent(want string) error {
+	_, n := splitParts(want)
+	if n == 0 {
+		return nil
+	}
+	first, err := r.firstPart()
+	if err != nil {
+		return err
+	}
+	same, err := sameParts(n, r.part, func(int) (int64, error) { return first, nil })
+	if err != nil {
+		return fmt.Errorf("its part sizes can't be read: %w", err)
+	}
+	if !same {
+		return errPartLayout
+	}
+	return nil
 }
 
 // errLocalRead marks a local file that couldn't be opened or read, in localValue's errors: a failure, not a pair
@@ -218,6 +296,7 @@ func fileVsObject(path string, size int64, r *remoteObject) (Result, string) {
 		return Differs, ""
 	}
 	why := "the object has no checksum and its ETag isn't an MD5"
+	unknown := Unknown // or Unproven, if a value differs
 	for _, a := range checksumAlgos {
 		want, ok := r.sums[a.name]
 		if !ok {
@@ -231,31 +310,46 @@ func fileVsObject(path string, size int64, r *remoteObject) (Result, string) {
 			why = a.name + ": " + err.Error()
 			continue
 		}
-		return sameIf(got == want), ""
+		if got == want {
+			return Same, ""
+		}
+		if err := r.provenDifferent(want); err != nil {
+			why = a.name + ": " + err.Error()
+			unknown = unprovenIf(err, unknown)
+			continue
+		}
+		return Differs, ""
 	}
 	switch {
 	case r.why != "" && len(r.sums) > 0:
-		return Unknown, why + "; " + r.why
+		return unknown, why + "; " + r.why
 	case r.why != "":
-		return Unknown, r.why
+		return unknown, r.why
 	case !isMD5ETag(r.etag):
-		return Unknown, why
+		return unknown, why
 	}
 	got, err := localValue(path, size, r.etag, md5.New, hex.EncodeToString, r)
 	if errors.Is(err, errLocalRead) {
 		return Failed, err.Error()
 	}
 	if err != nil {
-		return Unknown, "ETag: " + err.Error()
+		return unknown, "ETag: " + err.Error()
 	}
-	return sameIf(got == r.etag), ""
+	if got == r.etag {
+		return Same, ""
+	}
+	if err := r.provenDifferent(r.etag); err != nil {
+		return unprovenIf(err, unknown), "ETag: " + err.Error()
+	}
+	return Differs, ""
 }
 
-func sameIf(same bool) Result {
-	if same {
-		return Same
+// unprovenIf is Unproven if err is that an object has too many parts to read, else r.
+func unprovenIf(err error, r Result) Result {
+	if errors.Is(err, errManyParts) {
+		return Unproven
 	}
-	return Differs
+	return r
 }
 
 // objectVsObject compares two objects: by a checksum both have, else by their ETags where both are an MD5's form.
@@ -266,6 +360,7 @@ func objectVsObject(src, dst *remoteObject) (Result, string) {
 		return Differs, ""
 	}
 	why := "no checksum both have, and their ETags aren't both MD5s"
+	unknown := Unknown // or Unproven, if a value differs
 	for _, a := range checksumAlgos {
 		sv, ok1 := src.sums[a.name]
 		dv, ok2 := dst.sums[a.name]
@@ -273,21 +368,27 @@ func objectVsObject(src, dst *remoteObject) (Result, string) {
 			continue
 		}
 		same, w := compareValues(sv, dv, src, dst)
-		if same != Unknown {
+		switch same {
+		case Same, Differs:
 			return same, ""
+		case Unproven:
+			unknown = Unproven
 		}
 		why = a.name + ": " + w
 	}
 	switch {
 	case src.why != "":
-		return Unknown, src.why
+		return unknown, src.why
 	case dst.why != "":
-		return Unknown, dst.why
+		return unknown, dst.why
 	case !isMD5ETag(src.etag) || !isMD5ETag(dst.etag):
-		return Unknown, why
+		return unknown, why
 	}
 	same, w := compareValues(src.etag, dst.etag, src, dst)
-	if same == Unknown {
+	switch same {
+	case Unknown:
+		return unknown, "ETag: " + w
+	case Unproven:
 		return same, "ETag: " + w
 	}
 	return same, ""
@@ -313,7 +414,14 @@ func compareValues(a, b string, ra, rb *remoteObject) (Result, string) {
 	if err := errors.Join(errA, errB); err != nil {
 		return Unknown, "the part sizes can't be read: " + err.Error()
 	}
-	if pa != pb {
+	same := pa == pb
+	if same {
+		var err error
+		if same, err = sameParts(na, ra.part, rb.part); err != nil {
+			return unprovenIf(err, Unknown), "the part sizes can't be read: " + err.Error()
+		}
+	}
+	if !same {
 		return Unknown, "they're in different parts"
 	}
 	return Differs, ""

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/signal"
 	"runtime"
 	"strings"
 	"sync"
@@ -28,6 +27,7 @@ import (
 // It has no ReadFrom, so io.Copy writes through Write.
 type destFile struct {
 	f       *os.File
+	path    string // the destination, as given
 	target  string // the path the finished file takes: the destination, or what it links to
 	temp    string // the file's name until then, "" for one written in place
 	regular bool   // can be truncated and given a time
@@ -46,7 +46,7 @@ type destFile struct {
 // The file has the old one's permissions, or a new file's as the umask leaves them. It is a new file all the same, so
 // what else the old one had, such as another owner or hard links, doesn't carry over.
 func openDestFile(path string, noClobber bool) (*destFile, error) {
-	d := &destFile{target: path, regular: true, noClobber: noClobber}
+	d := &destFile{path: path, target: path, regular: true, noClobber: noClobber}
 	perm := fs.FileMode(0o666)
 	var old *os.File
 	if noClobber {
@@ -87,12 +87,20 @@ func openDestFile(path string, noClobber bool) (*destFile, error) {
 		}
 	}
 	if err != nil {
-		if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
-			pe.Path = path // not the temporary name, which means nothing to the user
-		}
-		return nil, err
+		return nil, d.named(err)
 	}
 	return d, nil
+}
+
+// named is err naming the destination, not the temporary file, whose name means nothing to the user.
+func (d *destFile) named(err error) error {
+	if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
+		return &fs.PathError{Op: pe.Op, Path: d.path, Err: pe.Err}
+	}
+	if le := (*os.LinkError)(nil); errors.As(err, &le) {
+		return &fs.PathError{Op: le.Op, Path: d.path, Err: le.Err}
+	}
+	return err
 }
 
 // keepPermissions gives the temporary file the old file's permissions, perm, where the umask took some of them. A file
@@ -120,16 +128,13 @@ func namesFileOf(path string, info fs.FileInfo) bool {
 func (d *destFile) create(perm fs.FileMode) error {
 	for {
 		temp := linkedPath(d.target, tempName()) // in the target's folder, its path taken as it is
-		unfinished.add(temp)
-		f, err := os.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+		f, err := unfinished.create(temp, os.O_RDWR, perm)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
 		if err != nil {
-			unfinished.done(temp)
-			if errors.Is(err, fs.ErrExist) {
-				continue
-			}
 			return err
 		}
-		unfinished.opened(temp, f)
 		d.f, d.temp = f, temp
 		return nil
 	}
@@ -150,7 +155,8 @@ func (d *destFile) Write(p []byte) (int, error) {
 	if err := d.change(); err != nil {
 		return 0, err
 	}
-	return d.f.Write(p)
+	n, err := d.f.Write(p)
+	return n, d.named(err)
 }
 
 // WriteAt is called from the transfer manager's part goroutines; change's once makes the others wait for the first.
@@ -158,10 +164,14 @@ func (d *destFile) WriteAt(p []byte, off int64) (int, error) {
 	if err := d.change(); err != nil {
 		return 0, err
 	}
-	return d.f.WriteAt(p, off)
+	n, err := d.f.WriteAt(p, off)
+	return n, d.named(err)
 }
 
-func (d *destFile) Seek(offset int64, whence int) (int64, error) { return d.f.Seek(offset, whence) }
+func (d *destFile) Seek(offset int64, whence int) (int64, error) {
+	n, err := d.f.Seek(offset, whence)
+	return n, d.named(err)
+}
 
 // Truncate is downloadWhole's reset before a retry: before the first write there is nothing to undo, so a file written
 // in place is left as it was in case the retry is refused too.
@@ -169,7 +179,7 @@ func (d *destFile) Truncate(size int64) error {
 	if !d.changed.Load() || !d.regular {
 		return nil
 	}
-	return d.f.Truncate(size)
+	return d.named(d.f.Truncate(size))
 }
 
 // commit closes the file, whole now, and puts it in its place. closed, if not nil, is called in between for a regular
@@ -182,13 +192,13 @@ func (d *destFile) commit(closed func(path string)) error {
 	}
 	if err != nil {
 		d.removeTemp()
-		return err
+		return d.named(err)
 	}
 	if d.regular && closed != nil {
 		if d.temp != "" {
 			closed(d.temp)
 		} else {
-			closed(d.target)
+			closed(d.path) // not target, which may not name it (namesFileOf)
 		}
 	}
 	if d.temp == "" {
@@ -201,7 +211,7 @@ func (d *destFile) commit(closed func(path string)) error {
 	}
 	if err != nil {
 		d.removeTemp()
-		return err
+		return d.named(err)
 	}
 	unfinished.done(d.temp)
 	return nil
@@ -219,31 +229,41 @@ func (d *destFile) discard() {
 
 func (d *destFile) removeTemp() {
 	if d.temp != "" {
-		_ = os.Remove(d.temp)
+		_ = whenFree(func() error { return os.Remove(d.temp) })
 		unfinished.done(d.temp)
 	}
 }
 
-// renameOver renames temp to target, replacing a file that is there. Windows refuses while another program has either
-// open, as a virus scanner does for a moment with a file just written, so there it is tried again for about a second.
+// renameOver renames temp to target, replacing a file that is there.
 func renameOver(temp, target string) error {
-	err := os.Rename(temp, target)
-	for wait := 10 * time.Millisecond; err != nil && runtime.GOOS == "windows" && wait < time.Second; wait *= 2 {
+	return whenFree(func() error { return os.Rename(temp, target) })
+}
+
+// whenFree does change, a rename or a removal. Windows refuses one while another program has the file open, as a virus
+// scanner does for a moment with a file just written, so there it is tried again for about a second.
+func whenFree(change func() error) error {
+	err := change()
+	for wait := 10 * time.Millisecond; err != nil && !errors.Is(err, fs.ErrNotExist) && runtime.GOOS == "windows" &&
+		wait < time.Second; wait *= 2 {
 		time.Sleep(wait)
-		err = os.Rename(temp, target)
+		err = change()
 	}
 	return err
 }
 
 // renameNew renames temp to target unless a file is there (fs.ErrExist), which a rename alone would replace. A hard link
-// does it in one step. Where the file system has none (FAT), an empty file takes the name first, if it is free.
+// does it in one step, or where the file system has none (FAT), the system's own rename that replaces nothing. Without
+// either, an empty file takes the name first, if it is free: it is left there if s3kor is killed before the rename.
 func renameNew(temp, target string) error {
 	err := os.Link(temp, target)
 	if err == nil {
-		_ = os.Remove(temp)
+		_ = whenFree(func() error { return os.Remove(temp) })
 		return nil
 	}
 	if errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if err = renameExclusive(temp, target); err == nil || errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
@@ -282,55 +302,43 @@ func isTempName(name string) bool {
 	return ok && len(digits) == tempDigits && strings.Trim(digits, "0123456789abcdef") == ""
 }
 
-// unfinished is the temporary files this process is writing, so that an interrupt can remove them.
+// unfinished is the files this process is writing that an interrupt removes (interrupts): temporary files, and a
+// --tar-manifest file that the run made.
 var unfinished = tempFiles{open: map[string]*os.File{}}
 
 type tempFiles struct {
-	mu   sync.Mutex
-	open map[string]*os.File // by path; nil until the file is open
-	once sync.Once
+	making sync.RWMutex // held to read while a file is made, so that an interrupt comes before it or after it is recorded
+	mu     sync.Mutex
+	open   map[string]*os.File // by path
 }
 
-// add records a temporary file about to be made, opened that it is open, and done that it is gone.
-func (t *tempFiles) add(path string) {
-	t.once.Do(t.removeOnSignal)
-	t.opened(path, nil)
+// create makes the file path, which mustn't be there, and records it.
+func (t *tempFiles) create(path string, flag int, perm fs.FileMode) (*os.File, error) {
+	interrupts.catch()
+	t.making.RLock()
+	defer t.making.RUnlock()
+	f, err := os.OpenFile(path, flag|os.O_CREATE|os.O_EXCL, perm)
+	if err == nil {
+		t.mu.Lock()
+		t.open[path] = f
+		t.mu.Unlock()
+	}
+	return f, err
 }
 
-func (t *tempFiles) opened(path string, f *os.File) {
-	t.mu.Lock()
-	t.open[path] = f
-	t.mu.Unlock()
-}
-
+// done records that the file has its place, or is gone.
 func (t *tempFiles) done(path string) {
 	t.mu.Lock()
 	delete(t.open, path)
 	t.mu.Unlock()
 }
 
-// removeOnSignal has an interrupt (streamSignals) remove the temporary files, then end the process as it would have
-// without this. A kill -9 or a power cut leaves them: isTempName knows them.
-func (t *tempFiles) removeOnSignal() {
-	sigs := streamSignals()
-	if len(sigs) == 0 {
-		return
+// remove removes the files, for an interrupt. A kill -9 or a power cut leaves them: isTempName knows the temporary ones.
+func (t *tempFiles) remove() {
+	t.making.Lock() // neither is ever unlocked: nothing is made or finished after this
+	t.mu.Lock()
+	for path, f := range t.open {
+		_ = f.Close() // Windows can't remove an open file
+		_ = os.Remove(path)
 	}
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, sigs...)
-	go func() {
-		sig := <-ch
-		t.mu.Lock() // and never unlocked: nothing is made or finished after this
-		for path, f := range t.open {
-			if f != nil {
-				_ = f.Close() // Windows can't remove an open file
-			}
-			_ = os.Remove(path)
-		}
-		signal.Reset(sig)
-		if p, err := os.FindProcess(os.Getpid()); err == nil && p.Signal(sig) == nil {
-			time.Sleep(time.Second) // for the signal to end the process
-		}
-		os.Exit(exitFailed) // Windows, where a process can't signal itself
-	}()
 }

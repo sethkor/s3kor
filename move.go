@@ -7,13 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -46,7 +46,7 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 		cp.srcLister.onlyKey = strings.TrimPrefix(src.Path, "/")
 	}
 	cp.rep = &moveReporter{reporter: rep, cp: cp}
-	cp.claim = destinationClaims()
+	cp.claims = moveClaims(cp)
 	cp.requireTags = true
 	if cp.repeats != nil {
 		cp.repeats.once = true
@@ -54,26 +54,8 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 	return cp, nil
 }
 
-// destinationClaims is mv's BucketCopier.claim: the first object to claim a destination gets it, and any other is
-// refused, so it isn't copied and its source is kept. Two sources can name one destination: keys a local path cleans
-// to one file (a//b and a/b, x/../a), keys joinKey makes one, keys differing only in case on a case-insensitive file
-// system (macOS's and Windows' defaults), and on Windows names differing only by trailing dots or spaces (a. and a).
-// cp would just overwrite; mv would then delete both sources and lose the first. Local paths are compared as
-// localClaim folds them everywhere, which on Linux refuses a few moves that were safe. Keys differing only in Unicode
-// normalisation (é as one code point or two), which macOS also stores as one file, aren't folded (the README says
-// so). The claims are kept for the whole run: about 100 bytes and the destination's name for each object moved.
-func destinationClaims() func(dst string) bool {
-	var claimed sync.Map
-	return func(dst string) bool {
-		if !strings.HasPrefix(dst, "s3://") {
-			dst = localClaim(dst)
-		}
-		_, taken := claimed.LoadOrStore(dst, true)
-		return !taken
-	}
-}
-
-// localClaim is the form of a local destination path that destinationClaims compares: lower case, with each element's
+// localClaim is the form of a local destination path that destClaims compares, for mv everywhere and for cp and sync on
+// Windows (elsewhere they compare its lower case, and only in a folder that ignores case): lower case, with each element's
 // trailing dots and spaces removed, as Windows does to a file name (an element of only dots, . or .., is kept). The
 // elements are split at / and the OS's own separator (\ on Windows only).
 func localClaim(path string) string {
@@ -86,27 +68,26 @@ func localClaim(path string) string {
 	return strings.Join(elems, "/")
 }
 
-// claimCopy is asked before an S3 to S3 copy of src to dst is sent. Under mv (cp.claim set) it refuses an object that
-// would be copied onto itself, before the copy could rewrite it (--metadata-directive REPLACE, --metadata, --tags), and
-// one whose destination another source has claimed. cp sends every copy.
-func (cp *BucketCopier) claimCopy(src, dst string) error {
-	if cp.claim == nil {
-		return nil
-	}
+// claimCopy is asked before an S3 to S3 copy of object to dst, a URI, is sent: it refuses one whose destination
+// another source has (destClaims). Under mv it also refuses an object that would be copied onto itself, before the copy
+// could rewrite it (--metadata-directive REPLACE, --metadata, --tags); cp sends such a copy.
+func (cp *BucketCopier) claimCopy(object types.Object, dst string) error {
 	// Claimed first, even onto itself: another source going to that key would overwrite an object that is kept.
-	claimed := cp.claim(dst)
-	switch {
-	case src == dst:
+	err := cp.claims.claimObject(object, dst)
+	if src := s3URI(cp.source.Host, aws.ToString(object.Key)); cp.claims != nil && cp.claims.move && src == dst {
 		return fmt.Errorf("%s: not moved, as it would be copied onto itself", src)
-	case !claimed:
-		return errClaimed(src, dst)
 	}
-	return nil
+	return err
 }
 
-// errClaimed is the failure of an object whose destination another source of the move has taken.
-func errClaimed(src, dst string) error {
-	return fmt.Errorf("%s: not moved: another source of this move is going to %s, so it is kept", src, dst)
+// notClaimed reports an object that isn't copied as its claim gave err: a failure, but for a folder marker whose
+// destination another one makes, which is skipped as up to date.
+func (cp *BucketCopier) notClaimed(object types.Object, err error) {
+	if errors.Is(err, errMarkerThere) {
+		cp.rep.done(objectEvent{op: opSkip, src: s3URI(cp.source.Host, aws.ToString(object.Key))})
+		return
+	}
+	cp.errors <- copyError{error: err}
 }
 
 // overlappingMove refuses a recursive move from S3 to S3 within one bucket where one of the source and destination
@@ -338,13 +319,13 @@ func (m *moveReporter) checkNotSource(ctx context.Context, bucket, key string, e
 	return false, nil
 }
 
-// missingKey is the error for a one-key mv (no -r), or a cp to the copy's own name (toName), whose key the listing
-// didn't find: aws s3 mv and cp fail there too, and a script checking the exit code would otherwise take the object
-// as moved or copied. done is "moved" or "copied".
+// missingKey is the error for a one-key mv or cp (no -r) whose key the listing didn't find: aws s3 mv and cp fail there
+// too, and a script checking the exit code would otherwise take the object as moved or copied. done is "moved" or "copied".
 func missingKey(cp *BucketCopier, done string) error {
 	if cp.srcLister == nil || cp.srcLister.onlyKey == "" || cp.srcLister.onlyKeyFound.Load() ||
 		cp.srcLister.versionID != "" { // listVersion reads the one key itself, and fails the listing if it's not there
 		return nil
 	}
-	return fmt.Errorf("%s: no such object, nothing %s", s3URI(cp.source.Host, cp.srcLister.onlyKey), done)
+	return fmt.Errorf("%s: no such object, nothing %s (for the keys under it, give -r)",
+		s3URI(cp.source.Host, cp.srcLister.onlyKey), done)
 }

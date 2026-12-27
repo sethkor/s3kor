@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -139,6 +140,13 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	pair := func(object types.Object, destKey string, details objDateSize, ok bool) {
 		key := aws.ToString(object.Key)
 		src := s3URI(sy.source.Host, key)
+		if !sy.reportOnly {
+			// Before the comparison: one of two keys that go to destKey fails on every run, not only on those that copy.
+			if err := sy.claims.claimObject(object, s3URI(sy.dest.Host, destKey)); err != nil {
+				sy.notClaimed(object, err)
+				return
+			}
+		}
 		sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
 			func() string { return s3URI(sy.dest.Host, destKey) },
 			func() (checksum.Result, string) {
@@ -291,16 +299,6 @@ func (sy *BucketSyncer) mapFileToS3(onLink func(string),
 	}
 }
 
-func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(item []types.Object) {
-	return func(item []types.Object) {
-		defer wg.Done()
-		for _, object := range item {
-			details, ok := sy.destMap[aws.ToString(object.Key)]
-			sy.pairDownload(d, object, details, ok)
-		}
-	}
-}
-
 // pairDownload decides one source object's download, given what the local folder has under its key (ok: a file).
 func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details objDateSize, ok bool) {
 	key := aws.ToString(object.Key)
@@ -339,6 +337,17 @@ func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details
 		}
 		return
 	}
+	if path, err := localPath(sy.dest.Path, key); err == nil && namesFile(key) { // else downloadObjects refuses it
+		if !sy.reportOnly { // before the comparison, as in syncS3ToS3
+			if err := sy.claims.take(key, path, ok, false); err != nil {
+				sy.errors <- copyError{error: err}
+				return
+			}
+		}
+		if !ok {
+			details, ok = sy.uncleanFile(key)
+		}
+	}
 	sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
 		func() string { return sy.downloadPath(key) },
 		func() (checksum.Result, string) {
@@ -349,6 +358,21 @@ func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details
 			return checksum.FileAndObject(sy.svc, path, details.size, sy.source.Host, key)
 		},
 		func() { d.start(object) }, skip)
+}
+
+// uncleanFile is the local folder's file for a key whose path there isn't the key as it stands (a//b, for the file a/b, or
+// a. for a on Windows), so that the comparison by name can't find it. Nothing for any other key, or where the walk finds
+// no file either.
+func (sy *BucketSyncer) uncleanFile(key string) (objDateSize, bool) {
+	rel, ok := sy.localRel(key)
+	if !ok || rel == key && storedName(rel) == rel || linkedBelow(sy.destRoot, path.Dir(rel)) {
+		return objDateSize{}, false
+	}
+	info, err := os.Lstat(filepath.Join(sy.destRoot, filepath.FromSlash(rel)))
+	if err != nil || !info.Mode().IsRegular() {
+		return objDateSize{}, false
+	}
+	return newObjDateSize(info.ModTime(), info.Size()), true
 }
 
 // markerUpToDate reports whether a folder marker needs no download: its folder already exists, whatever the compare
@@ -409,8 +433,6 @@ func (sy *BucketSyncer) mapS3ToFile(d *downloader, missing bool) {
 	// List Objects
 	go listObjectsReported(sy.srcLister, false, "source")
 
-	syncObjToFileFunc := sy.syncObjToFile(&wg, d)
-
 	wg.Wait()
 
 	for item := range sy.srcObjects {
@@ -422,10 +444,11 @@ func (sy *BucketSyncer) mapS3ToFile(d *downloader, missing bool) {
 			}
 		}
 		sy.rep.found(int64(len(item)), 0)
-		wg.Add(1)
-		go syncObjToFileFunc(item)
+		for _, object := range item { // here, not in a goroutine: the listing waits for the downloads (d.start)
+			details, ok := sy.destMap[aws.ToString(object.Key)]
+			sy.pairDownload(d, object, details, ok)
+		}
 	}
-	wg.Wait()
 }
 
 // localRoots settles, once, what a local source or destination that is itself a symbolic link means, however its path is
@@ -463,6 +486,9 @@ func (sy *BucketSyncer) resolveDest() error {
 func (sy *BucketSyncer) sync() error {
 	// Refused before anything is copied (exit 2), as a missing local source is.
 	if err := sy.checkDelete(); err != nil {
+		return asSetupError(err)
+	}
+	if err := sy.checkNested(); err != nil {
 		return asSetupError(err)
 	}
 	// Like aws s3 sync, a local destination folder that doesn't exist yet is created; not by a --dry-run.
@@ -524,6 +550,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 		return nil, err
 	}
 
+	sy.wholeKeys = sy.dest.Scheme != "s3"
 	sy.files = make(chan fileJob, bigChanSize)
 	sy.times = newObjectTimes(sy.rep)
 

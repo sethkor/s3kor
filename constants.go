@@ -1,6 +1,8 @@
 package main
 
-const bigChanSize int64 = 1000000
+// bigChanSize is how many files a walk may find ahead of the uploads, which the progress totals follow: about 400 bytes
+// each, so 40 MB.
+const bigChanSize int64 = 100000
 
 // Some custom storage classes.  The size of the object is examined and then optimized to a real S3 storage class
 // E.G. if an object is 128KB or more in size and StorageClassOptimizeIA is passed then the storage class will be set

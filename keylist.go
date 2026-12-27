@@ -280,7 +280,7 @@ func withKeyList(list *keyList) copierOption {
 // listedRepeats skips a key (or a local source's path) that the list has again while it is still being copied: two
 // downloads would write one file at once, and one that failed could remove or empty the file the other had finished
 // (https://github.com/sethkor/s3kor/issues/381). Only the keys read and not yet ended are kept, so cp's memory doesn't
-// grow with the list; one listed again after its copy ended is copied again, over the first. mv sets once, and keeps
+// grow by them; one listed again after its copy ended is copied again, over the first. mv sets once, and keeps
 // them all: the source has gone by then, so the second would only fail. A nil one, without a list, does nothing.
 type listedRepeats struct {
 	once bool // set before the copy starts

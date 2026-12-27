@@ -37,7 +37,7 @@ func TestIntegrationMaxBandwidth(t *testing.T) {
 		t.Helper()
 		var got []byte
 		for _, name := range []string{"big", "small0", "small1", "small2", "small3", "small4", "small5"} {
-			b, err := os.ReadFile(filepath.Join(dir, "p", name))
+			b, err := os.ReadFile(filepath.Join(dir, name))
 			if err != nil {
 				t.Fatal(err)
 			}

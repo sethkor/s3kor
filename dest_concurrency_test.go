@@ -40,7 +40,11 @@ func remoteCopyStub(sizes map[string]int64, put httpClientFunc) httpClientFunc {
 		}
 		var first, last int64
 		if n, _ := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &first, &last); n == 2 {
-			size = last - first + 1
+			part := last - first + 1
+			resp := objectResponse(int(part), io.LimitReader(zeros{}, part))
+			resp.StatusCode = http.StatusPartialContent
+			resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, size))
+			return resp, nil
 		}
 		return objectResponse(int(size), io.LimitReader(zeros{}, size)), nil
 	}

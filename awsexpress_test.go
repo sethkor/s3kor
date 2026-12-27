@@ -107,7 +107,7 @@ func TestAWSDirectoryBucketKeyRange(t *testing.T) {
 	t.Run("cp -r", func(t *testing.T) {
 		dst := t.TempDir()
 		s3korAWS(t, with("cp", "-r", "-q", prefix, dst)...)
-		if got := awsFiles(t, downloaded(dst, p)); !slices.Equal(got, inside) {
+		if got := awsFiles(t, dst); !slices.Equal(got, inside) {
 			t.Errorf("copied %d files, want the range's %d", len(got), len(inside))
 		}
 	})
@@ -147,7 +147,7 @@ func TestAWSDirectoryBucketWrites(t *testing.T) {
 		s3korAWS(t, "cp", "-r", "-q", s3uri(awsExpress, p+dir), dst)
 		for _, name := range want {
 			if slices.Contains(both, name) &&
-				fileSum(t, filepath.Join(downloaded(dst, p+dir), name)) != fileSum(t, filepath.Join(src, name)) {
+				fileSum(t, filepath.Join(dst, name)) != fileSum(t, filepath.Join(src, name)) {
 				t.Errorf("%s%s came back different", dir, name)
 			}
 		}

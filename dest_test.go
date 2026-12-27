@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -155,6 +156,85 @@ func TestLocalDestSingle(t *testing.T) {
 		if err != nil || got != tt.want {
 			t.Errorf("source %q, dest %q, key %q: %q, %v; want %q", tt.source, tt.dest, tt.key, got, err, tt.want)
 		}
+	}
+}
+
+// A download that isn't of one key goes under the destination folder by the rule an S3 to S3 copy does (s3DestKey): from a
+// source that ends in /, its key below that; from any other, its whole key. So an upload and a download round-trip
+// (https://github.com/sethkor/s3kor/issues/391). A key that isn't below the source's folder once cleaned is refused.
+func TestLocalDestRelative(t *testing.T) {
+	for _, tt := range []struct {
+		source, key, want string // want "" means refused
+	}{
+		{"/p/", "p/a", "a"},
+		{"/p/", "p/sub/a", "sub/a"},
+		{"/p/", "p//a", "a"},
+		{"/p/", "p/", "."}, // the folder's own marker
+		{"/p/", "p/../a", ""},
+		{"/p/q/", "p/q/a", "a"},
+		{"//p/", "/p/a", "a"}, // a key starting with /
+		{"/p", "p/a", "p/a"},
+		{"/p", "px", "px"},
+		{"", "p/a", "p/a"},
+		{"/", "p/a", "p/a"},
+	} {
+		for _, recursive := range []bool{true, false} {
+			if !recursive && tt.source == "/p" { // one key
+				continue
+			}
+			local := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b", Path: tt.source}, dest: url.URL{Path: filepath.Join("out", "dir")},
+				recursive: recursive}
+			got, err := local.localDest(tt.key)
+			if tt.want == "" {
+				if err == nil {
+					t.Errorf("source %q, key %q: %q, want refused", tt.source, tt.key, got)
+				}
+				continue
+			}
+			if want := filepath.Join("out", "dir", filepath.FromSlash(tt.want)); err != nil || got != want {
+				t.Errorf("source %q, key %q: %q, %v; want %q", tt.source, tt.key, got, err, want)
+			}
+			remote := &BucketCopier{source: local.source, dest: url.URL{Scheme: "s3", Host: "d"}}
+			if want := remote.s3DestKey(tt.key); tt.want != "." && want != tt.want {
+				t.Errorf("source %q, key %q: S3 to S3 copies it to %q, a download to %q", tt.source, tt.key, want, tt.want)
+			}
+		}
+	}
+}
+
+// cp -r of a folder downloads what is under it, --no-clobber looks there, and of two keys that go to one file there the
+// clean one gets it. sync keeps the whole keys, as compare and --delete take them.
+func TestDownloadBelowSourceFolder(t *testing.T) {
+	for run, want := range map[string][]string{"cp -r": {"a", "sub/b"}, "sync": {"p/a", "p/sub/b"}} {
+		stub := newClaimStub("p/a", "p/sub//b", "p/sub/b", "px")
+		dest := t.TempDir()
+		rec, err := claimRun(t, run, "s3://bucket/p/", dest, stub)
+		oneRefused(t, run, rec, err, "p/sub/b", "p/sub//b")
+		var got []string
+		_ = filepath.WalkDir(dest, func(path string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				rel, _ := filepath.Rel(dest, path)
+				got = append(got, filepath.ToSlash(rel))
+			}
+			return err
+		})
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", run, got, want)
+		}
+		if b, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(want[1]))); err != nil || string(b) != stub.keyByte("p/sub/b") {
+			t.Errorf("%s: %s has %q (%v), want p/sub/b's", run, want[1], b, err)
+		}
+	}
+	dest := t.TempDir()
+	writeTree(t, dest, []string{"a"})
+	rec, err := claimRun(t, "cp -r", "s3://bucket/p/", dest, newClaimStub("p/a", "p/c"), func(cp *BucketCopier) error {
+		cp.overwrite.noClobber = true
+		return nil
+	})
+	if err != nil || len(rec.events) != 2 || !slices.ContainsFunc(rec.events, func(ev objectEvent) bool {
+		return ev.op == opKept && ev.src == "s3://bucket/p/a"
+	}) {
+		t.Errorf("--no-clobber: %v, events %+v; want p/a kept", err, rec.events)
 	}
 }
 
@@ -310,7 +390,7 @@ func TestCopySingleOperationWithDestinationProfileGetsWhole(t *testing.T) {
 }
 
 // A --dest-profile copy (remoteCopy: download, then upload) under --skip-archived skips an archived source, of one
-// part (copySingleOperationWithDestinationProfile) or chunked (downloadChunks), and the skip names it,
+// part (copySingleOperationWithDestinationProfile) or in parts (copyParts), and the skip names it,
 // s3://bucket/cold: the upload's input names only the destination (https://github.com/sethkor/s3kor/issues/225).
 func TestDestProfileSkipsArchived(t *testing.T) {
 	for _, size := range []int64{50, transferPartSize + 1} {
