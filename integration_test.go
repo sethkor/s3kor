@@ -773,6 +773,19 @@ func TestIntegrationCpS3ToS3(t *testing.T) {
 		if got := string(getObject(t, b, "y.txt")); got != "x\n" {
 			t.Errorf("y.txt: %q", got)
 		}
+		// Into a folder or prefix too (https://github.com/sethkor/s3kor/issues/391).
+		s3kor(t, "cp", "s3://"+b+"/x.txt", "s3://"+b+"/into/")
+		if got, want := keys(t, b, "into/"), []string{"into/x.txt"}; !slices.Equal(got, want) {
+			t.Errorf("into a prefix: keys %q, want %q", got, want)
+		}
+		dir := t.TempDir()
+		s3kor(t, "cp", "s3://"+b+"/x.txt", dir)
+		if names, err := os.ReadDir(dir); err != nil || len(names) != 1 || names[0].Name() != "x.txt" {
+			t.Errorf("into a folder: %v (%v), want x.txt alone", names, err)
+		}
+		if res := runS3kor(t, nil, "cp", "s3://"+b+"/x.t", dir); res.code != 1 || !strings.Contains(res.stderr, "no such object") {
+			t.Errorf("a key that isn't there: exit %d, want 1\nstderr: %s", res.code, res.stderr)
+		}
 	})
 }
 

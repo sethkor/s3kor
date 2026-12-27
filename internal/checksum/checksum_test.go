@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash"
 	"os"
 	"path/filepath"
@@ -262,5 +263,77 @@ func TestHeadRemote(t *testing.T) {
 	f.whole = &s3.HeadObjectOutput{ContentLength: aws.Int64(1), ETag: aws.String(`"e"`), SSECustomerAlgorithm: aws.String("AES256")}
 	if r, _ = headRemote(context.Background(), f, "b", "k"); !strings.Contains(r.why, "SSE-C") {
 		t.Errorf("SSE-C object: why %q", r.why)
+	}
+}
+
+// partsHeader serves the HeadObject of an object of one version, and of each of its parts, of the sizes in parts.
+type partsHeader struct {
+	etag  string
+	parts []int64
+}
+
+func (p partsHeader) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	var size int64
+	for _, n := range p.parts {
+		size += n
+	}
+	out := &s3.HeadObjectOutput{ContentLength: aws.Int64(size), ETag: aws.String(`"` + p.etag + `"`)}
+	if in.PartNumber != nil {
+		out.PartsCount = aws.Int32(int32(len(p.parts)))
+		out.ContentLength = aws.Int64(p.parts[aws.ToInt32(in.PartNumber)-1])
+	}
+	return out, nil
+}
+
+// newPartsHeader is an object of data, uploaded in parts of the sizes given.
+func newPartsHeader(data string, parts ...int64) partsHeader {
+	outer := md5.New()
+	at := int64(0)
+	for _, n := range parts {
+		sum := md5.Sum([]byte(data[at : at+n]))
+		_, _ = outer.Write(sum[:])
+		at += n
+	}
+	return partsHeader{etag: fmt.Sprintf("%x-%d", outer.Sum(nil), len(parts)), parts: parts}
+}
+
+// An object whose parts aren't all of the first one's size, though their count fits it, isn't told from the same content
+// in other parts: unknown, never "differs". Content that does differ is still found where the parts are known to match.
+func TestUnevenParts(t *testing.T) {
+	const data, edited = "abcdefghijkl", "abcdefghijkL"
+	path := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	even := []int64{4, 4, 4}
+	uneven := []int64{4, 5, 3} // three parts, as 12 bytes in parts of 4 are
+	for _, tt := range []struct {
+		name string
+		h    partsHeader
+		want Result
+	}{
+		{"even, same", newPartsHeader(data, even...), Same},
+		{"even, edited", newPartsHeader(edited, even...), Differs},
+		{"uneven, same content", newPartsHeader(data, uneven...), Unknown},
+		{"uneven, edited", newPartsHeader(edited, uneven...), Unknown},
+		{"two parts, edited", newPartsHeader(edited, 7, 5), Differs}, // the first gives the second's size
+	} {
+		if got, why := FileAndObject(tt.h, path, 12, "b", "k"); got != tt.want {
+			t.Errorf("a file and an object in %s: %v (%q), want %v", tt.name, got, why, tt.want)
+		}
+	}
+	for _, tt := range []struct {
+		name     string
+		src, dst partsHeader
+		want     Result
+	}{
+		{"the same parts, the same content", newPartsHeader(data, uneven...), newPartsHeader(data, uneven...), Same},
+		{"the same uneven parts, edited", newPartsHeader(data, uneven...), newPartsHeader(edited, uneven...), Differs},
+		{"other parts after the first, the same content", newPartsHeader(data, even...), newPartsHeader(data, uneven...), Unknown},
+		{"even parts, edited", newPartsHeader(data, even...), newPartsHeader(edited, even...), Differs},
+	} {
+		if got, why := Objects(tt.src, "b", "k", tt.dst, "b", "k"); got != tt.want {
+			t.Errorf("two objects, %s: %v (%q), want %v", tt.name, got, why, tt.want)
+		}
 	}
 }

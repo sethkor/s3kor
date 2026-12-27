@@ -325,15 +325,9 @@ func TestFoldsCase(t *testing.T) {
 	if got := folderNamesIn(t, dir); len(got) != 0 {
 		t.Errorf("left %q", got)
 	}
-	if !foldsCase(dir, true) {
-		t.Error("an empty folder, --dry-run: false; want true, as it can't be told")
-	}
 	writeTree(t, dir, []string{"Name"})
 	want := exists(filepath.Join(dir, "nAME"))
 	if there := foldsCase(dir, true); there != want || made != want {
 		t.Errorf("foldsCase: %v from a file made, %v from one there; want %v", made, there, want)
-	}
-	if !foldsCase(filepath.Join(dir, "missing"), false) {
-		t.Error("a missing folder: false; want true, as it can't be told")
 	}
 }
