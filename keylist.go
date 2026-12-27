@@ -518,9 +518,6 @@ func (bd *BucketDeleter) deleteListed(list *keyList) error {
 	}
 	err := list.each(func(item string) {
 		key, err := listedKey(prefix, item)
-		if err == nil {
-			err = deletableKey(key)
-		}
 		if err != nil {
 			bd.errors <- deleteError{error: listedKeyError(s3URI(bd.source.Host, key), err)}
 			return
@@ -592,18 +589,6 @@ func (r *recentKeys) add(key string) bool {
 	r.order[r.oldest] = h
 	r.oldest = (r.oldest + 1) % r.most
 	return true
-}
-
-// deletableKey refuses a key with a character that XML 1.0, and so a DeleteObjects request, can't carry: the SDK sends
-// U+FFFD in its place, which names another key.
-func deletableKey(key string) error {
-	for _, r := range key {
-		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF {
-			return fmt.Errorf("the key has the character %U, which a DeleteObjects request can't carry: delete it on its "+
-				"own (rm without --files-from)", r)
-		}
-	}
-	return nil
 }
 
 // planKeys is planListed for --files-from: it reads each listed key with a HeadObject, --concurrent at once, whatever

@@ -244,6 +244,9 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		// (the transfer manager's parts of a large object, dest.go's chunks), and logs a line to stderr for every
 		// response it skips (https://github.com/sethkor/s3kor/issues/73).
 		o.DisableLogOutputChecksumValidationSkipped = true
+		if aws.IsCredentialsProvider(o.Credentials, (*aws.AnonymousCredentials)(nil)) { // --no-sign-request
+			o.ExpressCredentials = noExpressCredentials{}
+		}
 		if s.requestPayer {
 			withRequestPayer(o)
 		}

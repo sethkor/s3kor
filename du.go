@@ -125,7 +125,7 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 	}
 	if allVersions {
 		in := s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: p, KeyMarker: after}
-		err := eachVersionsPage(ctx, svc, in, func(page *s3.ListObjectVersionsOutput) bool {
+		err := eachVersionsPage(ctx, svc, in, sel.levelOnly(), func(page *s3.ListObjectVersionsOutput) bool {
 			for _, v := range page.Versions {
 				if !sel.matchKey(aws.ToString(v.Key)) ||
 					!sel.keepAttrs(aws.ToString(v.Key), aws.ToInt64(v.Size), aws.ToTime(v.LastModified)) {

@@ -358,7 +358,8 @@ addressing included). Unlike `--custom-endpoint-url`, the variables apply to the
 bucket: s3kor then sends `x-amz-request-payer: requester` with every request, which a bucket without Requester Pays
 ignores (`presign` puts it in the URL's query string instead: [Presigned URLs](#presigned-urls---presign)). `--no-sign-request` sends every request unsigned, with no credentials, for a public bucket such as those of
 the [Registry of Open Data on AWS](https://registry.opendata.aws/). With `--dest-profile` it applies to the source
-side only, so a public bucket can be copied into one of your own. `--no-verify-ssl` doesn't check the TLS certificate
+side only, so a public bucket can be copied into one of your own. A directory bucket takes only signed requests, so
+with the flag anything on one fails. `--no-verify-ssl` doesn't check the TLS certificate
 of the endpoint (both sides), for an S3-compatible endpoint with a self-signed certificate; anyone on the path can then
 read and change what is sent, so s3kor prints a warning on stderr every time it is used.
 
@@ -375,7 +376,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
 | `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
-| `--all-versions` (`ls`, `du`, `rm`), `undelete` | `s3:ListBucketVersions` |
+| `--all-versions` (`ls`, `du`, `rm`), `undelete` | `s3:ListBucketVersions`, with a delimiter for a wildcard of one level: refused with it, everything under the prefix is listed |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
 | Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` with `--acl` only (without it no ACL is sent), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
@@ -880,8 +881,9 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower), a
 `restore`, `ls` and `du`, without `-r`), is listed with `/` as the delimiter, so what is in the folders below isn't listed at all.
 Where the level has more than two pages of keys, its keys are shared out by key range as a flat key space's are (`ls` lists it
 one page at a time, in key order). If the first such request fails (an IAM policy with an `s3:delimiter` condition, a server
-that doesn't take a delimiter), everything under the prefix is listed as it would be with `-r` (`--debug` says so). `sync`,
-`compare`, `--all-versions`, `undelete` and directory buckets always list everything under the prefix.
+that doesn't take a delimiter), everything under the prefix is listed as it would be with `-r` (`--debug` says so).
+`--all-versions` and `undelete` list one level's versions the same way, one page at a time. `sync`, `compare` and
+directory buckets always list everything under the prefix.
 
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
@@ -2859,7 +2861,7 @@ find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucke
   file).
 - **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
   GET. A slow `--max-bandwidth` on `cp` or `mv` lowers that ([Limiting bandwidth](#limiting-bandwidth---max-bandwidth)).
-  `rm` sends only its deletes, up to 1,000 keys in each.
+  `rm` sends only its deletes, up to 1,000 keys in each, but one alone for each key with a control character.
 - **Memory** doesn't grow with the list past `rm`'s last million keys (about 60 MB), but for what `mv` and `restore`
   keep: every key they have read, and `mv`'s record of what it moves, as with `-r`, or `restore`'s plan.
 - **Refused with it** (exit `2`): `-r`, wildcards in the source (give `--raw` if they're part of its name),

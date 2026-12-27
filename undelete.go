@@ -413,7 +413,7 @@ func (u *undeleter) eachKey(one string, do func(*keyVersions)) error {
 	}
 	var order []bool
 	var open *keyVersions // the key being read
-	err := eachVersionsPage(context.Background(), u.svc, in, func(page *s3.ListObjectVersionsOutput) bool {
+	err := eachVersionsPage(context.Background(), u.svc, in, u.sel.levelOnly(), func(page *s3.ListObjectVersionsOutput) bool {
 		if i := slices.Index(order, true); i >= 0 && slices.Contains(order[i:], false) {
 			u.interleaved = true
 		}

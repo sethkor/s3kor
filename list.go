@@ -199,7 +199,8 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
 
-	err := eachVersionsPage(bl.ctx, bl.svc, listVersionsInput, func(result *s3.ListObjectVersionsOutput) bool {
+	level := bl.onExcluded == nil && bl.sel.levelOnly() // onExcluded needs every key
+	err := eachVersionsPage(bl.ctx, bl.svc, listVersionsInput, level, func(result *s3.ListObjectVersionsOutput) bool {
 		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page of a listing in order has a
 		// key to keep.
 		rl.keys(len(result.Versions), func(i int) string { return aws.ToString(result.Versions[i].Key) })
@@ -814,10 +815,20 @@ func (p *pager) next(ctx context.Context) (*s3.ListObjectsV2Output, error) {
 
 // eachVersionsPage gives do each page of a versions listing, until its end or do says not to go on. A truncated page with no
 // new marker is errNoContinuation, as with pager: the SDK's paginator would start again from the first page, for ever.
-func eachVersionsPage(ctx context.Context, svc *s3.Client, input s3.ListObjectVersionsInput,
+// With level, only the versions of the prefix's own level are wanted (selection.levelOnly), and they are listed as
+// listRange lists its keys: with a delimiter, or if the first request with one fails, with every other version.
+func eachVersionsPage(ctx context.Context, svc *s3.Client, input s3.ListObjectVersionsInput, level bool,
 	do func(*s3.ListObjectVersionsOutput) bool, opts ...func(*s3.Options)) error {
-	for {
+	if level {
+		input.Delimiter = aws.String("/")
+	}
+	for first := true; ; first = false {
 		page, err := svc.ListObjectVersions(ctx, &input, opts...)
+		if err != nil && first && level && ctx.Err() == nil {
+			zap.S().Debugf("listing: every version under %q, as its level can't be listed alone: %v", aws.ToString(input.Prefix), err)
+			input.Delimiter = nil
+			page, err = svc.ListObjectVersions(ctx, &input, opts...)
+		}
 		if err != nil {
 			return err
 		}
