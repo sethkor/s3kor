@@ -1065,12 +1065,13 @@ failure (exit 1) that names both, on every run, where `aws s3` leaves whichever 
   object, doesn't count: `a//b` is then copied. Folder markers (`dir//` and `dir/`, both empty) are no failure: one is
   copied, and the other is skipped. `mv` still keeps it, as a failure.
 - **Keys that differ only in case** are one file in a folder that ignores case, as macOS's and Windows's do by default. The
-  one spelled as the file that is there is named, folders included, keeps it, if the source has it and the filters keep it;
-  so what a first run settles, later ones keep to. To find out, a key that differs from its file's name costs a HeadObject,
-  unless the source has no such folder, as above. Where nothing is there yet, or the name is neither key's, and with
-  `--files-from`, the first to be reached gets it. s3kor looks at the destination folder to see whether it does (for one it has yet to make, at
-  the folder that will be in, and for a `--dry-run` into an empty one, at the names above it); on Windows it always takes it to,
-  and names that differ only by trailing dots or spaces (`a.` and `a`) as one too. Keys that differ only in Unicode
+  key spelled like the file that is already there, folder names included, keeps that file, if the source has the key and the
+  filters don't leave it out; so later runs keep to what the first one settled. To find out, a key that differs from its
+  file's name costs a HeadObject, unless the source has no such folder, as above. Where there is no file yet, or its name is
+  neither key's, and with `--files-from`, the first key to be reached gets it. s3kor looks at the destination folder to see
+  whether it ignores case (for one it has yet to make, at the folder that will be in, and for a `--dry-run` into an empty
+  one, at the names above it). On Windows it always takes it to, and takes names that differ only by trailing dots or spaces
+  (`a.` and `a`) as one too. Keys that differ only in Unicode
   normalisation aren't told apart from others: both are downloaded, and on macOS the last one stays.
 - To copy the other one too, give it a name of its own: `s3kor cp 's3://bucket/a//b' ./other-name`.
 - As after any failure, `sync --delete` deletes nothing then: leave one of the two out with `--exclude`.

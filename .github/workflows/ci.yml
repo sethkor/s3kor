@@ -134,9 +134,9 @@ jobs:
           args: release --snapshot --clean --skip=publish # make snapshot's
 
   changes:
-    # Whether a pull request changes anything but Markdown: one that doesn't skips the integration tests (the
-    # integration check below still reports green) and the steps of test, lint and govulncheck. Any other event (a
-    # push, the schedule, release.yml's call) runs everything.
+    # Whether a pull request changes anything but Markdown: one that doesn't skips goreleaser, the integration
+    # tests (the integration check below still reports green) and the steps of test, lint and govulncheck. Any other event
+    # (a push, the schedule, release.yml's call) runs everything.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

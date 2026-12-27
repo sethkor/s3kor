@@ -67,6 +67,7 @@ jobs:
             base=origin/master
             [ "$GITHUB_REF" != refs/heads/master ] || base=$BEFORE
             git cat-file -e "$base^{commit}" || base=$GITHUB_SHA^ # as after a forced push
+            # The benchmark's own files, which CONTRIBUTING.md (Listing benchmark) names too: change both together.
             files=$(git diff --no-renames --name-only "$base...$GITHUB_SHA" -- \
               .github/workflows/bench-listing.yml \
               tools/benchlisting.sh \
