@@ -112,9 +112,9 @@ func TestAWSKMS(t *testing.T) {
 }
 
 // TestAWSKMSBucketDefault: in a bucket that defaults to SSE-KMS, cp with neither --sse nor --sse-kms-key-id gives
-// aws:kms, the bucket's own default, since s3kor then asks for no encryption (https://github.com/sethkor/s3kor/pull/373);
-// and --sse AES256 still gives SSE-S3. Each for an upload in one part and in three, and an S3 to S3 copy of an SSE-S3
-// object. A copy in parts isn't tried here: it takes an object over 5 GiB.
+// aws:kms under aws/s3, the bucket's own default, since s3kor then asks for no encryption
+// (https://github.com/sethkor/s3kor/pull/373); and --sse AES256 still gives SSE-S3. Each for an upload in one part and
+// in three, and an S3 to S3 copy of an SSE-S3 object. A copy in parts isn't tried here: it takes an object over 5 GiB.
 //
 // It fails, not skips, without the bucket, so a deleted bucket can't pass.
 func TestAWSKMSBucketDefault(t *testing.T) {
@@ -126,14 +126,21 @@ func TestAWSKMSBucketDefault(t *testing.T) {
 		t.Fatalf("the copy's source: ServerSideEncryption %q, want AES256, so that a copy keeping it would show",
 			h.ServerSideEncryption)
 	}
+	// The aws/s3 key's ID, from --sse aws:kms with no key named. No message prints it, or another key's: its ARN holds
+	// the account ID, and CI's logs are public.
+	s3korAWS(t, "cp", "--sse", "aws:kms", small, s3uri(awsKMS, p+"aws-s3"))
+	keyID := awsHeadObject(t, awsKMS, p+"aws-s3").SSEKMSKeyId
+	if keyID == "" {
+		t.Fatal("--sse aws:kms: head-object gives no key ID")
+	}
 
 	for _, f := range []struct {
-		name string
-		args []string
-		want string
+		name          string
+		args          []string
+		want, wantKey string
 	}{
-		{"default", nil, "aws:kms"},
-		{"sse-AES256", []string{"--sse", "AES256"}, "AES256"},
+		{"default", nil, "aws:kms", keyID},
+		{"sse-AES256", []string{"--sse", "AES256"}, "AES256", ""},
 	} {
 		for _, c := range []struct {
 			name, from, sum string
@@ -146,11 +153,10 @@ func TestAWSKMSBucketDefault(t *testing.T) {
 			t.Run(f.name+" "+c.name, func(t *testing.T) {
 				key := p + f.name + "/" + c.name
 				s3korAWS(t, append(append([]string{"cp"}, f.args...), c.from, s3uri(awsKMS, key))...)
-				// No message prints the key's ID: its ARN holds the account ID, and CI's logs are public.
 				h := awsHeadObject(t, awsKMS, key)
-				if h.ServerSideEncryption != f.want || (h.SSEKMSKeyId != "") != (f.want == "aws:kms") {
-					t.Errorf("aws s3api head-object: ServerSideEncryption %q (a key ID: %v), want %s",
-						h.ServerSideEncryption, h.SSEKMSKeyId != "", f.want)
+				if h.ServerSideEncryption != f.want || h.SSEKMSKeyId != f.wantKey {
+					t.Errorf("aws s3api head-object: ServerSideEncryption %q (the key as expected: %v), want %s",
+						h.ServerSideEncryption, h.SSEKMSKeyId == f.wantKey, f.want)
 				}
 				if (partSuffix(h.ETag) != "") != c.inParts {
 					t.Errorf("ETag %s, want in parts: %v", h.ETag, c.inParts)

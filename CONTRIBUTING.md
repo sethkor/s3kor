@@ -211,9 +211,9 @@ without access.
 
 **SSE-KMS** (`awskms_test.go`): `TestAWSKMS` uploads, in one part and in several, and copies with `--sse aws:kms`, then
 with `--sse-kms-key-id alias/aws/s3`, and copies the 5.5 GiB object in parts with the first. Both use the account's
-AWS-managed key, `aws/s3`, which has no monthly charge. The role has no KMS permission, on purpose: the test relies on
-that key's own policy letting the account's principals use it through S3. `TestAWSKMSBucketDefault` uploads, in one
-part and in several, and copies to the `kms` bucket, which defaults to SSE-KMS under the same key: without `--sse` each
+AWS-managed key, `aws/s3`, which has no monthly charge. The role has no KMS permission, on purpose: the tests rely on
+that key's own policy letting the account's principals use it through S3. `TestAWSKMSBucketDefault` uploads, in one part
+and in several, and copies to the `kms` bucket, which defaults to SSE-KMS under the same key: without `--sse` each
 object gets `aws:kms`, the bucket's default, and with `--sse AES256` it gets `AES256`. It doesn't copy in parts there,
 and without the bucket it fails rather than skips.
 
@@ -239,9 +239,8 @@ connection that S3 dropped and s3kor tried again doesn't fail it, but shows in i
 retries.
 
 Not covered, on purpose: `--acl` (the buckets have ACLs off), `--no-sign-request` (it would need a public bucket),
-`--accelerate`, a customer-managed KMS key (it costs money every month),
-Object Lock's `COMPLIANCE` mode and legal holds (they could leave objects nobody can delete), and `--dest-profile`
-across accounts.
+`--accelerate`, a customer-managed KMS key (it costs money every month), Object Lock's `COMPLIANCE` mode and legal holds
+(they could leave objects nobody can delete), and `--dest-profile` across accounts.
 
 ### The staging bucket's golden set
 
