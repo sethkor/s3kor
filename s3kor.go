@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -43,12 +44,35 @@ var (
 	pDryRun            = app.Flag("dry-run", "For cp (not with - or --tar), sync, rm, undelete and restore, print what would be done (chatty marks each line (dryrun)) and change nothing").Default("false").Bool()
 )
 
+// localVersion is version in a binary GoReleaser didn't build.
+const localVersion = "dev-local-version"
+
 // version variable which can be overidden at compile time
 var (
-	version = "dev-local-version"
+	version = localVersion
 	commit  = "none"
 	date    = "unknown"
 )
+
+// versionLine is what --version prints. A binary GoReleaser didn't build gives what Go recorded in it: the module's
+// version, from go install and from go build in a git checkout, and the checkout's commit and its date.
+func versionLine() string {
+	v, c, d := version, commit, date
+	if info, ok := debug.ReadBuildInfo(); ok && version == localVersion {
+		if info.Main.Version != "" && info.Main.Version != "(devel)" {
+			v = info.Main.Version
+		}
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				c = s.Value
+			case "vcs.time":
+				d = s.Value
+			}
+		}
+	}
+	return v + " " + c + " " + d
+}
 
 // newLogger builds the logger. Errors always go to stderr. A log file is written only when logFile names it, at debug
 // level with debug and info level without; debug without logFile writes the debug log to stderr instead. Nothing is
@@ -453,7 +477,7 @@ func flagsUploadTemplate(acl, storageClass, sse, kmsKeyID string) transfermanage
 func main() {
 
 	//Parse args and flags passed to us
-	app.Version(version + " " + commit + " " + date)
+	app.Version(versionLine())
 	command, err := app.Parse(os.Args[1:])
 	if err != nil {
 		app.Errorf("%s, try --help", err)

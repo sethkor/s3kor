@@ -1,10 +1,10 @@
-# Keeps the Go modules and the workflows' actions (pinned by commit SHA; Dependabot updates the SHA and its version
-# comment together) current. Each waits a week after a release before proposing it (cooldown), so a compromised
+# Keeps the Go modules, the workflows' actions (pinned by commit SHA; Dependabot updates the SHA and its version comment
+# together) and the versions in tools/compose.yml current. Each waits a week after a release before proposing it (cooldown), so a compromised
 # release is more likely caught first.
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: /
+    directories: [/, /tools/govulncheck]
     schedule:
       interval: weekly
     cooldown:
@@ -20,4 +20,13 @@ updates:
       default-days: 7
     groups:
       actions:
+        patterns: ["*"]
+  - package-ecosystem: docker-compose
+    directory: /tools
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      tools:
         patterns: ["*"]

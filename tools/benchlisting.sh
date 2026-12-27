@@ -11,14 +11,14 @@
 # Then lists each layout once more with du --debug and compare --debug on REF_BIN, untimed, and writes a second table
 # from their trace ("list request" lines, logged by a build with the trace: listtrace.go): requests by kind with
 # their median latency, new connections, and when the first started and the last ended. A layout with a Faster bound
-# (internal/stagingset/listing.go) also fails the run if REF_BIN traces its listing and its du or compare takes more
-# than that fraction of its own ls's time (ls lists serially in every build), or leaves no trace of that layout.
+# (internal/stagingset/listing.go) also fails the run if its du or compare on REF_BIN takes more than that fraction of
+# its own ls's time (ls lists serially in every build), or leaves no trace.
 # A layout with an Above is timed a second time by its prefix without the /, with the same bound; compare
 # maps such a source's keys, their whole path kept, under the destination, so there it compares with the bucket.
 #
 # With S3KOR_BENCH_BASELINE=1 the ref is the old code, timed against a base that has the change being measured: a ref
-# that is slower, or over a Faster bound, is still marked in the table but doesn't fail the run. A wrong key count and
-# a missing trace still do.
+# that is slower, or over a Faster bound, is still marked in the table but doesn't fail the run. A wrong key count
+# still does, and a missing trace unless REF_BIN traces no layout at all, as code from before the trace doesn't.
 #
 #   tools/benchlisting.sh BUCKET REF_BIN BASE_BIN [RUNS [JSON]]
 #
@@ -88,7 +88,7 @@ done
 
 # The trace: one more du --debug and compare --debug on REF_BIN per layout, untimed. A build without the trace logs no
 # "list request". A trace run that fails is noted, not the end of the run: the timings above still get their table.
-traced=0 # REF_BIN traced some layout: it has the trace, so a Faster layout without one fails rather than passes
+traced=0 # REF_BIN traced some layout
 trace_failed=0
 while IFS=$'\t' read -r layout _ _ _; do
 	f=${layout//\//_}
@@ -142,11 +142,11 @@ while IFS=$'\t' read -r layout keys faster expect; do
 	du=$(versus "$dur" "$dub")
 	cmp=$(versus "$cmr" "$cmb")
 	case "$du$cmp" in *slower*) failed=1 ;; esac
-	# The Faster bound holds once REF_BIN traces its listing. It fails open only if no layout at all is traced (a
-	# build without the trace, or the log line renamed): the second table then says "no trace" on every row.
+	# The Faster bound isn't applied in a baseline run of a build without the trace. In any other run, no layout traced (the
+	# log line renamed, say) fails, rather than passing everything.
 	if [ "$faster" != 0 ]; then
 		expect="$expect (du and compare at most $faster of ls)"
-		if [ "$traced" -eq 1 ]; then
+		if [ "$traced" -eq 1 ] || [ "$baseline" = false ]; then
 			du+=$(beyond "$dur" "$lsr" "$faster" "$work/requests.du.$f")
 			cmp+=$(beyond "$cmr" "$lsr" "$faster" "$work/requests.compare.$f")
 			case "$du$cmp" in *"not faster"*) not_faster=1 ;; esac
