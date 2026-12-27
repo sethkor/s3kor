@@ -193,6 +193,27 @@ func TestDeleteControlCharacters(t *testing.T) {
 	}
 }
 
+// Each key deleted on its own has its own retries: the failures of those before it don't use them up.
+func TestDeleteControlCharactersRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tries := map[string]int{}
+		fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+			if tries[r.URL.Path]++; tries[r.URL.Path] < 6 {
+				return 500, nil, s3Error("InternalError")
+			}
+			return 204, nil, ""
+		}}
+		in := &s3.DeleteObjectsInput{Bucket: aws.String("bkt"), Delete: &types.Delete{}}
+		for _, key := range []string{"a\x01", "b\x01", "c\x01"} {
+			in.Delete.Objects = append(in.Delete.Objects, types.ObjectIdentifier{Key: aws.String(key)})
+		}
+		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteRetryer(newDeleteLimit(1)))
+		if err != nil || len(out.Errors) != 0 {
+			t.Errorf("error %v, failures %+v after %v tries; want none", err, out, tries)
+		}
+	})
+}
+
 // A versions listing whose page says more follow, with no marker to list them from or the one it was asked for, fails: it
 // would list the same page for ever.
 func TestVersionsNoContinuation(t *testing.T) {

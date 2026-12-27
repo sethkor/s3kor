@@ -44,7 +44,7 @@ type BucketLister struct {
 	// view and out are ls's: how its lines look (lsview.go), and where they go (nil for stdout).
 	view lsView
 	out  io.Writer
-	// writeErr is the first failure to write a line of --long; plain ls has never reported one.
+	// writeErr is the first failure to write a line or, with json, a record.
 	writeErr error
 
 	errMu   sync.Mutex

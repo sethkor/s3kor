@@ -119,7 +119,7 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			return
 		}
 		retryer := newDeleteRetryer(limit)
-		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer.use)
+		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer)
 		if err != nil {
 			bd.errors <- deleteError{
 				error:             err,
@@ -153,7 +153,8 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 
 // deleteKeys is svc's DeleteObjects, but for the keys that its XML can't carry (inXML), which would name other keys: those
 // go one at a time, each in a DeleteObject's URL, and a failure of one is in the output's Errors as S3's are.
-func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (
+// retryer is the DeleteObjects'; each DeleteObject has its own, with the same limit.
+func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, retryer *deleteRetryer) (
 	*s3.DeleteObjectsOutput, error) {
 	var batch, alone []types.ObjectIdentifier
 	for _, id := range in.Delete.Objects {
@@ -167,13 +168,14 @@ func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, 
 	if len(batch) > 0 {
 		var err error
 		out, err = svc.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: in.Bucket,
-			Delete: &types.Delete{Objects: batch, Quiet: in.Delete.Quiet}}, optFns...)
+			Delete: &types.Delete{Objects: batch, Quiet: in.Delete.Quiet}}, retryer.use)
 		if err != nil {
 			return nil, err
 		}
 	}
 	for _, id := range alone {
-		_, err := svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: in.Bucket, Key: id.Key, VersionId: id.VersionId}, optFns...)
+		_, err := svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: in.Bucket, Key: id.Key, VersionId: id.VersionId},
+			newDeleteRetryer(retryer.limit).use)
 		if err == nil {
 			continue
 		}
