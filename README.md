@@ -982,6 +982,22 @@ empty if nothing else is under it. `sync` from S3 to a local folder does the sam
 already exists. A key whose `../` segments would put it outside the destination folder isn't copied: it's reported as a
 failure (exit 1) and the rest are copied, as `aws s3 cp` does.
 
+Two objects that would land on one destination aren't both copied, by `cp` or `sync`: one gets it, and the other is a
+failure (exit 1) that names both, on every run, where `aws s3` leaves whichever came last.
+
+- **Keys that a copy spells the same:** `a//b`, `a/./b` and `a/b` are one file in a local folder, and from S3 to S3
+  `dir//a` and `dir/a` are one key when `dir/` is the source. The key that is spelled as its destination is (`a/b`) gets
+  it, if the source has one and the filters keep it. To find out, each other key (`a//b`) costs a HeadObject, unless the
+  source has no such folder, which takes one listing request a folder.
+- **Keys that differ only in case** are one file in a folder that ignores case, as macOS's and Windows's do by default. The
+  first to be reached gets it. s3kor looks at the folder itself to see whether it does; on Windows it always takes it to,
+  and names that differ only by trailing dots or spaces (`a.` and `a`) as one too. Keys that differ only in Unicode
+  normalisation aren't told apart from others: both are downloaded, and on macOS the last one stays.
+- To copy the other one too, give it a name of its own: `s3kor cp 's3://bucket/a//b' ./other-name`.
+- As after any failure, `sync --delete` deletes nothing then: leave one of the two out with `--exclude`.
+- Into a folder that ignores case, and with `--files-from`, s3kor remembers the destination of every object, about 100
+  bytes and its names each: a GB or more for ten million objects. Otherwise it remembers only those of keys such as `a//b`.
+
 `--version-id` copies or downloads one version of one object, by its ID (`s3kor ls --all-versions` lists them):
 the source's exact key, not the other keys it prefixes. Copying it over its own key restores it as the current
 version, as `aws s3 cp` does: `s3kor cp --version-id ID s3://bucket/reports/q1.csv s3://bucket/reports/q1.csv`
@@ -1350,13 +1366,13 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 - Without `-r`, an S3 source moves that one key only, or with wildcards the keys they match
   ([Wildcards and filters](#wildcards-and-filters)). (`cp` into a folder copies every key the source prefixes:
   `s3://bucket/x.txt` would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` or a wildcard is refused (exit 2).
-- Two sources that would land on one destination aren't both moved: the first keeps it, and the other is reported as a
-  failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
+- Two sources that would land on one destination aren't both moved: the first to be reached gets it, and the other is
+  reported as a failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
   in case (one file on macOS's and Windows' default file systems) or by a name's trailing dots and spaces (`a.` and `a`,
   one file on Windows); both are compared that way on every OS, so on Linux a few safe moves are refused. Keys differing
   only in Unicode normalisation (`é` as one character or as `e` and an accent) are one file on macOS but aren't compared
   that way: moving both to a Mac loses the first. mv keeps every destination it has claimed until it ends, about 100
-  bytes plus the name per object, so a move of ten million objects needs a GB or more for them.
+  bytes plus both names per object, so a move of ten million objects needs a GB or more for them.
 - An S3 URI's key is taken as typed: `#` and `%` are part of it, and `?` and `*` are wildcards unless `--raw`, so
   `mv 's3://bucket/report?.csv' .` moves every key that matches. A bucket that isn't a bucket name is refused (exit 2).
 - Without `-r`, a key that doesn't exist fails (exit 1), as with `aws s3 mv`; a wildcard pattern that matches
@@ -2241,6 +2257,7 @@ Some memory still grows:
 - With `--delete` to a local folder, the paths of the source keys that had no file of their name yet (the new
   downloads), whose case is folded to keep a file a case-insensitive file system holds under another case
   ([Deleting with --delete](#deleting-with---delete)).
+- Into a local folder that ignores case, every source key and its path ([Copy](#copy---cp)).
 - A local folder's own entries, sorted before it is walked: a single folder of a million files holds a million names.
 
 If the destination's listing fails part way, the copies already decided against what it listed so far have been made;
