@@ -20,13 +20,15 @@ func TestCheckBucketRegion(t *testing.T) {
 		endpoint   string
 		want       string // "" is an error
 	}{
-		"GetBucketLocation":                     {location: "ap-southeast-2", want: "ap-southeast-2"},
-		"HeadBucket allowed":                    {headStatus: 200, headHeader: header, want: "ap-southeast-2"},
-		"HeadBucket refused":                    {headStatus: 403, headHeader: header, want: "ap-southeast-2"},
-		"HeadBucket redirected":                 {headStatus: 301, headHeader: header, want: "ap-southeast-2"},
-		"HeadBucket refused, no Region":         {headStatus: 403},
-		"no such bucket":                        {headStatus: 404},
-		"HeadBucket refused, a custom endpoint": {headStatus: 403, headHeader: header, endpoint: "https://s3.example.com"},
+		"GetBucketLocation":             {location: "ap-southeast-2", want: "ap-southeast-2"},
+		"HeadBucket allowed":            {headStatus: 200, headHeader: header, want: "ap-southeast-2"},
+		"HeadBucket refused":            {headStatus: 403, headHeader: header, want: "ap-southeast-2"},
+		"HeadBucket redirected":         {headStatus: 301, headHeader: header, want: "ap-southeast-2"},
+		"HeadBucket refused, no Region": {headStatus: 403},
+		"no such bucket":                {headStatus: 404},
+		"HeadBucket refused, a custom endpoint": {headStatus: 403, headHeader: header, endpoint: "https://s3.example.com",
+			want: "ap-southeast-2"},
+		"no Region from a custom endpoint": {headStatus: 403, endpoint: "https://s3.example.com"},
 	} {
 		for region, asked := range map[string]string{"": "us-east-1", "eu-west-1": "eu-west-1"} {
 			t.Run(name+", Region "+region, func(t *testing.T) {
@@ -38,8 +40,11 @@ func TestCheckBucketRegion(t *testing.T) {
 						if r.Header.Get("Authorization") != "" {
 							t.Error("HeadBucket was signed")
 						}
-						// To AWS, even with a custom endpoint.
-						if want := "my-bucket.s3." + asked + ".amazonaws.com"; r.URL.Host != want {
+						want := "my-bucket.s3." + asked + ".amazonaws.com"
+						if c.endpoint != "" { // never AWS, where a bucket of that name is somebody else's (issue 391)
+							want = strings.TrimPrefix(c.endpoint, "https://")
+						}
+						if r.URL.Host != want {
 							t.Errorf("HeadBucket went to %s, want %s", r.URL.Host, want)
 						}
 						return c.headStatus, c.headHeader, ""
@@ -78,6 +83,39 @@ func TestCheckBucketRegion(t *testing.T) {
 		svc, err := checkBucket(offlineSessionWith(t, fake), false, "my-bucket")
 		if err != nil || svc.Options().Region != "us-east-1" || len(fake.calls) != 0 {
 			t.Errorf("Region %q, error %v, requests %q; want us-east-1 and no request", svc.Options().Region, err, fake.calls)
+		}
+	})
+}
+
+// A directory bucket's Region is in its name, as its zone's ID, and no other Region can be asked for it: S3 has no
+// GetBucketLocation for one, and its host name holds the Region (issue 391).
+func TestCheckBucketDirectoryBucket(t *testing.T) {
+	for bucket, want := range map[string]string{
+		"my-bucket--use1-az4--x-s3":        "us-east-1",
+		"my-bucket--usw2-lax1-az1--x-s3":   "us-west-2", // a Local Zone
+		"my-bucket--apse2-az1--x-s3":       "ap-southeast-2",
+		"my-bucket--apne1-az4--x-s3":       "ap-northeast-1",
+		"my-bucket--aps1-az1--x-s3":        "ap-south-1",
+		"my-bucket--eun1-az1--x-s3":        "eu-north-1",
+		"my-bucket--usgw1-az1--x-s3":       "us-gov-west-1",
+		"my-access-point--euw1-az1--xa-s3": "eu-west-1",
+	} {
+		for _, region := range []string{"", "ca-central-1"} {
+			t.Run(bucket+", Region "+region, func(t *testing.T) {
+				fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 400, nil, s3Error("InvalidRequest") }}
+				sess := offlineSessionWith(t, fake)
+				sess.cfg.Region = region
+				svc, err := checkBucket(sess, region != "", bucket)
+				if err != nil || svc.Options().Region != want || len(fake.calls) != 0 {
+					t.Errorf("Region %q, error %v, requests %q; want %s and no request", svc.Options().Region, err, fake.calls, want)
+				}
+			})
+		}
+	}
+	t.Run("a Region set is taken as it is", func(t *testing.T) {
+		svc, err := checkBucket(offlineSession(t), false, "my-bucket--apse2-az1--x-s3")
+		if err != nil || svc.Options().Region != "us-east-1" {
+			t.Errorf("Region %q, error %v; want us-east-1", svc.Options().Region, err)
 		}
 	})
 }
