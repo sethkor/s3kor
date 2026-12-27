@@ -35,7 +35,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags, or
   sets them from flags (`--metadata-directive REPLACE`, `--tags`). `cp --no-clobber`, `--if-size-differ` and
   `--if-source-newer` keep a destination that exists rather than overwrite it.
-- **Built to keep going:** a request the server throttles (SlowDown, any other 503 but a restore's
+- **Built to keep going:** a request the server throttles (SlowDown, any other 503 of S3's own but a restore's
   `GlacierExpeditedRetrievalNotAvailable`) is retried 30 times, backing off up to 5 minutes (a batch of deletes 119
   times, up to 5 seconds: [Concurrency](#concurrency)), with no shared retry quota, so a burst of errors across
   thousands of parallel transfers doesn't leave later requests without retries. Other
@@ -269,6 +269,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Restore archived objects - restore
 - [X] Move - mv
 - [X] Compare two locations - compare
+- [X] Print an object to stdout - cat
 
 Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above; the groups `cp`, `mv` and `sync` share are under [Flag groups for cp, mv and sync](#flag-groups-for-cp-mv-and-sync).
 
@@ -372,7 +373,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 
 | Command or flag | IAM actions |
 |---|---|
-| Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
+| Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region (not a directory bucket's, which is in its name). Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
 | `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
 | `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
@@ -737,7 +738,9 @@ An S3 to S3 `cp`, `mv` or `sync` between buckets in different regions needs it w
 bucket is then reached in its own region, and the copy still runs inside S3 (CopyObject, or UploadPartCopy over
 5 GiB), sent to the destination bucket's region. Without it, both buckets are reached in `--region`, and any bucket
 elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway,
-by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China accounts: they need one of their own regions set.
+by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China accounts: they need one of their own regions set. A
+[directory bucket](#directory-buckets-s3-express-one-zone)'s region is read from the zone in its name. With a
+[custom endpoint](#custom-endpoints), only that endpoint is asked, never AWS.
 
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm`, `undelete`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
@@ -934,7 +937,7 @@ in parts get [another one](#checksums-of-objects-written-in-parts). For an S3-co
 
 
 ## Copy - cp
-This is WIP, some further features to come.  Features available:
+Features available:
 
 - [X] Copy to S3
 - [X] Copy from S3
@@ -2199,8 +2202,9 @@ The safety rules:
 junctions, which are treated as links throughout. If there were any, a note on stderr says how many, and the exit code
 isn't affected. A link that `--exclude` leaves out isn't counted, unless an `--include` comes after that `--exclude`: the
 link may lead to a folder with files the `--include` selects. `--output=silent` has no note, except from `compare`. A source folder that is
-itself a link is skipped too: give the folder it points to. (`aws s3 cp` and `aws s3 sync` follow links unless given
-`--no-follow-symlinks`.)
+itself a link is skipped too, with a `/` after it or not: give the folder it points to. As nothing would then be left in
+the source, `sync --delete` and `compare` refuse one (exit `2`). (`aws s3 cp` and `aws s3 sync` follow links unless
+given `--no-follow-symlinks`.)
 
 With `--follow-symlinks` a link is taken as what it points to, under the link's own name: `photos/new`, a link to
 `/data/2026`, is copied as `photos/new/...`. The size and date filters go by the file, not the link.
@@ -2226,9 +2230,11 @@ With `--follow-symlinks` a link is taken as what it points to, under the link's 
   any failure, deletes nothing if a folder disappears. But a linked folder that is empty when it is read, such as the
   mount point of a disk that isn't mounted, is an empty folder, whose keys go: `--max-delete` limits that.
 
-`--follow-symlinks` is for a local source: from S3 it has no effect, and a note says so. A download still writes
-through a link in the destination folder. Without `-r`, a link given as the source of `cp` or `mv` is always followed,
-if it points to a file.
+`--follow-symlinks` is for a local source: from S3 it has no effect, and a note says so. A local destination folder that
+is itself a link is always followed: `sync` and `compare` compare with the files in the folder it leads to, downloads go
+there, and `sync --delete` deletes there; one that leads nowhere is a failure. A download still writes through a link in
+the destination folder, though what is behind one isn't compared or deleted. Without `-r`, a link given as the source of
+`cp` or `mv` is always followed, if it points to a file.
 
 With `--files-from`, a listed path that is a link, or goes through one, needs `--follow-symlinks` too, or fails
 ([Working from a list of keys](#working-from-a-list-of-keys---files-from)). No link is a loop there, as a listed path has
@@ -2285,9 +2291,8 @@ Some syncs hold the destination's whole listing in memory and look each source u
 
 - to or from a directory bucket, which lists its keys in no particular order;
 - S3 to S3, when the source has a key just below its folder that starts with `/` (copied without it, so out of order);
-- S3 to a local folder, when the destination folder is a symbolic link, or the source's folder isn't a path as it
-  stands (`a//b/`), or is there under another spelling (`P/` for the source's `p/`, on a file system that ignores
-  case);
+- S3 to a local folder, when the source's folder isn't a path as it stands (`a//b/`), or is there under another spelling
+  (`P/` for the source's `p/`, on a file system that ignores case);
 - from a local source that isn't a folder.
 
 `--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order: without it, such

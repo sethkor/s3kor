@@ -460,6 +460,60 @@ func TestTarSplitNoClobber(t *testing.T) {
 	}
 }
 
+// countedIndex is a listedStub that counts the bytes read of the index.
+type countedIndex struct {
+	listedStub
+	read *atomic.Int64
+}
+
+func (s countedIndex) Do(r *http.Request) (*http.Response, error) {
+	resp, err := s.listedStub.Do(r)
+	if err == nil && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "-index.json") {
+		resp.Body = io.NopCloser(indexReader{resp.Body, s.read})
+	}
+	return resp, err
+}
+
+type indexReader struct {
+	io.Reader
+	n *atomic.Int64
+}
+
+func (c indexReader) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+// --no-clobber reads only the start of an index, which can be over a gigabyte, to see whether it is complete (issue 391).
+func TestTarSplitNoClobberLargeIndex(t *testing.T) {
+	for _, complete := range []bool{true, false} {
+		index := tarIndex{Version: tarIndexVersion, Complete: complete, Source: "s3://src/", Archives: make([]tarIndexEntry, 20000)}
+		for i := range index.Archives {
+			index.Archives[i] = tarIndexEntry{Name: fmt.Sprintf("arc-%05d.tar", i+1), FirstKey: strings.Repeat("k", 100)}
+		}
+		body, err := json.MarshalIndent(index, "", "  ") // as writeTarIndex writes it
+		if err != nil {
+			t.Fatal(err)
+		}
+		dest := newStreamStub()
+		dest.objects["arc-index.json"] = body
+		var read atomic.Int64
+		rec := &recordingReporter{}
+		err = tarToS3{source: tarStub(splitObjects(), 0), dest: countedIndex{listedStub{dest}, &read}, rep: rec,
+			opts: []copierOption{noClobberOption(), withTarSplit(testSplit)}}.run(t)
+		if complete && (err != nil || len(rec.events) != 1 || rec.events[0].op != opKept) {
+			t.Errorf("a complete set: error %v, events %+v; want it kept", err, rec.events)
+		}
+		if !complete && (err == nil || !strings.Contains(err.Error(), "isn't a complete set's")) {
+			t.Errorf("an incomplete set: error %v", err)
+		}
+		if n := read.Load(); n == 0 || n > 256<<10 {
+			t.Errorf("complete %v: read %d of the index's %d bytes, want only its start", complete, n, len(body))
+		}
+	}
+}
+
 // With --skip-archived, a piece whose every object is skipped makes no archive and takes no number.
 func TestTarSplitSkipArchived(t *testing.T) {
 	objects := splitObjects()
