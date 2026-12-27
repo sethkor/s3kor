@@ -229,18 +229,24 @@ func (d *destFile) discard() {
 
 func (d *destFile) removeTemp() {
 	if d.temp != "" {
-		_ = os.Remove(d.temp)
+		_ = whenFree(func() error { return os.Remove(d.temp) })
 		unfinished.done(d.temp)
 	}
 }
 
-// renameOver renames temp to target, replacing a file that is there. Windows refuses while another program has either
-// open, as a virus scanner does for a moment with a file just written, so there it is tried again for about a second.
+// renameOver renames temp to target, replacing a file that is there.
 func renameOver(temp, target string) error {
-	err := os.Rename(temp, target)
-	for wait := 10 * time.Millisecond; err != nil && runtime.GOOS == "windows" && wait < time.Second; wait *= 2 {
+	return whenFree(func() error { return os.Rename(temp, target) })
+}
+
+// whenFree does change, a rename or a removal. Windows refuses one while another program has the file open, as a virus
+// scanner does for a moment with a file just written, so there it is tried again for about a second.
+func whenFree(change func() error) error {
+	err := change()
+	for wait := 10 * time.Millisecond; err != nil && !errors.Is(err, fs.ErrNotExist) && runtime.GOOS == "windows" &&
+		wait < time.Second; wait *= 2 {
 		time.Sleep(wait)
-		err = os.Rename(temp, target)
+		err = change()
 	}
 	return err
 }
@@ -251,7 +257,7 @@ func renameOver(temp, target string) error {
 func renameNew(temp, target string) error {
 	err := os.Link(temp, target)
 	if err == nil {
-		_ = os.Remove(temp)
+		_ = whenFree(func() error { return os.Remove(temp) })
 		return nil
 	}
 	if errors.Is(err, fs.ErrExist) {
