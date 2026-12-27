@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -61,6 +62,9 @@ func (s *claimStub) client() httpClientFunc {
 			s.copied = append(s.copied, from+" > "+key)
 			return okResponse(`<CopyObjectResult><ETag>"e"</ETag></CopyObjectResult>`), nil
 		case r.Method == http.MethodPut:
+			if _, err := io.Copy(io.Discard, r.Body); err != nil { // the checksum comes after it
+				return nil, err
+			}
 			s.copied = append(s.copied, "? > "+key)
 			return okResponse(""), nil
 		case s.keyByte(key) == "":
