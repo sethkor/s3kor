@@ -202,7 +202,7 @@ func TestOneLevelPatternVersions(t *testing.T) {
 		}
 		t.Run("ls"+name, func(t *testing.T) {
 			b := bucket(t)
-			bl, out := lsLister(t, &fakeS3{answer: b.answer}, uri, nil, true, lsView{})
+			bl, out := lsLister(t, &fakeS3{answer: b.answer}, uri, &selectFlags{}, true, lsView{})
 			err := bl.List(true)
 			got := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 			slices.Sort(got)
@@ -213,7 +213,7 @@ func TestOneLevelPatternVersions(t *testing.T) {
 		})
 		t.Run("rm"+name, func(t *testing.T) {
 			b := bucket(t)
-			bl, _ := lsLister(t, &fakeS3{answer: b.answer}, uri, nil, true, lsView{})
+			bl, _ := lsLister(t, &fakeS3{answer: b.answer}, uri, &selectFlags{}, true, lsView{})
 			bl.versions = make(chan []types.ObjectIdentifier, 100)
 			err := bl.listObjectVersions(true) // as deleteAll does without -r
 			n := 0
