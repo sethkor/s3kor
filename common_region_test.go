@@ -29,6 +29,8 @@ func TestCheckBucketRegion(t *testing.T) {
 		"HeadBucket refused, a custom endpoint": {headStatus: 403, headHeader: header, endpoint: "https://s3.example.com",
 			want: "ap-southeast-2"},
 		"no Region from a custom endpoint": {headStatus: 403, endpoint: "https://s3.example.com"},
+		"HeadBucket allowed, no Region from a custom endpoint": {headStatus: 200, endpoint: "https://s3.example.com",
+			want: "the one asked"},
 	} {
 		for region, asked := range map[string]string{"": "us-east-1", "eu-west-1": "eu-west-1"} {
 			t.Run(name+", Region "+region, func(t *testing.T) {
@@ -59,12 +61,16 @@ func TestCheckBucketRegion(t *testing.T) {
 					sess.endpoint = aws.String(c.endpoint)
 				}
 				svc, err := checkBucket(sess, region != "", "my-bucket") // no flag needed with none set
-				if c.want == "" {
+				want := c.want
+				if want == "the one asked" {
+					want = asked
+				}
+				if want == "" {
 					if err == nil {
 						t.Errorf("found Region %q, want an error", svc.Options().Region)
 					}
-				} else if err != nil || svc.Options().Region != c.want {
-					t.Errorf("Region %q, error %v; want %q", svc.Options().Region, err, c.want)
+				} else if err != nil || svc.Options().Region != want {
+					t.Errorf("Region %q, error %v; want %q", svc.Options().Region, err, want)
 				}
 				if len(hosts) == 0 {
 					t.Fatal("no request was sent")
@@ -102,6 +108,11 @@ func TestCheckBucketDirectoryBucket(t *testing.T) {
 	} {
 		for _, region := range []string{"", "ca-central-1"} {
 			t.Run(bucket+", Region "+region, func(t *testing.T) {
+				defer func() { // the SDK's unsigned HeadBucket of a directory bucket is a nil dereference
+					if r := recover(); r != nil {
+						t.Errorf("checkBucket panicked: %v", r)
+					}
+				}()
 				fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 400, nil, s3Error("InvalidRequest") }}
 				sess := offlineSessionWith(t, fake)
 				sess.cfg.Region = region
@@ -112,6 +123,19 @@ func TestCheckBucketDirectoryBucket(t *testing.T) {
 			})
 		}
 	}
+	t.Run("a zone that isn't known", func(t *testing.T) {
+		sess := offlineSessionWith(t, &fakeS3{answer: func(*http.Request) (int, http.Header, string) {
+			return 200, nil, "<LocationConstraint></LocationConstraint>"
+		}})
+		sess.cfg.Region = ""
+		if svc, err := checkBucket(sess, false, "my-bucket--zone1--x-s3"); err == nil || !strings.Contains(err.Error(), "--region") {
+			t.Errorf("found Region %q, error %v; want an error naming --region", svc.Options().Region, err)
+		}
+		sess.cfg.Region = "eu-west-1"
+		if svc, err := checkBucket(sess, true, "my-bucket--zone1--x-s3"); err != nil || svc.Options().Region != "eu-west-1" {
+			t.Errorf("Region %q, error %v; want the session's", svc.Options().Region, err)
+		}
+	})
 	t.Run("a Region set is taken as it is", func(t *testing.T) {
 		svc, err := checkBucket(offlineSession(t), false, "my-bucket--apse2-az1--x-s3")
 		if err != nil || svc.Options().Region != "us-east-1" {
