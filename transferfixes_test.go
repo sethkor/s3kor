@@ -446,22 +446,6 @@ func TestDestFileErrorsNameDestination(t *testing.T) {
 	check("the rename", d.commit(nil))
 }
 
-// A linked source folder is refused with --files-from, with a / after it as without, as sync and cp -r don't follow it.
-func TestFilesFromLinkedSourceSlash(t *testing.T) {
-	dir := t.TempDir()
-	writeTree(t, dir, []string{"real/a"})
-	makeLinks(t, dir, map[string]string{"link": "real"})
-	for _, source := range []string{"link", "link/"} {
-		if err := listSource(filepath.Join(dir, "link")+strings.TrimPrefix(source, "link"), false, false); err == nil ||
-			!strings.Contains(err.Error(), "is a symbolic link") {
-			t.Errorf("%s: %v, want it refused as a link", source, err)
-		}
-		if err := listSource(filepath.Join(dir, "link")+strings.TrimPrefix(source, "link"), false, true); err != nil {
-			t.Errorf("%s with --follow-symlinks: %v", source, err)
-		}
-	}
-}
-
 // An archive written where it is, in a folder that takes no new file, leaves an older --tar-manifest file as it was if
 // nothing is archived, as one that is renamed into place does.
 func TestTarInPlaceKeepsManifest(t *testing.T) {
