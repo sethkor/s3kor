@@ -218,6 +218,23 @@ func TestIntegrationFlatListing(t *testing.T) {
 	if got := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n"); !slices.Equal(got, want) {
 		t.Errorf("ls --folders listed %d keys, want the bucket's %d in key order", len(got), len(want))
 	}
+	// A pattern of one level (https://github.com/sethkor/s3kor/issues/391) lists that level alone, by key range too.
+	putObject(t, bucket, "IMG_00500/below", []byte("x"))
+	putObject(t, bucket, "zz/below", []byte("x"))
+	res = s3kor(t, "du", "s3://"+bucket+"/*")
+	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+		t.Errorf("du of *:\n%s\nwant\n%s", res.stdout, w)
+	}
+	for _, r := range res.reqs {
+		if r.query.Get("list-type") == "2" && r.query.Get("delimiter") != "/" {
+			t.Errorf("du of * listed below its level: %v", r.query)
+		}
+	}
+	if ranges(res) == 0 {
+		t.Error("du of * listed nothing from a start-after; want key ranges listed at once")
+	}
+	s3kor(t, "rm", "-r", "-q", "s3://"+bucket+"/IMG_00500/")
+	s3kor(t, "rm", "-r", "-q", "s3://"+bucket+"/zz/")
 	dst := t.TempDir()
 	s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/", dst)
 	if got := localKeys(t, dst); !slices.Equal(got, want) {
