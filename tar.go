@@ -202,8 +202,9 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 		made = errors.Is(statErr, fs.ErrNotExist)
 		if made {
 			sidecar, err = unfinished.create(manifestPath, os.O_WRONLY, 0o666)
+			made = !errors.Is(err, fs.ErrExist) // a link that leads nowhere is there, too
 		}
-		if !made || errors.Is(err, fs.ErrExist) { // a link that leads nowhere is there, too
+		if !made {
 			sidecar, err = os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE, 0o666)
 		}
 		if err != nil {

@@ -485,6 +485,21 @@ func TestTarInPlaceKeepsManifest(t *testing.T) {
 	}
 }
 
+// A --tar-manifest that is a link leading nowhere stays when nothing is archived: the run didn't make it.
+func TestTarManifestDanglingLink(t *testing.T) {
+	dir, to := t.TempDir(), filepath.Join(t.TempDir(), "m.jsonl")
+	makeLinks(t, dir, map[string]string{"link": to})
+	cp, err := NewTarCopier(false, "s3://bucket/", filepath.Join(dir, "a.tar"), filepath.Join(dir, "link"), 2, nil,
+		offlineSessionWith(t, tarStub(nil, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitOrFail(t, func() { err = cp.copy() })
+	if err == nil || !slices.Equal(folderNamesIn(t, dir), []string{"link"}) {
+		t.Errorf("%v, left %q; want a failure and the link", err, folderNamesIn(t, dir))
+	}
+}
+
 // A whole archive that can't take its place isn't reported as cut off part way.
 func TestTarRenameFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.tar")
