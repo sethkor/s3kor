@@ -28,8 +28,8 @@ func init() {
 	presignPut = presignCmd.Flag("put", "A URL for uploading the object with an HTTP PUT, rather than downloading it").
 		Default("false").Bool()
 	presignPath = presignCmd.Arg("S3Uri", "s3://bucket/key").Required().String()
-	addCommand(presignCmd, command{run: func(sess *awsSession, _ reporter) error {
-		return presignObject(sess, *pDetectRegion, *pNoSignRequest, *presignPath, *presignPut, *presignExpiresIn, os.Stdout)
+	addCommand(presignCmd, command{run: func(sess *awsSession, rep reporter) error {
+		return presignObject(sess, *pDetectRegion, *pNoSignRequest, *presignPath, *presignPut, *presignExpiresIn, os.Stdout, rep.note)
 	}, noJSON: true})
 }
 
@@ -64,8 +64,9 @@ func presignURL(ctx context.Context, svc *s3.Client, bucket, key string, put boo
 
 // presignObject is presign: it prints the URL, as aws s3 presign does. Signing makes no request, but finding the
 // bucket's region may (--detect-region, or no region configured). --no-sign-request (noSignRequest) is refused first,
-// here rather than by the caller, so no path prints an unsigned URL.
-func presignObject(sess *awsSession, detectRegion, noSignRequest bool, uri string, put bool, expiresIn int64, out io.Writer) error {
+// here rather than by the caller, so no path prints an unsigned URL. note takes a warning, if there is one.
+func presignObject(sess *awsSession, detectRegion, noSignRequest bool, uri string, put bool, expiresIn int64, out io.Writer,
+	note func(string)) error {
 	if err := presignSigns(noSignRequest); err != nil {
 		return err
 	}
@@ -85,5 +86,19 @@ func presignObject(sess *awsSession, detectRegion, noSignRequest bool, uri strin
 		return err
 	}
 	_, _ = fmt.Fprintln(out, u)
+	if msg := expiresEarly(svc.Options().Credentials, time.Now().Add(time.Duration(expiresIn)*time.Second)); msg != "" {
+		note(msg)
+	}
 	return nil
+}
+
+// expiresEarly is a note for a URL that ends sooner than asked, at until, as creds, which signed it, expire first; "" for
+// none, or where the credentials don't say when they expire (a session token from the environment, say).
+func expiresEarly(creds aws.CredentialsProvider, until time.Time) string {
+	c, err := creds.Retrieve(context.Background()) // those just signed with: the SDK keeps them
+	if err != nil || !c.CanExpire || !c.Expires.Before(until) {
+		return ""
+	}
+	return "the URL stops working at " + expiryText(c.Expires) + ", before --expires-in, as the credentials that signed it " +
+		"expire then"
 }

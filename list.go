@@ -781,9 +781,9 @@ func (p *pager) next(ctx context.Context) (*s3.ListObjectsV2Output, error) {
 // eachVersionsPage gives do each page of a versions listing, until its end or do says not to go on. A truncated page with no
 // new marker is errNoContinuation, as with pager: the SDK's paginator would start again from the first page, for ever.
 func eachVersionsPage(ctx context.Context, svc *s3.Client, input s3.ListObjectVersionsInput,
-	do func(*s3.ListObjectVersionsOutput) bool) error {
+	do func(*s3.ListObjectVersionsOutput) bool, opts ...func(*s3.Options)) error {
 	for {
-		page, err := svc.ListObjectVersions(ctx, &input)
+		page, err := svc.ListObjectVersions(ctx, &input, opts...)
 		if err != nil {
 			return err
 		}

@@ -226,3 +226,78 @@ func TestPresignCredentialsExpireFirst(t *testing.T) {
 		}
 	}
 }
+
+// confirmEmpty asks only about every version of the whole bucket, and goes on only at a yes.
+func TestConfirmEmpty(t *testing.T) {
+	filter := &selectFlags{rules: []filterRule{{pattern: "x", glob: mustGlob(t, "x", true)}}}
+	for _, tc := range []struct {
+		uri                      string
+		versions, recursive, dry bool
+		sf                       *selectFlags
+		asks                     bool
+	}{
+		{"s3://b", true, true, false, &selectFlags{}, true},
+		{"s3://b/", true, true, false, &selectFlags{raw: true}, true},
+		{"s3://b/", true, true, true, &selectFlags{}, false},
+		{"s3://b/", false, true, false, &selectFlags{}, false},
+		{"s3://b/k", true, false, false, &selectFlags{}, false},
+		{"s3://b/p/", true, true, false, &selectFlags{}, false},
+		{"s3://b//", true, true, false, &selectFlags{}, false},
+		{"s3://b/*", true, true, false, &selectFlags{}, false},
+		{"s3://b/", true, true, false, filter, false},
+	} {
+		for _, yes := range []bool{false, true} {
+			bd, err := NewBucketDeleter(false, tc.uri, nil, 4, tc.versions, tc.recursive, false, offlineSession(t), tc.sf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bd.dryRun = tc.dry
+			asked := ""
+			err = confirmEmpty(bd, func(q string) (bool, error) {
+				asked = q
+				return yes, nil
+			})
+			if (asked != "") != tc.asks || (err == nil) != (yes || !tc.asks) || tc.asks && !strings.Contains(asked, "s3://b,") {
+				t.Errorf("%+v, answer %v: asked %q, error %v", tc, yes, asked, err)
+			}
+		}
+	}
+}
+
+// recentKeys leaves out a repeat among the last few keys, and forgets the oldest beyond them.
+func TestRecentKeys(t *testing.T) {
+	r := &recentKeys{most: 3}
+	for i, tc := range []struct {
+		key string
+		new bool
+	}{
+		{"a", true}, {"b", true}, {"a", false}, {"c", true}, {"a", false}, // a repeat isn't remembered anew
+		{"d", true}, {"a", true}, {"c", false}, {"d", false}, {"b", true}, {"c", true},
+	} {
+		if got := r.add(tc.key); got != tc.new {
+			t.Errorf("key %d, %s: new %v, want %v", i, tc.key, got, tc.new)
+		}
+		if len(r.seen) != len(r.order) || len(r.order) > r.most {
+			t.Errorf("key %d: remembers %d and %d, want at most %d of both", i, len(r.seen), len(r.order), r.most)
+		}
+	}
+}
+
+// Batches that failed as the credentials expired are counted by their keys, after the first.
+func TestFailedBatchesExpired(t *testing.T) {
+	ec := &expiredCredentials{who: "the credentials", refused: true}
+	var list deleteErrorList
+	for i := range 3 {
+		b := &failedBatch{err: ec}
+		for j := range 2 {
+			b.add(fmt.Sprintf("s3://b/%d-%d", i, j), "")
+		}
+		for _, k := range b.keys {
+			list.errorList = append(list.errorList, deleteError{error: k})
+		}
+	}
+	want := []string{"s3://b/0-0, s3://b/0-1: " + ec.Error(), "4 more failed as the credentials have expired"}
+	if got := errorLines(list); !slices.Equal(got, want) {
+		t.Errorf("printed %q, want %q", got, want)
+	}
+}

@@ -19,8 +19,7 @@ import (
 )
 
 type deleteError struct {
-	error             error
-	deleteObjectInput *s3.DeleteObjectsInput
+	error error
 }
 
 type deleteErrorList struct {
@@ -81,11 +80,50 @@ type keyFailed struct {
 }
 
 func (kf keyFailed) Error() string {
-	what := kf.uri
-	if kf.versionID != "" {
-		what += " (version " + kf.versionID + ")"
+	return fmt.Sprintf("%s: %s: %s", objectName(kf.uri, kf.versionID), kf.code, kf.message)
+}
+
+// objectName is an object as an error names it: its S3 URI, and its version if one was given.
+func objectName(uri, versionID string) string {
+	if versionID == "" {
+		return uri
 	}
-	return fmt.Sprintf("%s: %s: %s", what, kf.code, kf.message)
+	return uri + " (version " + versionID + ")"
+}
+
+// failedBatch is a DeleteObjects that failed as a whole: err is why, for every one of its keys.
+type failedBatch struct {
+	err  error
+	keys []batchKey
+}
+
+// batchKey is one key of a failedBatch. It is a failure of its own, in the counts and in --output=json, but errorLines
+// prints the batch once (text).
+type batchKey struct {
+	batch          *failedBatch
+	uri, versionID string
+}
+
+func (k batchKey) Error() string { return objectName(k.uri, k.versionID) + ": " + k.batch.err.Error() }
+func (k batchKey) Unwrap() error { return k.batch.err }
+
+// add adds a key to the batch.
+func (b *failedBatch) add(uri, versionID string) {
+	b.keys = append(b.keys, batchKey{b, uri, versionID})
+}
+
+// text is the batch's failure for stderr: its first few keys, how many more, and the one error.
+func (b *failedBatch) text() string {
+	const most = 3
+	var names []string
+	for _, k := range b.keys[:min(most, len(b.keys))] {
+		names = append(names, objectName(k.uri, k.versionID))
+	}
+	more := ""
+	if n := len(b.keys) - most; n > 0 {
+		more = fmt.Sprintf(" and %d more", n)
+	}
+	return strings.Join(names, ", ") + more + ": " + b.err.Error()
 }
 
 // deleted is the event for a deleted object: its S3 URI, and its version where one was given.
@@ -121,9 +159,12 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 		retryer := newDeleteRetryer(limit)
 		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer)
 		if err != nil {
-			bd.errors <- deleteError{
-				error:             err,
-				deleteObjectInput: &deleteInput,
+			batch := &failedBatch{err: err}
+			for _, id := range item {
+				batch.add(s3URI(bd.source.Host, aws.ToString(id.Key)), aws.ToString(id.VersionId))
+			}
+			for _, k := range batch.keys {
+				bd.errors <- deleteError{error: k}
 			}
 			return
 		}

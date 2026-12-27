@@ -42,6 +42,25 @@ func TestIntegrationFilesFrom(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/391
+	t.Run("rm: a key listed again, more than a request further on, is deleted once", func(t *testing.T) {
+		bucket := newBucket(t, true)
+		putObject(t, bucket, "again", []byte("x"))
+		list := "again\n" + strings.Join(numbered("gone", deleteBatchSize), "\n") + "\nagain\n"
+		if res := runS3korIn(t, nil, []byte(list), "rm", "--files-from", "-", "s3://"+bucket); res.code != 0 {
+			t.Fatalf("exit %d, stderr %q", res.code, res.stderr)
+		}
+		markers := 0
+		for _, m := range versions(t, bucket).DeleteMarkers {
+			if m.Key == "again" {
+				markers++
+			}
+		}
+		if markers != 1 {
+			t.Errorf("%d delete markers on the key listed twice, want 1", markers)
+		}
+	})
+
 	t.Run("rm: an empty list deletes nothing", func(t *testing.T) {
 		bucket := newBucket(t, false)
 		putFixture(t, bucket, "")

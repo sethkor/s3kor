@@ -618,8 +618,10 @@ pretty colours the summary's `Done` and failures on a terminal, unless `NO_COLOR
 `TERM` is `dumb`. On Windows it turns on the console's virtual terminal processing for that, and leaves colour off
 where the console refuses it. Notes such as a flag having no effect go to stderr, except in silent mode.
 
-`rm` and `undelete` delete in batches of up to 1,000 keys or markers; a key S3 refuses within a batch (`AccessDenied`, say) is reported as a
-failure with its own error, and exits `1`.
+`rm` and `undelete` delete in batches of up to 1,000 keys or markers; a key S3 refuses within a batch (`AccessDenied`,
+say) is reported as a failure with its own error, and exits `1`. A request that fails as a whole deletes none of its
+keys, and is a failure of each: stderr has the error once, with the first three keys and how many more there are, and
+`--output=json` an `error` record for every one.
 
 #### JSON output
 
@@ -678,10 +680,15 @@ Every object has `schema` and `op`; a field that doesn't apply is left out.
 
 ##### Upgrading: schema 3
 
-`schema` went from `2` to `3` for the summary of `ls --all-versions` alone: its `objects` counts the object versions
-listed, and its new `markers` the delete markers, which `objects` counted too before. Add the two for the old number.
-Each delete marker still has its own `list` record. Every other command's output, and `ls` without `--all-versions`, is as
-it was, so a script that checks `schema == 2` can accept `3` for them unchanged.
+`schema` went from `2` to `3` for two counts:
+
+- **The summary of `ls --all-versions`**: its `objects` counts the object versions listed, and its new `markers` the
+  delete markers, which `objects` counted too before. Add the two for the old number. Each delete marker still has its own
+  `list` record.
+- **`rm`, `undelete` and `sync --delete`, when a delete request fails as a whole**: there is an `error` record for each of its up
+  to 1,000 keys, with its `src`, and `failed` counts each. Before, there was one record with no `src`, counted once.
+
+Everything else is as it was, so a script that checks `schema == 2` can accept `3` for it unchanged.
 
 ##### Upgrading: schema 2
 
@@ -1420,8 +1427,9 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 ## Remove - rm
 ```
   -q, --[no-]quiet          Print nothing but errors: --output=silent.
-  -r, --[no-]recursive      Recurisvley delete
+  -r, --[no-]recursive      Delete every key that starts with the one given: s3://bucket/logs takes logs.txt and logs-archive/ too, s3://bucket/logs/ only what is in the folder
       --[no-]all-versions   Delete all versions and delete markers
+      --[no-]yes            Don't ask before -r --all-versions deletes a whole bucket's contents; it asks only on a terminal
       --[no-]multi-part     Also abort the in-progress multipart uploads of the keys rm selects
       --[no-]multi-part-only
                             Only abort the multipart uploads in progress that rm selects, and delete no object
@@ -1448,11 +1456,17 @@ Args:
 
 It is possible to remove all versions of an object recursively in a single command which is not possible with the AWS cli.
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
-everything under the prefix. Wildcards, `--include`, `--exclude` and `--raw` narrow either
-([Wildcards and filters](#wildcards-and-filters)): `rm 's3://bucket/logs/*.gz'` deletes the `.gz` keys in `logs/`
-and nothing below it. `--files-from` deletes exactly the keys a list names
-([Working from a list of keys](#working-from-a-list-of-keys---files-from)). A bucket that isn't a bucket name is refused (exit 2). `--dry-run` lists what it would delete
-([--dry-run](#--dry-run)).
+every key that starts with the one given. That is as text, as for `aws s3 rm --recursive`: `rm -r s3://bucket/logs`
+deletes `logs.txt` and `logs-archive/a` as well as what is in `logs/`, and `rm -r s3://bucket/logs/` only the last.
+Wildcards, `--include`, `--exclude` and `--raw` narrow either ([Wildcards and filters](#wildcards-and-filters)): `rm
+'s3://bucket/logs/*.gz'` deletes the `.gz` keys in `logs/` and nothing below it. `--files-from` deletes exactly the
+keys a list names ([Working from a list of keys](#working-from-a-list-of-keys---files-from)). A bucket that isn't a
+bucket name is refused (exit 2). `--dry-run` lists what it would delete ([--dry-run](#--dry-run)).
+
+`rm -r --all-versions` of a whole bucket, with no wildcard or filter, leaves nothing to bring back with `undelete`, so
+on a terminal it asks first, before anything is deleted: `y` or `yes` goes on, and anything else deletes nothing (exit
+`2`). `--yes` skips the question, a dry run doesn't ask, and without a terminal as stdin (a script, cron) there is no
+question and the delete goes ahead. `rb --force` never asks.
 
 `--multi-part` also aborts the in-progress multipart uploads of the keys
 `rm` selects (under its prefix with `-r`, the one key without, and matching its wildcards and filters): their parts are billed until they're aborted. `rm -r
@@ -1795,7 +1809,9 @@ Args:
 (unless the bucket's region has to be found: `--detect-region`, or no region configured), so it works for an object
 that doesn't exist yet, and the URL's permissions are those of the credentials that signed it. `--request-payer
 requester` goes into the URL, so it works on a Requester Pays bucket; `--no-sign-request` is refused (exit 2), as
-there is nothing to sign with.
+there is nothing to sign with. A URL can't outlive the credentials that signed it: when they expire before `--expires-in`,
+as temporary ones often do, a note on stderr says when. Credentials that don't say when they expire (`AWS_SESSION_TOKEN` in
+the environment) get no note.
 
 ```
       --expires-in=3600     Seconds until the URL expires: 3600 (an hour) by default, 604800 (7 days) at most. A URL signed with temporary credentials stops working when they expire, whichever is sooner.
@@ -2824,17 +2840,18 @@ find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucke
   after it. With the flag, `mv` removes a listed link to a file, never the file. A file listed through a link to a folder is
   uploaded and stays, and so does that link, with a note, as the list may not name everything in the folder. A source
   folder that is itself a link is such a link too, with a `/` after it or not: `mv` with the flag then removes nothing.
-- **A key listed twice:** `cp` skips a repeat while the same key is still being copied, so the two never write one file
-  at once; a repeat further down the list, read after that copy ended, is copied again over the first. `mv` moves each key
-  once and skips every repeat. For both, a note on stderr counts the repeats skipped, which don't fail the run. `restore`
-  restores and counts it once. `rm` sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete
-  marker. To have each key worked on exactly once, `sort -u` the list, with each path in it written one way (`./a` and `a`
-  are one file).
+- **A key listed twice:** `cp` skips a repeat while the same key is still being copied, so the two never write one
+  file at once; a repeat further down the list, read after that copy ended, is copied again over the first. `mv` moves
+  each key once and skips every repeat. For both, a note on stderr counts the repeats skipped, which don't fail the
+  run. `restore` restores and counts it once. `rm` deletes it once too, but remembers only the last million keys of
+  the list: a repeat further on than that is deleted again, which in a versioned bucket adds a delete marker. To have
+  each key worked on exactly once, `sort -u` the list, with each path in it written one way (`./a` and `a` are one
+  file).
 - **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
   GET. A slow `--max-bandwidth` on `cp` or `mv` lowers that ([Limiting bandwidth](#limiting-bandwidth---max-bandwidth)).
   `rm` sends only its deletes, up to 1,000 keys in each.
-- **Memory** doesn't grow with the list, but for what `mv` and `restore` keep: every key they have read, and `mv`'s record
-  of what it moves, as with `-r`, or `restore`'s plan.
+- **Memory** doesn't grow with the list past `rm`'s last million keys (about 60 MB), but for what `mv` and `restore`
+  keep: every key they have read, and `mv`'s record of what it moves, as with `-r`, or `restore`'s plan.
 - **Refused with it** (exit `2`): `-r`, wildcards in the source (give `--raw` if they're part of its name),
   `--include`, `--exclude`, the size and date filters, `--start-after`, `--stop-at`, `--version-id`, `--all-versions`,
   `--multi-part`, `--multi-part-only`, `--upload-id`, `--tar`, and `-` as `cp`'s source or destination.
