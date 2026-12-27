@@ -36,6 +36,9 @@ func fileSelected(sel *selection, sourceDir, path string, info os.FileInfo) bool
 func upLoadFile(sourceDir string, sel *selection, files chan<- fileJob, fileSize chan<- int64,
 	onLink func(path string)) filepath.WalkFunc {
 	return func(path string, info os.FileInfo, err error) error {
+		if isTempName(filepath.Base(path)) {
+			return skipTemp(info)
+		}
 		if err != nil {
 			zap.S().Debug(err)
 			return err // cwalk collects it and carries on; walkFiles reports it
@@ -63,6 +66,9 @@ func upLoadFile(sourceDir string, sel *selection, files chan<- fileJob, fileSize
 // when doing a full copy as opposed to a sync where we need to compare source and destination time stamps
 func upLoadFileQuiet(files chan<- fileJob) filepath.WalkFunc {
 	return func(path string, info os.FileInfo, err error) error {
+		if isTempName(filepath.Base(path)) {
+			return skipTemp(info)
+		}
 		if err != nil {
 			zap.S().Debug(err)
 			return err // cwalk collects it and carries on; walkFiles reports it
@@ -80,6 +86,18 @@ func upLoadFileQuiet(files chan<- fileJob) filepath.WalkFunc {
 	}
 }
 
+// errTempGone stands for a temporary file that went, renamed or removed by the run writing it, between cwalk's reading its
+// folder and looking at it. cwalk makes an error of any file that has, whatever the walk function says.
+var errTempGone = errors.New("a temporary file has gone")
+
+// skipTemp is the walk functions' answer for a temporary file (isTempName): info is nil for one that has gone.
+func skipTemp(info os.FileInfo) error {
+	if info == nil {
+		return errTempGone
+	}
+	return nil
+}
+
 // reportWalkErrors sends each error from a directory walk to errs, as a failed object. Walking a single file returns
 // cwalk.ErrNotDir after the file itself is handled, which isn't a failure.
 func reportWalkErrors(err error, errs chan<- copyError) {
@@ -89,6 +107,9 @@ func reportWalkErrors(err error, errs chan<- copyError) {
 	var list cwalk.WalkerErrorList
 	if errors.As(err, &list) {
 		for _, we := range list.ErrorList {
+			if we.Error() == errTempGone.Error() { // cwalk's errors can't be unwrapped
+				continue
+			}
 			errs <- copyError{error: we}
 		}
 		return

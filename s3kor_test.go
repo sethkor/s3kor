@@ -1,8 +1,10 @@
 package main
 
 import (
+	"debug/buildinfo"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -356,5 +358,29 @@ func TestAccelerateIgnored(t *testing.T) {
 		if got := accelerateIgnored(tt.srcS3, tt.destS3, tt.destProfile); got != tt.want {
 			t.Errorf("accelerateIgnored(%v, %v, %q) = %v, want %v", tt.srcS3, tt.destS3, tt.destProfile, got, tt.want)
 		}
+	}
+}
+
+// A binary go install or go build made, with no version from GoReleaser's ldflags, gives the one Go recorded in it (issue
+// 391).
+func TestVersionFromBuildInfo(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "s3kor.exe") // .exe for Windows
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	info, err := buildinfo.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := info.Main.Version
+	if want == "" || want == "(devel)" {
+		t.Skip("Go recorded no version: not a git checkout")
+	}
+	out, err := exec.Command(bin, "--version").CombinedOutput() // kingpin writes it to stderr
+	if err != nil {
+		t.Fatalf("--version: %v\n%s", err, out)
+	}
+	if got := string(out); !strings.HasPrefix(got, want+" ") || strings.Contains(got, "none") {
+		t.Errorf("--version says %q, want version %s and its commit", got, want)
 	}
 }

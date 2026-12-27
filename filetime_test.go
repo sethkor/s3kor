@@ -143,7 +143,7 @@ func TestObjectTimesRounding(t *testing.T) {
 				}
 				return os.Chtimes(name, atime, mtime)
 			}
-			o.set(path, &tt.modified)
+			o.set(path, path, &tt.modified)
 			info, err := os.Stat(path)
 			if err != nil {
 				t.Fatal(err)
