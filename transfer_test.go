@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -282,9 +283,13 @@ func TestCustomEndpointSigningRegion(t *testing.T) {
 			destProfileEnvWith(t, tt.profileConfig)
 			t.Setenv("AWS_REGION", tt.env)
 			*pCustomEndpointURL, *pRegion, *pProfile = endpoint, tt.flag, "other"
-			sess, err := getAwsSession(silentReporter{})
+			rec := &recordingReporter{}
+			sess, err := getAwsSession(rec)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if want := "using custom endpoint [" + endpoint + "] on region [" + tt.want + "]"; !slices.Contains(rec.notes, want) {
+				t.Errorf("notes %q, want %q", rec.notes, want)
 			}
 			opts := sess.s3Client().Options()
 			if got := aws.ToString(opts.BaseEndpoint); got != endpoint {

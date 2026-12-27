@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
@@ -87,6 +88,45 @@ func TestRetryerNoExpeditedCapacity(t *testing.T) {
 		Err: &smithy.GenericAPIError{Code: "ServiceUnavailable"}}
 	if !r.IsErrorRetryable(other) || retryThrottles.IsErrorThrottle(other) != aws.TrueTernary {
 		t.Error("ServiceUnavailable: want retryable, as throttling")
+	}
+}
+
+// A 503 is S3 saying slow down when S3 sent it: with an error code, or, as to a HEAD, with no body but S3's request ID.
+// One from anything else, such as a proxy with no server behind it, is any other server error (issue 391).
+func TestRetryer503WithoutCode(t *testing.T) {
+	r := newBoundedRetryer()
+	requestID := http.Header{"X-Amz-Request-Id": {"4442587FB7D0A2F9"}}
+	for _, tt := range []struct {
+		name     string
+		header   http.Header
+		body     string
+		throttle bool
+	}{
+		{"SlowDown", nil, s3Error("SlowDown"), true},
+		{"ServiceUnavailable", nil, s3Error("ServiceUnavailable"), true},
+		{"another code", nil, s3Error("ServerBusy"), true},
+		{"no body, with S3's request ID", requestID, "", true},
+		{"no body", nil, "", false},
+		{"a proxy's page", nil, "<html><head><title>503</title></head><body>No server is available</body></html>", false},
+		{"a proxy's text", nil, "upstream connect error or disconnect/reset before headers", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sess := offlineSessionWith(t, &fakeS3{answer: func(*http.Request) (int, http.Header, string) {
+				return http.StatusServiceUnavailable, tt.header.Clone(), tt.body
+			}})
+			sess.cfg.RetryMaxAttempts = 0
+			sess.cfg.Retryer = func() aws.Retryer { return aws.NopRetryer{} }
+			_, err := sess.s3Client().ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: aws.String("b")})
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if !r.IsErrorRetryable(err) {
+				t.Errorf("%v: want retryable", err)
+			}
+			if _, delayErr := r.RetryDelay(retryMaxAttemptsOther, err); (delayErr == nil) != tt.throttle {
+				t.Errorf("%v: retried past attempt %d: %v, want %v", err, retryMaxAttemptsOther, delayErr == nil, tt.throttle)
+			}
+		})
 	}
 }
 

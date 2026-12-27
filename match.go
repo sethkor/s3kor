@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -259,6 +260,15 @@ func (s *selection) matchKey(key string) bool {
 // hasPattern reports whether the source had wildcards.
 func (s *selection) hasPattern() bool {
 	return s != nil && s.pattern != nil
+}
+
+// levelOnly reports whether every key it can select is in the level that listPrefix is in, in no folder below: the
+// pattern's wildcards don't cross a /, it has no / of its own after the first of them, and -r doesn't take the folders it
+// matches.
+func (s *selection) levelOnly() bool {
+	return s.hasPattern() && !s.folders && !slices.ContainsFunc(s.pattern.parts, func(p globPart) bool {
+		return p.slash || strings.Contains(p.text, "/")
+	})
 }
 
 // listPrefix is the prefix to list for a source whose URL is u (after resolveSelection).

@@ -186,8 +186,14 @@ Flags:
                                  (chatty marks each line (dryrun)) and change
                                  nothing
   -q, --[no-]quiet               Print nothing but errors: --output=silent.
-  -r, --[no-]recursive           Recurisvley delete
+  -r, --[no-]recursive           Delete every key that starts with the one
+                                 given: s3://bucket/logs takes logs.txt and
+                                 logs-archive/ too, s3://bucket/logs/ only what
+                                 is in the folder
       --[no-]all-versions        Delete all versions and delete markers
+      --[no-]yes                 Don't ask before -r --all-versions deletes
+                                 a whole bucket's contents; it asks only on a
+                                 terminal
       --[no-]multi-part          Also abort the in-progress multipart uploads of
                                  the keys rm selects
       --[no-]multi-part-only     Only abort the multipart uploads in progress

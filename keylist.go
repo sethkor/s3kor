@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -497,8 +498,8 @@ func newListDeleter(detectRegion bool, source string, rep reporter, threads int,
 
 // deleteListed deletes list's keys, in batches of up to deleteBatchSize. S3 answers a delete of a key that isn't there
 // as any other (and in a versioned bucket gives it a delete marker), and asking first would cost a request, and read
-// access, for each key; so such a key counts as deleted, as with rm of one key, and a note says so. A key twice in one
-// batch is sent once. When the list can't be read to its end, the batch not yet sent isn't deleted.
+// access, for each key; so such a key counts as deleted, as with rm of one key, and a note says so. A key that the list
+// has again is sent once (recentKeys). When the list can't be read to its end, the batch not yet sent isn't deleted.
 func (bd *BucketDeleter) deleteListed(list *keyList) error {
 	bd.rep.start(layoutCount)
 	bd.ewg.Add(1)
@@ -507,28 +508,23 @@ func (bd *BucketDeleter) deleteListed(list *keyList) error {
 
 	prefix := strings.TrimPrefix(bd.source.Path, "/")
 	var batch []types.Object
-	inBatch := map[string]bool{}
+	recent := &recentKeys{most: maxRecentKeys}
 	sent := false
 	send := func() {
 		if len(batch) > 0 {
 			bd.objects <- batch
 			batch, sent = nil, true
-			clear(inBatch)
 		}
 	}
 	err := list.each(func(item string) {
 		key, err := listedKey(prefix, item)
-		if err == nil {
-			err = deletableKey(key)
-		}
 		if err != nil {
 			bd.errors <- deleteError{error: listedKeyError(s3URI(bd.source.Host, key), err)}
 			return
 		}
-		if inBatch[key] {
+		if !recent.add(key) {
 			return
 		}
-		inBatch[key] = true
 		batch = append(batch, types.Object{Key: aws.String(key)})
 		if len(batch) == deleteBatchSize {
 			send()
@@ -559,16 +555,40 @@ func (bd *BucketDeleter) deleteListed(list *keyList) error {
 	return nil
 }
 
-// deletableKey refuses a key with a character that XML 1.0, and so a DeleteObjects request, can't carry: the SDK sends
-// U+FFFD in its place, which names another key.
-func deletableKey(key string) error {
-	for _, r := range key {
-		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF {
-			return fmt.Errorf("the key has the character %U, which a DeleteObjects request can't carry: delete it on its "+
-				"own (rm without --files-from)", r)
-		}
+// maxRecentKeys is how many keys rm --files-from remembers. At about 60 bytes each that is some 60 MB at most, and only
+// for a list that long.
+const maxRecentKeys = 1_000_000
+
+// recentKeys is the last most keys of a list, so that a repeat among them is left out while the memory stays bounded. It
+// keeps a hash of each, long enough that two keys never share one: a key taken for another wouldn't be deleted.
+type recentKeys struct {
+	most   int
+	seen   map[keyHash]struct{}
+	order  []keyHash // as added; once there are most, a ring
+	oldest int       // in order, then
+}
+
+type keyHash [16]byte
+
+// add remembers key, in place of the oldest once there are most, and reports whether it is a new one.
+func (r *recentKeys) add(key string) bool {
+	sum := sha256.Sum256([]byte(key))
+	h := keyHash(sum[:len(keyHash{})])
+	if _, ok := r.seen[h]; ok {
+		return false
 	}
-	return nil
+	if r.seen == nil {
+		r.seen = map[keyHash]struct{}{}
+	}
+	r.seen[h] = struct{}{}
+	if len(r.order) < r.most {
+		r.order = append(r.order, h)
+		return true
+	}
+	delete(r.seen, r.order[r.oldest])
+	r.order[r.oldest] = h
+	r.oldest = (r.oldest + 1) % r.most
+	return true
 }
 
 // planKeys is planListed for --files-from: it reads each listed key with a HeadObject, --concurrent at once, whatever

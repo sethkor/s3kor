@@ -2,15 +2,19 @@ package main
 
 import (
 	"errors"
+	"os"
+	"strings"
 
 	"github.com/alecthomas/kingpin/v2"
 )
 
 // rm's flags and arguments; rm itself is made in the command table (commands.go).
 var (
-	rmQuiet         = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
-	rmRecursive     = rm.Flag("recursive", "Recurisvley delete").Short('r').Default("false").Bool()
+	rmQuiet     = rm.Flag("quiet", "Print nothing but errors: --output=silent.").Short('q').Default("false").Bool()
+	rmRecursive = rm.Flag("recursive", "Delete every key that starts with the one given: s3://bucket/logs takes logs.txt and "+
+		"logs-archive/ too, s3://bucket/logs/ only what is in the folder").Short('r').Default("false").Bool()
 	rmAllVersions   = rm.Flag("all-versions", "Delete all versions and delete markers").Default("false").Bool()
+	rmYes           = rm.Flag("yes", "Don't ask before -r --all-versions deletes a whole bucket's contents; it asks only on a terminal").Default("false").Bool()
 	rmMultiParts    = rm.Flag("multi-part", "Also abort the in-progress multipart uploads of the keys rm selects").Default("false").Bool()
 	rmMultiPartOnly = rm.Flag("multi-part-only", "Only abort the multipart uploads in progress that rm selects, and delete no object").Default("false").Bool()
 	rmUploadID      = uploadIDFlag(rm.Flag("upload-id", "With --multi-part-only, abort the upload with this ID alone (ls --multi-part gives them)").PlaceHolder("ID"))
@@ -95,7 +99,29 @@ func runRm(sess *awsSession, rep reporter) error {
 		deleter.abortOnly = *rmMultiPartOnly
 		deleter.uploadID = *rmUploadID
 		deleter.lister.serial = !*rmParallelListing
+		if !*rmYes && isConsole(os.Stdin) {
+			err = asSetupError(confirmEmpty(deleter, terminalAsker(os.Stdin, os.Stderr, true)))
+		}
+	}
+	if err == nil {
 		err = deleter.delete()
 	}
 	return err
+}
+
+// confirmEmpty asks before a delete that leaves nothing of a bucket's contents, and nothing to bring it back from: -r
+// --all-versions of the whole bucket, with no filter. Its error is the refusal; there is none where it needn't ask, as
+// in a dry run. Unlike restore, rm without a terminal doesn't ask at all, so that no script stops working.
+func confirmEmpty(bd *BucketDeleter, ask asker) error {
+	if !bd.recursive || bd.versions == nil || bd.sel != nil || bd.dryRun || strings.TrimPrefix(bd.source.Path, "/") != "" {
+		return nil
+	}
+	ok, err := ask("Delete every version of every object in s3://" + bd.source.Host + ", for good?")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("not confirmed: nothing deleted")
+	}
+	return nil
 }

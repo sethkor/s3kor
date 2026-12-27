@@ -19,6 +19,7 @@ import (
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -181,8 +182,9 @@ func newBoundedRetryer() boundedRetryer {
 	}
 }
 
-// retryThrottles is what gets retryMaxAttempts: the SDK's throttle errors (SlowDown among them), any 503, which is how
-// S3 says slow down, but noRetryCodes' (never retried at all), and MinIO's SlowDownWrite and SlowDownRead.
+// retryThrottles is what gets retryMaxAttempts: the SDK's throttle errors (SlowDown among them), any 503 of S3's
+// (sentByS3), which is how it says slow down, but noRetryCodes' (never retried at all), and MinIO's SlowDownWrite and
+// SlowDownRead.
 var retryThrottles = retry.IsErrorThrottles(append([]retry.IsErrorThrottle{
 	retry.IsErrorThrottleFunc(func(err error) aws.Ternary {
 		if noRetry(err) {
@@ -193,12 +195,25 @@ var retryThrottles = retry.IsErrorThrottles(append([]retry.IsErrorThrottle{
 	retry.ThrottleErrorCode{Codes: map[string]struct{}{"SlowDownWrite": {}, "SlowDownRead": {}}},
 	retry.IsErrorThrottleFunc(func(err error) aws.Ternary {
 		var status interface{ HTTPStatusCode() int }
-		if errors.As(err, &status) && status.HTTPStatusCode() == http.StatusServiceUnavailable {
+		if errors.As(err, &status) && status.HTTPStatusCode() == http.StatusServiceUnavailable && sentByS3(err) {
 			return aws.TrueTernary
 		}
 		return aws.UnknownTernary
 	}),
 }, retry.DefaultThrottles...))
+
+// sentByS3 reports whether err, a 503, is an S3 server's: it has an error code, or, as the answer to a HEAD, no body but
+// a request ID. A proxy or load balancer with no server behind it gives neither. For a body with no code the SDK makes one
+// up from the status, with the status's text as the message.
+func sentByS3(err error) bool {
+	var ae smithy.APIError
+	if errors.As(err, &ae) && ae.ErrorCode() != "" && ae.ErrorMessage() != http.StatusText(http.StatusServiceUnavailable) {
+		return true
+	}
+	var re *smithyhttp.ResponseError
+	return errors.As(err, &re) && re.Response != nil && re.Response.Response != nil &&
+		re.Response.Header.Get("X-Amz-Request-Id") != ""
+}
 
 // noRetryCodes are errors no retry soon can fix, though S3 sends them with a 503, its slow-down status:
 // GlacierExpeditedRetrievalNotAvailable is a restore at tier Expedited when S3 has no Expedited capacity, which
@@ -268,10 +283,14 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		// (the transfer manager's parts of a large object, dest.go's chunks), and logs a line to stderr for every
 		// response it skips (https://github.com/sethkor/s3kor/issues/73).
 		o.DisableLogOutputChecksumValidationSkipped = true
+		if aws.IsCredentialsProvider(o.Credentials, (*aws.AnonymousCredentials)(nil)) { // --no-sign-request
+			o.ExpressCredentials = noExpressCredentials{}
+		}
 		if s.requestPayer {
 			withRequestPayer(o)
 		}
 		listWholeFolders(o)
+		urlEncodeListings(o)
 		traceListing(o)
 		if n := maxConnections(runtime.GOOS, threadLimit()); n > 0 {
 			limitConnections(o, n)
@@ -293,14 +312,11 @@ func withRegion(region string) func(*s3.Options) {
 	return func(o *s3.Options) { o.Region = region }
 }
 
-// getAwsConfig gives the config's load options; a custom endpoint is noted to rep. Without --region, the region is the
-// SDK's to find (AWS_REGION, the profile), with a custom endpoint too (https://github.com/sethkor/s3kor/issues/389).
-func getAwsConfig(rep reporter) []func(*config.LoadOptions) error {
+// getAwsConfig gives the config's load options. Without --region, the region is the SDK's to find (AWS_REGION, the
+// profile), with a custom endpoint too (https://github.com/sethkor/s3kor/issues/389).
+func getAwsConfig() []func(*config.LoadOptions) error {
 	opts := []func(*config.LoadOptions) error{withRetries(), withSDKLog()}
 
-	if pCustomEndpointURL != nil && *pCustomEndpointURL != "" {
-		rep.note(fmt.Sprintf("using custom endpoint [%+v] on region [%+v]", *pCustomEndpointURL, *pRegion))
-	}
 	if pRegion != nil && *pRegion != "" {
 		opts = append(opts, config.WithRegion(*pRegion))
 	}
@@ -327,8 +343,10 @@ func withEndpointRegion(sess *awsSession) {
 	}
 }
 
+// getAwsSession is the session of --profile, or of the default credentials; a custom endpoint is noted to rep, with the
+// region that requests to it are signed for.
 func getAwsSession(rep reporter) (*awsSession, error) {
-	opts := append(getAwsConfig(rep), accessLoadOptions(*pNoVerifySSL, *pNoSignRequest)...)
+	opts := append(getAwsConfig(), accessLoadOptions(*pNoVerifySSL, *pNoSignRequest)...)
 	warnNoVerifySSL(*pNoVerifySSL)
 	if *pProfile != "" {
 		opts = append(opts, config.WithSharedConfigProfile(*pProfile))
@@ -345,6 +363,9 @@ func getAwsSession(rep reporter) (*awsSession, error) {
 	sess := &awsSession{cfg: cfg, requestPayer: *pRequestPayer != "", insecure: *pNoVerifySSL}
 	withCustomEndpoint(sess)
 	withEndpointRegion(sess)
+	if sess.endpoint != nil {
+		rep.note(fmt.Sprintf("using custom endpoint [%s] on region [%s]", *sess.endpoint, sess.cfg.Region))
+	}
 	return sess, nil
 }
 
@@ -419,7 +440,11 @@ func switchCommand(command string) (err error) {
 	rep := newReporter(mode, stdout, os.Stderr, color)
 	jsonRep, _ := rep.(*jsonReporter)
 	if jsonRep != nil {
-		defer func() { jsonRep.end(err) }() // a summary even after a setup error; ls's listing error
+		defer func() { // a summary even after a setup error; ls's listing error
+			if werr := jsonRep.end(err); werr != nil && err == nil {
+				err = fmt.Errorf("writing the output: %w", werr)
+			}
+		}()
 	}
 	if *pDryRun {
 		// mb, rb and mv change things but have no dry run: refused rather than run for real. (mv's reporter deletes
