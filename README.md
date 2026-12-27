@@ -2161,8 +2161,9 @@ The safety rules:
 junctions, which are treated as links throughout. If there were any, a note on stderr says how many, and the exit code
 isn't affected. A link that `--exclude` leaves out isn't counted, unless an `--include` comes after that `--exclude`: the
 link may lead to a folder with files the `--include` selects. `--output=silent` has no note, except from `compare`. A source folder that is
-itself a link is skipped too: give the folder it points to. (`aws s3 cp` and `aws s3 sync` follow links unless given
-`--no-follow-symlinks`.)
+itself a link is skipped too, with a `/` after it or not: give the folder it points to. As nothing would then be left in
+the source, `sync --delete` and `compare` refuse one (exit `2`). (`aws s3 cp` and `aws s3 sync` follow links unless
+given `--no-follow-symlinks`.)
 
 With `--follow-symlinks` a link is taken as what it points to, under the link's own name: `photos/new`, a link to
 `/data/2026`, is copied as `photos/new/...`. The size and date filters go by the file, not the link.
@@ -2188,9 +2189,11 @@ With `--follow-symlinks` a link is taken as what it points to, under the link's 
   any failure, deletes nothing if a folder disappears. But a linked folder that is empty when it is read, such as the
   mount point of a disk that isn't mounted, is an empty folder, whose keys go: `--max-delete` limits that.
 
-`--follow-symlinks` is for a local source: from S3 it has no effect, and a note says so. A download still writes
-through a link in the destination folder. Without `-r`, a link given as the source of `cp` or `mv` is always followed,
-if it points to a file.
+`--follow-symlinks` is for a local source: from S3 it has no effect, and a note says so. A local destination folder that
+is itself a link is always followed: `sync` and `compare` compare with the files in the folder it leads to, downloads go
+there, and `sync --delete` deletes there; one that leads nowhere is a failure. A download still writes through a link in
+the destination folder, though what is behind one isn't compared or deleted. Without `-r`, a link given as the source of
+`cp` or `mv` is always followed, if it points to a file.
 
 With `--files-from`, a listed path that is a link, or goes through one, needs `--follow-symlinks` too, or fails
 ([Working from a list of keys](#working-from-a-list-of-keys---files-from)). No link is a loop there, as a listed path has
@@ -2247,9 +2250,8 @@ Some syncs hold the destination's whole listing in memory and look each source u
 
 - to or from a directory bucket, which lists its keys in no particular order;
 - S3 to S3, when the source has a key just below its folder that starts with `/` (copied without it, so out of order);
-- S3 to a local folder, when the destination folder is a symbolic link, or the source's folder isn't a path as it
-  stands (`a//b/`), or is there under another spelling (`P/` for the source's `p/`, on a file system that ignores
-  case);
+- S3 to a local folder, when the source's folder isn't a path as it stands (`a//b/`), or is there under another spelling
+  (`P/` for the source's `p/`, on a file system that ignores case);
 - from a local source that isn't a folder.
 
 `--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order: without it, such
