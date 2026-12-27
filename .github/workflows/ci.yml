@@ -69,13 +69,25 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: golangci-lint's version
+        id: version
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          version=$(sed -n 's|^ *image: golangci/golangci-lint:\(v[0-9.]*\)$|\1|p' tools/compose.yml)
+          [ -n "$version" ] || { echo "::error::no golangci-lint version in tools/compose.yml"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      # Once per test build tag: the two don't build together (.golangci.yml).
       - if: needs.changes.outputs.code == 'true'
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          # Dependabot bumps the action's SHA but not this input, nor govulncheck's version below: update both by hand
-          # with release.yml's GoReleaser pin (latest: gh release view -R golangci/golangci-lint, and
-          # go list -m golang.org/x/vuln@latest).
-          version: v2.16.0
+          version: ${{ steps.version.outputs.version }}
+          args: --build-tags integration
+      - if: needs.changes.outputs.code == 'true'
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ steps.version.outputs.version }}
+          args: --build-tags awsintegration
+          skip-cache: true # the step above has restored it, and saves it
 
   govulncheck:
     needs: changes
@@ -91,7 +103,7 @@ jobs:
         with:
           go-version-file: go.mod
       - if: needs.changes.outputs.code == 'true'
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+        run: make vuln
 
   changes:
     # Whether a pull request changes anything but Markdown: one that doesn't skips the integration tests (the
@@ -136,26 +148,14 @@ jobs:
       matrix:
         include:
           - backend: seaweedfs
-            # Its default command, `weed mini -dir=/data`, serves S3 on 8333 and creates the access key from the env.
-            image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
             port: 8333
           - backend: moto
-            # moto_server serves every AWS API on 5000, S3 included, and takes any access key.
-            image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
             port: 5000
     runs-on: ubuntu-latest
     # go test's -timeout below is 18m, under the job's 22 minutes with room for checkout, setup-go, the server wait
     # (up to 2 minutes), compiling the tests and TestMain's go build -race, so a hang prints its goroutines before the
     # job is killed. A whole run takes about 3 to 4 minutes, the tests running in parallel.
     timeout-minutes: 22
-    services:
-      s3:
-        image: ${{ matrix.image }}
-        ports:
-          - ${{ matrix.port }}:${{ matrix.port }}
-        env:
-          AWS_ACCESS_KEY_ID: s3kor-test
-          AWS_SECRET_ACCESS_KEY: s3kor-test-secret
     env:
       S3KOR_TEST_BACKEND: ${{ matrix.backend }}
       S3KOR_TEST_ENDPOINT: http://127.0.0.1:${{ matrix.port }}
@@ -168,8 +168,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Wait for the S3 server
+      - name: Start the S3 server and wait for it
         run: |
+          docker compose -f tools/compose.yml up -d "$S3KOR_TEST_BACKEND"
           for _ in $(seq 60); do
             if curl -s -o /dev/null "$S3KOR_TEST_ENDPOINT/"; then exit 0; fi
             sleep 2
@@ -177,9 +178,11 @@ jobs:
           echo "$S3KOR_TEST_BACKEND isn't answering at $S3KOR_TEST_ENDPOINT" >&2
           exit 1
       - run: aws --version
-      # The aws CLI (preinstalled on the runner) sets up and checks the buckets; the logs of the service container
-      # are printed when the job stops it.
+      # The aws CLI (preinstalled on the runner) sets up and checks the buckets.
       - run: go test -tags integration -count=1 -parallel 8 -timeout 18m -v -run '^TestIntegration' .
+      - name: The S3 server's log
+        if: always()
+        run: docker compose -f tools/compose.yml logs "$S3KOR_TEST_BACKEND"
 
   integration:
     # The check the branch ruleset requires, under the name it had before the matrix: a matrix job's checks are named

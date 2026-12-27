@@ -43,7 +43,7 @@ When they do open:
 `integration_test.go` runs every command, as the built binary, against a real S3 API: copies up, down and S3 to S3,
 sync in each direction (a repeat sync must transfer nothing), rm (with `--all-versions` and `--multi-part`), undelete,
 ls, and an object large enough to go in parts; `integration_combo_test.go` runs the flags in combination. CI runs them against two
-servers in service containers, [SeaweedFS](https://github.com/seaweedfs/seaweedfs), which checks SigV4 signatures, and
+servers in containers, [SeaweedFS](https://github.com/seaweedfs/seaweedfs), which checks SigV4 signatures, and
 [moto](https://github.com/getmoto/moto), which follows S3's own behaviour more closely (Content-Type, conditional
 writes, versioning): the `integration (seaweedfs)` and `integration (moto)` jobs, which the `integration` check
 requires both of. `S3KOR_TEST_BACKEND` (`seaweedfs` or `moto`) names the server, so a test one can't run is skipped
@@ -69,14 +69,14 @@ To run them locally, start a throwaway S3 server (never point them at a real AWS
 delete objects), install the aws CLI, then:
 
 ```
-docker run --rm -p 8333:8333 -e AWS_ACCESS_KEY_ID=s3kor-test -e AWS_SECRET_ACCESS_KEY=s3kor-test-secret chrislusf/seaweedfs:4.57
+docker compose -f tools/compose.yml up seaweedfs
 S3KOR_TEST_BACKEND=seaweedfs S3KOR_TEST_ENDPOINT=http://127.0.0.1:8333 AWS_ACCESS_KEY_ID=s3kor-test AWS_SECRET_ACCESS_KEY=s3kor-test-secret make integration
 ```
 
 or with moto, which takes any access key:
 
 ```
-docker run --rm -p 5000:5000 motoserver/moto:5.2.7
+docker compose -f tools/compose.yml up moto
 S3KOR_TEST_BACKEND=moto S3KOR_TEST_ENDPOINT=http://127.0.0.1:5000 AWS_ACCESS_KEY_ID=s3kor-test AWS_SECRET_ACCESS_KEY=s3kor-test-secret make integration
 ```
 
@@ -492,8 +492,8 @@ the requests on new connections, and when the first started and the last ended: 
 parallel listing must speed up has a `Faster` bound ([listing.go](internal/stagingset/listing.go)): the job also fails
 if `du` or `compare` on the branch takes more than that fraction of its own `ls`'s time (`ls` lists serially in every
 build), so a threshold that judges a level mostly small too early, and lists it serially, fails the run instead of
-passing as no slower than `master`. The bound holds once the branch traces its listing; a layout it left no trace of
-fails too.
+passing as no slower than `master`. Such a layout with no trace fails too, unless it's a baseline run of a branch that
+traces nothing at all.
 
 What `du` should do with each, in a build with the parallel listing ([PR
 194](https://github.com/sethkor/s3kor/pull/194); before it, `du` lists every layout serially, as `ls` does):

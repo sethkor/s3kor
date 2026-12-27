@@ -1,4 +1,6 @@
 # golangci-lint v2: the default linters (errcheck, govet, ineffassign, staticcheck, unused).
+# Run it once with each test build tag (make lint, ci.yml), which can't be set here: integration and awsintegration each
+# have a TestMain, so they don't build together.
 version: "2"
-run:
-  build-tags: [integration] # lint integration_test.go too
+formatters:
+  enable: [gofmt]

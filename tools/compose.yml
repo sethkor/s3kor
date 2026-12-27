@@ -1,0 +1,21 @@
+# Versions that Dependabot can bump here (its docker-compose ecosystem), but not in the workflows that use them.
+services:
+  # CI's integration test servers (ci.yml, integration-backend), and for a local run: CONTRIBUTING.md, "Integration
+  # tests". Its default command, `weed mini -dir=/data`, serves S3 on 8333 and creates the access key from the env.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    ports: ["127.0.0.1:8333:8333"]
+    environment: # a test key for a throwaway server, not a secret
+      AWS_ACCESS_KEY_ID: s3kor-test
+      AWS_SECRET_ACCESS_KEY: s3kor-test-secret
+  # moto_server serves every AWS API on 5000, S3 included, and takes any access key.
+  moto:
+    image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+    ports: ["127.0.0.1:5000:5000"]
+  # Never run: ci.yml and release.yml read these two versions, and their actions download the release of that version.
+  golangci-lint:
+    image: golangci/golangci-lint:v2.16.0
+    profiles: [version-only]
+  goreleaser:
+    image: goreleaser/goreleaser:v2.20.6
+    profiles: [version-only]
