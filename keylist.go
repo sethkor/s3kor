@@ -20,8 +20,8 @@ import (
 
 // --files-from: cp, mv, rm and restore work on a list of keys rather than on a listing
 // (https://github.com/sethkor/s3kor/issues/371). The list is read as it is worked on, never held whole, though
-// restore keeps the keys it has read (planKeys). An empty one does nothing: no code here falls back to the source's
-// prefix, which would be everything under it.
+// restore (planKeys) and mv (listedRepeats) keep the keys they have read. An empty one does nothing: no code here falls
+// back to the source's prefix, which would be everything under it.
 
 const (
 	// maxListedItem is the longest line (or NUL-separated item) of a list: over any S3 key (maxKeyLength) or local path,
@@ -269,8 +269,62 @@ var errNoSuchObject = errors.New("no such object (or bucket)")
 func withKeyList(list *keyList) copierOption {
 	return func(cp *BucketCopier) error {
 		cp.list = list
+		if list != nil {
+			cp.repeats = &listedRepeats{taken: map[string]bool{}}
+		}
 		return nil
 	}
+}
+
+// listedRepeats skips a key (or a local source's path) that the list has again while it is still being copied: two
+// downloads would write one file at once, and one that failed could remove or empty the file the other had finished
+// (https://github.com/sethkor/s3kor/issues/381). Only the keys read and not yet ended are kept, so cp's memory doesn't
+// grow with the list; one listed again after its copy ended is copied again, over the first. mv sets once, and keeps
+// them all: the source has gone by then, so the second would only fail. A nil one, without a list, does nothing.
+type listedRepeats struct {
+	once bool // set before the copy starts
+
+	mu      sync.Mutex
+	taken   map[string]bool
+	skipped int64
+}
+
+// take reports whether key is to be copied, and if not counts it as skipped. Every key taken needs an ended.
+func (r *listedRepeats) take(key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.taken[key] {
+		r.skipped++
+		return false
+	}
+	r.taken[key] = true
+	return true
+}
+
+// ended says that the copy of key has ended, or failed before it started, so that cp can take it again.
+func (r *listedRepeats) ended(key string) {
+	if r == nil || r.once {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.taken, key)
+}
+
+// note says how many repeats were skipped; "" for none.
+func (r *listedRepeats) note() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.skipped == 0:
+		return ""
+	case r.once:
+		return plural(r.skipped, "repeat") + " in the --files-from list skipped: mv takes each key once"
+	}
+	return plural(r.skipped, "repeat") + " in the --files-from list skipped, as the same key was still being copied"
 }
 
 // findObjects gives the S3 source's objects to the copy: the listing's, or --files-from's.
@@ -284,7 +338,7 @@ func (cp *BucketCopier) findObjects() {
 
 // headListed gives each object of the list to cp.srcObjects as a listing's page of one: a copy needs its size and
 // ETag, so each is read with a HeadObject, --concurrent of them at once. A key that isn't there, or can't be read, is a
-// failure of its own.
+// failure of its own. One listed again is left out before its HeadObject (listedRepeats).
 func (cp *BucketCopier) headListed() {
 	defer close(cp.srcObjects) // after every failure is sent: the copy closes cp.errors once this is read to its end
 	defer close(cp.sizeChan)
@@ -292,6 +346,9 @@ func (cp *BucketCopier) headListed() {
 	heads := make(semaphore, cp.srcLister.threads)
 	var wg sync.WaitGroup
 	err := cp.list.each(func(item string) {
+		if !cp.repeats.take(prefix + item) {
+			return
+		}
 		heads.acquire(1)
 		wg.Add(1)
 		go func() {
@@ -299,6 +356,7 @@ func (cp *BucketCopier) headListed() {
 			defer heads.release(1)
 			object, err := headListedKey(cp.svc, cp.source.Host, prefix, item)
 			if err != nil {
+				cp.repeats.ended(prefix + item)
 				cp.errors <- copyError{error: err}
 				return
 			}
@@ -339,8 +397,14 @@ func (cp *BucketCopier) findFiles() {
 	defer close(cp.files) // after every failure is sent, as walkFiles
 	defer close(cp.fileCounter)
 	err := cp.list.each(func(item string) {
+		// Taken before listedFile looks: mv may have removed the file by the time a repeat is read.
+		path := listedPath(item)
+		if !cp.repeats.take(path) {
+			return
+		}
 		file, err := listedFile(cp.source.Path, item, cp.links.follow)
 		if err != nil {
+			cp.repeats.ended(path)
 			cp.errors <- copyError{error: err}
 			return
 		}
@@ -353,6 +417,17 @@ func (cp *BucketCopier) findFiles() {
 	if err != nil {
 		cp.errors <- copyError{error: err}
 	}
+}
+
+// listedPath is item as listedFile cleans it (fileJob.path), so ./a and a are one file's. One ending in a separator,
+// which listedFile refuses as a folder's, keeps it: it must not stand for the file.
+func listedPath(item string) string {
+	path := filepath.FromSlash(item)
+	clean := filepath.Clean(path)
+	if os.IsPathSeparator(path[len(path)-1]) && !os.IsPathSeparator(clean[len(clean)-1]) {
+		clean += string(filepath.Separator)
+	}
+	return clean
 }
 
 // listedFile is the file that item names under the local folder dir, as the walk would give it: its path relative to

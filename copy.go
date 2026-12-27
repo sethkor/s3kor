@@ -153,6 +153,8 @@ type BucketCopier struct {
 
 	// list, when set (--files-from), is what to copy, rather than what is under the source (keylist.go).
 	list *keyList
+	// repeats is what of list has been taken, so that a key listed again isn't copied twice at once; nil without a list.
+	repeats *listedRepeats
 
 	// single is set for cp and mv without -r whose source names one file or one key (no wildcard, not a bucket, not
 	// ending in /), and toName when the destination then names the copy itself rather than a folder to put it in
@@ -412,6 +414,7 @@ func listingErrors(listers ...*BucketLister) []copyError {
 func (cp *BucketCopier) copyFile(file fileJob) {
 	var logger = zap.S()
 
+	defer cp.repeats.ended(file.path)
 	local, key := cp.uploadPaths(file)
 	if cp.notStarted(local) {
 		return
@@ -530,6 +533,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 
 	return func(object types.Object) {
 		defer cp.threads.release(1) // deferred first, so given back last
+		defer cp.repeats.ended(aws.ToString(object.Key))
 		large := cp.sizes.isLargeDownload(object.Size)
 		if large {
 			defer cp.downloadParts.release(cp.sizes.downloadPartSlots(aws.ToInt64(object.Size)))
@@ -994,6 +998,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		defer cp.threads.release(1)
 		copyInput := copyTemplate
 		key := aws.ToString(object.Key)
+		defer cp.repeats.ended(key)
 		size := aws.ToInt64(object.Size)
 		if cp.notStarted(s3URI(cp.source.Host, key)) {
 			return
@@ -1272,6 +1277,9 @@ func (cp *BucketCopier) copy() error {
 // failures, or nil.
 func (cp *BucketCopier) finish(listers ...*BucketLister) error {
 	cp.linkNotes()
+	if note := cp.repeats.note(); note != "" {
+		cp.rep.note(note)
+	}
 	for _, l := range listers {
 		if note := l.filteredOutNote(); note != "" {
 			cp.rep.note(note)

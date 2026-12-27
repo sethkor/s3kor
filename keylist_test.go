@@ -14,7 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 )
 
 // keyListFlagNames are the flags of keyListFlagsFor, for TestFlagsUnchanged.
@@ -720,13 +723,137 @@ func TestFilesFromLinks(t *testing.T) {
 	})
 }
 
-// mv from S3 deletes the listed sources alone, once each is copied; one listed twice moves once and fails once, and is
-// never lost.
+// A key listed again while its copy is still running is neither read nor copied a second time, and a note counts it.
+func TestFilesFromRepeats(t *testing.T) {
+	src := t.TempDir()
+	for _, name := range []string{"twice", "later"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, list, source, dest, copied string }{
+		{"download", "twice\ntwice\ntwice\nlater\n", "s3://b/p/", t.TempDir(), "GET /b/p/twice"},
+		{"S3 to S3", "twice\ntwice\ntwice\nlater\n", "s3://b/p/", "s3://c/", "PUT /c/twice"},
+		{"upload", "twice\n./twice\n.//twice\nlater\n", src, "s3://c/", "PUT /c/twice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub, rec := newListedS3("b/p/twice", "b/p/later"), &recordingReporter{}
+			// The copy of twice waits for the first request about later, which the list has after every repeat.
+			later := make(chan struct{})
+			var once sync.Once
+			var copies, heads atomic.Int32
+			stub.fake.answer = func(r *http.Request) (int, http.Header, string) {
+				switch request := r.Method + " " + r.URL.Path; {
+				case strings.HasSuffix(r.URL.Path, "/later"):
+					once.Do(func() { close(later) })
+				case request == tc.copied:
+					copies.Add(1)
+					<-later
+				case request == "HEAD /b/p/twice":
+					heads.Add(1)
+				}
+				return stub.answer(r)
+			}
+			if err := runListed(t, stub.fake, rec, strings.NewReader(tc.list), "cp", "--files-from", "-", tc.source, tc.dest); err != nil {
+				t.Fatal(err)
+			}
+			if copies.Load() != 1 || heads.Load() > 1 {
+				t.Errorf("twice was copied %d times and read %d times, want once", copies.Load(), heads.Load())
+			}
+			if len(rec.events) != 2 || rec.objects != 2 {
+				t.Errorf("%d events, %d objects found; want 2 of each", len(rec.events), rec.objects)
+			}
+			if !slices.ContainsFunc(rec.notes, func(n string) bool { return strings.HasPrefix(n, "2 repeats in the --files-from list") }) {
+				t.Errorf("notes %q, want one counting 2 repeats", rec.notes)
+			}
+		})
+	}
+}
+
+// cp keeps only the keys whose copy hasn't ended, so its memory doesn't grow with the list; mv keeps them all.
+func TestListedRepeats(t *testing.T) {
+	r := &listedRepeats{taken: map[string]bool{}}
+	if !r.take("a") || r.take("a") || !r.take("b") {
+		t.Error("want a taken once, and b")
+	}
+	r.ended("a")
+	if !r.take("a") {
+		t.Error("a wasn't taken again after its copy ended")
+	}
+	if note := r.note(); !strings.HasPrefix(note, "1 repeat in") {
+		t.Errorf("note %q, want 1 repeat", note)
+	}
+	r = &listedRepeats{once: true, taken: map[string]bool{}}
+	r.take("a")
+	r.ended("a")
+	if r.take("a") {
+		t.Error("mv took a again")
+	}
+	for item, want := range map[string]string{"./a//b": "a/b", "a/b": "a/b", "a/b/": "a/b/", "a/../b": "b", "/": "/"} {
+		if got := listedPath(item); got != filepath.FromSlash(want) {
+			t.Errorf("listedPath(%q) = %q, want %q", item, got, want)
+		}
+	}
+}
+
+// cp forgets a listed key once its copy is done or has failed, it isn't there, or a dry run has reported it, whichever
+// way it is copied.
+func TestListedRepeatsEnd(t *testing.T) {
+	stub := newListedS3("b/p/a", "b/p/refused")
+	answer := func(r *http.Request) (int, http.Header, string) {
+		if strings.HasSuffix(r.URL.Path, "/refused") && r.Method != http.MethodHead {
+			return 403, nil, s3Error("AccessDenied")
+		}
+		return stub.answer(r)
+	}
+	src := t.TempDir()
+	for _, name := range []string{"a", "refused"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, source, dest string
+		remote, dryRun     bool
+	}{
+		{name: "download", source: "s3://b/p/", dest: t.TempDir()},
+		{name: "S3 to S3", source: "s3://b/p/", dest: "s3://c/"},
+		{name: "through this machine", source: "s3://b/p/", dest: "s3://c/", remote: true},
+		{name: "upload", source: src, dest: "s3://c/"},
+		{name: "dry run", source: "s3://b/p/", dest: t.TempDir(), dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := newKeyList(stdio, strings.NewReader("a\nrefused\ngone\n"), false)
+			cp, err := NewBucketCopier(false, tc.source, tc.dest, 4, nil, offlineSessionWith(t, &fakeS3{answer: answer}),
+				transfermanager.UploadObjectInput{}, "", true, false, withKeyList(list))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.remote {
+				cp.serverSide = false // as --dest-profile
+			}
+			cp.dryRun = tc.dryRun
+			waitOrFail(t, func() { err = cp.copy() })
+			if err == nil {
+				t.Error("want gone failed")
+			}
+			if len(cp.repeats.taken) != 0 {
+				t.Errorf("still kept after the copy: %v", cp.repeats.taken)
+			}
+		})
+	}
+}
+
+// mv from S3 deletes the listed sources alone, once each is copied; one listed again is skipped with a
+// note, however long after.
 func TestMvFilesFromS3(t *testing.T) {
-	stub := newListedS3("b/p/a", "b/p/twice", "b/p/stays")
-	err := runListed(t, stub.fake, nil, strings.NewReader("a\ntwice\ntwice\ngone\n"), "mv", "--files-from", "-", "s3://b/p/", "s3://c/")
-	if exitCode(err) != exitFailed || failureCount(err) != 2 {
-		t.Errorf("exit %d, %v; want 1, with the second twice and gone failed", exitCode(err), err)
+	stub, rec := newListedS3("b/p/a", "b/p/twice", "b/p/stays"), &recordingReporter{}
+	err := runListed(t, stub.fake, rec, strings.NewReader("a\ntwice\ntwice\ngone\n"), "mv", "--files-from", "-", "s3://b/p/", "s3://c/")
+	if exitCode(err) != exitFailed || failureCount(err) != 1 {
+		t.Errorf("exit %d, %v; want 1, with gone alone failed", exitCode(err), err)
+	}
+	if want := "1 repeat in the --files-from list skipped: mv takes each key once"; !slices.Contains(rec.notes, want) {
+		t.Errorf("notes %q, want %q", rec.notes, want)
 	}
 	if got, want := stub.names(), []string{"b/p/stays", "c/a", "c/twice"}; !slices.Equal(got, want) {
 		t.Errorf("objects %q, want %q", got, want)
