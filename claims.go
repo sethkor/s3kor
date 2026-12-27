@@ -201,10 +201,10 @@ func (cp *BucketCopier) cleanKey(key string) string {
 	return key[:drop] + filepath.ToSlash(rel)
 }
 
-// inSource reports whether the source has the object key, selects it, and can read it (not archived), and its size. It is asked only
-// for the key that is to keep another's destination (keptFor), and first looks from the top for a folder of it that has
-// nothing under it, each once, so that a bucket all of whose keys start with / costs a listing or so, not a HeadObject for
-// each key.
+// inSource reports whether the source has the object key, selects it, and can read it (not archived), and its size. It
+// is asked only for the key that is to keep another's destination (keptFor), and first looks from the top for a folder
+// of it that has nothing under it, each once, so that a bucket all of whose keys start with / costs a listing or so,
+// not a HeadObject for each key.
 func (c *destClaims) inSource(key string) (has bool, size int64, err error) {
 	cp := c.cp
 	prefix := cp.sel.listPrefix(cp.source)

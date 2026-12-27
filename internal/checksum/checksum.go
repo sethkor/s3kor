@@ -157,11 +157,11 @@ const (
 
 var errManyParts = fmt.Errorf("more than %d parts, too many to read each one's size", maxPartChecks)
 
-// sameParts reports whether a and b give the same size for each of parts 2 to n-1. With the same first part and the same
-// size in all, that makes the last the same too, so values over the n parts that differ mean that the content does. It
-// is asked only of two that differ, as each part's size is a request. It starts at the end, where a layout whose first
-// part fits but isn't even is likeliest to show it. Of more than maxPartChecks parts it reads the last few alone: errManyParts
-// if they are the same.
+// sameParts reports whether a and b give the same size for each of parts 2 to n-1. With the same first part and the
+// same size in all, that makes the last the same too, so values over the n parts that differ mean that the content
+// does. It is asked only of two that differ, as each part's size is a request. It starts at the end, where a layout
+// whose first part fits but isn't even is likeliest to show it. Of more than maxPartChecks parts it reads the last few
+// alone: errManyParts if they are the same.
 func sameParts(n int, a, b func(num int) (int64, error)) (bool, error) {
 	first := 2
 	if n > maxPartChecks {

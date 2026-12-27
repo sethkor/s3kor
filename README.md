@@ -998,18 +998,18 @@ under the destination by its path below the source, to a local folder as to S3, 
 back. Without the `/`, the source is a prefix of the key's text and the whole key is kept: `s3kor cp -r s3://bucket/photos out`
 writes `out/photos/a.jpg`, and `out/photos2/b.jpg` too if there is one.
 
-An S3 to S3 `cp -r` or `sync` to a prefix inside its own source (`s3kor sync s3://bucket/ s3://bucket/backup/`) is refused
-(exit `2`): the source's listing would have the copies too, so each run would copy what the last one wrote a level deeper,
-to `backup/backup/`. Leave the destination out (`--exclude 'backup/*'`), or copy to another bucket or prefix. So is
-`s3://bucket/photos` to `s3://bucket/photos-old/`, as the prefix `photos` has both: end the source in `/`. A copy of a prefix
-onto itself, to change its storage class, say, works as it did, and `mv` refuses any overlap ([Move](#move---mv)). v0.30.1
-and earlier made the copies. Where the two bucket names differ but one is an access point's alias (it ends in `-s3alias`), or the
-name of a directory bucket's access point (`--xa-s3`),
-s3kor first lists up to 1,000 keys of the source's prefix through both, and refuses if any has the same ETag, size and
-modified time in both. (Through a directory bucket, which lists its keys in no order, it lists the source alone and asks the
-destination for up to 10 of its objects.) If the destination can't be listed, a note says so and the copy goes on. An alias of another bucket
-that holds the same objects, written in the same second or replicated with their times, is refused too: give that bucket's
-own name. `mv -r` makes this check too.
+An S3 to S3 `cp -r` or `sync` to a prefix inside its own source (`s3kor sync s3://bucket/ s3://bucket/backup/`) is
+refused (exit `2`): the source's listing would have the copies too, so each run would copy what the last one wrote a
+level deeper, to `backup/backup/`. Leave the destination out (`--exclude 'backup/*'`), or copy to another bucket or
+prefix. So is `s3://bucket/photos` to `s3://bucket/photos-old/`, as the prefix `photos` has both: end the source in `/`.
+A copy of a prefix onto itself, to change its storage class, say, works as it did, and `mv` refuses any overlap
+([Move](#move---mv)). v0.30.1 and earlier made the copies. Where the two bucket names differ but one is an access
+point's alias (it ends in `-s3alias`), or the name of a directory bucket's access point (`--xa-s3`), s3kor first lists
+up to 1,000 keys of the source's prefix through both, and refuses if any has the same ETag, size and modified time in
+both. (Through a directory bucket, which lists its keys in no order, it lists the source alone and asks the destination
+for up to 10 of its objects.) If the destination can't be listed, a note says so and the copy goes on. An alias of
+another bucket that holds the same objects, written in the same second or replicated with their times, is refused too:
+give that bucket's own name. `mv -r` makes this check too.
 
 **Upgrading:** in v0.30.1 and earlier, a download by `cp` or `mv` kept each object's whole key: `s3kor cp -r
 s3://bucket/photos/ out` wrote `out/photos/a.jpg`. It now writes `out/a.jpg`. So a repeated `cp -r` into a folder that an
@@ -2123,10 +2123,10 @@ don't show other parts, it can't be told whether the content differs: `sync` cop
 `compare` takes it as one that can't be compared. So a `sync` from S3 downloads such an object on each run if its uneven
 parts are earlier ones.
 
-A pair that can't be compared (the table's last row, values that differ only because the part sizes
-differ, or, in `compare`, that differ in an object of more than 1,000 parts, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
-`sync` prints one warning on stderr per run naming the first such object. The summary counts each pair as copied or
-up to date as usual.
+A pair that can't be compared (the table's last row, values that differ only because the part sizes differ, or, in
+`compare`, that differ in an object of more than 1,000 parts, an object whose HeadObject fails, such as one without
+`s3:GetObject`) falls back to the default rule, and `sync` prints one warning on stderr per run naming the first such
+object. The summary counts each pair as copied or up to date as usual.
 
 #### Checksums of objects written in parts
 
