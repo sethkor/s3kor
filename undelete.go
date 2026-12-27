@@ -303,7 +303,7 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 	out, err := deleteKeys(context.Background(), u.svc, &s3.DeleteObjectsInput{
 		Bucket: aws.String(u.source.Host),
 		Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)},
-	}, retryer)
+	}, retryer, true) // in order, so a key's newest marker stays if an older one does (decide)
 	if err != nil {
 		batch := &failedBatch{err: err}
 		for _, m := range markers {

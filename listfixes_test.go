@@ -255,6 +255,37 @@ func TestDeleteControlCharactersBatchFails(t *testing.T) {
 	})
 }
 
+// undelete's markers of a key deleted on its own go oldest first, and once one fails the newer ones stay: --newer-than goes
+// by the newest. rm still tries every version.
+func TestDeleteControlCharactersInOrder(t *testing.T) {
+	for _, inOrder := range []bool{true, false} {
+		var tried []string
+		fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+			id := r.URL.Query().Get("versionId")
+			tried = append(tried, r.URL.Path[len(r.URL.Path)-1:]+id)
+			if id == "old" {
+				return 403, nil, s3Error("AccessDenied")
+			}
+			return 204, nil, ""
+		}}
+		in := &s3.DeleteObjectsInput{Bucket: aws.String("bkt"), Delete: &types.Delete{Objects: []types.ObjectIdentifier{
+			{Key: aws.String("\x01a"), VersionId: aws.String("old")}, {Key: aws.String("\x01a"), VersionId: aws.String("new")},
+			{Key: aws.String("\x01b"), VersionId: aws.String("new")}}}}
+		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteRetryer(newDeleteLimit(1)),
+			inOrder)
+		if err != nil || len(out.Errors) != 1 {
+			t.Errorf("in order %v: %+v, %v, want one key's error", inOrder, out, err)
+		}
+		want := "aold anew bnew"
+		if inOrder {
+			want = "aold bnew"
+		}
+		if got := strings.Join(tried, " "); got != want {
+			t.Errorf("in order %v: tried %q, want %q", inOrder, got, want)
+		}
+	}
+}
+
 // Each key deleted on its own has its own retries: the failures of those before it don't use them up.
 func TestDeleteControlCharactersRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -269,7 +300,7 @@ func TestDeleteControlCharactersRetries(t *testing.T) {
 		for _, key := range []string{"a\x01", "b\x01", "c\x01"} {
 			in.Delete.Objects = append(in.Delete.Objects, types.ObjectIdentifier{Key: aws.String(key)})
 		}
-		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteRetryer(newDeleteLimit(1)))
+		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteRetryer(newDeleteLimit(1)), false)
 		if err != nil || len(out.Errors) != 0 {
 			t.Errorf("error %v, failures %+v after %v tries; want none", err, out, tries)
 		}

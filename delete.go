@@ -157,7 +157,7 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			return
 		}
 		retryer := newDeleteRetryer(limit)
-		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer)
+		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer, false)
 		// With Quiet set, S3 lists only the keys it couldn't delete; every other key in the batch is gone.
 		// An error without a version ID (an S3-compatible server may leave it out) fails every version of its key.
 		failed := make(map[string]bool, len(out.Errors))
@@ -199,9 +199,10 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 // deleteKeys is svc's DeleteObjects, but for the keys that its XML can't carry (inXML), which would name other keys: those
 // go one at a time, each in a DeleteObject's URL, and a failure of one is in the output's Errors as S3's are. An error is
 // the DeleteObjects' failure as a whole, for each key inXML; the output still has what became of the others.
+// inOrder leaves the rest of a key's versions alone once one of them has failed, with no error for each.
 // retryer is the DeleteObjects'; each DeleteObject has its own, with the same limit.
-func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, retryer *deleteRetryer) (
-	*s3.DeleteObjectsOutput, error) {
+func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, retryer *deleteRetryer,
+	inOrder bool) (*s3.DeleteObjectsOutput, error) {
 	var batch, alone []types.ObjectIdentifier
 	for _, id := range in.Delete.Objects {
 		if inXML(aws.ToString(id.Key)) {
@@ -221,12 +222,17 @@ func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, 
 			out = sent
 		}
 	}
+	stopped := map[string]bool{} // by key
 	for _, id := range alone {
+		if stopped[aws.ToString(id.Key)] {
+			continue
+		}
 		_, err := svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: in.Bucket, Key: id.Key, VersionId: id.VersionId},
 			newDeleteRetryer(retryer.limit).use)
 		if err == nil {
 			continue
 		}
+		stopped[aws.ToString(id.Key)] = inOrder
 		code, message := "Failed", err.Error()
 		var ae smithy.APIError
 		if errors.As(err, &ae) {
