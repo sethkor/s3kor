@@ -32,9 +32,11 @@ When they do open:
   flag, updates README.md's [IAM permissions](README.md#iam-permissions) table (and its example policies, if the
   call is one they cover) in the same PR.
 - **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint, govulncheck, the integration tests, CodeQL
-  (`analyze`) and zizmor (on the workflows) are required to merge to `master`; OpenSSF Scorecard also runs.
+  (`analyze`) and zizmor (on the workflows) are required to merge to `master`. OpenSSF Scorecard also runs, and
+  `goreleaser`, the build a release makes, published nowhere: it isn't a required check, but a release needs it.
   A pull request that changes only Markdown skips the tests, lint, govulncheck and the integration tests, whose
-  checks still report green. Locally: `make test`, `make lint` and `make vuln`.
+  checks still report green, and `goreleaser`, whose check shows as skipped. Locally: `make test`, `make lint` and
+  `make vuln`.
 - **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
 - **A code owner review** ([.github/CODEOWNERS](.github/CODEOWNERS)).
 
@@ -448,9 +450,10 @@ the project's role (below; the integration role then only starts the build and r
 lists. To measure what a change already on `master` did, run it on a branch at the commit before the change with
 **`baseline`** ticked: the ref is then the old code, so being slower than `master`, or over a `Faster` bound (below),
 is marked in the table but doesn't fail the run, and the summary says which side is the old code. The base is always
-today's `master`, so the run measures everything merged since that commit, not that change alone. A push that changes
-the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh), [run-bench.sh or
-codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit. It shares the benchmarks'
+today's `master`, so the run measures everything merged since that commit, not that change alone. A push to `master` or
+an `itest/` branch (the only ones the `aws-integration` environment takes) that changes the benchmark (the workflow,
+[tools/benchlisting.sh](tools/benchlisting.sh), [run-bench.sh or codebuild.sh](tools/benchgate) or the layouts) runs it
+too, on the pushed commit; an `itest/` branch's changes are those since it left `master`. It shares the benchmarks'
 concurrency group, so it never runs beside a benchmark.
 
 It also runs every week (Sunday 19:43 UTC), `master` against the last release: a push that changes only the code that
