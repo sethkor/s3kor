@@ -373,12 +373,13 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Command or flag | IAM actions |
 |---|---|
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
-| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides. So does a copy into its own source where one of the two is named by an access point alias, on the source's prefix; `cp` and `mv` go on without it, with a note |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides. |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
 | `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
 | `--all-versions` (`ls`, `du`, `rm`), `undelete` | `s3:ListBucketVersions` |
 | Reading objects: `cp`, `sync` and `mv` from S3, `cat`, `head`, `--tar` | `s3:GetObject` (the `HeadObject` calls need it too) |
 | `head` | `s3:GetObjectTagging` too, for the tags; without it, `head` prints the rest |
+| An S3 to S3 `cp -r`, `sync` or `mv -r` that might be into its own source, one of the two named by an access point alias | `s3:ListBucket` on the source's prefix, on both sides ([Copy](#copy---cp)); `cp` and `mv` go on without it, with a note |
 | Writing objects: `cp`, `sync` and `mv` to S3, uploads from stdin, `--tar` (and `--tar-manifest`) to S3 | `s3:PutObject` (covers multipart uploads), `s3:PutObjectAcl` with `--acl` only (without it no ACL is sent), and `s3:AbortMultipartUpload` to clean up a multipart upload that fails |
 | Not overwriting (`--no-clobber`, `--if-size-differ`, `--if-source-newer`), `sync --checksum` | `s3:GetObject` on the destination too, and `s3:ListBucket` there: without it S3 answers a missing key with 403, not 404, which fails the object under `--if-size-differ`, `--if-source-newer` and `--dry-run --no-clobber` |
 | `--tar-split` | `s3:GetObject` and `s3:ListBucket` on the destination too, to look for an earlier run's index and archives. Without `s3:ListBucket` the set is still written (with `--no-clobber` it isn't), and a note says that archives left behind weren't looked for |
@@ -1038,12 +1039,13 @@ failure (exit 1) that names both, on every run, where `aws s3` leaves whichever 
   object, doesn't count: `a//b` is then copied. Folder markers (`dir//` and `dir/`, both empty) are no failure: one is
   copied, and the other is skipped. `mv` still keeps it, as a failure.
 - **Keys that differ only in case** are one file in a folder that ignores case, as macOS's and Windows's do by default. The
-  one spelled as the file that is there is named, folders included, keeps it, if the source has it and the filters keep it;
-  so what a first run settles, later ones keep to. To find out, a key that differs from its file's name costs a HeadObject,
-  unless the source has no such folder, as above. Where nothing is there yet, or the name is neither key's, and with
-  `--files-from`, the first to be reached gets it. s3kor looks at the destination folder to see whether it does (for one it has yet to make, at
-  the folder that will be in, and for a `--dry-run` into an empty one, at the names above it); on Windows it always takes it to,
-  and names that differ only by trailing dots or spaces (`a.` and `a`) as one too. Keys that differ only in Unicode
+  key spelled like the file that is already there, folder names included, keeps that file, if the source has the key and the
+  filters don't leave it out; so later runs keep to what the first one settled. To find out, a key that differs from its
+  file's name costs a HeadObject, unless the source has no such folder, as above. Where there is no file yet, or its name is
+  neither key's, and with `--files-from`, the first key to be reached gets it. s3kor looks at the destination folder to see
+  whether it ignores case (for one it has yet to make, at the folder that will be in, and for a `--dry-run` into an empty
+  one, at the names above it). On Windows it always takes it to, and takes names that differ only by trailing dots or spaces
+  (`a.` and `a`) as one too. Keys that differ only in Unicode
   normalisation aren't told apart from others: both are downloaded, and on macOS the last one stays.
 - To copy the other one too, give it a name of its own: `s3kor cp 's3://bucket/a//b' ./other-name`.
 - As after any failure, `sync --delete` deletes nothing then: leave one of the two out with `--exclude`.
