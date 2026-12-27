@@ -365,9 +365,12 @@ const (
 )
 
 // init gives the help flag its short name. It is set on app, not kingpin.CommandLine (which s3kor doesn't parse,
-// so -h was once refused), and here rather than in main so the tests see it.
+// so -h was once refused), and here rather than in main so the tests see it. It also stops kingpin reading an argument
+// that starts with @ as a file of arguments: a file, folder or pattern may be named that way
+// (https://github.com/sethkor/s3kor/issues/388).
 func init() {
 	app.HelpFlag.Short('h')
+	kingpin.EnableFileExpansion = false
 }
 
 // noJSON reports the commands that refuse --output=json: they print their own result (head's is JSON already), which
