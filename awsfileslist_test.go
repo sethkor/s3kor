@@ -17,6 +17,7 @@ func TestAWSFilesFrom(t *testing.T) {
 	p := testPrefix(t)
 	uri := s3uri(awsMain, p)
 	names := []string{"a", "k*", "one\ntwo", "sp ace"}
+	control := "c\x01d"
 	for _, n := range append(slices.Clone(names), "kept") {
 		runOK(t, runS3korAWS(t, []byte(n), "cp", "--raw", "-", uri+n))
 	}
@@ -36,7 +37,12 @@ func TestAWSFilesFrom(t *testing.T) {
 		t.Errorf("download: exit %d, stderr %q; want 1, for ../a alone", res.code, res.stderr)
 	}
 
-	runOK(t, runS3korAWS(t, list, "rm", "--from0", "--files-from", "-", uri))
+	// A key that a DeleteObjects can't carry goes too, on its own (https://github.com/sethkor/s3kor/issues/391).
+	runOK(t, runS3korAWS(t, []byte("x"), "cp", "-", uri+control))
+	runOK(t, runS3korAWS(t, append(list, "\x00"+control...), "rm", "--from0", "--files-from", "-", uri))
+	if out := s3korAWS(t, "ls", uri).stdout; strings.Contains(out, control) {
+		t.Errorf("after rm: %q, want %q gone", out, control)
+	}
 	if got := listKeys(t, awsMain, p); !slices.Contains(got, "kept") || slices.ContainsFunc(names, func(n string) bool {
 		return slices.Contains(got, n)
 	}) {

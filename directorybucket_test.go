@@ -346,3 +346,27 @@ func TestListWholeFoldersUploads(t *testing.T) {
 		})
 	}
 }
+
+// The SDK signs every request to a directory bucket with a session's credentials, and once crashed s3kor for want of
+// any with --no-sign-request (https://github.com/sethkor/s3kor/issues/391).
+func TestDirectoryBucketNoSignRequest(t *testing.T) {
+	for _, bucket := range []string{testDirectoryBucket, "ap--use1-az4--xa-s3"} {
+		for _, endpoint := range []*string{nil, aws.String("https://s3.example.com")} {
+			t.Run(bucket+" "+aws.ToString(endpoint), func(t *testing.T) {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("panicked: %v", r)
+					}
+				}()
+				fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 403, nil, s3Error("AccessDenied") }}
+				sess := offlineSessionWith(t, fake)
+				sess.cfg.Credentials, sess.endpoint = aws.AnonymousCredentials{}, endpoint
+				_, err := sess.s3Client().HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("k")})
+				if err == nil || !strings.Contains(err.Error(), bucket+" is a directory bucket") ||
+					!strings.Contains(err.Error(), "--no-sign-request") || len(fake.calls) != 0 {
+					t.Errorf("error %v, requests %q; want one naming the bucket and the flag, and none", err, fake.calls)
+				}
+			})
+		}
+	}
+}

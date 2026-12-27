@@ -35,18 +35,20 @@ type bucketEntry struct {
 // key, then newest first), pageSize to a page, or with grouped a page's versions before its markers. It fails the
 // test if anything but a delete marker is deleted, or a delete names no version.
 type versionedBucket struct {
-	t        *testing.T
-	entries  []bucketEntry
-	pageSize int // 1000 if 0
-	grouped  bool
-	failPage int               // the listing page to refuse, from 1
-	noToken  bool              // a truncated page doesn't say where the next starts
-	refuse   map[string]string // the error code for a marker, by its version ID
-	refused  bool              // every DeleteObjects is refused
+	t           *testing.T
+	entries     []bucketEntry
+	pageSize    int // 1000 if 0
+	grouped     bool
+	failPage    int               // the listing page to refuse, from 1
+	noToken     bool              // a truncated page doesn't say where the next starts
+	noDelimiter bool              // a listing with a delimiter is refused
+	refuse      map[string]string // the error code for a marker, by its version ID
+	refused     bool              // every DeleteObjects is refused
 
-	mu       sync.Mutex
-	listings []string // each listing's key-marker
-	deletes  []int    // each DeleteObjects' markers
+	mu         sync.Mutex
+	listings   []string // each listing's key-marker
+	delimiters []string // and its delimiter
+	deletes    []int    // each DeleteObjects' markers
 }
 
 // at is a date n seconds into the tests' day.
@@ -80,7 +82,12 @@ func (b *versionedBucket) answer(r *http.Request) (int, http.Header, string) {
 	q := r.URL.Query()
 	switch {
 	case r.Method == http.MethodGet && q.Has("versions"):
-		return b.list(q.Get("prefix"), q.Get("key-marker"), q.Get("version-id-marker"))
+		b.delimiters = append(b.delimiters, q.Get("delimiter"))
+		if q.Has("delimiter") && b.noDelimiter {
+			b.listings = append(b.listings, q.Get("key-marker"))
+			return 403, nil, s3Error("AccessDenied")
+		}
+		return b.list(q.Get("prefix"), q.Get("delimiter"), q.Get("key-marker"), q.Get("version-id-marker"))
 	case r.Method == http.MethodPost && q.Has("delete"):
 		return b.remove(r.Body)
 	}
@@ -88,7 +95,7 @@ func (b *versionedBucket) answer(r *http.Request) (int, http.Header, string) {
 	return 400, nil, s3Error("InvalidRequest")
 }
 
-func (b *versionedBucket) list(prefix, keyMarker, idMarker string) (int, http.Header, string) {
+func (b *versionedBucket) list(prefix, delimiter, keyMarker, idMarker string) (int, http.Header, string) {
 	b.listings = append(b.listings, keyMarker)
 	if len(b.listings) == b.failPage {
 		return 403, nil, s3Error("AccessDenied")
@@ -97,7 +104,7 @@ func (b *versionedBucket) list(prefix, keyMarker, idMarker string) (int, http.He
 	if size == 0 {
 		size = 1000
 	}
-	var versions, markers, all strings.Builder
+	var versions, markers, all, folders strings.Builder
 	var last bucketEntry
 	n, truncated, started, latest := 0, false, idMarker == "", ""
 	for _, e := range b.entries {
@@ -112,9 +119,20 @@ func (b *versionedBucket) list(prefix, keyMarker, idMarker string) (int, http.He
 		if e.gone || !strings.HasPrefix(e.key, prefix) || idMarker == "" && e.key <= keyMarker {
 			continue
 		}
+		folder := "" // the common prefix it is in, one entry for all of them
+		if head, _, ok := strings.Cut(e.key[len(prefix):], "/"); ok && delimiter == "/" {
+			if folder = prefix + head + "/"; folder == last.key || folder == keyMarker {
+				continue
+			}
+		}
 		if n == size {
 			truncated = true
 			break
+		}
+		if folder != "" {
+			n, last = n+1, bucketEntry{key: folder}
+			fmt.Fprintf(&folders, "<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>", folder)
+			continue
 		}
 		n, last = n+1, e
 		name, to := "Version", &versions
@@ -130,9 +148,12 @@ func (b *versionedBucket) list(prefix, keyMarker, idMarker string) (int, http.He
 	next := ""
 	if truncated && !b.noToken {
 		next = fmt.Sprintf(`<NextKeyMarker>%s</NextKeyMarker><NextVersionIdMarker>%s</NextVersionIdMarker>`, last.key, last.id)
+		if last.id == "" { // a folder
+			next = fmt.Sprintf(`<NextKeyMarker>%s</NextKeyMarker>`, last.key)
+		}
 	}
-	return 200, nil, fmt.Sprintf(`<ListVersionsResult><Name>bkt</Name><IsTruncated>%v</IsTruncated>%s%s%s%s</ListVersionsResult>`,
-		truncated, next, all.String(), versions.String(), markers.String())
+	return 200, nil, fmt.Sprintf(`<ListVersionsResult><Name>bkt</Name><IsTruncated>%v</IsTruncated>%s%s%s%s%s</ListVersionsResult>`,
+		truncated, next, all.String(), versions.String(), markers.String(), folders.String())
 }
 
 func (b *versionedBucket) remove(body io.Reader) (int, http.Header, string) {

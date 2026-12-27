@@ -155,6 +155,17 @@ func TestAWSFlatListing(t *testing.T) {
 	if ranges, plain := traced(res); ranges == 0 || plain != 0 {
 		t.Errorf("du of *: %d listings from a start-after and %d with no delimiter, want some and none", ranges, plain)
 	}
+	// Its versions too, one page after another: here the first page's last entry, its 1,000th, is a folder, which the next
+	// page starts after.
+	folder := s3uri(awsMain, p+want[998]+"!/")
+	for _, k := range []string{"a", "b"} {
+		runOK(t, runS3korAWS(t, []byte("x"), "cp", "-", folder+k))
+	}
+	res = s3korAWS(t, "du", "--all-versions", s3uri(awsMain, p+"*"))
+	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+		t.Errorf("du --all-versions of *:\n%s\nwant\n%s", res.stdout, w)
+	}
+	s3korAWS(t, "rm", "-r", "-q", folder)
 	// Without the prefix's /, the keys are all in the one folder found: the listing may go on by key range from
 	// there (with 4 pages it may also end first), and must give every key once either way.
 	res = s3korAWS(t, "du", s3uri(awsMain, strings.TrimSuffix(p, "/")))

@@ -302,4 +302,27 @@ func TestIntegrationUndelete(t *testing.T) {
 	if res := runS3kor(t, nil, "undelete", uri+"none.txt"); res.code != exitFailed {
 		t.Errorf("a key that isn't there: exit %d, want %d\nstderr: %s", res.code, exitFailed, res.stderr)
 	}
+
+	// A pattern of one level lists that level alone (https://github.com/sethkor/s3kor/issues/391).
+	putObject(t, bucket, "d/live.txt", []byte("below\n"))
+	s3kor(t, "rm", uri+"live.txt")
+	s3kor(t, "rm", uri+"d/live.txt")
+	s3kor(t, "undelete", uri+"live*")
+	if got := keys(t, bucket, ""); !slices.Contains(got, "live.txt") || slices.Contains(got, "d/live.txt") {
+		t.Errorf("after undelete of live*: %q, want live.txt back and d/live.txt not", got)
+	}
+	for _, args := range [][]string{{"undelete", uri + "*"}, {"ls", "--all-versions", uri + "*"}, {"du", "--all-versions", uri + "*"}} {
+		res := s3kor(t, args...)
+		if strings.Contains(res.stdout, "d/live.txt") {
+			t.Errorf("%q printed %q, with a key below the level", args, res.stdout)
+		}
+		for _, r := range res.reqs {
+			if r.query.Has("versions") && r.query.Get("delimiter") != "/" {
+				t.Errorf("%q listed below its level: %v", args, r.query)
+			}
+		}
+	}
+	if slices.Contains(keys(t, bucket, ""), "d/live.txt") {
+		t.Error("undelete of * brought back d/live.txt")
+	}
 }

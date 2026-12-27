@@ -917,3 +917,18 @@ func TestRestoreFilesFrom(t *testing.T) {
 		t.Errorf("a read error: %v, restored %q; want the error and none", err, stub.restored())
 	}
 }
+
+// A listed key that a DeleteObjects can't carry is deleted on its own (https://github.com/sethkor/s3kor/issues/391).
+func TestRmFilesFromControlCharacters(t *testing.T) {
+	stub, rec := newListedS3("b/p/a", "b/p/b\x01c", "b/p/d"), &recordingReporter{}
+	err := runListed(t, stub.fake, rec, nil, "rm", "--files-from", writeList(t, "a\nb\x01c\n"), "s3://b/p/")
+	if err != nil {
+		t.Error(err)
+	}
+	if got, want := stub.names(), []string{"b/p/d"}; !slices.Equal(got, want) {
+		t.Errorf("left %q, want %q", got, want)
+	}
+	if got, want := stub.deleted(), []string{"p/a"}; !slices.Equal(got, want) || len(rec.events) != 2 {
+		t.Errorf("in a DeleteObjects %q, want %q; %d deletes reported, want 2", got, want, len(rec.events))
+	}
+}

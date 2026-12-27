@@ -43,6 +43,21 @@ func TestIntegrationFilesFrom(t *testing.T) {
 	})
 
 	// https://github.com/sethkor/s3kor/issues/391
+	t.Run("rm: a key with a control character", func(t *testing.T) {
+		bucket := newBucket(t, false)
+		stay := "s3://" + bucket + "/"
+		for _, k := range []string{"b\x01c", "stay"} {
+			if res := runS3korIn(t, nil, []byte("x"), "cp", "-", stay+k); res.code != 0 {
+				t.Skipf("the server doesn't take the key %q: %s", k, res.stderr)
+			}
+		}
+		if res := runS3korIn(t, nil, []byte("b\x01c\n"), "rm", "--files-from", "-", stay); res.code != 0 {
+			t.Errorf("exit %d, stderr %q", res.code, res.stderr)
+		}
+		if res := s3kor(t, "ls", stay); res.stdout != "stay\n" {
+			t.Errorf("left %q, want stay", res.stdout)
+		}
+	})
 	t.Run("rm: a key listed again, more than a request further on, is deleted once", func(t *testing.T) {
 		bucket := newBucket(t, true)
 		putObject(t, bucket, "again", []byte("x"))

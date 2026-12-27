@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -164,5 +165,111 @@ func TestOneLevelPatternExcluded(t *testing.T) {
 	}
 	if !slices.Equal(excluded, []string{"logs/b/c"}) {
 		t.Errorf("excluded %q, want logs/b/c", excluded)
+	}
+}
+
+// levelVersions are the versions and delete markers of a level, a.tmp deleted and z.tmp not, with a folder of many
+// deleted keys between them.
+func levelVersions(t *testing.T) *versionedBucket {
+	entries := []string{"logs/a.tmp a2* 2", "logs/a.tmp a1 1"}
+	for i := range 40 {
+		entries = append(entries, fmt.Sprintf("logs/b/%02d.tmp m%d* 2", i, i), fmt.Sprintf("logs/b/%02d.tmp v%d 1", i, i))
+	}
+	b := newVersionedBucket(t, append(entries, "logs/c.txt c1* 2", "logs/z.tmp z2 2", "logs/z.tmp z1 1")...)
+	b.pageSize = 3
+	return b
+}
+
+// A pattern of one level lists the versions of that level alone too: ls, du and rm with --all-versions, and undelete.
+func TestOneLevelPatternVersions(t *testing.T) {
+	const uri = "s3://bkt/logs/*.tmp"
+	want := []string{"a2 logs/a.tmp", "a1 logs/a.tmp", "z2 logs/z.tmp", "z1 logs/z.tmp"}
+	for name, refused := range map[string]bool{"": false, ", a delimiter refused": true} {
+		check := func(t *testing.T, b *versionedBucket) {
+			t.Helper()
+			if refused { // one refusal, then every key, as before
+				if n := len(b.delimiters); n < 25 || b.delimiters[0] != "/" || slices.Contains(b.delimiters[1:], "/") {
+					t.Errorf("listings with the delimiters %q, want one refused, then some with none", b.delimiters)
+				}
+			} else if n := len(b.delimiters); n > 3 || slices.Contains(b.delimiters, "") {
+				t.Errorf("%d listings with the delimiters %q, want at most 3, all with /", n, b.delimiters)
+			}
+		}
+		bucket := func(t *testing.T) *versionedBucket {
+			b := levelVersions(t)
+			b.noDelimiter = refused
+			return b
+		}
+		t.Run("ls"+name, func(t *testing.T) {
+			b := bucket(t)
+			bl, out := lsLister(t, &fakeS3{answer: b.answer}, uri, nil, true, lsView{})
+			err := bl.List(true)
+			got := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+			slices.Sort(got)
+			if err != nil || !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+				t.Errorf("error %v, listed %q, want %q", err, got, want)
+			}
+			check(t, b)
+		})
+		t.Run("rm"+name, func(t *testing.T) {
+			b := bucket(t)
+			bl, _ := lsLister(t, &fakeS3{answer: b.answer}, uri, nil, true, lsView{})
+			bl.versions = make(chan []types.ObjectIdentifier, 100)
+			err := bl.listObjectVersions(true) // as deleteAll does without -r
+			n := 0
+			for page := range bl.versions {
+				n += len(page)
+			}
+			if err != nil || n != len(want) {
+				t.Errorf("error %v, %d versions, want %d", err, n, len(want))
+			}
+			check(t, b)
+		})
+		t.Run("du"+name, func(t *testing.T) {
+			b := bucket(t)
+			u, err := parseLocation(uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sel, err := resolveSelection(u, &selectFlags{}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tot, err := countObjects(t.Context(), offlineSessionWith(t, &fakeS3{answer: b.answer}).s3Client(), u.Host, sel.prefix,
+				sel, true, 1)
+			if err != nil || tot.total.objects != 3 { // no delete marker
+				t.Errorf("error %v, totals %+v, want 3 versions", err, tot)
+			}
+			check(t, b)
+		})
+		t.Run("undelete"+name, func(t *testing.T) {
+			b := bucket(t)
+			run := runUndeleteOn(t, b, uri, false, false, nil)
+			if got := b.ids(true); run.err != nil || !slices.Equal(got, []string{"a2"}) {
+				t.Errorf("error %v, removed %q, want a2", run.err, got)
+			}
+			check(t, b)
+		})
+	}
+}
+
+// Only the first listing falls back: a later page refused fails the listing.
+func TestOneLevelPatternVersionsFails(t *testing.T) {
+	b := levelVersions(t)
+	b.failPage = 2
+	run := runUndeleteOn(t, b, "s3://bkt/logs/*.tmp", false, false, nil)
+	if run.err == nil || len(b.listings) != 2 {
+		t.Errorf("error %v after %d listings, want the second's refusal", run.err, len(b.listings))
+	}
+}
+
+// What a pattern can match below its level, or a prefix, is still listed whole.
+func TestPatternVersionsBelowItsLevel(t *testing.T) {
+	for uri, recursive := range map[string]bool{"s3://bkt/logs/**.tmp": false, "s3://bkt/logs/b*": true, "s3://bkt/logs/b/": true} {
+		b := levelVersions(t)
+		run := runUndeleteOn(t, b, uri, recursive, false, nil)
+		if n := len(b.ids(true)); run.err != nil || n < 40 || slices.Contains(b.delimiters, "/") {
+			t.Errorf("%s: error %v, %d markers removed, delimiters %q; want at least 40, and none", uri, run.err, n, b.delimiters)
+		}
 	}
 }
