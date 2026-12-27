@@ -66,6 +66,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             base=origin/master
             [ "$GITHUB_REF" != refs/heads/master ] || base=$BEFORE
+            git cat-file -e "$base^{commit}" || base=$GITHUB_SHA^ # as after a forced push
             files=$(git diff --no-renames --name-only "$base...$GITHUB_SHA" -- \
               .github/workflows/bench-listing.yml \
               tools/benchlisting.sh \
