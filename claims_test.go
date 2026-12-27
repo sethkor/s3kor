@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -182,6 +183,24 @@ func TestDownloadKeysDifferInCase(t *testing.T) {
 				strings.HasSuffix(s, "s3://bucket/report.txt") && string(upper) == "2"
 		}) {
 			t.Errorf("%s: the file has %q, downloads %q; want the one downloaded", run, upper, got)
+		}
+	}
+}
+
+// Names that differ only by trailing dots or spaces are one file on Windows alone, in a folder that ignores case or not.
+func TestDownloadKeysDifferInTrailingDots(t *testing.T) {
+	for _, run := range linkRuns {
+		for _, other := range []string{"a.", "a "} {
+			dest := t.TempDir()
+			stub := newClaimStub("a", other, "plain")
+			rec, err := claimRun(t, run, "s3://bucket/", dest, stub)
+			if runtime.GOOS == "windows" {
+				oneRefused(t, run, rec, err, "a", other)
+				continue
+			}
+			if got := folderNamesIn(t, dest); err != nil || len(rec.failures) != 0 || len(got) != 3 {
+				t.Errorf("%s of a and %q: %v, failures %v, files %q; want all three", run, other, err, rec.failures, got)
+			}
 		}
 	}
 }

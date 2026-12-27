@@ -53,7 +53,8 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 	return cp, nil
 }
 
-// localClaim is the form of a local destination path that destClaims compares, in a folder that ignores case and for mv: lower case, with each element's
+// localClaim is the form of a local destination path that destClaims compares, for mv everywhere and for cp and sync on
+// Windows (elsewhere they compare its lower case, and only in a folder that ignores case): lower case, with each element's
 // trailing dots and spaces removed, as Windows does to a file name (an element of only dots, . or .., is kept). The
 // elements are split at / and the OS's own separator (\ on Windows only).
 func localClaim(path string) string {

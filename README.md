@@ -986,7 +986,7 @@ Two objects that would land on one destination aren't both copied, by `cp` or `s
 failure (exit 1) that names both, on every run, where `aws s3` leaves whichever came last.
 
 - **Keys that a copy spells the same:** `a//b`, `a/./b` and `a/b` are one file in a local folder, and from S3 to S3
-  `dir//a` and `dir/a` are one key when `dir/` is the source. The key that is spelled as its destination is (`a/b`) gets
+  `dir//a` and `dir/a` are one key when `dir/` is the source. The key spelled the same as its destination (`a/b`) gets
   it, if the source has one and the filters keep it. To find out, each other key (`a//b`) costs a HeadObject, unless the
   source has no such folder, which takes one listing request a folder.
 - **Keys that differ only in case** are one file in a folder that ignores case, as macOS's and Windows's do by default. The

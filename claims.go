@@ -78,7 +78,10 @@ func (c *destClaims) claim(key, dst string) error {
 	}
 	at := dst
 	if !strings.HasPrefix(dst, "s3://") && c.fold {
-		at = localClaim(dst)
+		at = strings.ToLower(dst)
+		if c.move || runtime.GOOS == "windows" {
+			at = localClaim(dst)
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
