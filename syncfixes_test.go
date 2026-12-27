@@ -173,6 +173,17 @@ func TestSyncDeleteTrailingDot(t *testing.T) {
 	}
 }
 
+func TestWindowsName(t *testing.T) {
+	for name, want := range map[string]string{
+		"a": "a", "a.": "a", "a .. ": "a", "d./b": "d/b", "d /b": "d /b", "d../b.": "d../b", ".a/b.c": ".a/b.c", ".../x": ".../x",
+		"d/...": "d/...",
+	} {
+		if got := windowsName(name); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+}
+
 // sync --delete between a bucket's folder and the bucket is refused where one of them is named by an access point alias
 // too, as the deletes would take the source.
 func TestSyncDeleteAccessPointAlias(t *testing.T) {

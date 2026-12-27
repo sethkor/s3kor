@@ -72,13 +72,9 @@ func exitCode(err error) int {
 }
 
 // isTooManyOpenFiles reports whether err is, or holds, "too many open files": EMFILE, or ERROR_TOO_MANY_OPEN_FILES
-// on Windows (errTooManyOpenFiles). The directory walker (github.com/iafan/cwalk) doesn't let its errors be
-// unwrapped, so its text is checked too.
+// on Windows (errTooManyOpenFiles).
 func isTooManyOpenFiles(err error) bool {
-	if err == nil {
-		return false
-	}
-	return errors.Is(err, errTooManyOpenFiles) || strings.Contains(err.Error(), errTooManyOpenFiles.Error())
+	return errors.Is(err, errTooManyOpenFiles)
 }
 
 // failureCount is the number of objects in a list of per-object errors, or 0 for any other error.

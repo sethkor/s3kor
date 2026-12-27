@@ -303,7 +303,7 @@ func listObjectsReported(lister *BucketLister, withSize bool, what string) {
 	}
 }
 
-// uploadPaths gives the local file to open and the object key for a file to upload. The walk (cwalk) gives each file's
+// uploadPaths gives the local file to open and the object key for a file to upload. The walk (walkTree) gives each file's
 // path relative to the source folder, so a walked file keeps its folders under the destination, with forward slashes.
 // A single file (cp without -r, or a walk whose source is itself a file, which it reports with an empty path) keeps
 // only its base name. The key has no leading "/" and no "//" where the parts join: aws-sdk-go-v2 sends a key as it
@@ -1181,6 +1181,9 @@ func (cp *BucketCopier) copyS3ToFile() {
 }
 
 func (cp *BucketCopier) copy() error {
+	if err := cp.checkNested(); err != nil {
+		return asSetupError(err)
+	}
 	cp.wg.Add(1)
 	cp.rep.start(layoutCountAndBytes)
 	go cp.collectErrors()

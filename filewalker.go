@@ -1,11 +1,11 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 
-	"github.com/iafan/cwalk"
 	"go.uber.org/zap"
 )
 
@@ -17,7 +17,7 @@ type fileJob struct {
 }
 
 // fileSelected reports whether sel (--include and --exclude, then the size and date filters) keeps a walked file: path
-// is its path relative to the source folder (cwalk's), or "" when the source is the file itself, which is then matched
+// is its path relative to the source folder (walkTree's), or "" when the source is the file itself, which is then matched
 // by its name. A nil info applies the key filters alone.
 func fileSelected(sel *selection, sourceDir, path string, info os.FileInfo) bool {
 	if sel == nil {
@@ -41,9 +41,9 @@ func upLoadFile(sourceDir string, sel *selection, files chan<- fileJob, fileSize
 		}
 		if err != nil {
 			zap.S().Debug(err)
-			return err // cwalk collects it and carries on; walkFiles reports it
+			return err // walkTree reports it and carries on
 		}
-		// A symbolic link is neither uploaded nor followed (cwalk uses Lstat; --follow-symlinks has a walk of its own,
+		// A symbolic link is neither uploaded nor followed (walkTree uses Lstat; --follow-symlinks has a walk of its own,
 		// walkFollowing); onLink, where set, is told of it (isLink).
 		if onLink != nil && isLink(info) {
 			onLink(path)
@@ -71,7 +71,7 @@ func upLoadFileQuiet(files chan<- fileJob) filepath.WalkFunc {
 		}
 		if err != nil {
 			zap.S().Debug(err)
-			return err // cwalk collects it and carries on; walkFiles reports it
+			return err // walkTree reports it and carries on
 		}
 
 		// We are only interested in regular files
@@ -86,35 +86,92 @@ func upLoadFileQuiet(files chan<- fileJob) filepath.WalkFunc {
 	}
 }
 
-// errTempGone stands for a temporary file that went, renamed or removed by the run writing it, between cwalk's reading its
-// folder and looking at it. cwalk makes an error of any file that has, whatever the walk function says.
-var errTempGone = errors.New("a temporary file has gone")
-
-// skipTemp is the walk functions' answer for a temporary file (isTempName): info is nil for one that has gone.
+// skipTemp is the walk functions' answer for a temporary file (isTempName), which may have gone since its folder was read
+// (a nil info): not a file of the folder's, nor a folder to walk.
 func skipTemp(info os.FileInfo) error {
-	if info == nil {
-		return errTempGone
+	if info != nil && info.IsDir() {
+		return filepath.SkipDir
 	}
 	return nil
 }
 
-// reportWalkErrors sends each error from a directory walk to errs, as a failed object. Walking a single file returns
-// cwalk.ErrNotDir after the file itself is handled, which isn't a failure.
-func reportWalkErrors(err error, errs chan<- copyError) {
-	if err == nil || errors.Is(err, cwalk.ErrNotDir) {
-		return
-	}
-	var list cwalk.WalkerErrorList
-	if errors.As(err, &list) {
-		for _, we := range list.ErrorList {
-			if we.Error() == errTempGone.Error() { // cwalk's errors can't be unwrapped
-				continue
-			}
-			errs <- copyError{error: we}
+// walkTree calls visit for root and for everything below it, by its path relative to root ("": root itself), with its
+// Lstat or the error that one gave. It reads runtime.GOMAXPROCS(0) folders at once, so visit is called from as many
+// goroutines, in no order. A folder that visit answers with filepath.SkipDir isn't read; any other error from visit, and
+// that of a folder that can't be read, goes to failed, and the walk carries on. It returns once every call has.
+func walkTree(root string, visit filepath.WalkFunc, failed func(error)) {
+	// look visits path, and reports whether it is a folder to read.
+	look := func(path string) bool {
+		info, err := os.Lstat(filepath.Join(root, path))
+		if err != nil {
+			info = nil
 		}
+		if err = visit(path, info, err); err != nil {
+			if err != filepath.SkipDir {
+				failed(err)
+			}
+			return false
+		}
+		return info != nil && info.IsDir()
+	}
+	if !look("") {
 		return
 	}
-	errs <- copyError{error: err}
+	// The folders found and not yet read, the last found first, so that few wait: any that waits has a free goroutine.
+	var mu sync.Mutex
+	more := sync.NewCond(&mu)
+	waiting, reading := []string{""}, 0
+	read := func(folder string) {
+		names, err := namesIn(filepath.Join(root, folder))
+		if err != nil {
+			failed(err)
+			return
+		}
+		for _, name := range names {
+			if path := filepath.Join(folder, name); look(path) {
+				mu.Lock()
+				waiting = append(waiting, path)
+				mu.Unlock()
+				more.Signal()
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			mu.Lock()
+			defer mu.Unlock()
+			for {
+				for len(waiting) == 0 && reading > 0 {
+					more.Wait()
+				}
+				if len(waiting) == 0 {
+					return
+				}
+				folder := waiting[len(waiting)-1]
+				waiting = waiting[:len(waiting)-1]
+				reading++
+				mu.Unlock()
+				read(folder)
+				mu.Lock()
+				if reading--; reading == 0 {
+					more.Broadcast() // nothing more can come, if nothing waits
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// namesIn is the names in a folder, in no order.
+func namesIn(folder string) ([]string, error) {
+	f, err := os.Open(folder)
+	if err != nil {
+		return nil, err
+	}
+	names, err := f.Readdirnames(-1)
+	_ = f.Close() // only read
+	return names, err
 }
 
 // walkFiles walks sourceDir, sending each regular file sel keeps (nil: all) to files and its size to filecount, and each
@@ -131,7 +188,7 @@ func walkFilesLinks(sourceDir string, sel *selection, files chan<- fileJob, file
 	var logger = zap.S()
 	logger.Debugf("Walking the source directory path")
 
-	reportWalkErrors(cwalk.Walk(sourceDir, upLoadFile(sourceDir, sel, files, filecount, onLink)), errs)
+	walkTree(sourceDir, upLoadFile(sourceDir, sel, files, filecount, onLink), func(err error) { errs <- copyError{error: err} })
 	close(filecount)
 	close(files)
 
@@ -142,7 +199,7 @@ func walkFilesQuiet(sourceDir string, files chan<- fileJob, errs chan<- copyErro
 	var logger = zap.S()
 	logger.Debugf("Walking the source directory path")
 
-	reportWalkErrors(cwalk.Walk(sourceDir, upLoadFileQuiet(files)), errs)
+	walkTree(sourceDir, upLoadFileQuiet(files), func(err error) { errs <- copyError{error: err} })
 	close(files)
 
 }

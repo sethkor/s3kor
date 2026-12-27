@@ -299,16 +299,6 @@ func (sy *BucketSyncer) mapFileToS3(onLink func(string),
 	}
 }
 
-func (sy *BucketSyncer) syncObjToFile(wg *sync.WaitGroup, d *downloader) func(item []types.Object) {
-	return func(item []types.Object) {
-		defer wg.Done()
-		for _, object := range item {
-			details, ok := sy.destMap[aws.ToString(object.Key)]
-			sy.pairDownload(d, object, details, ok)
-		}
-	}
-}
-
 // pairDownload decides one source object's download, given what the local folder has under its key (ok: a file).
 func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details objDateSize, ok bool) {
 	key := aws.ToString(object.Key)
@@ -370,8 +360,9 @@ func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details
 		func() { d.start(object) }, skip)
 }
 
-// uncleanFile is the local folder's file for a key whose path there isn't the key as it stands (a//b, for the file a/b), so
-// that the comparison by name can't find it. Nothing for any other key, or where the walk finds no file either.
+// uncleanFile is the local folder's file for a key whose path there isn't the key as it stands (a//b, for the file a/b, or
+// a. for a on Windows), so that the comparison by name can't find it. Nothing for any other key, or where the walk finds
+// no file either.
 func (sy *BucketSyncer) uncleanFile(key string) (objDateSize, bool) {
 	rel, ok := sy.localRel(key)
 	if !ok || rel == key || linkedBelow(sy.destRoot, path.Dir(rel)) {
@@ -442,8 +433,6 @@ func (sy *BucketSyncer) mapS3ToFile(d *downloader, missing bool) {
 	// List Objects
 	go listObjectsReported(sy.srcLister, false, "source")
 
-	syncObjToFileFunc := sy.syncObjToFile(&wg, d)
-
 	wg.Wait()
 
 	for item := range sy.srcObjects {
@@ -455,10 +444,11 @@ func (sy *BucketSyncer) mapS3ToFile(d *downloader, missing bool) {
 			}
 		}
 		sy.rep.found(int64(len(item)), 0)
-		wg.Add(1)
-		go syncObjToFileFunc(item)
+		for _, object := range item { // here, not in a goroutine: the listing waits for the downloads (d.start)
+			details, ok := sy.destMap[aws.ToString(object.Key)]
+			sy.pairDownload(d, object, details, ok)
+		}
 	}
-	wg.Wait()
 }
 
 // localRoots settles, once, what a local source or destination that is itself a symbolic link means, however its path is
@@ -496,6 +486,9 @@ func (sy *BucketSyncer) resolveDest() error {
 func (sy *BucketSyncer) sync() error {
 	// Refused before anything is copied (exit 2), as a missing local source is.
 	if err := sy.checkDelete(); err != nil {
+		return asSetupError(err)
+	}
+	if err := sy.checkNested(); err != nil {
 		return asSetupError(err)
 	}
 	// Like aws s3 sync, a local destination folder that doesn't exist yet is created; not by a --dry-run.

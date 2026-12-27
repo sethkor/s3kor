@@ -121,7 +121,29 @@ func (sy *BucketSyncer) localRel(key string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return filepath.ToSlash(rel), true
+	rel = filepath.ToSlash(rel)
+	if runtime.GOOS == "windows" {
+		rel = windowsName(rel)
+	}
+	return rel, true
+}
+
+// windowsName is the path that Windows stores the relative path rel under, both with / between folders: without the dots
+// and spaces that end it, nor a single dot that ends a folder's name.
+func windowsName(rel string) string {
+	elems := strings.Split(rel, "/")
+	for i, e := range elems {
+		t := strings.TrimRight(e, ". ")
+		if i < len(elems)-1 {
+			if t = strings.TrimSuffix(e, "."); strings.HasSuffix(t, ".") {
+				t = e
+			}
+		}
+		if t != "" {
+			elems[i] = t
+		}
+	}
+	return strings.Join(elems, "/")
 }
 
 // sourcePrefix is the prefix the source listing asks for.
@@ -192,9 +214,13 @@ func (sy *BucketSyncer) checkDelete() error {
 	if !sy.deleteExtra {
 		return nil
 	}
-	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" && sy.source.Host == sy.dest.Host {
+	sameName := sy.source.Host == sy.dest.Host
+	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" && (sameName || isAlias(sy.source.Host) || isAlias(sy.dest.Host)) {
 		src, scope := sy.sourcePrefix(), sy.deleteScope()
 		if strings.HasPrefix(src, scope) || strings.HasPrefix(scope, src) {
+			if !sameName { // an access point's alias names some bucket: this one, if what is in the two is the same
+				return sy.checkNotOneBucket(src, scope)
+			}
 			// Two buckets of one name, on providers that are clearly not the same, can't overlap: by the endpoints'
 			// names, then, as one store can have two names, by what is in them.
 			from, to := sy.svc.Options().BaseEndpoint, sy.destSvc.Options().BaseEndpoint
@@ -225,6 +251,9 @@ func (sy *BucketSyncer) checkDelete() error {
 	return nil
 }
 
+// isAlias reports whether bucket is an access point's alias, which S3 takes for the name of the access point's bucket.
+func isAlias(bucket string) bool { return strings.HasSuffix(bucket, "-s3alias") }
+
 // awsDomain stands for all of AWS's own endpoints in endpointDomain.
 const awsDomain = "amazonaws.com"
 
@@ -248,13 +277,13 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 // the source is a folder inside the deletes' scope they would still take all the rest of the bucket: the whole scope is
 // then compared instead.
 func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
-	page := func(svc *s3.Client, side, prefix string) ([]types.Object, error) {
-		pages := newPager(svc, s3.ListObjectsV2Input{Bucket: aws.String(sy.source.Host), Prefix: aws.String(prefix)})
+	page := func(svc *s3.Client, side, bucket, prefix string) ([]types.Object, error) {
+		pages := newPager(svc, s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)})
 		for pages.more() {
 			out, err := pages.next(context.Background())
 			if err != nil {
-				return nil, fmt.Errorf("--delete: checking that the source and destination, both s3://%s, aren't one bucket: "+
-					"listing the %s: %w", sy.source.Host, side, err)
+				return nil, fmt.Errorf("--delete: checking that the source, s3://%s, and the destination, s3://%s, aren't one "+
+					"bucket: listing the %s: %w", sy.source.Host, sy.dest.Host, side, err)
 			}
 			if len(out.Contents) > 0 {
 				return out.Contents, nil
@@ -263,17 +292,17 @@ func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
 		return nil, nil
 	}
 	overlap := max(src, scope) // one is a prefix of the other, so max is the longer
-	atSource, err := page(sy.svc, "source", overlap)
+	atSource, err := page(sy.svc, "source", sy.source.Host, overlap)
 	if err == nil && len(atSource) == 0 && len(scope) < len(src) {
 		// An empty source folder says nothing, and the deletes would take everything around it: compare that instead.
 		// Only then, as a source key may be allowed to list no more than its own folder.
 		overlap = scope
-		atSource, err = page(sy.svc, "source", overlap)
+		atSource, err = page(sy.svc, "source", sy.source.Host, overlap)
 	}
 	if err != nil || len(atSource) == 0 {
 		return err
 	}
-	atDest, err := page(sy.destSvc, "destination", overlap)
+	atDest, err := page(sy.destSvc, "destination", sy.dest.Host, overlap)
 	if err != nil {
 		return err
 	}
@@ -283,10 +312,13 @@ func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
 	}
 	for _, s := range atSource {
 		if d, ok := dest[aws.ToString(s.Key)]; ok && sameListed(s, d) {
-			return fmt.Errorf("--delete: the source and destination look like one bucket, s3://%s, reached through two "+
-				"endpoints (%s and %s): %q has the same ETag, size and modified time on both sides, so the deletes "+
-				"could include the source", sy.source.Host, endpointName(sy.svc.Options().BaseEndpoint),
-				endpointName(sy.destSvc.Options().BaseEndpoint), aws.ToString(s.Key))
+			names := fmt.Sprintf("s3://%s, reached through two endpoints (%s and %s)", sy.source.Host,
+				endpointName(sy.svc.Options().BaseEndpoint), endpointName(sy.destSvc.Options().BaseEndpoint))
+			if sy.source.Host != sy.dest.Host {
+				names = fmt.Sprintf("under two names, s3://%s and s3://%s", sy.source.Host, sy.dest.Host)
+			}
+			return fmt.Errorf("--delete: the source and destination look like one bucket, %s: %q has the same ETag, size and "+
+				"modified time on both sides, so the deletes could include the source", names, aws.ToString(s.Key))
 		}
 	}
 	return nil

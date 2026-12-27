@@ -592,14 +592,8 @@ func TestLinkedSyncSource(t *testing.T) {
 	outside, dir := t.TempDir(), t.TempDir()
 	writeTree(t, outside, []string{"d/x"})
 	makeLinks(t, dir, map[string]string{"link": outside})
-	for i, source := range linkSpellings(filepath.Join(dir, "link")) {
-		runs := linkRuns
-		if i != 1 {
-			// cwalk, in the others, leaves a goroutine that holds the files' channel (tens of MB) for a root that isn't a
-			// folder, which would add up for the memory tests.
-			runs = []string{"sync"}
-		}
-		for _, run := range runs {
+	for _, source := range linkSpellings(filepath.Join(dir, "link")) {
+		for _, run := range linkRuns {
 			keys, rec, err := dryRunUpload(t, run, source)
 			if err != nil || len(keys) != 0 || !noteWith(rec, "1 symbolic link in the source skipped") {
 				t.Errorf("%s %s: uploads %q, notes %q, %v; want the note alone", run, source, keys, rec.notes, err)

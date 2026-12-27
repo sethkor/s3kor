@@ -995,6 +995,13 @@ under the destination by its path below the source, to a local folder as to S3, 
 back. Without the `/`, the source is a prefix of the key's text and the whole key is kept: `s3kor cp -r s3://bucket/photos out`
 writes `out/photos/a.jpg`, and `out/photos2/b.jpg` too if there is one.
 
+An S3 to S3 `cp -r` or `sync` to a prefix inside its own source (`s3kor sync s3://bucket/ s3://bucket/backup/`) is refused
+(exit `2`): the source's listing would have the copies too, so each run would copy what the last one wrote a level deeper,
+to `backup/backup/`. Leave the destination out (`--exclude 'backup/*'`), or copy to another bucket or prefix. So is
+`s3://bucket/photos` to `s3://bucket/photos-old/`, as the prefix `photos` has both: end the source in `/`. A copy of a prefix
+onto itself, to change its storage class, say, works as it did, and `mv` refuses any overlap ([Move](#move---mv)). v0.30.1
+and earlier made the copies.
+
 **Upgrading:** in v0.30.1 and earlier, a download by `cp` or `mv` kept each object's whole key: `s3kor cp -r
 s3://bucket/photos/ out` wrote `out/photos/a.jpg`. It now writes `out/a.jpg`. So a repeated `cp -r` into a folder that an
 earlier version filled downloads everything again, beside the old `out/photos/`, which it neither updates nor removes; and
@@ -2176,7 +2183,8 @@ The safety rules:
   and holds nothing, it compares that whole part instead. Two real buckets are refused too if a program wrote the
   same file to both in the same second, or if replication between them keeps modified times. The check lists the
   overlapping prefix itself (and, for an empty source folder, the destination's prefix through the source's side
-  too), which a policy that allows exact prefixes only must name.
+  too), which a policy that allows exact prefixes only must name. The check is also made where either name is an access point's
+  alias (it ends in `-s3alias`) and the two would overlap in one bucket, as the alias is another name for its bucket.
 - Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination
@@ -2196,6 +2204,8 @@ The safety rules:
   another form than its key (HFS+ decomposes `é` into `e` and an accent, and APFS finds a file by either form) doesn't
   match its key by name, and `--delete` asks the file system whether the two names reach one file before deleting it.
   The comparison still misses, so each sync downloads such a file again.
+- On Windows, a file is stored without the dots and spaces that end its name, so the key `a.` is the file `a`: `sync` compares
+  it with that file, and `--delete` keeps it.
 - To a local folder, a source key that a download writes under a cleaner path (`a//b` and `a/./b` both go to `a/b`)
   and that `--include`/`--exclude` or a wildcard leaves out of the listing keeps the file at that path:
   `sync --delete --exclude 'a//b'` never deletes `a/b`. A key outside the prefix a wildcard source lists isn't seen
