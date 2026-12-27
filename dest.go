@@ -295,8 +295,10 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 		var left *abortFailed
 		if rp.skipArchived && archivedCount(err) > 0 && errors.As(err, &left) { // skipped, but not the upload it left
 			rp.errors <- copyError{error: fmt.Errorf("%s: %w", src, rp.withLeftover(destKey, left))}
+		} else {
+			err = rp.withLeftover(destKey, err)
 		}
-		rp.errors <- copyError{error: fmt.Errorf("%s: %w", src, rp.withLeftover(destKey, err)), src: src, size: size}
+		rp.errors <- copyError{error: fmt.Errorf("%s: %w", src, err), src: src, size: size}
 		return
 	}
 	op := opCopy

@@ -508,7 +508,7 @@ Errors go to stderr. The exit code is:
   found later, such as a bucket listing refused or not found with `--region` given, exits `1`.
 
 A run that is interrupted (Ctrl-C, SIGTERM, SIGHUP) ends by that signal, so a shell gives 128 and its number (`130` for
-Ctrl-C), but on Windows it exits `1`. It first removes its unfinished downloads ([Downloaded files](#downloaded-files))
+Ctrl-C), but on Windows, once a transfer has started, it exits `1`. It first removes its unfinished downloads ([Downloaded files](#downloaded-files))
 and aborts the multipart uploads in flight, of uploads and copies, whose parts S3 would otherwise keep, and bill for: up to
 about half a minute, if S3 is slow to answer. If S3 refuses an abort, stderr has the `s3kor rm --multi-part-only`
 command that does it. A second Ctrl-C ends s3kor at once, and leaves the parts, as `kill -9` does; so can an interrupt at the
