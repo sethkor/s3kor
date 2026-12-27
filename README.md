@@ -876,6 +876,13 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower), a
   everything too. With a key beside that folder, such as a folder marker `a/` where everything else is in `a/logs/`,
   they go folder by folder, and share out a huge folder's keys as they do for one of several.
 
+**One level, for a wildcard that can't match below it** (`rm 's3://bucket/logs/*.tmp'`, and the same for `cp`, `mv`,
+`restore`, `ls` and `du`, without `-r`), is listed with `/` as the delimiter, so what is in the folders below isn't listed at all.
+Where the level has more than two pages of keys, its keys are shared out by key range as a flat key space's are (`ls` lists it
+one page at a time, in key order). If the first such request fails (an IAM policy with an `s3:delimiter` condition, a server
+that doesn't take a delimiter), everything under the prefix is listed as it would be with `-r` (`--debug` says so). `sync`,
+`compare`, `--all-versions`, `undelete` and directory buckets always list everything under the prefix.
+
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
 parallel, or for making fewer requests at once. `cp`, `mv`, `rm`, `rb` (for `--force`), `sync`,
@@ -2677,7 +2684,10 @@ another writer creating the object at the same moment.
 Everything else, `#`, `%`, `[`, `\`, spaces and other Unicode included, is a plain character of the key, compared
 byte for byte (case matters, nothing is decoded or normalised). The pattern must match the whole key after its folder
 (the part up to the last `/` before the first wildcard), and the listing asks S3 only for the literal start of the
-pattern, so `s3://bucket/logs/2024-*.gz` lists `logs/2024-` and nothing else.
+pattern, so `s3://bucket/logs/2024-*.gz` lists `logs/2024-` and nothing else. A pattern that can only match keys of that
+one level (no `**`, no `/` after the first wildcard, and no `-r`) lists the level alone: a folder in it, `logs/2024-old/`
+say, costs one entry however much it holds
+([Listing in parallel](#concurrency)).
 
 ```
 s3kor ls 's3://bucket/logs/*.gz'          # logs/a.gz, not logs/old/b.gz or logs.gz

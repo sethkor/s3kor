@@ -365,13 +365,14 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if bl.onlyKey == "" && bl.onExcluded == nil {
 		ranged = bl.sel
 	}
+	level := bl.onExcluded == nil && bl.sel.levelOnly() // onExcluded needs every key
 	// emit is called from several listing goroutines at once: it touches only atomics, the channels and onExcluded.
 	prefix := bl.sel.listPrefix(bl.source)
 	list := func(emit func([]types.Object)) error {
 		if bl.onlyKey != "" {
 			return bl.listOnlyKey(bl.svc, prefix, emit)
 		}
-		return listRange(bl.ctx, bl.svc, bl.source.Host, prefix, ranged.rangeListing(bl.source.Host), workers, emit)
+		return listRange(bl.ctx, bl.svc, bl.source.Host, prefix, ranged.rangeListing(bl.source.Host), level, workers, emit)
 	}
 	err := list(
 		func(contents []types.Object) {
@@ -602,20 +603,40 @@ const maxFanOutFolders = 4
 // listings at once. A bounded listing isn't listed by folder in parallel: it is the one a large job is split or resumed
 // by, so it is usually a part of a prefix already, and the folders or key ranges listed alongside would have to keep to
 // its range.
-func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, rl *rangeListing,
+//
+// With level, the caller wants only the keys of the prefix's own level (selection.levelOnly): the listing has a
+// delimiter, so that what is in a folder below costs one entry, not a page for every 1,000 keys. A flat level is shared
+// out by key range as listAllObjects does it. If the first request with a delimiter fails, every key is listed.
+func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, rl *rangeListing, level bool,
 	workers int, emit func([]types.Object)) error {
 	after := rl.startAfter()
-	if after == "" && !rl.mayStop() {
+	bounded := after != "" || rl.mayStop()
+	input := s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: nonEmpty(prefix), StartAfter: nonEmpty(after)}
+	if level && !isDirectoryBucket(bucket) {
+		in := input
+		in.Delimiter = aws.String("/")
+		first, err := api.ListObjectsV2(ctx, &in)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return err
+		case err != nil:
+			zap.S().Debugf("listing: every key under %q, as its level can't be listed alone: %v", prefix, err)
+		case bounded:
+			return listBounded(ctx, &pager{api: api, input: in, first: first}, rl, emit)
+		case workers < 2 || !aws.ToBool(first.IsTruncated):
+			return listSerially(ctx, api, in, first, emit)
+		default:
+			return listWithSpans(ctx, api, in, first, 0, workers, prefix, splitGuesses, emit)
+		}
+	}
+	if !bounded {
 		return listAllObjects(ctx, api, bucket, prefix, workers, emit)
 	}
-	input := s3.ListObjectsV2Input{Bucket: aws.String(bucket)}
-	if prefix != "" {
-		input.Prefix = aws.String(prefix)
-	}
-	if after != "" {
-		input.StartAfter = aws.String(after)
-	}
-	pages := newPager(api, input)
+	return listBounded(ctx, newPager(api, input), rl, emit)
+}
+
+// listBounded gives emit the objects of each of pages until one ends past --stop-at (rl).
+func listBounded(ctx context.Context, pages *pager, rl *rangeListing, emit func([]types.Object)) error {
 	for pages.more() {
 		page, err := pages.next(ctx)
 		if err != nil {
@@ -624,7 +645,15 @@ func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefi
 		contents := page.Contents
 		// Once the page's last key is past --stop-at, no later page of a listing in order has one to keep.
 		rl.keys(len(contents), func(i int) string { return aws.ToString(contents[i].Key) })
-		past := len(contents) > 0 && rl.stop(aws.ToString(contents[len(contents)-1].Key))
+		// So once its last folder is, where the listing has a delimiter: what follows sorts after that too.
+		last := ""
+		if n := len(contents); n > 0 {
+			last = aws.ToString(contents[n-1].Key)
+		}
+		if n := len(page.CommonPrefixes); n > 0 {
+			last = max(last, aws.ToString(page.CommonPrefixes[n-1].Prefix))
+		}
+		past := last != "" && rl.stop(last)
 		if len(contents) > 0 {
 			emit(contents)
 		}
@@ -749,6 +778,7 @@ var errNoContinuation = errors.New("a listing page said more follow but gave no 
 type pager struct {
 	api   s3.ListObjectsV2APIClient
 	input s3.ListObjectsV2Input
+	first *s3.ListObjectsV2Output // where set, the first page, listed already
 	done  bool
 }
 
@@ -761,9 +791,13 @@ func (p *pager) more() bool { return !p.done }
 
 // next lists the next page.
 func (p *pager) next(ctx context.Context) (*s3.ListObjectsV2Output, error) {
-	page, err := p.api.ListObjectsV2(ctx, &p.input)
-	if err != nil {
-		return nil, err
+	page := p.first
+	p.first = nil
+	if page == nil {
+		var err error
+		if page, err = p.api.ListObjectsV2(ctx, &p.input); err != nil {
+			return nil, err
+		}
 	}
 	if !aws.ToBool(page.IsTruncated) {
 		p.done = true

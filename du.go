@@ -143,7 +143,7 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 		return t, nil
 	}
 	var mu sync.Mutex // listRange gives pages from several goroutines at once
-	err := listRange(ctx, svc, bucket, prefix, rl, workers, func(contents []types.Object) {
+	err := listRange(ctx, svc, bucket, prefix, rl, sel.levelOnly(), workers, func(contents []types.Object) {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, o := range contents {

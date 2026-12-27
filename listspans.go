@@ -105,7 +105,7 @@ type spans struct {
 // others). It returns the first failure, after cancelling the rest. emit is called from several goroutines at once.
 // before is how many full pages were listed, and given, before first, which then has only keys after theirs. level is
 // the level the keys are in, the prefix's own or a folder's: once they run into folders of it, the ranges are split at
-// those (folderpoints.go).
+// those (folderpoints.go). If input has a delimiter (listRange's level), a page may hold folders, which are passed over.
 func listWithSpans(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
 	first *s3.ListObjectsV2Output, before, workers int, level string, guess guesser, emit func([]types.Object)) error {
 	if aws.ToString(first.NextContinuationToken) == "" {
@@ -369,6 +369,12 @@ func firstAfter(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Lis
 	string, error) {
 	input.StartAfter, input.MaxKeys = aws.String(after), aws.Int32(1)
 	page, err := api.ListObjectsV2(ctx, &input)
+	if err == nil && len(page.CommonPrefixes) > 0 { // folders come first (listRange's level): whole pages, to get past them
+		input.MaxKeys = nil
+		for pages := newPager(api, input); err == nil && len(page.Contents) == 0 && pages.more(); {
+			page, err = pages.next(ctx)
+		}
+	}
 	if err != nil || len(page.Contents) == 0 {
 		return "", err
 	}
