@@ -1016,7 +1016,7 @@ func TestNewTarCopierManifestIsArchive(t *testing.T) {
 // object's start over and over.
 func TestCopyS3ToTarRangeIgnored(t *testing.T) {
 	big := pattern(2*transferPartSize + 1000)
-	stub := tarStub(map[string]tarObject{"big.bin": {body: big}}, 0)
+	stub := tarStub(map[string]tarObject{"big.bin": {body: big}, "small.txt": {body: []byte("ok")}}, 0)
 	ignoring := httpClientFunc(func(r *http.Request) (*http.Response, error) {
 		r.Header.Del("Range")
 		return stub(r)
