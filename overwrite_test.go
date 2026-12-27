@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -404,115 +402,6 @@ func TestDestProfileCompleteNoClobber(t *testing.T) {
 	}
 }
 
-// --no-clobber creates a download's file exclusively; without it one that exists is opened without truncating it
-// (the download empties it at its first write) and isn't counted as made for the download.
-func TestCreateFileNoClobber(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cp := &BucketCopier{overwrite: overwritePolicy{noClobber: true}}
-	if f, _, err := cp.createFile(path); !errors.Is(err, os.ErrExist) {
-		if f != nil {
-			_ = f.Close()
-		}
-		t.Fatalf("err %v, want os.ErrExist", err)
-	}
-	if b, _ := os.ReadFile(path); string(b) != "keep" {
-		t.Errorf("file now %q", b)
-	}
-	kept, err := cp.keepFile(path, 99, time.Now())
-	if err != nil || !kept {
-		t.Errorf("keepFile: %v, %v; want kept", kept, err)
-	}
-	f, made, err := (&BucketCopier{}).createFile(path)
-	if err != nil || made != "" {
-		t.Fatalf("made %q, %v; want the existing file opened", made, err)
-	}
-	_ = f.Close()
-	if b, _ := os.ReadFile(path); string(b) != "keep" {
-		t.Errorf("without --no-clobber the file is now %q, want it as it was until the download succeeds", b)
-	}
-}
-
-// A dangling link isn't an existing file: createFile makes its target, and says that is the file it made, so a failed
-// download removes the target it made and leaves the link (https://github.com/sethkor/s3kor/issues/225).
-func TestCreateFileDanglingLink(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	link, mid := filepath.Join(dir, "link"), filepath.Join(dir, "sub", "mid")
-	if err := os.Symlink(mid, link); err != nil {
-		t.Skip("can't make a symbolic link here:", err) // not every Windows account can
-	}
-	if err := os.Symlink(filepath.Join("..", "target"), mid); err != nil { // relative, through a second link
-		t.Fatal(err)
-	}
-	target := filepath.Join(dir, "target")
-	f, made, err := (&BucketCopier{}).createFile(link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = f.Close()
-	// Joined as the system resolves it, not cleaned (filepath.Join would drop "sub/..").
-	if want := filepath.Join(dir, "sub") + string(filepath.Separator) + filepath.Join("..", "target"); made != want ||
-		filepath.Clean(made) != target {
-		t.Errorf("made %q, want the link's target %q", made, target)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Errorf("target not made: %v", err)
-	}
-	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-		t.Errorf("link now %v, %v; want it left a link", fi, err)
-	}
-	// With the target there, the link names an existing file: opened, not made.
-	f, made, err = (&BucketCopier{}).createFile(link)
-	if err != nil || made != "" {
-		t.Errorf("second open: made %q, %v; want the existing target opened", made, err)
-	}
-	if f != nil {
-		_ = f.Close()
-	}
-}
-
-// A relative link that isn't the chain's last, through a linked folder: link -> s/../l2, where s -> other/deep, so
-// s/.. is other, and other/l2 -> target makes other/target, not target beside link
-// (https://github.com/sethkor/s3kor/issues/225).
-func TestCreateFileLinkChainThroughLinkedFolder(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows takes .. off a path before it follows a link in it")
-	}
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "other", "deep"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "link")
-	for name, dest := range map[string]string{
-		link:                              "s/../l2",
-		filepath.Join(dir, "s"):           "other/deep",
-		filepath.Join(dir, "other", "l2"): "target",
-	} {
-		if err := os.Symlink(dest, name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f, made, err := (&BucketCopier{}).createFile(link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = f.Close()
-	if _, err := os.Stat(filepath.Join(dir, "other", "target")); err != nil {
-		t.Errorf("made %q, want other/target: %v", made, err)
-	}
-	if _, err := os.Stat(link); err != nil {
-		t.Errorf("the link still dangles: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(dir, "target")); err == nil {
-		t.Error("made target beside the link, which the link doesn't name")
-	}
-}
-
 func TestLinkedPath(t *testing.T) {
 	tests := []struct{ path, dest, want string }{
 		{"link", "t", "t"},
@@ -539,15 +428,6 @@ func TestLinkedPath(t *testing.T) {
 			t.Errorf("linkedPath(%q, %q) = %q, want %q", tt.path, tt.dest, got, tt.want)
 		}
 	}
-}
-
-func TestCreateFileNew(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f")
-	f, made, err := (&BucketCopier{}).createFile(path)
-	if err != nil || made != path {
-		t.Fatalf("made %q, %v; want %q", made, err, path)
-	}
-	_ = f.Close()
 }
 
 func TestKeptInSummary(t *testing.T) {

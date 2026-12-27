@@ -614,18 +614,12 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 		kept, err := cp.keepFile(theFilePath, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
-		// A file that exists is opened without truncating it (createFile), and emptied only at the download's first
-		// write (downloadFile): a download refused before anything is written (an archived object, one deleted
-		// since the listing, access denied) leaves the file it would have replaced as it was
-		// (https://github.com/sethkor/s3kor/issues/225), and one this download created (made) is removed again.
-		var theFile *downloadFile
-		var made string
+		// The object is written beside its file and put in its place once whole (destFile), so a download that fails, or
+		// is killed, leaves the file that was there (https://github.com/sethkor/s3kor/issues/384).
+		var theFile *destFile
 		if err == nil && !kept {
-			var f *os.File
-			if f, made, err = cp.createFile(theFilePath); err == nil {
-				theFile = newDownloadFile(f)
-			}
-			kept = errors.Is(err, os.ErrExist) // --no-clobber: one made since keepFile looked
+			theFile, err = openDestFile(theFilePath, cp.overwrite.noClobber)
+			kept = cp.overwrite.noClobber && errors.Is(err, os.ErrExist) // one made since keepFile looked
 		}
 		if kept {
 			cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, key), dst: theFilePath,
@@ -651,17 +645,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			size, etag, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
 		if err != nil {
-			if made == "" && theFile.regular && theFile.changed.Load() {
-				// The old file was emptied and part of the object written: empty it again, so a later sync or
-				// --if-size-differ doesn't take a part for the object.
-				_ = theFile.f.Truncate(0)
-			}
-			_ = theFile.f.Close() // or every failed download holds a file descriptor until s3kor exits
-			if made != "" {
-				// The file was made for this download (O_EXCL): none is left, as for an object never copied; left
-				// partial, a re-run with --no-clobber would keep it.
-				_ = os.Remove(made)
-			}
+			theFile.discard()
 			cp.errors <- copyError{
 				error:    err,
 				download: &downloadInput,
@@ -670,18 +654,15 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			return
 		}
 
-		if theFile.regular {
-			err = theFile.f.Truncate(size) // an empty object writes nothing, so its old file is emptied here
-		}
-		if closeErr := theFile.f.Close(); err == nil {
-			err = closeErr
+		err = theFile.commit(func(path string) { cp.times.set(path, theFilePath, object.LastModified) })
+		if cp.overwrite.noClobber && errors.Is(err, os.ErrExist) { // one made during the download
+			cp.rep.done(objectEvent{op: opKept, src: s3URI(cp.source.Host, key), dst: theFilePath,
+				bytes: aws.ToInt64(object.Size), reported: reported})
+			return
 		}
 		if err != nil {
 			cp.errors <- copyError{error: err}
 			return
-		}
-		if theFile.regular {
-			cp.times.set(theFilePath, object.LastModified)
 		}
 		cp.rep.done(objectEvent{op: opDownload, src: s3URI(cp.source.Host, key), dst: theFilePath, bytes: size,
 			reported: reported, etag: aws.ToString(etag)})
@@ -764,64 +745,7 @@ func (p *partProgress) listen(o *transfermanager.Options) {
 	o.ObjectProgressListeners.Register(p)
 }
 
-// downloadFile is a download's local file, opened without truncating one that was there before (createFile). The
-// first write empties it, as os.Create would have, so none of the old file's bytes are left among the object's; a
-// download that fails before that leaves the old file as it was. A run killed part way can still leave part of the
-// object (with gaps, where the transfer manager wrote parts out of order), as before. Only a regular file is
-// truncated: a device (/dev/null) or a pipe can't be, and needs no emptying (os.Create's O_TRUNC didn't touch one
-// either). It has no ReadFrom, so io.Copy writes through Write.
-type downloadFile struct {
-	f        *os.File
-	regular  bool // a regular file, which can be truncated
-	once     sync.Once
-	emptyErr error
-	changed  atomic.Bool // whether the download has started changing it
-}
-
-// newDownloadFile wraps f, a download's file from createFile.
-func newDownloadFile(f *os.File) *downloadFile {
-	info, err := f.Stat()
-	return &downloadFile{f: f, regular: err == nil && info.Mode().IsRegular()}
-}
-
-// change empties the file before the download's first change to it, once.
-func (d *downloadFile) change() error {
-	d.once.Do(func() {
-		d.changed.Store(true)
-		if d.regular {
-			d.emptyErr = d.f.Truncate(0)
-		}
-	})
-	return d.emptyErr
-}
-
-func (d *downloadFile) Write(p []byte) (int, error) {
-	if err := d.change(); err != nil {
-		return 0, err
-	}
-	return d.f.Write(p)
-}
-
-// WriteAt is called from the transfer manager's part goroutines; change's once makes the others wait for the first.
-func (d *downloadFile) WriteAt(p []byte, off int64) (int, error) {
-	if err := d.change(); err != nil {
-		return 0, err
-	}
-	return d.f.WriteAt(p, off)
-}
-
-func (d *downloadFile) Seek(offset int64, whence int) (int64, error) { return d.f.Seek(offset, whence) }
-
-// Truncate is downloadWhole's reset before a retry: before the first write there is nothing to undo, so the old file
-// is left as it was in case the retry is refused too.
-func (d *downloadFile) Truncate(size int64) error {
-	if !d.changed.Load() || !d.regular {
-		return nil
-	}
-	return d.f.Truncate(size)
-}
-
-// wholeTarget is where downloadWhole writes: the download's file (a downloadFile, or an *os.File in tests).
+// wholeTarget is where downloadWhole writes: the download's file (a destFile, or an *os.File in tests).
 type wholeTarget interface {
 	io.WriteSeeker
 	Truncate(size int64) error

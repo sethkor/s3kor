@@ -97,6 +97,9 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 	return func(item []types.ObjectIdentifier) {
 		defer bd.wg.Done()
 		defer limit.release()
+		if len(item) == 0 {
+			return // a DeleteObjects needs an object
+		}
 
 		deleteInput := s3.DeleteObjectsInput{
 			Bucket: aws.String(bd.source.Host),
