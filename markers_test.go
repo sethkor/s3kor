@@ -144,7 +144,11 @@ func TestMoveFolderMarkersOneKey(t *testing.T) {
 		case r.Method == http.MethodHead && strings.HasPrefix(r.URL.Host, "dest."):
 			return objectResponse(0, strings.NewReader("")), nil
 		}
-		return serve(r)
+		resp, err := serve(r)
+		if err == nil && r.Method == http.MethodHead {
+			resp.Header.Set("Last-Modified", "Wed, 01 Jan 2020 00:00:00 GMT") // as listed
+		}
+		return resp, err
 	})
 	mv, err := newMover(false, "s3://bucket/dir/", "s3://dest/to/", 1, true, rec, offlineSessionWith(t, client), uploadTemplate())
 	if err != nil {
@@ -156,7 +160,8 @@ func TestMoveFolderMarkersOneKey(t *testing.T) {
 	}
 }
 
-// A key made of slashes alone has nothing left to look for once they are taken off, and is copied.
+// A key made of slashes alone has nothing left to look for once they are taken off, and is copied: a HeadObject with an
+// empty key is a HeadBucket, which finds the bucket.
 func TestCopySlashKey(t *testing.T) {
 	for _, run := range linkRuns {
 		stub := newClaimStub("/", "a")
@@ -322,16 +327,17 @@ func TestDirectoryAccessPointNames(t *testing.T) {
 			}
 			return serve(r)
 		})
-		sess, rec := offlineSessionWith(t, client), &recordingReporter{}
+		sess, rec, template := offlineSessionWith(t, client), &recordingReporter{}, uploadTemplate()
+		template.ACL = "" // a directory bucket takes none
 		var err error
 		if tc.run == "cp -r" {
 			var cp *BucketCopier
-			if cp, err = NewBucketCopier(false, tc.source, tc.dest, 2, rec, sess, uploadTemplate(), "", true, false); err == nil {
+			if cp, err = NewBucketCopier(false, tc.source, tc.dest, 2, rec, sess, template, "", true, false); err == nil {
 				waitOrFail(t, func() { err = cp.copy() })
 			}
 		} else {
 			var sy *BucketSyncer
-			if sy, err = NewSync(false, tc.source, tc.dest, 2, rec, sess, uploadTemplate(), "", false); err == nil {
+			if sy, err = NewSync(false, tc.source, tc.dest, 2, rec, sess, template, "", false); err == nil {
 				if tc.run == "sync --delete" {
 					sy.withDelete(-1)
 				}

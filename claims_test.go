@@ -68,6 +68,8 @@ func (s *claimStub) client() httpClientFunc {
 			}
 			s.copied = append(s.copied, "? > "+key)
 			return okResponse(""), nil
+		case r.Method == http.MethodHead && key == "": // HeadBucket, which is what a HeadObject with an empty key comes to
+			return okResponse(""), nil
 		case s.keyByte(key) == "":
 			resp := okResponse(s3Error("NoSuchKey"))
 			resp.StatusCode = http.StatusNotFound
