@@ -4,12 +4,31 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/sethkor/s3kor/internal/stagingset"
 )
+
+// awsKMS is the bucket whose default encryption is SSE-KMS under aws/s3; every other bucket's is SSE-S3.
+var awsKMS string
+
+// kmsFiles writes a random file of 1 KiB, which s3kor uploads in one part, and one of awsMultiple bytes, in three.
+func kmsFiles(t *testing.T) (small, large string) {
+	t.Helper()
+	body := make([]byte, awsMultiple)
+	_, _ = rand.Read(body)
+	dir := t.TempDir()
+	small, large = filepath.Join(dir, "small.bin"), filepath.Join(dir, "large.bin")
+	for name, b := range map[string][]byte{small: body[:1024], large: body} {
+		if err := os.WriteFile(name, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return small, large
+}
 
 // TestAWSKMS: SSE-KMS under the account's AWS-managed key, aws/s3, which costs nothing a month: an upload in one part
 // and in three, an S3 to S3 copy, and one over 5 GiB, in parts. Each is checked with a HEAD and read back. First
@@ -21,15 +40,7 @@ import (
 func TestAWSKMS(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
-	body := make([]byte, awsMultiple)
-	_, _ = rand.Read(body)
-	dir := t.TempDir()
-	small, large := filepath.Join(dir, "small.bin"), filepath.Join(dir, "large.bin")
-	for name, b := range map[string][]byte{small: body[:1024], large: body} {
-		if err := os.WriteFile(name, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	small, large := kmsFiles(t)
 	src := manifest(t)[stagingset.GoldenPrefix+"headers/logo.png"]
 
 	var keyID string // the key --sse aws:kms alone gave; not printed below: its ARN holds the account ID
@@ -63,8 +74,8 @@ func TestAWSKMS(t *testing.T) {
 			name, from, sum string
 			inParts         bool
 		}{
-			{"upload", small, bytesSum(body[:1024]), false},
-			{"multipart-upload", large, bytesSum(body), true},
+			{"upload", small, fileSum(t, small), false},
+			{"multipart-upload", large, fileSum(t, large), true},
 			{"copy", s3uri(awsMain, golden(src.Key)), src.SHA256, false},
 		} {
 			t.Run(f.name+" "+c.name, func(t *testing.T) {
@@ -98,4 +109,63 @@ func TestAWSKMS(t *testing.T) {
 		}
 		s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p+"big/"))
 	})
+}
+
+// TestAWSKMSBucketDefault: in a bucket that defaults to SSE-KMS, cp with neither --sse nor --sse-kms-key-id gives
+// aws:kms, the bucket's own default, since s3kor then asks for no encryption (https://github.com/sethkor/s3kor/pull/373);
+// and --sse AES256 still gives SSE-S3. Each for an upload in one part and in three, and an S3 to S3 copy of an SSE-S3
+// object. A copy in parts isn't tried here: it takes an object over 5 GiB.
+//
+// It fails, not skips, without the bucket, so a deleted bucket can't pass.
+func TestAWSKMSBucketDefault(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	small, large := kmsFiles(t)
+	src := manifest(t)[stagingset.GoldenPrefix+"headers/logo.png"]
+	if h := awsHeadObject(t, awsMain, golden(src.Key)); h.ServerSideEncryption != "AES256" {
+		t.Fatalf("the copy's source: ServerSideEncryption %q, want AES256, so that a copy keeping it would show",
+			h.ServerSideEncryption)
+	}
+
+	for _, f := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"default", nil, "aws:kms"},
+		{"sse-AES256", []string{"--sse", "AES256"}, "AES256"},
+	} {
+		for _, c := range []struct {
+			name, from, sum string
+			inParts         bool
+		}{
+			{"upload", small, fileSum(t, small), false},
+			{"multipart-upload", large, fileSum(t, large), true},
+			{"copy", s3uri(awsMain, golden(src.Key)), src.SHA256, false},
+		} {
+			t.Run(f.name+" "+c.name, func(t *testing.T) {
+				key := p + f.name + "/" + c.name
+				s3korAWS(t, append(append([]string{"cp"}, f.args...), c.from, s3uri(awsKMS, key))...)
+				// No message prints the key's ID: its ARN holds the account ID, and CI's logs are public.
+				h := awsHeadObject(t, awsKMS, key)
+				if h.ServerSideEncryption != f.want || (h.SSEKMSKeyId != "") != (f.want == "aws:kms") {
+					t.Errorf("aws s3api head-object: ServerSideEncryption %q (a key ID: %v), want %s",
+						h.ServerSideEncryption, h.SSEKMSKeyId != "", f.want)
+				}
+				if (partSuffix(h.ETag) != "") != c.inParts {
+					t.Errorf("ETag %s, want in parts: %v", h.ETag, c.inParts)
+				}
+				var got struct{ ServerSideEncryption string }
+				if err := json.Unmarshal([]byte(s3korAWS(t, "head", s3uri(awsKMS, key)).stdout), &got); err != nil {
+					t.Fatalf("s3kor head: %v", err)
+				}
+				if got.ServerSideEncryption != f.want {
+					t.Errorf("s3kor head: ServerSideEncryption %q, want %s", got.ServerSideEncryption, f.want)
+				}
+				if sum := objectSum(t, awsKMS, key); sum != c.sum {
+					t.Errorf("SHA-256 %s, want %s", sum, c.sum)
+				}
+			})
+		}
+	}
 }
