@@ -310,7 +310,7 @@ func TestCopySingleOperationWithDestinationProfileGetsWhole(t *testing.T) {
 }
 
 // A --dest-profile copy (remoteCopy: download, then upload) under --skip-archived skips an archived source, of one
-// part (copySingleOperationWithDestinationProfile) or chunked (downloadChunks), and the skip names it,
+// part (copySingleOperationWithDestinationProfile) or in parts (copyParts), and the skip names it,
 // s3://bucket/cold: the upload's input names only the destination (https://github.com/sethkor/s3kor/issues/225).
 func TestDestProfileSkipsArchived(t *testing.T) {
 	for _, size := range []int64{50, transferPartSize + 1} {
