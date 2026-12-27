@@ -34,13 +34,14 @@ type destClaims struct {
 	detect      sync.Once // cp and sync: sets every and fold
 	every, fold bool
 
-	mu      sync.Mutex
-	taken   map[string]string // destination to the source key that has it
-	folders map[string]bool   // whether the source has anything under a prefix (inSource)
+	mu         sync.Mutex
+	taken      map[string]string // destination to the source key that has it
+	folders    map[string]bool   // whether the source has anything under a prefix (inSource)
+	unreadable map[string]bool   // clean keys that can't be read (inSource), which so take no destination
 }
 
 func newDestClaims(cp *BucketCopier) *destClaims {
-	return &destClaims{cp: cp, taken: map[string]string{}, folders: map[string]bool{}}
+	return &destClaims{cp: cp, taken: map[string]string{}, folders: map[string]bool{}, unreadable: map[string]bool{}}
 }
 
 // moveClaims is mv's.
@@ -85,7 +86,10 @@ func (c *destClaims) claim(key, dst string) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if other, taken := c.taken[at]; taken && other != key {
+	if c.unreadable[key] {
+		return nil // its copy fails by itself, or is skipped
+	}
+	if other, taken := c.taken[at]; taken && other != key && !c.unreadable[other] {
 		return c.refused(key, other, dst)
 	}
 	c.taken[at] = key
@@ -125,9 +129,9 @@ func (cp *BucketCopier) cleanKey(key string) string {
 	return key[:drop] + filepath.ToSlash(rel)
 }
 
-// inSource reports whether the source has the object key, selects it, and can read it (not archived). It is asked only for an unclean key's clean one,
-// and first looks from the top for a folder of it that has nothing under it, each once, so that a bucket all of whose keys
-// start with / costs a listing or so, not a HeadObject for each key.
+// inSource reports whether the source has the object key, selects it, and can read it (not archived). It is asked only
+// for an unclean key's clean one, and first looks from the top for a folder of it that has nothing under it, each once,
+// so that a bucket all of whose keys start with / costs a listing or so, not a HeadObject for each key.
 func (c *destClaims) inSource(key string) (bool, error) {
 	cp := c.cp
 	prefix := cp.sel.listPrefix(cp.source)
@@ -141,7 +145,11 @@ func (c *destClaims) inSource(key string) (bool, error) {
 	}
 	head, err := cp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(cp.source.Host),
 		Key: aws.String(key)})
-	if isNotFound(err) || isForbidden(err) { // one that can't be read won't be copied either
+	if isNotFound(err) {
+		return false, nil
+	}
+	if isForbidden(err) { // one that can't be read won't be copied either
+		c.cantRead(key)
 		return false, nil
 	}
 	if err != nil {
@@ -149,9 +157,16 @@ func (c *destClaims) inSource(key string) (bool, error) {
 	}
 	switch state, _ := restoreState(string(head.StorageClass), string(head.ArchiveStatus), aws.ToString(head.Restore)); state {
 	case "", reasonInProgress: // archived, so S3 refuses to read it
+		c.cantRead(key)
 		return false, nil
 	}
 	return !cp.sel.hasAttrs() || cp.sel.attrs.keep(aws.ToInt64(head.ContentLength), aws.ToTime(head.LastModified)), nil
+}
+
+func (c *destClaims) cantRead(key string) {
+	c.mu.Lock()
+	c.unreadable[key] = true
+	c.mu.Unlock()
 }
 
 // hasFolder reports whether the source has a key under prefix; true if it can't be listed, as the HeadObject then tells.
