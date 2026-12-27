@@ -451,9 +451,9 @@ lists. To measure what a change already on `master` did, run it on a branch at t
 **`baseline`** ticked: the ref is then the old code, so being slower than `master`, or over a `Faster` bound (below),
 is marked in the table but doesn't fail the run, and the summary says which side is the old code. The base is always
 today's `master`, so the run measures everything merged since that commit, not that change alone. A push to `master` or
-an `itest/` branch (the only ones the `aws-integration` environment takes) that changes the benchmark (the workflow, [tools/benchlisting.sh](tools/benchlisting.sh), [run-bench.sh or
-codebuild.sh](tools/benchgate) or the layouts) runs it too, on the pushed commit; an `itest/` branch's changes are
-those since it left `master`. It shares the benchmarks'
+an `itest/` branch (the only ones the `aws-integration` environment takes) that changes the benchmark (the workflow,
+[tools/benchlisting.sh](tools/benchlisting.sh), [run-bench.sh or codebuild.sh](tools/benchgate) or the layouts) runs it
+too, on the pushed commit; an `itest/` branch's changes are those since it left `master`. It shares the benchmarks'
 concurrency group, so it never runs beside a benchmark.
 
 It also runs every week (Sunday 19:43 UTC), `master` against the last release: a push that changes only the code that

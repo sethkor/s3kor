@@ -1,6 +1,6 @@
-# CI: build, vet and race-enabled tests on Linux, macOS and Windows, golangci-lint, a GoReleaser snapshot, and govulncheck for known
-# vulnerabilities in the code paths s3kor actually calls (the Go vulnerability database, so it runs on a schedule too:
-# a new advisory can turn an unchanged tree red).
+# CI: build, vet and race-enabled tests on Linux, macOS and Windows, golangci-lint, a GoReleaser snapshot, and
+# govulncheck for known vulnerabilities in the code paths s3kor actually calls (the Go vulnerability database, so it runs
+# on a schedule too: a new advisory can turn an unchanged tree red).
 name: CI
 
 on:
