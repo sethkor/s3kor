@@ -13,11 +13,15 @@ test:
 integration:
 	go test -tags integration -count=1 -parallel 8 -timeout 30m -v -run '^TestIntegration' .
 
+# Once per test build tag: the two don't build together (.golangci.yml).
 lint:
-	golangci-lint run ./...
+	golangci-lint run --build-tags integration ./...
+	golangci-lint run --build-tags awsintegration ./...
 
+# At the version tools/govulncheck/go.mod pins, as in CI.
 vuln:
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	go build -C tools/govulncheck -o govulncheck golang.org/x/vuln/cmd/govulncheck
+	tools/govulncheck/govulncheck ./...
 
 # A local release build into dist/, nothing published. Releases are made with Actions → Release → Run workflow on
 # master (CONTRIBUTING.md).

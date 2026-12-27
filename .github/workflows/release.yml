@@ -54,6 +54,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      goreleaser: ${{ steps.goreleaser.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +85,13 @@ jobs:
             echo "::warning::accept-slower is ignored: benchmark isn't ticked, so no benchmark runs"
           fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      # Read here, so that a version that can't be read stops the release before there's a tag.
+      - name: GoReleaser's version
+        id: goreleaser
+        run: |
+          version=$(sed -n 's|^ *image: goreleaser/goreleaser:\(v[0-9.]*\)$|\1|p' tools/compose.yml)
+          [ -n "$version" ] || { echo "::error::no GoReleaser version in tools/compose.yml"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
 
   checks:
     needs: version
@@ -209,10 +217,8 @@ jobs:
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
-          # An exact release, so every release builds with a known GoReleaser. Dependabot doesn't bump this input:
-          # update it by hand with ci.yml's golangci-lint and govulncheck pins
-          # (latest: gh release view -R goreleaser/goreleaser).
-          version: v2.20.6
+          # An exact release, so every release builds with a known GoReleaser: tools/compose.yml's, which Dependabot bumps.
+          version: ${{ needs.version.outputs.goreleaser }}
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -269,6 +269,7 @@ The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close
 - [X] Restore archived objects - restore
 - [X] Move - mv
 - [X] Compare two locations - compare
+- [X] Print an object to stdout - cat
 
 Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The blocks under each command below show only its own flags, not the global ones above; the groups `cp`, `mv` and `sync` share are under [Flag groups for cp, mv and sync](#flag-groups-for-cp-mv-and-sync).
 
@@ -909,7 +910,7 @@ in parts get [another one](#checksums-of-objects-written-in-parts). For an S3-co
 
 
 ## Copy - cp
-This is WIP, some further features to come.  Features available:
+Features available:
 
 - [X] Copy to S3
 - [X] Copy from S3
