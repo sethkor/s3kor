@@ -1184,6 +1184,14 @@ func TestAWSVersions(t *testing.T) {
 		t.Errorf("after undelete: %+v, want three versions and the marker below the newest", vers)
 	}
 
+	// A key that isn't there, though v.txt starts with it: nothing to delete, and no failure (issue 390).
+	s3korAWS(t, "rm", "--all-versions", s3uri(awsMain, p+"v"))
+	vers.Versions, vers.DeleteMarkers = nil, nil
+	awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMain, "--prefix", key)
+	if len(vers.DeleteMarkers) != 1 || len(vers.Versions) != 3 {
+		t.Errorf("after rm --all-versions of a key that isn't there: %+v, want v.txt's three versions and marker", vers)
+	}
+
 	s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p))
 	vers.Versions, vers.DeleteMarkers = nil, nil
 	awsJSON(t, &vers, "s3api", "list-object-versions", "--bucket", awsMain, "--prefix", p)

@@ -1876,6 +1876,20 @@ func TestIntegrationRmAllVersions(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/390
+	t.Run("a key that isn't there, beside a longer one", func(t *testing.T) {
+		res := runS3kor(t, nil, "rm", "--all-versions", "s3://"+bucket+"/x.txt")
+		if res.code != 0 {
+			t.Errorf("exit %d, want 0\nstderr: %s", res.code, res.stderr)
+		}
+		if slices.ContainsFunc(res.reqs, func(r s3Request) bool { return r.query.Has("delete") }) {
+			t.Error("sent a DeleteObjects, want none")
+		}
+		if v := versions(t, bucket); len(v.Versions) != 2 || len(v.DeleteMarkers) != 1 {
+			t.Errorf("%d versions and %d delete markers left, want 2 and 1", len(v.Versions), len(v.DeleteMarkers))
+		}
+	})
+
 	t.Run("recursive, every version and delete marker", func(t *testing.T) {
 		s3kor(t, "rm", "-r", "--all-versions", "s3://"+bucket+"/")
 		if v := versions(t, bucket); len(v.Versions)+len(v.DeleteMarkers) != 0 {

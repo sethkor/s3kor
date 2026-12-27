@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -256,5 +259,94 @@ func TestRmUploadsReported(t *testing.T) {
 	j := &jsonReporter{enc: json.NewEncoder(&js), errOut: &errOut}
 	if _, err := run(t, j, &selectFlags{}, true); err != nil || !strings.Contains(js.String(), `"parts":0`) {
 		t.Errorf("dry run of an upload with no parts: %v, %s", err, js.String())
+	}
+}
+
+// https://github.com/sethkor/s3kor/issues/390: rm --all-versions of one key sends no DeleteObjects for a page that has only
+// other keys starting with it, and lists no page past the key. The stub refuses an empty DeleteObjects.
+func TestRmAllVersionsOneKeyAmongSiblings(t *testing.T) {
+	keys := regexp.MustCompile(`<Key>([^<]*)</Key>`)
+	for _, tc := range []struct {
+		name     string
+		pages    [][]string // the keys of each page of versions
+		want     []string   // the keys deleted, one for each version
+		listings int
+	}{
+		{"siblings on later pages", [][]string{{"k", "k.1"}, {"k.2"}, {"k.3"}}, []string{"k"}, 1},
+		{"versions on two pages", [][]string{{"k"}, {"k", "k.1"}, {"k.2"}}, []string{"k", "k"}, 2},
+		{"the key ends its page", [][]string{{"k", "k"}, {"k.1"}, {"k.2"}}, []string{"k", "k"}, 2},
+		{"no such key", [][]string{{"k.1"}, {"k.2"}}, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var deleted []string
+			listings := 0
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				mu.Lock()
+				defer mu.Unlock()
+				q := r.URL.Query()
+				switch {
+				case q.Has("versions"):
+					listings++
+					n, _ := strconv.Atoi(q.Get("version-id-marker")) // the stub's marker is the next page's number
+					var b strings.Builder
+					fmt.Fprintf(&b, `<ListVersionsResult><IsTruncated>%v</IsTruncated>`, n+1 < len(tc.pages))
+					if n+1 < len(tc.pages) {
+						fmt.Fprintf(&b, `<NextKeyMarker>%s</NextKeyMarker><NextVersionIdMarker>%d</NextVersionIdMarker>`,
+							tc.pages[n][len(tc.pages[n])-1], n+1)
+					}
+					for i, k := range tc.pages[n] {
+						fmt.Fprintf(&b, `<Version><Key>%s</Key><VersionId>v%d-%d</VersionId></Version>`, k, n, i)
+					}
+					b.WriteString(`</ListVersionsResult>`)
+					return 200, nil, b.String()
+				case r.Method == http.MethodPost && q.Has("delete"):
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					batch := keys.FindAllStringSubmatch(string(body), -1)
+					if len(batch) == 0 {
+						t.Error("a DeleteObjects with no objects was sent")
+						return 400, nil, s3Error("MalformedXML")
+					}
+					for _, k := range batch {
+						deleted = append(deleted, k[1])
+					}
+					return 200, nil, `<DeleteResult></DeleteResult>`
+				}
+				t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				return 400, nil, s3Error("InvalidRequest")
+			}}
+			bd, err := NewBucketDeleter(false, "s3://bkt/k", nil, 4, true, false, false, offlineSessionWith(t, fake), &selectFlags{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := bd.delete(); err != nil {
+				t.Errorf("rm failed: %v", err)
+			}
+			if !slices.Equal(deleted, tc.want) {
+				t.Errorf("deleted %q, want %q", deleted, tc.want)
+			}
+			if listings != tc.listings {
+				t.Errorf("listed %d pages, want %d", listings, tc.listings)
+			}
+		})
+	}
+}
+
+// deleteObjects sends nothing for an empty batch, whichever listing gave it.
+func TestDeleteObjectsEmptyBatch(t *testing.T) {
+	fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 400, nil, s3Error("MalformedXML") }}
+	bd, err := NewBucketDeleter(false, "s3://bkt/k", nil, 4, true, false, false, offlineSessionWith(t, fake), &selectFlags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := newDeleteLimit(1)
+	bd.wg.Add(1)
+	limit.acquire()
+	bd.deleteObjects(limit)(nil)
+	if len(fake.calls) != 0 {
+		t.Errorf("sent %q, want no request", fake.calls)
 	}
 }
