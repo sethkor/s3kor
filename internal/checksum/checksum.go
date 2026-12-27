@@ -145,15 +145,25 @@ func partSizeFits(size, part int64, n int) bool {
 	return part > 0 && n > 0 && (size+part-1)/part == int64(n)
 }
 
-// partReads is how many parts' sizes sameParts reads at once.
-const partReads = 16
+// partReads is how many parts' sizes sameParts reads at once, and maxPartChecks the most parts that it reads them for:
+// an object can have 10,000, and nothing less than each one's size shows that two layouts are the same.
+const (
+	partReads     = 16
+	maxPartChecks = 1000
+)
+
+var errManyParts = fmt.Errorf("more than %d parts, too many to read each one's size", maxPartChecks)
 
 // sameParts reports whether a and b give the same size for each of parts 2 to n-1. With the same first part and the same
 // size in all, that makes the last the same too, so values over the n parts that differ mean that the content does. It
-// is asked only of two that differ, as each part's size is a request.
+// is asked only of two that differ, as each part's size is a request. It starts at the end, where a layout whose first
+// part fits but isn't even is likeliest to show it.
 func sameParts(n int, a, b func(num int) (int64, error)) (bool, error) {
+	if n > maxPartChecks {
+		return false, errManyParts
+	}
 	var next atomic.Int64
-	next.Store(1)
+	next.Store(int64(n))
 	var uneven atomic.Bool
 	var failed error
 	var once sync.Once
@@ -161,8 +171,8 @@ func sameParts(n int, a, b func(num int) (int64, error)) (bool, error) {
 	for range min(partReads, n-2) {
 		wg.Go(func() {
 			for {
-				num := int(next.Add(1))
-				if num >= n || uneven.Load() {
+				num := int(next.Add(-1))
+				if num < 2 || uneven.Load() {
 					return
 				}
 				pa, errA := a(num)

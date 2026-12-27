@@ -283,18 +283,12 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 // then compared instead.
 func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
 	page := func(svc *s3.Client, side, bucket, prefix string) ([]types.Object, error) {
-		pages := newPager(svc, s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)})
-		for pages.more() {
-			out, err := pages.next(context.Background())
-			if err != nil {
-				return nil, fmt.Errorf("--delete: checking that the source, s3://%s, and the destination, s3://%s, aren't one "+
-					"bucket: listing the %s: %w", sy.source.Host, sy.dest.Host, side, err)
-			}
-			if len(out.Contents) > 0 {
-				return out.Contents, nil
-			}
+		objects, err := firstObjects(svc, bucket, prefix)
+		if err != nil {
+			err = fmt.Errorf("--delete: checking that the source, s3://%s, and the destination, s3://%s, aren't one "+
+				"bucket: listing the %s: %w", sy.source.Host, sy.dest.Host, side, err)
 		}
-		return nil, nil
+		return objects, err
 	}
 	overlap := max(src, scope) // one is a prefix of the other, so max is the longer
 	atSource, err := page(sy.svc, "source", sy.source.Host, overlap)
@@ -311,22 +305,45 @@ func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
 	if err != nil {
 		return err
 	}
-	dest := make(map[string]types.Object, len(atDest))
-	for _, o := range atDest {
-		dest[aws.ToString(o.Key)] = o
-	}
-	for _, s := range atSource {
-		if d, ok := dest[aws.ToString(s.Key)]; ok && sameListed(s, d) {
-			names := fmt.Sprintf("s3://%s, reached through two endpoints (%s and %s)", sy.source.Host,
-				endpointName(sy.svc.Options().BaseEndpoint), endpointName(sy.destSvc.Options().BaseEndpoint))
-			if sy.source.Host != sy.dest.Host {
-				names = fmt.Sprintf("under two names, s3://%s and s3://%s", sy.source.Host, sy.dest.Host)
-			}
-			return fmt.Errorf("--delete: the source and destination look like one bucket, %s: %q has the same ETag, size and "+
-				"modified time on both sides, so the deletes could include the source", names, aws.ToString(s.Key))
+	if key, ok := commonObject(atSource, atDest); ok {
+		names := fmt.Sprintf("s3://%s, reached through two endpoints (%s and %s)", sy.source.Host,
+			endpointName(sy.svc.Options().BaseEndpoint), endpointName(sy.destSvc.Options().BaseEndpoint))
+		if sy.source.Host != sy.dest.Host {
+			names = fmt.Sprintf("under two names, s3://%s and s3://%s", sy.source.Host, sy.dest.Host)
 		}
+		return fmt.Errorf("--delete: the source and destination look like one bucket, %s: %q has the same ETag, size and "+
+			"modified time on both sides, so the deletes could include the source", names, key)
 	}
 	return nil
+}
+
+// firstObjects is the first page with any keys of a listing of prefix.
+func firstObjects(svc *s3.Client, bucket, prefix string) ([]types.Object, error) {
+	pages := newPager(svc, s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)})
+	for pages.more() {
+		out, err := pages.next(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if len(out.Contents) > 0 {
+			return out.Contents, nil
+		}
+	}
+	return nil, nil
+}
+
+// commonObject is the key of an object that is the same in both listings (sameListed), if there is one.
+func commonObject(a, b []types.Object) (string, bool) {
+	inB := make(map[string]types.Object, len(b))
+	for _, o := range b {
+		inB[aws.ToString(o.Key)] = o
+	}
+	for _, o := range a {
+		if other, ok := inB[aws.ToString(o.Key)]; ok && sameListed(o, other) {
+			return aws.ToString(o.Key), true
+		}
+	}
+	return "", false
 }
 
 // sameListed reports whether two listings' entries for one key are the same object: its ETag, size and modified time. A

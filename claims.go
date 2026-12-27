@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -27,6 +28,10 @@ import (
 // that ignores case (foldsCase), or with --files-from. Elsewhere one of two such keys is always unclean: not what its own
 // destination's name spells. The clean one, if the source has it, is asked for (inSource) and keeps the destination,
 // whichever is listed first, so every run of a sync decides the same; only unclean keys are held, against each other.
+//
+// Of two that differ only in case, no key's name says which is to have the file, but the name of a file that is there
+// does: the key spelled so keeps it, if the source has it (keptByName). With no such file, or key, it is the first to be
+// reached.
 type destClaims struct {
 	cp   *BucketCopier
 	move bool
@@ -38,6 +43,8 @@ type destClaims struct {
 	taken      map[string]string // destination to the source key that has it
 	folders    map[string]bool   // whether the source has anything under a prefix (inSource)
 	unreadable map[string]bool   // clean keys that can't be read (inSource), which so take no destination
+
+	disk diskNames // of a destination folder that ignores case
 }
 
 func newDestClaims(cp *BucketCopier) *destClaims {
@@ -53,27 +60,27 @@ func moveClaims(cp *BucketCopier) *destClaims {
 
 // claim takes dst, an S3 URI or a local path, for the source object key, or says which other source has it. Claimed again
 // for the same key, it is still that key's: sync claims before it compares, and the copy again.
-func (c *destClaims) claim(key, dst string) error {
+func (c *destClaims) claim(key, dst string) error { return c.claimNamed(key, dst, false) }
+
+// claimNamed is claim, told whether the file at dst is known to have just that name, case and all (sync's walk).
+func (c *destClaims) claimNamed(key, dst string, named bool) error {
 	if c == nil {
 		return nil
 	}
+	clean := key
 	if !c.move {
 		c.detect.Do(func() {
+			c.disk.root = c.cp.dest.Path
 			c.fold = c.cp.dest.Scheme != "s3" && !c.cp.toName && foldsCase(c.cp.dest.Path, c.cp.dryRun)
 			c.every = c.fold || c.cp.list != nil
 		})
-		clean := c.cp.cleanKey(key)
+		clean = c.cp.cleanKey(key)
 		if clean == key && !c.every {
 			return nil
 		}
 		if clean != key && c.cp.list == nil {
-			has, err := c.inSource(clean)
-			if err != nil {
-				return fmt.Errorf("%s: not copied: whether another source goes to %s too couldn't be checked: %w",
-					c.uri(key), dst, err)
-			}
-			if has {
-				return c.refused(key, clean, dst)
+			if err := c.keptFor(clean, key, dst); err != nil {
+				return err
 			}
 		}
 	}
@@ -82,6 +89,13 @@ func (c *destClaims) claim(key, dst string) error {
 		at = strings.ToLower(dst)
 		if c.move || runtime.GOOS == "windows" {
 			at = localClaim(dst)
+		}
+		if !c.move && !named && c.cp.list == nil && !c.has(at) {
+			if other := c.keptByName(clean); other != clean {
+				if err := c.keptFor(other, key, dst); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	c.mu.Lock()
@@ -94,6 +108,36 @@ func (c *destClaims) claim(key, dst string) error {
 	}
 	c.taken[at] = key
 	return nil
+}
+
+// keptFor refuses key its destination dst if the source has other, which is to keep it.
+func (c *destClaims) keptFor(other, key, dst string) error {
+	has, err := c.inSource(other)
+	if err != nil {
+		return fmt.Errorf("%s: not copied: whether another source goes to %s too couldn't be checked: %w", c.uri(key), dst, err)
+	}
+	if has {
+		return c.refused(key, other, dst)
+	}
+	return nil
+}
+
+// has reports whether a source has the destination at, in the form that claimNamed keeps it.
+func (c *destClaims) has(at string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, taken := c.taken[at]
+	return taken
+}
+
+// keptByName is the source key spelled as the file at the destination of clean, a clean key, is named, folders and all:
+// clean itself where there is no file, or its name can't be told.
+func (c *destClaims) keptByName(clean string) string {
+	drop := c.cp.leftOff()
+	if name := c.disk.of(clean[drop:]); name != "" {
+		return clean[:drop] + name
+	}
+	return clean
 }
 
 func (c *destClaims) uri(key string) string { return s3URI(c.cp.source.Host, key) }
@@ -130,8 +174,9 @@ func (cp *BucketCopier) cleanKey(key string) string {
 }
 
 // inSource reports whether the source has the object key, selects it, and can read it (not archived). It is asked only
-// for an unclean key's clean one, and first looks from the top for a folder of it that has nothing under it, each once,
-// so that a bucket all of whose keys start with / costs a listing or so, not a HeadObject for each key.
+// for the key that is to keep another's destination (keptFor), and first looks from the top for a folder of it that has
+// nothing under it, each once, so that a bucket all of whose keys start with / costs a listing or so, not a HeadObject for
+// each key.
 func (c *destClaims) inSource(key string) (bool, error) {
 	cp := c.cp
 	prefix := cp.sel.listPrefix(cp.source)
@@ -184,6 +229,69 @@ func (c *destClaims) hasFolder(prefix string) bool {
 	c.folders[prefix] = has
 	c.mu.Unlock()
 	return has
+}
+
+// diskNames tells how the files below root, a folder that ignores case, are named there. It reads a folder's names once,
+// when it is first asked for a file that is in it, and holds them: the files a run writes since are its claims' own.
+type diskNames struct {
+	root    string
+	mu      sync.Mutex
+	folders map[string]map[string]string // by folder as it is named, its names by themselves and by foldName
+}
+
+// of is the name, folders and all, of the file that the path rel (both with /) leads to; "" if nothing is there, or its
+// name can't be told.
+func (d *diskNames) of(rel string) string {
+	if _, err := os.Lstat(filepath.Join(d.root, filepath.FromSlash(rel))); err != nil {
+		return ""
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var at string
+	for _, elem := range strings.Split(rel, "/") {
+		names := d.folder(at)
+		name, ok := names[elem]
+		if !ok {
+			name, ok = names[foldName(elem)]
+		}
+		if !ok {
+			return ""
+		}
+		at = path.Join(at, name)
+	}
+	return at
+}
+
+// folder gives the names in the folder rel, read once; d.mu is held.
+func (d *diskNames) folder(rel string) map[string]string {
+	if names, ok := d.folders[rel]; ok {
+		return names
+	}
+	var found []string
+	if f, err := os.Open(filepath.Join(d.root, filepath.FromSlash(rel))); err == nil {
+		found, _ = f.Readdirnames(-1)
+		_ = f.Close()
+	}
+	names := make(map[string]string, len(found))
+	for _, name := range found {
+		names[foldName(name)] = name
+	}
+	for _, name := range found { // last, for a folder that doesn't ignore case, below one that does
+		names[name] = name
+	}
+	if d.folders == nil {
+		d.folders = map[string]map[string]string{}
+	}
+	d.folders[rel] = names
+	return names
+}
+
+// foldName is name in the form that destClaims compares.
+func foldName(name string) string {
+	if runtime.GOOS == "windows" {
+		return localClaim(name)
+	}
+	return strings.ToLower(name)
 }
 
 // foldsCase reports whether names that differ only in case are one file in the folder dir. A name that is there is looked

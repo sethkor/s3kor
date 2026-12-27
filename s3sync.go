@@ -339,7 +339,7 @@ func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details
 	}
 	if path, err := localPath(sy.dest.Path, key); err == nil && namesFile(key) { // else downloadObjects refuses it
 		if !sy.reportOnly { // before the comparison, as in syncS3ToS3
-			if err := sy.claims.claim(key, path); err != nil {
+			if err := sy.claims.claimNamed(key, path, ok); err != nil {
 				sy.errors <- copyError{error: err}
 				return
 			}

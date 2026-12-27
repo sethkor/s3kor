@@ -10,10 +10,12 @@ import (
 // checkNested refuses an S3 to S3 cp or sync of a prefix to a place inside it, whose listing would have the copies too: it
 // would copy its own copies, and each run would nest them a level deeper. Not where each object goes onto itself (a
 // change of storage class, say), nor where the selection leaves the copies out. mv refuses any overlap itself
-// (overlappingMove). A bucket's access point alias isn't seen: this costs storage, not data.
+// (overlappingMove), but for one that only an access point's alias shows.
 func (cp *BucketCopier) checkNested() error {
-	if cp.source.Scheme != "s3" || cp.dest.Scheme != "s3" || cp.source.Host != cp.dest.Host || cp.single || cp.list != nil ||
-		cp.tar != nil || aws.ToString(cp.svc.Options().BaseEndpoint) != aws.ToString(cp.destSvc.Options().BaseEndpoint) {
+	sameName := cp.source.Host == cp.dest.Host
+	if cp.source.Scheme != "s3" || cp.dest.Scheme != "s3" || cp.single || cp.list != nil || cp.tar != nil ||
+		!sameName && !isAlias(cp.source.Host) && !isAlias(cp.dest.Host) ||
+		aws.ToString(cp.svc.Options().BaseEndpoint) != aws.ToString(cp.destSvc.Options().BaseEndpoint) {
 		return nil
 	}
 	from := cp.sel.listPrefix(cp.source)
@@ -21,9 +23,35 @@ func (cp *BucketCopier) checkNested() error {
 	if to == from || !strings.HasPrefix(to, from) || !cp.sel.reaches(to) {
 		return nil
 	}
-	return fmt.Errorf("the destination, s3://%s/%s, is inside the source, s3://%s/%s, so each run would copy what the last "+
+	oneBucket := ""
+	if !sameName {
+		key, ok := cp.aliasKey(from)
+		if !ok {
+			return nil
+		}
+		oneBucket = fmt.Sprintf(" (the two look like one bucket under two names: %q has the same ETag, size and modified time "+
+			"in both)", key)
+	}
+	return fmt.Errorf("the destination, s3://%s/%s, is inside the source, s3://%s/%s%s, so each run would copy what the last "+
 		"one wrote: copy to another prefix or bucket, or leave the destination out with --exclude", cp.dest.Host,
-		strings.TrimPrefix(cp.dest.Path, "/"), cp.source.Host, from)
+		strings.TrimPrefix(cp.dest.Path, "/"), cp.source.Host, from, oneBucket)
+}
+
+// aliasKey reports whether the source and destination, one of them an access point's alias, look like one bucket, as
+// sync --delete tells it (checkNotOneBucket), and by which key under prefix. A listing that fails says nothing, and the
+// copy goes on with a note: it needn't be allowed to list the destination, and copies that nest cost storage, not data.
+func (cp *BucketCopier) aliasKey(prefix string) (string, bool) {
+	atSource, err := firstObjects(cp.svc, cp.source.Host, prefix)
+	if err != nil || len(atSource) == 0 {
+		return "", false // the copy's own listing says so
+	}
+	atDest, err := firstObjects(cp.destSvc, cp.dest.Host, prefix)
+	if err != nil {
+		cp.rep.note(fmt.Sprintf("couldn't check that s3://%s and s3://%s aren't one bucket, whose copies would then be copied "+
+			"again by each run: %v", cp.source.Host, cp.dest.Host, err))
+		return "", false
+	}
+	return commonObject(atSource, atDest)
 }
 
 // reaches reports whether the selection could have a key that starts with prefix: false only if its pattern, its filters

@@ -44,8 +44,8 @@ func (i *interrupter) catch() {
 		signal.Notify(ch, sigs...)
 		go func() {
 			sig := <-ch
+			signal.Reset(sigs...) // first: the removal can hang, on a network share that has gone
 			unfinished.remove()
-			signal.Reset(sigs...)
 			// A little longer than an abort is given, so that one that gets no answer still says what it left.
 			i.stop(streamAbortTimeout + 5*time.Second)
 			if p, err := os.FindProcess(os.Getpid()); err == nil && p.Signal(sig) == nil {
