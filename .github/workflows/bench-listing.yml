@@ -16,8 +16,9 @@
 # gate's too.
 #
 # By hand (Actions → Benchmark listing → Run workflow) with a branch of this repo, never a fork's: the job runs that
-# branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push that changes the
-# benchmark itself, which times the pushed commit's build against master's. And weekly, master's build against the last
+# branch's build with the role's credentials, as integration-aws.yml does on a push. And on a push to master or an
+# itest/ branch, the only two the aws-integration environment takes, that changes the benchmark itself (the bench-changed
+# job), which times the pushed commit's build against master's. And weekly, master's build against the last
 # release's: a push that changes only the code that lists isn't benchmarked, nor what an updated dependency does to it.
 # Never on pull_request or pull_request_target (integration-aws.yml says why).
 name: Benchmark listing
@@ -36,20 +37,50 @@ on:
         type: boolean
         default: false
   push:
-    branches-ignore: ["dependabot/**"]
-    paths:
-      - .github/workflows/bench-listing.yml
-      - tools/benchlisting.sh
-      - internal/stagingset/listing.go
-      - tools/stagingset/main.go
-      - tools/benchgate/codebuild.sh
-      - tools/benchgate/run-bench.sh
+    # No paths: a new itest/ branch holds only commits already pushed, in which GitHub's path filters find no changed
+    # file, so the run would never start (integration-aws.yml). The bench-changed job below looks instead.
+    branches: [master, "itest/**"]
 
 permissions:
   contents: read
 
 jobs:
+  bench-changed:
+    # Whether a push changes the benchmark: on an itest/ branch, anything since it left master, so each push of a pull
+    # request that changes it runs it. Any other event is a run that was asked for.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      bench: ${{ steps.diff.outputs.bench }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          bench=true
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            base=origin/master
+            [ "$GITHUB_REF" != refs/heads/master ] || base=$BEFORE
+            files=$(git diff --no-renames --name-only "$base...$GITHUB_SHA" -- \
+              .github/workflows/bench-listing.yml \
+              tools/benchlisting.sh \
+              internal/stagingset/listing.go \
+              tools/stagingset/main.go \
+              tools/benchgate/codebuild.sh \
+              tools/benchgate/run-bench.sh)
+            printf 'changed:\n%s\n' "$files"
+            [ -n "$files" ] || bench=false
+          fi
+          echo "bench=$bench" | tee -a "$GITHUB_OUTPUT"
+
   bench:
+    needs: bench-changed
+    if: needs.bench-changed.outputs.bench == 'true'
     runs-on: ubuntu-latest
     environment: aws-integration
     # One benchmark at a time, everywhere: the same group as integration-aws.yml's benchmarks job, at job level as
