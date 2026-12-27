@@ -441,3 +441,34 @@ func lastLine(out string) string {
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	return lines[len(lines)-1]
 }
+
+// Output that can't be written is a failure (exit 2), whether the two sides match or differ: exit 1 would say they differ,
+// and hide that the list is short.
+func TestCompareWriteFails(t *testing.T) {
+	const when = "2020-01-01T00:00:00.000Z"
+	for _, tc := range []struct {
+		name string
+		dest []stubObject
+	}{
+		{"the same", []stubObject{{"a", when}}},
+		{"different", []stubObject{{"b", when}}},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			stub := &bucketsStub{buckets: map[string][]stubObject{"src": {{"a", when}}, "dst": tc.dest}}
+			var base reporter = &chattyReporter{}
+			if asJSON {
+				base = newReporter(outputJSON, &fullDisk{}, io.Discard, false)
+			}
+			rep := newCompareReporter(base, &fullDisk{}, io.Discard, false)
+			sy, err := NewSync(false, "s3://src/", "s3://dst/", 4, rep, offlineSessionWith(t, stub.client()), uploadTemplate(), "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sy.withCompare(compareSizeOnly)
+			waitOrFail(t, func() { err = sy.compare() })
+			if exitCode(err) != exitUsage || !strings.Contains(err.Error(), "disk full") {
+				t.Errorf("%s, json %v: error %v, exit %d; want the write's, exit 2", tc.name, asJSON, err, exitCode(err))
+			}
+		}
+	}
+}

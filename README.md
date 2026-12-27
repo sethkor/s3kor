@@ -502,7 +502,8 @@ Errors go to stderr. The exit code is:
 - `0`: success.
 - `1`: the command ran, but some or all objects failed (each failure is listed, then how many there were). A source
   file that can't be opened or read counts as a failed object, and so does a link `--follow-symlinks` can't follow.
-  Output of `ls`, `du`, `head` or `--output=json` that can't be written (a full disk) exits `1` too.
+  Output of `ls`, `du`, `head` or `--output=json` that can't be written (a full disk) exits `1` too, but `compare`'s,
+  in any form, exits `2`: its `1` says that the two sides differ.
 - `2`: a usage or setup error, found before any object was touched: bad arguments, an AWS profile that can't be
   loaded, a local path that doesn't exist, or a bucket that can't be found while detecting its region; and
   `restore`'s refusals after its plan, before any restore is requested (a missing `--days`, a declined question). A failure
