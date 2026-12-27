@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // destClaims is who has each destination of a run from S3 (BucketCopier.claims): the second source to go to one fails, so
@@ -41,6 +42,7 @@ type destClaims struct {
 
 	mu         sync.Mutex
 	taken      map[string]string // destination to the source key that has it
+	markers    map[string]bool   // the keys in taken that are folder markers
 	folders    map[string]bool   // whether the source has anything under a prefix (inSource)
 	unreadable map[string]bool   // clean keys that can't be read (inSource), which so take no destination
 
@@ -48,7 +50,8 @@ type destClaims struct {
 }
 
 func newDestClaims(cp *BucketCopier) *destClaims {
-	return &destClaims{cp: cp, taken: map[string]string{}, folders: map[string]bool{}, unreadable: map[string]bool{}}
+	return &destClaims{cp: cp, taken: map[string]string{}, markers: map[string]bool{},
+		folders: map[string]bool{}, unreadable: map[string]bool{}}
 }
 
 // moveClaims is mv's.
@@ -60,10 +63,20 @@ func moveClaims(cp *BucketCopier) *destClaims {
 
 // claim takes dst, an S3 URI or a local path, for the source object key, or says which other source has it. Claimed again
 // for the same key, it is still that key's: sync claims before it compares, and the copy again.
-func (c *destClaims) claim(key, dst string) error { return c.claimNamed(key, dst, false) }
+func (c *destClaims) claim(key, dst string) error { return c.take(key, dst, false, false) }
 
-// claimNamed is claim, told whether the file at dst is known to have just that name, case and all (sync's walk).
-func (c *destClaims) claimNamed(key, dst string, named bool) error {
+// errMarkerThere is a claim's answer for a folder marker whose destination another marker has.
+var errMarkerThere = errors.New("another folder marker of this run goes there")
+
+// claimObject is claim for an object to copy from S3 to S3. A folder marker whose destination another marker has isn't
+// refused but for mv, which would delete it: both are empty, so nothing is lost, and it is left out (errMarkerThere).
+func (c *destClaims) claimObject(object types.Object, dst string) error {
+	return c.take(aws.ToString(object.Key), dst, false, isFolderMarker(object))
+}
+
+// take is claim, told whether the file at dst is known to have just that name, case and all (named: sync's walk), and
+// whether key is a folder marker.
+func (c *destClaims) take(key, dst string, named, marker bool) error {
 	if c == nil {
 		return nil
 	}
@@ -78,11 +91,6 @@ func (c *destClaims) claimNamed(key, dst string, named bool) error {
 		if clean == key && !c.every {
 			return nil
 		}
-		if clean != key && c.cp.list == nil {
-			if err := c.keptFor(clean, key, dst); err != nil {
-				return err
-			}
-		}
 	}
 	at := dst
 	if !strings.HasPrefix(dst, "s3://") && c.fold {
@@ -90,9 +98,20 @@ func (c *destClaims) claimNamed(key, dst string, named bool) error {
 		if c.move || runtime.GOOS == "windows" {
 			at = localClaim(dst)
 		}
-		if !c.move && !named && c.cp.list == nil && !c.has(at) {
+	}
+	holder, taken := c.holder(at)
+	if taken && holder == key {
+		return nil
+	}
+	if !c.move && c.cp.list == nil {
+		if clean != key && clean != "" { // a key of slashes alone has none
+			if err := c.keptFor(clean, key, dst, marker); err != nil {
+				return err
+			}
+		}
+		if c.fold && !named && !taken {
 			if other := c.keptByName(clean); other != clean {
-				if err := c.keptFor(other, key, dst); err != nil {
+				if err := c.keptFor(other, key, dst, false); err != nil {
 					return err
 				}
 			}
@@ -104,30 +123,39 @@ func (c *destClaims) claimNamed(key, dst string, named bool) error {
 		return nil // its copy fails by itself, or is skipped
 	}
 	if other, taken := c.taken[at]; taken && other != key && !c.unreadable[other] {
+		if marker && c.markers[other] && !c.move {
+			return errMarkerThere
+		}
 		return c.refused(key, other, dst)
 	}
 	c.taken[at] = key
+	if marker && !c.move {
+		c.markers[key] = true
+	}
 	return nil
 }
 
 // keptFor refuses key its destination dst if the source has other, which is to keep it.
-func (c *destClaims) keptFor(other, key, dst string) error {
-	has, err := c.inSource(other)
+func (c *destClaims) keptFor(other, key, dst string, marker bool) error {
+	has, size, err := c.inSource(other)
 	if err != nil {
 		return fmt.Errorf("%s: not copied: whether another source goes to %s too couldn't be checked: %w", c.uri(key), dst, err)
 	}
-	if has {
-		return c.refused(key, other, dst)
+	switch {
+	case !has:
+		return nil
+	case marker && size == 0 && strings.HasSuffix(other, "/"):
+		return errMarkerThere
 	}
-	return nil
+	return c.refused(key, other, dst)
 }
 
-// has reports whether a source has the destination at, in the form that claimNamed keeps it.
-func (c *destClaims) has(at string) bool {
+// holder is the source key that has the destination at, in the form that take keeps it, if one does.
+func (c *destClaims) holder(at string) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, taken := c.taken[at]
-	return taken
+	key, taken := c.taken[at]
+	return key, taken
 }
 
 // keptByName is the source key spelled as the file at the destination of clean, a clean key, is named, folders and all:
@@ -173,39 +201,40 @@ func (cp *BucketCopier) cleanKey(key string) string {
 	return key[:drop] + filepath.ToSlash(rel)
 }
 
-// inSource reports whether the source has the object key, selects it, and can read it (not archived). It is asked only
+// inSource reports whether the source has the object key, selects it, and can read it (not archived), and its size. It is asked only
 // for the key that is to keep another's destination (keptFor), and first looks from the top for a folder of it that has
 // nothing under it, each once, so that a bucket all of whose keys start with / costs a listing or so, not a HeadObject for
 // each key.
-func (c *destClaims) inSource(key string) (bool, error) {
+func (c *destClaims) inSource(key string) (has bool, size int64, err error) {
 	cp := c.cp
 	prefix := cp.sel.listPrefix(cp.source)
 	if !strings.HasPrefix(key, prefix) || !cp.sel.matchKey(key) {
-		return false, nil
+		return false, 0, nil
 	}
 	for i := range len(key) {
 		if key[i] == '/' && i >= len(prefix) && !c.hasFolder(key[:i+1]) {
-			return false, nil
+			return false, 0, nil
 		}
 	}
 	head, err := cp.svc.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(cp.source.Host),
 		Key: aws.String(key)})
 	if isNotFound(err) {
-		return false, nil
+		return false, 0, nil
 	}
 	if isForbidden(err) { // one that can't be read won't be copied either
 		c.cantRead(key)
-		return false, nil
+		return false, 0, nil
 	}
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	switch state, _ := restoreState(string(head.StorageClass), string(head.ArchiveStatus), aws.ToString(head.Restore)); state {
 	case "", reasonInProgress: // archived, so S3 refuses to read it
 		c.cantRead(key)
-		return false, nil
+		return false, 0, nil
 	}
-	return !cp.sel.hasAttrs() || cp.sel.attrs.keep(aws.ToInt64(head.ContentLength), aws.ToTime(head.LastModified)), nil
+	size = aws.ToInt64(head.ContentLength)
+	return !cp.sel.hasAttrs() || cp.sel.attrs.keep(size, aws.ToTime(head.LastModified)), size, nil
 }
 
 func (c *destClaims) cantRead(key string) {

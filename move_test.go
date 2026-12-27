@@ -189,20 +189,20 @@ func TestLocalClaim(t *testing.T) {
 // mv refuses a copy onto the source's own key before sending it, so flags that rewrite the object never run.
 func TestClaimCopy(t *testing.T) {
 	cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b"}}
-	if err := cp.claimCopy("k", "s3://b/k"); err != nil {
+	if err := cp.claimCopy(types.Object{Key: aws.String("k"), Size: aws.Int64(1)}, "s3://b/k"); err != nil {
 		t.Errorf("cp: %v, want the copy sent", err)
 	}
 	cp.claims = moveClaims(cp)
-	if err := cp.claimCopy("k", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "onto itself") {
+	if err := cp.claimCopy(types.Object{Key: aws.String("k"), Size: aws.Int64(1)}, "s3://b/k"); err == nil || !strings.Contains(err.Error(), "onto itself") {
 		t.Errorf("onto itself: %v, want refused", err)
 	}
-	if err := cp.claimCopy("x", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "another source of this move, s3://b/k") {
+	if err := cp.claimCopy(types.Object{Key: aws.String("x"), Size: aws.Int64(1)}, "s3://b/k"); err == nil || !strings.Contains(err.Error(), "another source of this move, s3://b/k") {
 		t.Errorf("onto a key that a copy onto itself claimed: %v, want refused", err)
 	}
-	if err := cp.claimCopy("a", "s3://c/k"); err != nil {
+	if err := cp.claimCopy(types.Object{Key: aws.String("a"), Size: aws.Int64(1)}, "s3://c/k"); err != nil {
 		t.Errorf("first claim: %v", err)
 	}
-	if err := cp.claimCopy("b", "s3://c/k"); err == nil || !strings.Contains(err.Error(), "another source of this move, s3://b/a") {
+	if err := cp.claimCopy(types.Object{Key: aws.String("b"), Size: aws.Int64(1)}, "s3://c/k"); err == nil || !strings.Contains(err.Error(), "another source of this move, s3://b/a") {
 		t.Errorf("second claim: %v, want refused", err)
 	}
 }

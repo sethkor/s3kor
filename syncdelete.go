@@ -220,7 +220,7 @@ func (sy *BucketSyncer) checkDelete() error {
 		return nil
 	}
 	sameName := sy.source.Host == sy.dest.Host
-	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" && (sameName || isAlias(sy.source.Host) || isAlias(sy.dest.Host)) {
+	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" && (sameName || maybeOneBucket(sy.source.Host, sy.dest.Host)) {
 		src, scope := sy.sourcePrefix(), sy.deleteScope()
 		if strings.HasPrefix(src, scope) || strings.HasPrefix(scope, src) {
 			if !sameName { // an access point's alias names some bucket: this one, if what is in the two is the same
@@ -256,8 +256,18 @@ func (sy *BucketSyncer) checkDelete() error {
 	return nil
 }
 
-// isAlias reports whether bucket is an access point's alias, which S3 takes for the name of the access point's bucket.
-func isAlias(bucket string) bool { return strings.HasSuffix(bucket, "-s3alias") }
+// isAlias reports whether bucket is an access point's alias, which S3 takes for the name of the access point's bucket. A
+// directory bucket's access point has none but its own name
+// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-naming.html).
+func isAlias(bucket string) bool {
+	return strings.HasSuffix(bucket, "-s3alias") || strings.HasSuffix(bucket, "--xa-s3")
+}
+
+// maybeOneBucket reports whether two names that differ could be one bucket's: one is an alias, and both are of a directory
+// bucket or neither is.
+func maybeOneBucket(a, b string) bool {
+	return a != b && (isAlias(a) || isAlias(b)) && isDirectoryBucket(a) == isDirectoryBucket(b)
+}
 
 // awsDomain stands for all of AWS's own endpoints in endpointDomain.
 const awsDomain = "amazonaws.com"
@@ -282,30 +292,26 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 // the source is a folder inside the deletes' scope they would still take all the rest of the bucket: the whole scope is
 // then compared instead.
 func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
-	page := func(svc *s3.Client, side, bucket, prefix string) ([]types.Object, error) {
-		objects, err := firstObjects(svc, bucket, prefix)
-		if err != nil {
-			err = fmt.Errorf("--delete: checking that the source, s3://%s, and the destination, s3://%s, aren't one "+
-				"bucket: listing the %s: %w", sy.source.Host, sy.dest.Host, side, err)
-		}
-		return objects, err
+	failed := func(doing string, err error) error {
+		return fmt.Errorf("--delete: checking that the source, s3://%s, and the destination, s3://%s, aren't one "+
+			"bucket: %s: %w", sy.source.Host, sy.dest.Host, doing, err)
 	}
 	overlap := max(src, scope) // one is a prefix of the other, so max is the longer
-	atSource, err := page(sy.svc, "source", sy.source.Host, overlap)
+	atSource, err := firstObjects(sy.svc, sy.source.Host, overlap)
 	if err == nil && len(atSource) == 0 && len(scope) < len(src) {
 		// An empty source folder says nothing, and the deletes would take everything around it: compare that instead.
 		// Only then, as a source key may be allowed to list no more than its own folder.
 		overlap = scope
-		atSource, err = page(sy.svc, "source", sy.source.Host, overlap)
+		atSource, err = firstObjects(sy.svc, sy.source.Host, overlap)
 	}
-	if err != nil || len(atSource) == 0 {
-		return err
-	}
-	atDest, err := page(sy.destSvc, "destination", sy.dest.Host, overlap)
 	if err != nil {
-		return err
+		return failed("listing the source", err)
 	}
-	if key, ok := commonObject(atSource, atDest); ok {
+	key, ok, err := sharedObject(sy.destSvc, sy.dest.Host, overlap, atSource)
+	if err != nil {
+		return failed("listing the destination", err)
+	}
+	if ok {
 		names := fmt.Sprintf("s3://%s, reached through two endpoints (%s and %s)", sy.source.Host,
 			endpointName(sy.svc.Options().BaseEndpoint), endpointName(sy.destSvc.Options().BaseEndpoint))
 		if sy.source.Host != sy.dest.Host {
@@ -330,6 +336,39 @@ func firstObjects(svc *s3.Client, bucket, prefix string) ([]types.Object, error)
 		}
 	}
 	return nil, nil
+}
+
+// sharedReads is how many of a listing's objects sharedObject looks up, one or more of which may have changed since.
+const sharedReads = 10
+
+// sharedObject looks in bucket for one of listed, the first objects under prefix of what may be the same bucket, and gives
+// its key if it is the same there (sameListed). It lists prefix there too, but for a directory bucket, which lists its keys
+// in no order, so that two listings may share none: it asks for a few of the objects by key.
+func sharedObject(svc *s3.Client, bucket, prefix string, listed []types.Object) (key string, ok bool, err error) {
+	if len(listed) == 0 {
+		return "", false, nil
+	}
+	if !isDirectoryBucket(bucket) {
+		there, err := firstObjects(svc, bucket, prefix)
+		if err != nil {
+			return "", false, err
+		}
+		key, ok = commonObject(listed, there)
+		return key, ok, nil
+	}
+	for _, o := range listed[:min(sharedReads, len(listed))] {
+		h, err := svc.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: o.Key})
+		if isNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if sameListed(o, types.Object{ETag: h.ETag, Size: h.ContentLength, LastModified: h.LastModified}) {
+			return aws.ToString(o.Key), true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // commonObject is the key of an object that is the same in both listings (sameListed), if there is one.

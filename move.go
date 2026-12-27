@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -67,16 +68,26 @@ func localClaim(path string) string {
 	return strings.Join(elems, "/")
 }
 
-// claimCopy is asked before an S3 to S3 copy of the source key to dst, a URI, is sent: it refuses one whose destination
+// claimCopy is asked before an S3 to S3 copy of object to dst, a URI, is sent: it refuses one whose destination
 // another source has (destClaims). Under mv it also refuses an object that would be copied onto itself, before the copy
 // could rewrite it (--metadata-directive REPLACE, --metadata, --tags); cp sends such a copy.
-func (cp *BucketCopier) claimCopy(key, dst string) error {
+func (cp *BucketCopier) claimCopy(object types.Object, dst string) error {
 	// Claimed first, even onto itself: another source going to that key would overwrite an object that is kept.
-	err := cp.claims.claim(key, dst)
-	if src := s3URI(cp.source.Host, key); cp.claims != nil && cp.claims.move && src == dst {
+	err := cp.claims.claimObject(object, dst)
+	if src := s3URI(cp.source.Host, aws.ToString(object.Key)); cp.claims != nil && cp.claims.move && src == dst {
 		return fmt.Errorf("%s: not moved, as it would be copied onto itself", src)
 	}
 	return err
+}
+
+// notClaimed reports an object that isn't copied as its claim gave err: a failure, but for a folder marker whose
+// destination another one makes, which is skipped as up to date.
+func (cp *BucketCopier) notClaimed(object types.Object, err error) {
+	if errors.Is(err, errMarkerThere) {
+		cp.rep.done(objectEvent{op: opSkip, src: s3URI(cp.source.Host, aws.ToString(object.Key))})
+		return
+	}
+	cp.errors <- copyError{error: err}
 }
 
 // overlappingMove refuses a recursive move from S3 to S3 within one bucket where one of the source and destination

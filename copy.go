@@ -940,8 +940,8 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		copyInput.CopySource = aws.String(copySource(cp.source.Host, key))
 		copyInput.CopySourceIfMatch = object.ETag // the listed version, whose size chose CopyObject or multipart
 		copyInput.Key = aws.String(cp.s3DestKey(key))
-		if err := cp.claimCopy(key, s3URI(cp.dest.Host, aws.ToString(copyInput.Key))); err != nil {
-			cp.errors <- copyError{error: err}
+		if err := cp.claimCopy(object, s3URI(cp.dest.Host, aws.ToString(copyInput.Key))); err != nil {
+			cp.notClaimed(object, err)
 			return
 		}
 		if cp.replaceMetadata { // --metadata-directive REPLACE; a multipart copy creates its upload with these too

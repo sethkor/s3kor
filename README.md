@@ -1003,9 +1003,11 @@ An S3 to S3 `cp -r` or `sync` to a prefix inside its own source (`s3kor sync s3:
 to `backup/backup/`. Leave the destination out (`--exclude 'backup/*'`), or copy to another bucket or prefix. So is
 `s3://bucket/photos` to `s3://bucket/photos-old/`, as the prefix `photos` has both: end the source in `/`. A copy of a prefix
 onto itself, to change its storage class, say, works as it did, and `mv` refuses any overlap ([Move](#move---mv)). v0.30.1
-and earlier made the copies. Where the two bucket names differ but one is an access point's alias (it ends in `-s3alias`),
+and earlier made the copies. Where the two bucket names differ but one is an access point's alias (it ends in `-s3alias`), or the
+name of a directory bucket's access point (`--xa-s3`),
 s3kor first lists up to 1,000 keys of the source's prefix through both, and refuses if any has the same ETag, size and
-modified time in both. If the destination can't be listed, a note says so and the copy goes on. An alias of another bucket
+modified time in both. (Through a directory bucket, which lists its keys in no order, it lists the source alone and asks the
+destination for up to 10 of its objects.) If the destination can't be listed, a note says so and the copy goes on. An alias of another bucket
 that holds the same objects, written in the same second or replicated with their times, is refused too: give that bucket's
 own name. `mv -r` makes this check too.
 
@@ -1032,7 +1034,8 @@ failure (exit 1) that names both, on every run, where `aws s3` leaves whichever 
   `dir//a` and `dir/a` are one key when `dir/` is the source. The key spelled the same as its destination (`a/b`) gets
   it, if the source has one and the filters keep it. To find out, each other key (`a//b`) costs a HeadObject, unless the
   source has no such folder, which takes one listing request a folder. One that can't be read, such as an archived
-  object, doesn't count: `a//b` is then copied.
+  object, doesn't count: `a//b` is then copied. Folder markers (`dir//` and `dir/`, both empty) are no failure: one is
+  copied, and the other is skipped. `mv` still keeps it, as a failure.
 - **Keys that differ only in case** are one file in a folder that ignores case, as macOS's and Windows's do by default. The
   one spelled as the file that is there is named, folders included, keeps it, if the source has it and the filters keep it;
   so what a first run settles, later ones keep to. To find out, a key that differs from its file's name costs a HeadObject,
@@ -2115,11 +2118,13 @@ file whose part count doesn't fit that size can't be compared that way. Where th
 each other part too, a HeadObject each, since an object can be uploaded in parts of uneven sizes: a difference counts only if
 the parts are the same, and otherwise the pair can't be compared.
 
-That is for up to 1,000 parts. An object of more whose values differ can't be compared either, as it could take 10,000
-requests to tell.
+That is for up to 1,000 parts. Of an object of more, which could take 10,000 requests, only the last few are read. If those
+don't show other parts, it can't be told whether the content differs: `sync` copies the pair again, whatever its dates, and
+`compare` takes it as one that can't be compared. So a `sync` from S3 downloads such an object on each run if its uneven
+parts are earlier ones.
 
 A pair that can't be compared (the table's last row, values that differ only because the part sizes
-differ, or that differ in an object of more than 1,000 parts, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
+differ, or, in `compare`, that differ in an object of more than 1,000 parts, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
 `sync` prints one warning on stderr per run naming the first such object. The summary counts each pair as copied or
 up to date as usual.
 
@@ -2197,7 +2202,9 @@ The safety rules:
   same file to both in the same second, or if replication between them keeps modified times. The check lists the
   overlapping prefix itself (and, for an empty source folder, the destination's prefix through the source's side
   too), which a policy that allows exact prefixes only must name. The check is also made where either name is an access point's
-  alias (it ends in `-s3alias`) and the two would overlap in one bucket, as the alias is another name for its bucket.
+  alias (it ends in `-s3alias`), or a directory bucket's access point (`--xa-s3`), and the two would overlap in one bucket,
+  as that is another name for its bucket. In a directory bucket up to 10 of the source's objects are looked up in the
+  destination by key.
 - Bucket deletes go in batches of up to 1,000 keys, like `rm`, each one reported (`delete: s3://bucket/key`); a key
   S3 refuses is a failure of its own. Deleting a key in a versioned bucket adds a delete marker, as `rm` does.
 - Local deletes remove regular files only, one at a time, and never through a symbolic link below the destination

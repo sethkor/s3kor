@@ -14,7 +14,7 @@ import (
 func (cp *BucketCopier) checkNested() error {
 	sameName := cp.source.Host == cp.dest.Host
 	if cp.source.Scheme != "s3" || cp.dest.Scheme != "s3" || cp.single || cp.list != nil || cp.tar != nil ||
-		!sameName && !isAlias(cp.source.Host) && !isAlias(cp.dest.Host) ||
+		!sameName && !maybeOneBucket(cp.source.Host, cp.dest.Host) ||
 		aws.ToString(cp.svc.Options().BaseEndpoint) != aws.ToString(cp.destSvc.Options().BaseEndpoint) {
 		return nil
 	}
@@ -38,20 +38,20 @@ func (cp *BucketCopier) checkNested() error {
 }
 
 // aliasKey reports whether the source and destination, one of them an access point's alias, look like one bucket, as
-// sync --delete tells it (checkNotOneBucket), and by which key under prefix. A listing that fails says nothing, and the
+// sync --delete tells it (checkNotOneBucket), and by which key under prefix. A request that fails says nothing, and the
 // copy goes on with a note: it needn't be allowed to list the destination, and copies that nest cost storage, not data.
 func (cp *BucketCopier) aliasKey(prefix string) (string, bool) {
 	atSource, err := firstObjects(cp.svc, cp.source.Host, prefix)
 	if err != nil || len(atSource) == 0 {
 		return "", false // the copy's own listing says so
 	}
-	atDest, err := firstObjects(cp.destSvc, cp.dest.Host, prefix)
+	key, ok, err := sharedObject(cp.destSvc, cp.dest.Host, prefix, atSource)
 	if err != nil {
 		cp.rep.note(fmt.Sprintf("couldn't check that s3://%s and s3://%s aren't one bucket, whose copies would then be copied "+
 			"again by each run: %v", cp.source.Host, cp.dest.Host, err))
 		return "", false
 	}
-	return commonObject(atSource, atDest)
+	return key, ok
 }
 
 // reaches reports whether the selection could have a key that starts with prefix: false only if its pattern, its filters
