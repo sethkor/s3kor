@@ -290,11 +290,12 @@ func TestClaimsHeld(t *testing.T) {
 func TestClaimsLeftOutKey(t *testing.T) {
 	for _, tc := range []struct {
 		source string
+		file   string // a//b's
 		sel    *selectFlags
 	}{
-		{"s3://bucket/", &selectFlags{rules: []filterRule{{pattern: "a/b", glob: mustGlob(t, "a/b", true)}}}},
-		{"s3://bucket/", &selectFlags{attrs: attrFilter{newer: time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)}}},
-		{"s3://bucket/a//", nil},
+		{"s3://bucket/", "a/b", &selectFlags{rules: []filterRule{{pattern: "a/b", glob: mustGlob(t, "a/b", true)}}}},
+		{"s3://bucket/", "a/b", &selectFlags{attrs: attrFilter{newer: time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)}}},
+		{"s3://bucket/a//", "b", nil},
 	} {
 		dest := t.TempDir()
 		stub := newClaimStub("a//b", "a/b")
@@ -303,7 +304,7 @@ func TestClaimsLeftOutKey(t *testing.T) {
 		if err != nil || len(rec.failures) != 0 {
 			t.Errorf("%s %+v: %v, failures %v; want a//b copied", tc.source, tc.sel, err, rec.failures)
 		}
-		if b, err := os.ReadFile(filepath.Join(dest, "a", "b")); err != nil || string(b) != stub.keyByte("a//b") {
+		if b, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(tc.file))); err != nil || string(b) != stub.keyByte("a//b") {
 			t.Errorf("%s %+v: the file has %q (%v), want a//b's", tc.source, tc.sel, b, err)
 		}
 	}
