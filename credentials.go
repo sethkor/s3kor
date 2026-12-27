@@ -329,23 +329,33 @@ func quoteFor(goos, s string) string {
 
 // errorLines is err's text for stderr. In a list of objects' failures, those of expired credentials are all the same, so
 // only the first for each side is given, and then how many more there were; one that left an upload behind is always
-// given, for its command.
+// given, for its command. The keys of a delete request that failed as a whole are given together (failedBatch).
 func errorLines(err error) []string {
 	failures := eachFailure(err)
 	var lines, order []string
 	more := map[string]int{}
+	batches := map[*failedBatch]bool{}
 	for _, f := range failures {
+		text, objects := f.Error(), 1
+		var bk batchKey
+		if errors.As(f, &bk) {
+			if batches[bk.batch] {
+				continue
+			}
+			batches[bk.batch] = true
+			text, objects = bk.batch.text(), len(bk.batch.keys)
+		}
 		var ec *expiredCredentials
 		if errors.As(f, &ec) && !errors.As(f, new(*leftoverUpload)) {
 			n, seen := more[ec.who]
 			if seen {
-				more[ec.who] = n + 1
+				more[ec.who] = n + objects
 				continue
 			}
 			more[ec.who] = 0
 			order = append(order, ec.who)
 		}
-		lines = append(lines, strings.Split(strings.TrimRight(f.Error(), "\n"), "\n")...)
+		lines = append(lines, strings.Split(strings.TrimRight(text, "\n"), "\n")...)
 	}
 	for _, who := range order {
 		if n := more[who]; n > 0 {

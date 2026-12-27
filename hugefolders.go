@@ -288,14 +288,15 @@ func (r *race) noJumps(why error) {
 }
 
 // missing reports whether page, the answer to a jump to after, ends the listing though there is more after it: a store may
-// answer a start-after with nothing at all (rangesMeet). Keys deleted since are taken for that too, which costs requests only.
+// answer a start-after with nothing at all (rangesMeet). Keys deleted since are taken for that too, and so is a jump past a
+// level that wasn't read in full, whose end isn't known: either costs requests only.
 func (r *race) missing(page *s3.ListObjectsV2Output, after string) bool {
 	if len(page.Contents) > 0 || aws.ToBool(page.IsTruncated) {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.beside || r.greatest > after
+	return r.beside || !r.whole || r.greatest > after
 }
 
 // past is where the serial listing goes on from after folder, one taken: past it and the folders taken right after it, each

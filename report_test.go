@@ -266,9 +266,9 @@ func TestJSONDryRunAndDeletes(t *testing.T) {
 	rep.failed(copyError{error: errors.New("--delete: 9 to delete, more than --max-delete 1: nothing deleted")})
 	rep.finish()
 	want := []string{
-		`{"schema":2,"op":"delete","src":"s3://b/k","dry_run":true}`,
-		`{"schema":2,"op":"upload","src":"a","dst":"s3://b/a","size":1,"dry_run":true}`,
-		`{"schema":2,"op":"error","error":"--delete: 9 to delete, more than --max-delete 1: nothing deleted"}`,
+		`{"schema":3,"op":"delete","src":"s3://b/k","dry_run":true}`,
+		`{"schema":3,"op":"upload","src":"a","dst":"s3://b/a","size":1,"dry_run":true}`,
+		`{"schema":3,"op":"error","error":"--delete: 9 to delete, more than --max-delete 1: nothing deleted"}`,
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 	if len(lines) != len(want)+1 || !slices.Equal(lines[:len(want)], want) {
@@ -383,12 +383,12 @@ func TestJSONReporter(t *testing.T) {
 	fakeTransfer(newReporter(outputJSON, &out, &errOut, true))
 
 	want := []string{
-		`{"schema":2,"op":"upload","src":` + jsonString(filepath.Join("src", "a.txt")) + `,"dst":"s3://b/a.txt","size":10}`,
-		`{"schema":2,"op":"copy","src":"s3://b/c.bin","dst":"s3://d/c.bin","size":10}`,
-		`{"schema":2,"op":"download","src":"s3://b/d.txt","dst":` + jsonString(filepath.Join("dst", "d.txt")) + `,"size":10}`,
-		`{"schema":2,"op":"skip","src":"s3://b/e.txt","size":5}`,
-		`{"schema":2,"op":"delete","src":"s3://b/f.txt"}`,
-		`{"schema":2,"op":"error","error":"g.txt: AccessDenied"}`,
+		`{"schema":3,"op":"upload","src":` + jsonString(filepath.Join("src", "a.txt")) + `,"dst":"s3://b/a.txt","size":10}`,
+		`{"schema":3,"op":"copy","src":"s3://b/c.bin","dst":"s3://d/c.bin","size":10}`,
+		`{"schema":3,"op":"download","src":"s3://b/d.txt","dst":` + jsonString(filepath.Join("dst", "d.txt")) + `,"size":10}`,
+		`{"schema":3,"op":"skip","src":"s3://b/e.txt","size":5}`,
+		`{"schema":3,"op":"delete","src":"s3://b/f.txt"}`,
+		`{"schema":3,"op":"error","error":"g.txt: AccessDenied"}`,
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 	if len(lines) != len(want)+1 || !slices.Equal(lines[:len(want)], want) {
@@ -417,7 +417,7 @@ func jsonString(s string) string {
 func TestJSONReporterEnd(t *testing.T) {
 	var out bytes.Buffer
 	j := newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
-	j.end(errors.New("no such file: a&b<c"))
+	_ = j.end(errors.New("no such file: a&b<c"))
 	records, summary := parseJSONLines(t, out.String())
 	if len(records) != 1 || records[0] != (jsonRecord{Schema: jsonSchema, Op: "error", Error: "no such file: a&b<c"}) {
 		t.Errorf("records %+v, want the one error", records)
@@ -434,8 +434,8 @@ func TestJSONReporterEnd(t *testing.T) {
 	j.start(layoutCount)
 	j.failed(errors.New("k: AccessDenied"))
 	j.finish()
-	j.end(errors.New("k: AccessDenied"))
-	j.end(nil)
+	_ = j.end(errors.New("k: AccessDenied"))
+	_ = j.end(nil)
 	if records, summary := parseJSONLines(t, out.String()); len(records) != 1 || *summary.Failed != 1 {
 		t.Errorf("records %+v, summary %+v: want the error once and one summary", records, summary)
 	}
@@ -443,7 +443,7 @@ func TestJSONReporterEnd(t *testing.T) {
 	out.Reset()
 	j = newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
 	j.start(layoutCount)
-	j.end(nil)
+	_ = j.end(nil)
 	if records, summary := parseJSONLines(t, out.String()); len(records) != 0 || *summary.Failed != 0 {
 		t.Errorf("records %+v, summary %+v: want the summary alone", records, summary)
 	}
@@ -806,7 +806,7 @@ func TestDeletedVersion(t *testing.T) {
 	r.start(layoutCount)
 	r.done(ev)
 	r.finish()
-	if line, _, _ := strings.Cut(js.String(), "\n"); line != `{"schema":2,"op":"delete","src":"s3://b/k","version_id":"v1"}` {
+	if line, _, _ := strings.Cut(js.String(), "\n"); line != `{"schema":3,"op":"delete","src":"s3://b/k","version_id":"v1"}` {
 		t.Errorf("json line %q", line)
 	}
 }

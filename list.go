@@ -44,7 +44,7 @@ type BucketLister struct {
 	// view and out are ls's: how its lines look (lsview.go), and where they go (nil for stdout).
 	view lsView
 	out  io.Writer
-	// writeErr is the first failure to write a line of --long; plain ls has never reported one.
+	// writeErr is the first failure to write a line or, with json, a record.
 	writeErr error
 
 	errMu   sync.Mutex
@@ -79,7 +79,7 @@ type BucketLister struct {
 	onExcluded func(key string)
 }
 
-// stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
+// stop ends the listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
 // channel is still closed.
 func (bl *BucketLister) stop() {
 	bl.cancel()
@@ -199,15 +199,8 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
 
-	var err error
-	pages := s3.NewListObjectVersionsPaginator(bl.svc, &listVersionsInput)
-	for pages.HasMorePages() {
-		var result *s3.ListObjectVersionsOutput
-		result, err = pages.NextPage(context.Background())
-		if err != nil {
-			break
-		}
-
+	level := bl.onExcluded == nil && bl.sel.levelOnly() // onExcluded needs every key
+	err := eachVersionsPage(bl.ctx, bl.svc, listVersionsInput, level, func(result *s3.ListObjectVersionsOutput) bool {
 		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page of a listing in order has a
 		// key to keep.
 		rl.keys(len(result.Versions), func(i int) string { return aws.ToString(result.Versions[i].Key) })
@@ -229,6 +222,7 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		}
 		if bl.json != nil {
 			bl.listedVersions(result.Versions, result.DeleteMarkers)
+			past = past || bl.writeErr != nil // written from this goroutine
 		} else if bl.view.long {
 			bl.printLongVersions(result.Versions, result.DeleteMarkers)
 			past = past || bl.writeErr != nil // written from this goroutine
@@ -238,11 +232,12 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			// consumer than the channel's buffer (listObjects).
 			processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
 		}
-		if past {
-			break
-		}
-	}
+		return !past
+	})
 
+	if err != nil && bl.ctx.Err() != nil {
+		err = nil // stopped on purpose (stop)
+	}
 	if err != nil {
 		err = fmt.Errorf("listing versions in s3://%s: %w", bl.source.Host, err)
 		bl.setListError(err)
@@ -259,16 +254,28 @@ func (bl *BucketLister) stdout() io.Writer {
 	return bl.out
 }
 
-// printLine writes a line of ls's. With --long, the first that can't be written stops the listing, and no more are
-// tried. One goroutine calls it: List's printer, or with --all-versions --long the listing's own (printLongVersions).
-// List reads writeErr once both are done.
+// printLine writes a line of ls's. The first that can't be written stops the listing, and no more are tried. One goroutine
+// calls it: List's printer, or with --all-versions --long the listing's own (printLongVersions). List reads writeErr once
+// both are done.
 func (bl *BucketLister) printLine(line string) {
 	if bl.writeErr != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil && bl.view.long {
+	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil {
 		bl.writeErr = err
-		bl.stop() // no effect on a versions listing, which checks writeErr after each page
+		bl.stop()
+	}
+}
+
+// listedJSON is printLine for a record of --output json. With --all-versions the listing's own goroutine calls it
+// (listedVersions).
+func (bl *BucketLister) listedJSON(rec jsonRecord) {
+	if bl.writeErr != nil {
+		return
+	}
+	if err := bl.json.listed(rec); err != nil {
+		bl.writeErr = err
+		bl.stop()
 	}
 }
 
@@ -288,7 +295,7 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 		for item := range bl.objects {
 			for _, object := range item {
 				if bl.json != nil {
-					bl.json.listed(bl.listRecord(object.Key, object.Size, object.LastModified, object.ETag,
+					bl.listedJSON(bl.listRecord(object.Key, object.Size, object.LastModified, object.ETag,
 						string(object.StorageClass), nil))
 					continue
 				}
@@ -304,13 +311,13 @@ func (bl *BucketLister) listedVersions(versions []types.ObjectVersion, markers [
 	for _, v := range versions {
 		rec := bl.listRecord(v.Key, v.Size, v.LastModified, v.ETag, string(v.StorageClass), v.IsLatest)
 		rec.VersionID = aws.ToString(v.VersionId)
-		bl.json.listed(rec)
+		bl.listedJSON(rec)
 	}
 	for _, m := range markers {
 		rec := bl.listRecord(m.Key, nil, m.LastModified, nil, "", m.IsLatest)
 		rec.VersionID = aws.ToString(m.VersionId)
 		rec.DeleteMarker = true
-		bl.json.listed(rec)
+		bl.listedJSON(rec)
 	}
 }
 
@@ -346,10 +353,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
 
-	// A single key (mv without -r) is one listing's worth of work, ls keeps its key order, and serial is the user's
-	// choice: each lists serially.
+	// ls keeps its key order, and serial is the user's choice: each lists serially.
 	workers := min(listWorkers, bl.threads)
-	if bl.onlyKey != "" || bl.keyOrder || bl.serial {
+	if bl.keyOrder || bl.serial {
 		workers = 1
 	}
 	// --start-after and --stop-at bound the listing, but not for a single key (mv without -r): before the range, it
@@ -360,9 +366,16 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	if bl.onlyKey == "" && bl.onExcluded == nil {
 		ranged = bl.sel
 	}
+	level := bl.onExcluded == nil && bl.sel.levelOnly() // onExcluded needs every key
 	// emit is called from several listing goroutines at once: it touches only atomics, the channels and onExcluded.
 	prefix := bl.sel.listPrefix(bl.source)
-	err := listRange(bl.ctx, bl.svc, bl.source.Host, prefix, ranged.rangeListing(bl.source.Host), workers,
+	list := func(emit func([]types.Object)) error {
+		if bl.onlyKey != "" {
+			return bl.listOnlyKey(bl.svc, prefix, emit)
+		}
+		return listRange(bl.ctx, bl.svc, bl.source.Host, prefix, ranged.rangeListing(bl.source.Host), level, workers, emit)
+	}
+	err := list(
 		func(contents []types.Object) {
 			if bl.onlyKey != "" {
 				contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
@@ -395,6 +408,29 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		bl.setListError(err)
 	}
 	return err
+}
+
+// listOnlyKey lists prefix a page at a time until it has given onlyKey, or a page is past it: a key sorts before every key
+// that it is a prefix of, and there may be any number of those. A directory bucket lists in no order, so there only the
+// key itself, or the listing's end, is the end.
+func (bl *BucketLister) listOnlyKey(api s3.ListObjectsV2APIClient, prefix string, emit func([]types.Object)) error {
+	pages := newPager(api, s3.ListObjectsV2Input{Bucket: aws.String(bl.source.Host), Prefix: nonEmpty(prefix)})
+	for pages.more() {
+		page, err := pages.next(bl.ctx)
+		if err != nil {
+			return err
+		}
+		n := len(page.Contents)
+		if n == 0 {
+			continue
+		}
+		last := aws.ToString(page.Contents[n-1].Key) // before emit, which filters the page in place
+		emit(page.Contents)
+		if bl.onlyKeyFound.Load() || last > bl.onlyKey && !isDirectoryBucket(bl.source.Host) {
+			return nil
+		}
+	}
+	return nil
 }
 
 // selectPage keeps, in place, the objects of a listed page that sel selects: its key filters, then the size and date
@@ -568,20 +604,40 @@ const maxFanOutFolders = 4
 // listings at once. A bounded listing isn't listed by folder in parallel: it is the one a large job is split or resumed
 // by, so it is usually a part of a prefix already, and the folders or key ranges listed alongside would have to keep to
 // its range.
-func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, rl *rangeListing,
+//
+// With level, the caller wants only the keys of the prefix's own level (selection.levelOnly): the listing has a
+// delimiter, so that what is in a folder below costs one entry, not a page for every 1,000 keys. A flat level is shared
+// out by key range as listAllObjects does it. If the first request with a delimiter fails, every key is listed.
+func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, rl *rangeListing, level bool,
 	workers int, emit func([]types.Object)) error {
 	after := rl.startAfter()
-	if after == "" && !rl.mayStop() {
+	bounded := after != "" || rl.mayStop()
+	input := s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: nonEmpty(prefix), StartAfter: nonEmpty(after)}
+	if level && !isDirectoryBucket(bucket) {
+		in := input
+		in.Delimiter = aws.String("/")
+		first, err := api.ListObjectsV2(ctx, &in)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return err
+		case err != nil:
+			zap.S().Debugf("listing: every key under %q, as its level can't be listed alone: %v", prefix, err)
+		case bounded:
+			return listBounded(ctx, &pager{api: api, input: in, first: first}, rl, emit)
+		case workers < 2 || !aws.ToBool(first.IsTruncated):
+			return listSerially(ctx, api, in, first, emit)
+		default:
+			return listWithSpans(ctx, api, in, first, 0, workers, prefix, splitGuesses, emit)
+		}
+	}
+	if !bounded {
 		return listAllObjects(ctx, api, bucket, prefix, workers, emit)
 	}
-	input := s3.ListObjectsV2Input{Bucket: aws.String(bucket)}
-	if prefix != "" {
-		input.Prefix = aws.String(prefix)
-	}
-	if after != "" {
-		input.StartAfter = aws.String(after)
-	}
-	pages := newPager(api, input)
+	return listBounded(ctx, newPager(api, input), rl, emit)
+}
+
+// listBounded gives emit the objects of each of pages until one ends past --stop-at (rl).
+func listBounded(ctx context.Context, pages *pager, rl *rangeListing, emit func([]types.Object)) error {
 	for pages.more() {
 		page, err := pages.next(ctx)
 		if err != nil {
@@ -590,7 +646,15 @@ func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefi
 		contents := page.Contents
 		// Once the page's last key is past --stop-at, no later page of a listing in order has one to keep.
 		rl.keys(len(contents), func(i int) string { return aws.ToString(contents[i].Key) })
-		past := len(contents) > 0 && rl.stop(aws.ToString(contents[len(contents)-1].Key))
+		// So once its last folder is, where the listing has a delimiter: what follows sorts after that too.
+		last := ""
+		if n := len(contents); n > 0 {
+			last = aws.ToString(contents[n-1].Key)
+		}
+		if n := len(page.CommonPrefixes); n > 0 {
+			last = max(last, aws.ToString(page.CommonPrefixes[n-1].Prefix))
+		}
+		past := last != "" && rl.stop(last)
 		if len(contents) > 0 {
 			emit(contents)
 		}
@@ -715,6 +779,7 @@ var errNoContinuation = errors.New("a listing page said more follow but gave no 
 type pager struct {
 	api   s3.ListObjectsV2APIClient
 	input s3.ListObjectsV2Input
+	first *s3.ListObjectsV2Output // where set, the first page, listed already
 	done  bool
 }
 
@@ -727,9 +792,13 @@ func (p *pager) more() bool { return !p.done }
 
 // next lists the next page.
 func (p *pager) next(ctx context.Context) (*s3.ListObjectsV2Output, error) {
-	page, err := p.api.ListObjectsV2(ctx, &p.input)
-	if err != nil {
-		return nil, err
+	page := p.first
+	p.first = nil
+	if page == nil {
+		var err error
+		if page, err = p.api.ListObjectsV2(ctx, &p.input); err != nil {
+			return nil, err
+		}
 	}
 	if !aws.ToBool(page.IsTruncated) {
 		p.done = true
@@ -742,6 +811,36 @@ func (p *pager) next(ctx context.Context) (*s3.ListObjectsV2Output, error) {
 	}
 	p.input.ContinuationToken = aws.String(token)
 	return page, nil
+}
+
+// eachVersionsPage gives do each page of a versions listing, until its end or do says not to go on. A truncated page with no
+// new marker is errNoContinuation, as with pager: the SDK's paginator would start again from the first page, for ever.
+// With level, only the versions of the prefix's own level are wanted (selection.levelOnly), and they are listed as
+// listRange lists its keys: with a delimiter, or if the first request with one fails, with every other version.
+func eachVersionsPage(ctx context.Context, svc *s3.Client, input s3.ListObjectVersionsInput, level bool,
+	do func(*s3.ListObjectVersionsOutput) bool, opts ...func(*s3.Options)) error {
+	if level {
+		input.Delimiter = aws.String("/")
+	}
+	for first := true; ; first = false {
+		page, err := svc.ListObjectVersions(ctx, &input, opts...)
+		if err != nil && first && level && ctx.Err() == nil {
+			zap.S().Debugf("listing: every version under %q, as its level can't be listed alone: %v", aws.ToString(input.Prefix), err)
+			input.Delimiter = nil
+			page, err = svc.ListObjectVersions(ctx, &input, opts...)
+		}
+		if err != nil {
+			return err
+		}
+		if !do(page) || !aws.ToBool(page.IsTruncated) {
+			return nil
+		}
+		key, version := aws.ToString(page.NextKeyMarker), aws.ToString(page.NextVersionIdMarker)
+		if key == "" || key == aws.ToString(input.KeyMarker) && version == aws.ToString(input.VersionIdMarker) {
+			return fmt.Errorf("%w (prefix %q)", errNoContinuation, aws.ToString(input.Prefix))
+		}
+		input.KeyMarker, input.VersionIdMarker = page.NextKeyMarker, page.NextVersionIdMarker
+	}
 }
 
 // listPages lists input's pages one at a time, from its ContinuationToken if it has one, giving each page's objects to
@@ -827,9 +926,11 @@ type race struct {
 	// folder, and hands none over (noJumps).
 	stay bool
 	// greatest is the last entry of the level, and beside whether a key comes after the folder gone down into, at a level
-	// above: what a jump should find (missing). Set only once each level has been read in full.
+	// above: what a jump should find (missing). Set only once each level has been read in full, whole then too for the
+	// level's.
 	greatest string
 	beside   bool
+	whole    bool
 	// within is the folder all the keys of the serial listing's last pages were in ("" for none), pages of them.
 	within string
 	pages  int
@@ -1389,7 +1490,7 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 			note(entry{}) // the level's end
 			r.mu.Lock()
 			maps.Copy(r.next, links)
-			r.greatest = latest
+			r.greatest, r.whole = latest, true
 			r.mu.Unlock()
 		}
 		for _, f := range queue {

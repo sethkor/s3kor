@@ -283,10 +283,14 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		// (the transfer manager's parts of a large object, dest.go's chunks), and logs a line to stderr for every
 		// response it skips (https://github.com/sethkor/s3kor/issues/73).
 		o.DisableLogOutputChecksumValidationSkipped = true
+		if aws.IsCredentialsProvider(o.Credentials, (*aws.AnonymousCredentials)(nil)) { // --no-sign-request
+			o.ExpressCredentials = noExpressCredentials{}
+		}
 		if s.requestPayer {
 			withRequestPayer(o)
 		}
 		listWholeFolders(o)
+		urlEncodeListings(o)
 		traceListing(o)
 		if n := maxConnections(runtime.GOOS, threadLimit()); n > 0 {
 			limitConnections(o, n)
@@ -436,7 +440,11 @@ func switchCommand(command string) (err error) {
 	rep := newReporter(mode, stdout, os.Stderr, color)
 	jsonRep, _ := rep.(*jsonReporter)
 	if jsonRep != nil {
-		defer func() { jsonRep.end(err) }() // a summary even after a setup error; ls's listing error
+		defer func() { // a summary even after a setup error; ls's listing error
+			if werr := jsonRep.end(err); werr != nil && err == nil {
+				err = fmt.Errorf("writing the output: %w", werr)
+			}
+		}()
 	}
 	if *pDryRun {
 		// mb, rb and mv change things but have no dry run: refused rather than run for real. (mv's reporter deletes

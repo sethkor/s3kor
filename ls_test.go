@@ -81,7 +81,7 @@ func TestLsBucketsJSON(t *testing.T) {
 	if err := listBuckets(offlineSessionWith(t, &fakeS3{answer: bucketPages}), &plain, false, j); err != nil {
 		t.Fatal(err)
 	}
-	j.end(nil) // as switchCommand does: no second summary
+	_ = j.end(nil) // as switchCommand does: no second summary
 	records, summary := parseJSONLines(t, out.String())
 	want := []jsonRecord{
 		{Schema: jsonSchema, Op: "bucket", Bucket: "alpha", Created: "2026-01-02T03:04:05Z", Region: "ap-southeast-2"},
@@ -119,7 +119,7 @@ func TestLsBucketsFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error from a refused second page")
 	}
-	j.end(err)
+	_ = j.end(err)
 	records, summary := parseJSONLines(t, out.String())
 	if len(records) != 3 || records[2].Op != "error" || summary.Buckets == nil || *summary.Buckets != 2 ||
 		*summary.Failed != 1 {

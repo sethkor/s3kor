@@ -279,7 +279,7 @@ func TestLsFoldersJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j.end(err) // as switchCommand does: no second summary
+	_ = j.end(err) // as switchCommand does: no second summary
 	records, summary := parseJSONLines(t, out.String())
 	if len(records) != 3 || records[0].Op != "list" || records[0].Key != "a.txt" || aws.ToInt64(records[0].Size) != 1 {
 		t.Fatalf("records %+v, want the object a.txt and two folders", records)
@@ -317,7 +317,7 @@ func TestLsFoldersFails(t *testing.T) {
 	bl, _ = lsLister(t, fake, "s3://bkt/", nil, false, lsView{folders: true})
 	bl.json = j
 	j.start(layoutCount)
-	j.end(bl.listLevel())
+	_ = j.end(bl.listLevel())
 	records, summary := parseJSONLines(t, jsonOut.String())
 	if len(records) != 2 || records[0].Op != "folder" || records[1].Op != "error" || *summary.Failed != 1 ||
 		aws.ToInt64(summary.Folders) != 1 {

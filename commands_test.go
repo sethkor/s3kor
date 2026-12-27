@@ -488,14 +488,14 @@ func TestPresignSigns(t *testing.T) {
 	}
 	fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) { return 200, nil, "" }}
 	var out bytes.Buffer
-	err := presignObject(offlineSessionWith(t, fake), true, true, "s3://b/k", false, 600, &out)
+	err := presignObject(offlineSessionWith(t, fake), true, true, "s3://b/k", false, 600, &out, func(string) {})
 	var se setupError
 	if !errors.As(err, &se) || out.Len() != 0 || len(fake.calls) != 0 {
 		t.Fatalf("presign --no-sign-request: %v, printed %q, requests %q; want a setupError, nothing printed or sent",
 			err, out.String(), fake.calls)
 	}
 	out.Reset()
-	if err := presignObject(offlineSessionWith(t, fake), false, false, "s3://b/k", false, 600, &out); err != nil ||
+	if err := presignObject(offlineSessionWith(t, fake), false, false, "s3://b/k", false, 600, &out, func(string) {}); err != nil ||
 		!strings.HasPrefix(out.String(), "https://") {
 		t.Errorf("presign: %v, printed %q; want a URL", err, out.String())
 	}

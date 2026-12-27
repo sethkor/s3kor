@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net/http"
@@ -244,6 +245,15 @@ func accessLoadOptions(noVerifySSL, noSign bool) []func(*config.LoadOptions) err
 		opts = append(opts, config.WithCredentialsProvider(aws.AnonymousCredentials{}))
 	}
 	return opts
+}
+
+// noExpressCredentials stands in, with --no-sign-request, for the session credentials that the SDK signs each request to a
+// directory bucket with. The SDK's own provider of them panics without credentials to get them with.
+type noExpressCredentials struct{}
+
+func (noExpressCredentials) Retrieve(_ context.Context, bucket string) (aws.Credentials, error) {
+	return aws.Credentials{}, fmt.Errorf("%s is a directory bucket, which takes only signed requests: leave out "+
+		"--no-sign-request", bucket)
 }
 
 // warnNoVerifySSL prints noVerifySSLWarning on stderr when noVerifySSL is set.
