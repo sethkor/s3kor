@@ -54,6 +54,10 @@ type BucketSyncer struct {
 	strict       bool
 	uncomparable atomic.Int64
 
+	// destRoot is the folder a local destination is read from: dest.Path, or what that leads to if it is a link
+	// (resolveDest).
+	destRoot string
+
 	// noJoin is --no-merge-join: the whole destination is held in destMap, for a store that doesn't list keys in
 	// order, rather than joined with the source as both are listed (syncjoin.go).
 	noJoin bool
@@ -372,6 +376,13 @@ func (sy *BucketSyncer) syncS3ToFile() {
 			return
 		}
 	}
+	if !missing {
+		if err := sy.resolveDest(); err != nil {
+			sy.errors <- copyError{error: err}
+			close(sy.errors)
+			return
+		}
+	}
 	d := sy.newDownloader()
 	if j := sy.newJoin(nil); j != nil {
 		j.run(func(s, dst *joinEntry) { sy.pairDownload(d, s.obj, dst.details(), dst != nil) })
@@ -389,7 +400,7 @@ func (sy *BucketSyncer) mapS3ToFile(d *downloader, missing bool) {
 	if missing {
 		close(sy.files)
 	} else {
-		go walkFilesQuiet(sy.dest.Path, sy.files, sy.errors)
+		go walkFilesQuiet(sy.destRoot, sy.files, sy.errors)
 	}
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -415,6 +426,38 @@ func (sy *BucketSyncer) mapS3ToFile(d *downloader, missing bool) {
 		go syncObjToFileFunc(item)
 	}
 	wg.Wait()
+}
+
+// localRoots settles, once, what a local source or destination that is itself a symbolic link means, however its path is
+// written (https://github.com/sethkor/s3kor/issues/387). A source isn't followed without --follow-symlinks, like a link
+// below it: checkDelete and checkCompareSource refuse it, and the walks skip it with a note. Those look at the path
+// without the / or /. after it, which the system would follow the link for, so it is taken off here. A destination is
+// followed, as downloads write through it (resolveDest, once the folder is there).
+func (sy *BucketSyncer) localRoots() {
+	if sy.source.Scheme != "s3" && sy.source.Path != "" {
+		sy.source.Path = filepath.Clean(sy.source.Path)
+	}
+	sy.destRoot = sy.dest.Path
+}
+
+// resolveDest sets destRoot for a local destination folder that is a symbolic link, or a Windows junction, to the folder
+// it leads to: the walks don't follow a link, so the destination would look empty. Paths are still named, and files
+// written and deleted, by dest.Path.
+func (sy *BucketSyncer) resolveDest() error {
+	path := filepath.Clean(sy.dest.Path)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !isLink(info) {
+		return nil
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	sy.destRoot = linkTarget(real) // EvalSymlinks leaves a junction as it is
+	return nil
 }
 
 func (sy *BucketSyncer) sync() error {
@@ -492,6 +535,8 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 	if sy.srcLister != nil {
 		sy.srcLister.versions = nil
 	}
+
+	sy.localRoots()
 
 	// Thee attributes are specific to a syncer
 	if sy.dest.Scheme == "s3" {

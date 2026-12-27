@@ -177,19 +177,16 @@ func (sy *BucketSyncer) newJoin(onLink func(string)) *syncJoin {
 		if rel, ok := sy.localRel(src.root + "x"); !ok || rel != src.root+"x" {
 			return nil // the root's own path isn't its key's: the map path matches as it can
 		}
-		if info, err := os.Lstat(sy.dest.Path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return nil
-		}
-		root := filepath.Join(sy.dest.Path, filepath.FromSlash(src.root))
-		if _, err := os.Lstat(root); src.root != "" && err == nil && !linkedBelow(sy.dest.Path, src.root) &&
-			!(localSide{root: sy.dest.Path}).reached(src.root) {
+		root := filepath.Join(sy.destRoot, filepath.FromSlash(src.root))
+		if _, err := os.Lstat(root); src.root != "" && err == nil && !linkedBelow(sy.destRoot, src.root) &&
+			!(localSide{root: sy.destRoot}).reached(src.root) {
 			// The folder is here spelled otherwise (P/ for the source's p/, on a file system that ignores case): the
 			// join would walk it under the source's spelling, as it won't a folder below (reached).
 			return nil
 		}
 		j.src = src.side(sy.srcLister)
 		j.dst = localSide{sy: sy, root: root, q: src.q,
-			missing: linkedBelow(sy.dest.Path, src.root), ahead: min(aheadWorkers, j.workers)}.side()
+			missing: linkedBelow(sy.destRoot, src.root), ahead: min(aheadWorkers, j.workers)}.side()
 		j.destKey = func(name string) string { return src.root + name }
 		j.srcKey = func(e *joinEntry) string { return aws.ToString(e.obj.Key) }
 		if sy.seen != nil {
@@ -1130,6 +1127,10 @@ func (l localSide) read(rel string) []localEntry {
 	out := make([]localEntry, 0, len(dirEntries))
 	var gone error
 	for _, d := range dirEntries {
+		if isTempName(d.Name()) {
+			l.leaveOut(filepath.FromSlash(rel + d.Name()))
+			continue
+		}
 		info, err := d.Info()
 		if os.IsNotExist(err) {
 			gone = err
