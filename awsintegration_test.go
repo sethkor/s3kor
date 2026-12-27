@@ -717,8 +717,9 @@ func awsFiles(t *testing.T, dir string) []string {
 	return got
 }
 
-// downloaded is where a download from S3 into dir puts the objects under keyPrefix: s3kor keeps each key's whole
-// path (README, "sync --delete": "a download keeps each key's whole path"), where aws s3 cp drops the source's prefix.
+// downloaded is where a sync from S3 into dir puts the objects under keyPrefix: it keeps each key's whole path (README,
+// "sync --delete": "a download keeps each key's whole path"), where aws s3 sync, and s3kor's cp and mv, drop the source's
+// prefix.
 func downloaded(dir, keyPrefix string) string {
 	return filepath.Join(dir, filepath.FromSlash(strings.TrimSuffix(keyPrefix, "/")))
 }
@@ -795,7 +796,7 @@ func TestAWSCopy(t *testing.T) {
 	t.Run("download the golden set", func(t *testing.T) {
 		dir := t.TempDir()
 		s3korAWS(t, "cp", "-r", s3uri(awsMain, golden(stagingset.GoldenPrefix)), dir)
-		checkDir(t, downloaded(dir, golden(stagingset.GoldenPrefix)), stagingset.GoldenPrefix)
+		checkDir(t, dir, stagingset.GoldenPrefix)
 	})
 	t.Run("S3 to S3", func(t *testing.T) {
 		s3korAWS(t, "cp", "-r", s3uri(awsMain, golden(stagingset.GoldenPrefix)), s3uri(awsMain, p+"copy/"))
@@ -840,7 +841,7 @@ func TestAWSCopy(t *testing.T) {
 		checkCopies(t, awsMain, p+"mv2/", stagingset.GoldenPrefix+"tree/")
 		down := t.TempDir()
 		s3korAWS(t, "mv", "-r", s3uri(awsMain, p+"mv2/"), down)
-		checkDir(t, downloaded(down, p+"mv2/"), stagingset.GoldenPrefix+"tree/")
+		checkDir(t, down, stagingset.GoldenPrefix+"tree/")
 		if left := listKeys(t, awsMain, p+"mv2/"); len(left) != 0 {
 			t.Errorf("mv down left %q", left)
 		}
@@ -1222,7 +1223,7 @@ func TestAWSFilters(t *testing.T) {
 		dir := t.TempDir()
 		s3korAWS(t, "cp", "-r", "--exclude", "*", "--include", "*.txt", s3uri(awsMain, golden(tree)), dir)
 		want := []string{"a.txt", "empty.txt", "nested/b.txt", "nested/deeper/c.txt"}
-		if got := awsFiles(t, downloaded(dir, golden(tree))); !slices.Equal(got, want) {
+		if got := awsFiles(t, dir); !slices.Equal(got, want) {
 			t.Errorf("files %q, want %q", got, want)
 		}
 	})
@@ -1536,7 +1537,7 @@ func TestAWSRequestPayer(t *testing.T) {
 	} {
 		s3korAWS(t, append(slices.Clone(rp), args...)...)
 	}
-	checkDir(t, downloaded(down, p+"cp/"), stagingset.GoldenPrefix+"tree/")
+	checkDir(t, down, stagingset.GoldenPrefix+"tree/")
 	if left := listKeys(t, awsPayer, p); len(left) != 0 {
 		t.Errorf("rm -r left %q", left)
 	}

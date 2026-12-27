@@ -518,7 +518,7 @@ func TestCpFilesFromS3(t *testing.T) {
 			}
 			return err
 		})
-		if want := []string{"p/a.txt=body of b/p/a.txt", "p/sub/b.txt=body of b/p/sub/b.txt"}; !slices.Equal(got, want) {
+		if want := []string{"a.txt=body of b/p/a.txt", "sub/b.txt=body of b/p/sub/b.txt"}; !slices.Equal(got, want) {
 			t.Errorf("downloaded %q, want %q", got, want)
 		}
 	})
@@ -558,7 +558,7 @@ func TestCpFilesFromS3(t *testing.T) {
 		if exitCode(err) != exitFailed || failureCount(err) != 1 || !strings.Contains(err.Error(), "disk gone") {
 			t.Errorf("exit %d, %v; want 1 and the read error", exitCode(err), err)
 		}
-		if _, err := os.Stat(filepath.Join(dest, "p", "a.txt")); err != nil {
+		if _, err := os.Stat(filepath.Join(dest, "a.txt")); err != nil {
 			t.Errorf("the key read before it: %v", err)
 		}
 	})

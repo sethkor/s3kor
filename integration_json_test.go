@@ -51,7 +51,7 @@ func TestIntegrationJSONOutput(t *testing.T) {
 		for _, key := range fixtureKeys("out/") {
 			size := int64(len(fixture[strings.TrimPrefix(key, "out/")]))
 			want = append(want, jsonRecord{Schema: jsonSchema, Op: "download", Src: "s3://" + bucket + "/" + key,
-				Dst: filepath.Join(out, filepath.FromSlash(key)), Size: &size})
+				Dst: filepath.Join(out, filepath.FromSlash(strings.TrimPrefix(key, "out/"))), Size: &size})
 		}
 		if len(records) != len(want) {
 			t.Fatalf("records %+v, want %+v", records, want)

@@ -76,7 +76,7 @@ func TestIntegrationFilesFrom(t *testing.T) {
 			}
 			checkNotListed(t, res)
 		}
-		checkFiles(t, filepath.Join(dir, "p"))
+		checkFiles(t, dir)
 		checkObjects(t, other, "q/")
 
 		up := localTree(t)

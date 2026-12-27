@@ -635,7 +635,8 @@ func TestIntegrationCpDownload(t *testing.T) {
 	bucket := newBucket(t, false)
 	putFixture(t, bucket, "down/")
 
-	// A recursive download keeps each object's whole key under the destination folder, prefix included.
+	// A recursive download puts each object under the destination folder as S3 to S3 does: by its whole key, or from a
+	// source that ends in /, by its key below that (https://github.com/sethkor/s3kor/issues/391).
 	t.Run("recursive", func(t *testing.T) {
 		out := t.TempDir()
 		s3kor(t, "cp", "-r", "s3://"+bucket+"/down", out)
@@ -645,7 +646,16 @@ func TestIntegrationCpDownload(t *testing.T) {
 	t.Run("recursive quietly", func(t *testing.T) {
 		out := t.TempDir()
 		s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/down/", out)
-		checkFiles(t, filepath.Join(out, "down"))
+		checkFiles(t, out)
+	})
+
+	t.Run("there and back", func(t *testing.T) {
+		out := t.TempDir()
+		s3kor(t, "cp", "-r", "s3://"+bucket+"/down/", out)
+		s3kor(t, "cp", "-r", out, "s3://"+bucket+"/back/")
+		checkObjects(t, bucket, "back/")
+		s3kor(t, "mv", "-r", "s3://"+bucket+"/back/", out)
+		checkFiles(t, out)
 	})
 
 	// sethkor/s3kor#73: a destination folder that doesn't exist yet is created, folder markers (keys ending in /, as
@@ -657,8 +667,8 @@ func TestIntegrationCpDownload(t *testing.T) {
 		putObject(t, bucket, "marked/empty/", nil)
 		out := filepath.Join(t.TempDir(), "not", "there")
 		res := s3kor(t, "cp", "-r", "-q", "s3://"+bucket+"/marked/", out)
-		checkFiles(t, filepath.Join(out, "marked"))
-		if info, err := os.Stat(filepath.Join(out, "marked", "empty")); err != nil || !info.IsDir() {
+		checkFiles(t, out)
+		if info, err := os.Stat(filepath.Join(out, "empty")); err != nil || !info.IsDir() {
 			t.Errorf("marked/empty/: want an empty folder, got %v", err)
 		}
 		if strings.Contains(res.stderr, "checksum") || strings.Contains(res.stderr, "DEBUG") {
@@ -1129,10 +1139,7 @@ func TestIntegrationOverwriteControl(t *testing.T) {
 	})
 	t.Run("download no-clobber", func(t *testing.T) {
 		out := t.TempDir()
-		local := filepath.Join(out, "up", "f.txt")
-		if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		local := filepath.Join(out, "f.txt")
 		if err := os.WriteFile(local, []byte("mine"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1404,7 +1411,7 @@ func TestIntegrationSyncDownload(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "made-by-sync")
 	time.Sleep(2100 * time.Millisecond) // so that the time of the download can't be taken for the object's
 
-	// Like cp, sync keeps each object's whole key under the destination folder.
+	// Unlike cp, sync keeps each object's whole key under the destination folder, from a source that ends in / too.
 	before := time.Now()
 	s3kor(t, "sync", "s3://"+bucket+"/from", out)
 	checkFiles(t, filepath.Join(out, "from"))
@@ -2062,8 +2069,8 @@ func TestIntegrationOutput(t *testing.T) {
 			t.Errorf("stderr = %q, want no log", res.stderr)
 		}
 		var want []string
-		for _, key := range fixtureKeys("out/") {
-			want = append(want, "download: s3://"+bucket+"/"+key+" to "+filepath.Join(out, filepath.FromSlash(key)))
+		for _, key := range fixtureKeys("") {
+			want = append(want, "download: s3://"+bucket+"/out/"+key+" to "+filepath.Join(out, filepath.FromSlash(key)))
 		}
 		if got := objectLines(t, res, "Done: 3 objects, 42 B in "); !slices.Equal(got, want) {
 			t.Errorf("stdout lines %q, want %q", got, want)
