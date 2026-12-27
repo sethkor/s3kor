@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -301,6 +302,31 @@ func TestHelpShortFlag(t *testing.T) {
 		}
 	}
 	t.Fatal("no --help flag")
+}
+
+// https://github.com/sethkor/s3kor/issues/388: kingpin reads an argument that starts with @ as a file of arguments unless
+// told not to: a local folder or pattern named that way failed, or had its lines taken as flags and paths.
+func TestAtArgumentTakenAsWritten(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "args")
+	if err := os.WriteFile(file, []byte("--delete\ns3://other/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []string{"@Recycle", "@" + file} { // no such file, and one that is there
+		ctx, err := app.ParseContext([]string{"sync", "--exclude", at, at, "s3://b/"}) // parses, and sets no flag's value
+		if err != nil {
+			t.Errorf("%s: %v", at, err)
+			continue
+		}
+		var got []string
+		for _, e := range ctx.Elements {
+			if e.Value != nil {
+				got = append(got, *e.Value)
+			}
+		}
+		if want := []string{at, at, "s3://b/"}; !slices.Equal(got, want) {
+			t.Errorf("%s: parsed as %q, want %q", at, got, want)
+		}
+	}
 }
 
 // sethkor/s3kor#64: cp of a directory without -r copied nothing and exited 0; like aws s3 cp, it's a usage error.
