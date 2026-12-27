@@ -270,30 +270,25 @@ func withRegion(region string) func(*s3.Options) {
 	return func(o *s3.Options) { o.Region = region }
 }
 
-// getAwsConfig gives the config's load options; a custom endpoint is noted to rep.
+// getAwsConfig gives the config's load options; a custom endpoint is noted to rep. Without --region, the region is the
+// SDK's to find (AWS_REGION, the profile), with a custom endpoint too (https://github.com/sethkor/s3kor/issues/389).
 func getAwsConfig(rep reporter) []func(*config.LoadOptions) error {
 	opts := []func(*config.LoadOptions) error{withRetries(), withSDKLog()}
 
-	if pCustomEndpointURL == nil || (pCustomEndpointURL != nil && *pCustomEndpointURL == "") {
-		if pRegion != nil && *pRegion != "" {
-			opts = append(opts, config.WithRegion(*pRegion))
-		}
-		return opts
+	if pCustomEndpointURL != nil && *pCustomEndpointURL != "" {
+		rep.note(fmt.Sprintf("using custom endpoint [%+v] on region [%+v]", *pCustomEndpointURL, *pRegion))
 	}
-
-	rep.note(fmt.Sprintf("using custom endpoint [%+v] on region [%+v]", *pCustomEndpointURL, *pRegion))
-	region := customEndpointRegion
 	if pRegion != nil && *pRegion != "" {
-		region = *pRegion
+		opts = append(opts, config.WithRegion(*pRegion))
 	}
-	return append(opts, config.WithRegion(region))
+	return opts
 }
 
 // customEndpointRegion is the region signed for with a custom endpoint when none is given or configured.
 const customEndpointRegion = "customendpoint"
 
 // withCustomEndpoint sets --custom-endpoint-url on sess; its clients then use path-style addressing. It changes
-// nothing without --custom-endpoint-url. (--region, or else customEndpointRegion, is set by getAwsConfig.)
+// nothing without --custom-endpoint-url. (--region is set by getAwsConfig, customEndpointRegion by withEndpointRegion.)
 func withCustomEndpoint(sess *awsSession) {
 	if pCustomEndpointURL == nil || *pCustomEndpointURL == "" {
 		return

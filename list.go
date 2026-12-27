@@ -206,7 +206,7 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		rl.keys(len(result.DeleteMarkers), func(i int) string { return aws.ToString(result.DeleteMarkers[i].Key) })
 		past := bounded && rl.stop(aws.ToString(result.NextKeyMarker))
 		if exactMatchKey != "" && aws.ToString(result.NextKeyMarker) > exactMatchKey {
-			past = true // S3 lists in key order, and a key sorts before every key that it is a prefix of (as undelete's eachKey)
+			past = true // S3 lists in key order, so a key before any that it starts (as undelete's eachKey)
 		}
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {

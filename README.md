@@ -902,6 +902,9 @@ Example with a Snowball:
 
 `s3kor --custom-endpoint-url=http://10.20.30.40:8080 --profile=snowball ls s3://name-of-the-snowball-bucket/`
 
+Requests are signed for the region of `--region`, else `AWS_REGION`, else the profile's; with none of them, for a
+placeholder, `customendpoint`, which a server that checks the region refuses.
+
 With `--dest-profile`, the destination bucket is reached through the destination profile's own endpoint, if its config
 has one (`endpoint_url`), otherwise through AWS, in that profile's region: `--custom-endpoint-url` and `--region` apply
 to the source only. The `AWS_ENDPOINT_URL` / `AWS_ENDPOINT_URL_S3` environment variables, if set, apply to both sides
@@ -1082,13 +1085,18 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   A large object whose download fails part way, after its retries, can't take back the entry already started: the rest
   of it is zeros, its manifest line has an `error` instead of a `sha256`, and it's reported (exit 1). If the archive
   itself can't be written (a full disk, or a pipe whose reader has gone), s3kor stops downloading and listing, and
-  reports once that the archive is incomplete, and how much went into it (exit 1). The `--tar-manifest` file then lists
+  reports once that the archive is incomplete, and how much went into it (exit 1). `FILE` is written only once the
+  archive is whole ([Downloaded files](#downloaded-files)), so then, or if the listing fails, or the run is interrupted,
+  an archive that was there and its `--tar-manifest` file stay as they were. So they do if there is nothing to archive:
+  no object under the source (a mistyped prefix, say; exit 2), or none left once the failed and skipped ones are out
+  (exit 1). A stream (`-`) with nothing to archive gets nothing written to it, not an empty archive, and exits the same.
+  A stream (`-`, a tape) can't be taken back: after a failure to write it, the `--tar-manifest` file lists
   the objects written until then and ends with a line that no complete one has: `{"incomplete":true,"error":"..."}`.
   The last objects it lists may be missing from the archive: up to about 1 MiB of it was still in memory, and a pipe
   holds some more. If the manifest's own disk is full, it may have that line alone, or be empty; a whole archive's is emptied
   too if it can't all be written (exit 1). A manifest without that line is
-  a whole archive's only if s3kor exited `0`: objects left out (above) are reported, not marked in it. An interrupted run (Ctrl-C) can't resume, and leaves the
-  `--tar-manifest` file empty: run it again.
+  a whole archive's only if s3kor exited `0`: objects left out (above) are reported, not marked in it. An interrupted run (Ctrl-C) can't resume, and
+  leaves a stream's `--tar-manifest` file empty: run it again.
 - **Size:** expect about 2 KB per object on top of the data: tar's 512-byte header and padding, a PAX header for the
   metadata, and the object's manifest line (2.1 KB measured on buckets of 2,000 and 264 objects).
 - **Compression** isn't built in: pipe it. It pays only for text (logs, CSV, JSON, templates, source code), which
@@ -2012,7 +2020,7 @@ supported: a file of its object's size that is newer than it is kept.
 ### Modification times in sync
 
 `sync` from S3 to a local folder gives each file it downloads its object's Last-Modified as its modification time, once
-the file is completely written, as `aws s3 sync` does. So the folder shows when its files changed, and syncing it back
+the file is completely written and before it has its name, as `aws s3 sync` does. So the folder shows when its files changed, and syncing it back
 up copies only what you have changed since (but for the exceptions below). `cp` and `mv` leave each file the time of its
 download.
 
@@ -2599,6 +2607,29 @@ Otherwise, without REPLACE (or with `COPY`, the default) the source's are kept, 
 `--cache-control`, `--content-encoding`, `--content-disposition` and `--expires`, which `aws s3 cp` would
 ignore. `--tags` needs no directive: the copy gets those tags instead of the source's.
 
+### Downloaded files
+
+`cp`, `mv` and `sync` write each download to a temporary file in the destination's folder, `.s3kor-<16 hex digits>.tmp`,
+and rename it to its own name once it is whole; `--tar FILE` writes its archive the same way. So a download that fails,
+or a run that is interrupted or killed, leaves the file that was there as it was, or none, never part of an object that a
+later `sync` could take as up to date. A power cut or a system crash is different: s3kor doesn't wait for the disk to have
+the file before the rename, so a file just written can still be lost or damaged.
+
+- The old file stays until then, so replacing one takes room for both. With `--concurrent`, that is so of each file being
+  downloaded at the time.
+- A failed download, and an interrupted run (Ctrl-C, SIGTERM, SIGHUP), remove their temporary files. One that is killed
+  (`kill -9`, a power cut) can't: s3kor never uploads, compares or deletes a file with such a name that it finds in a
+  folder, and you can delete it when no s3kor is running.
+- The new file has the old one's permissions, but is another file: it doesn't keep another owner, an ACL, extended
+  attributes or hard links (the other names keep the old contents). A symbolic link stays, and the file it leads to is
+  replaced.
+- A file you may not write to is refused, as is a folder. On Windows, so is one that another program has open, usually;
+  the old file stays.
+- A device or a named pipe is written where it is, and so is a file in a folder that takes no new files. A download that
+  fails part way then leaves such a file empty, and one killed part way can leave part of the object.
+- A file that can't be renamed over, such as one mounted into a container by itself, fails, and stays as it was:
+  `s3kor cp s3://bucket/key - > file` writes into it.
+
 ### Not overwriting (--no-clobber, --if-size-differ, --if-source-newer)
 `cp` and `mv` (where an object kept is a failure, its source kept: [Move](#move---mv)).
 
@@ -2608,11 +2639,8 @@ ignore. `--tags` needs no directive: the copy gets those tags instead of the sou
       --[no-]if-source-newer    Overwrite a destination that exists only if the source was modified after it.
 ```
 
-By default `cp` overwrites a destination that exists. A local file a download (`cp`, `mv` or `sync`) overwrites is
-emptied only when the download writes its first byte, so a download S3 refuses (an archived object, a key deleted
-since the listing, access denied) leaves the old file as it was. One that fails part way leaves it empty, so a later
-run doesn't take a part for the object, and neither leaves a file where there was none; a run killed part way (Ctrl-C)
-can still leave part of the object. These flags keep the destination instead, so a big copy can be run again safely
+By default `cp` overwrites a destination that exists. A local file is replaced only once its download is whole
+([Downloaded files](#downloaded-files)). These flags keep the destination instead, so a big copy can be run again safely
 without `sync`; the summary counts what they kept as "not overwritten". They work for uploads, downloads and S3 to S3
 copies, with or without `--dest-profile`. `--tar` to a file or stdout refuses them; to S3 it takes `--no-clobber` only
 ([Archiving to S3](#archiving-to-s3---tar-s3bucketkey)).
@@ -2623,8 +2651,8 @@ copies, with or without `--dest-profile`. `--tar` to a file or stdout refuses th
   endpoint that answers 501 Not Implemented to the condition gets the destination headed again and, if it isn't there,
   the write again without the condition, so only that check protects the object there; an endpoint that ignores the header is the same. S3's 409
   ConditionalRequestConflict (another write of the key in flight at the same moment) fails the object, and the
-  message says so. A local file is created with `O_EXCL`, so it is never truncated; one whose download fails is
-  removed, but one left by an interrupted run (Ctrl-C) stays, so re-run that with `--if-size-differ`.
+  message says so. A local file takes its name only if no file has it by then, so one made while the object downloads
+  is kept too.
 - `--if-size-differ` overwrites only a destination whose size differs from the source's.
 - `--if-source-newer` overwrites only a destination modified before the source (a file's modification time, an
   object's Last-Modified).
