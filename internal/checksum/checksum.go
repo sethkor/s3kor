@@ -34,9 +34,6 @@ const (
 	Unknown Result = iota // nothing both sides have can be compared: fall back to the default rule
 	Same
 	Differs
-	// Unproven: the values differ, but of an object with more parts than are read (maxPartChecks), so it may be that only
-	// the part sizes do. sync takes the pair as different, compare as Unknown.
-	Unproven
 	// Failed: reading either side failed (a HeadObject, or a local file that can't be opened or read). sync
 	// falls back as for Unknown; compare, which must not call a pair it never read the same, reports a failure.
 	Failed
@@ -148,20 +145,18 @@ func partSizeFits(size, part int64, n int) bool {
 	return part > 0 && n > 0 && (size+part-1)/part == int64(n)
 }
 
-// partReads is how many parts' sizes sameParts reads at once, and maxPartChecks the most parts that it reads them for:
-// an object can have 10,000, and nothing less than each one's size shows that two layouts are the same.
+// partReads is how many parts' sizes sameParts reads at once, and maxPartChecks the most parts that it reads each one's
+// size for: an object can have 10,000.
 const (
 	partReads     = 16
 	maxPartChecks = 1000
 )
 
-var errManyParts = fmt.Errorf("more than %d parts, too many to read each one's size", maxPartChecks)
-
-// sameParts reports whether a and b give the same size for each of parts 2 to n-1. With the same first part and the
-// same size in all, that makes the last the same too, so values over the n parts that differ mean that the content
-// does. It is asked only of two that differ, as each part's size is a request. It starts at the end, where a layout
-// whose first part fits but isn't even is likeliest to show it. Of more than maxPartChecks parts it reads the last few
-// alone: errManyParts if they are the same.
+// sameParts reports whether a and b give the same size for each of parts 2 to n-1. With the same first part and the same
+// size in all, that makes the last the same too, so values over the n parts that differ mean that the content does. It
+// is asked only of two that differ, as each part's size is a request. It starts at the end, where a layout whose first
+// part fits but isn't even is likeliest to show it. Of more than maxPartChecks parts it reads the last partReads alone and
+// takes the others to be the same: a copy that wasn't needed costs less than a change that isn't seen.
 func sameParts(n int, a, b func(num int) (int64, error)) (bool, error) {
 	first := 2
 	if n > maxPartChecks {
@@ -192,9 +187,6 @@ func sameParts(n int, a, b func(num int) (int64, error)) (bool, error) {
 		})
 	}
 	wg.Wait()
-	if n > maxPartChecks && !uneven.Load() {
-		return false, errManyParts
-	}
 	return !uneven.Load(), failed
 }
 
@@ -296,7 +288,6 @@ func fileVsObject(path string, size int64, r *remoteObject) (Result, string) {
 		return Differs, ""
 	}
 	why := "the object has no checksum and its ETag isn't an MD5"
-	unknown := Unknown // or Unproven, if a value differs
 	for _, a := range checksumAlgos {
 		want, ok := r.sums[a.name]
 		if !ok {
@@ -315,41 +306,32 @@ func fileVsObject(path string, size int64, r *remoteObject) (Result, string) {
 		}
 		if err := r.provenDifferent(want); err != nil {
 			why = a.name + ": " + err.Error()
-			unknown = unprovenIf(err, unknown)
 			continue
 		}
 		return Differs, ""
 	}
 	switch {
 	case r.why != "" && len(r.sums) > 0:
-		return unknown, why + "; " + r.why
+		return Unknown, why + "; " + r.why
 	case r.why != "":
-		return unknown, r.why
+		return Unknown, r.why
 	case !isMD5ETag(r.etag):
-		return unknown, why
+		return Unknown, why
 	}
 	got, err := localValue(path, size, r.etag, md5.New, hex.EncodeToString, r)
 	if errors.Is(err, errLocalRead) {
 		return Failed, err.Error()
 	}
 	if err != nil {
-		return unknown, "ETag: " + err.Error()
+		return Unknown, "ETag: " + err.Error()
 	}
 	if got == r.etag {
 		return Same, ""
 	}
 	if err := r.provenDifferent(r.etag); err != nil {
-		return unprovenIf(err, unknown), "ETag: " + err.Error()
+		return Unknown, "ETag: " + err.Error()
 	}
 	return Differs, ""
-}
-
-// unprovenIf is Unproven if err is that an object has too many parts to read, else r.
-func unprovenIf(err error, r Result) Result {
-	if errors.Is(err, errManyParts) {
-		return Unproven
-	}
-	return r
 }
 
 // objectVsObject compares two objects: by a checksum both have, else by their ETags where both are an MD5's form.
@@ -360,7 +342,6 @@ func objectVsObject(src, dst *remoteObject) (Result, string) {
 		return Differs, ""
 	}
 	why := "no checksum both have, and their ETags aren't both MD5s"
-	unknown := Unknown // or Unproven, if a value differs
 	for _, a := range checksumAlgos {
 		sv, ok1 := src.sums[a.name]
 		dv, ok2 := dst.sums[a.name]
@@ -368,27 +349,21 @@ func objectVsObject(src, dst *remoteObject) (Result, string) {
 			continue
 		}
 		same, w := compareValues(sv, dv, src, dst)
-		switch same {
-		case Same, Differs:
+		if same != Unknown {
 			return same, ""
-		case Unproven:
-			unknown = Unproven
 		}
 		why = a.name + ": " + w
 	}
 	switch {
 	case src.why != "":
-		return unknown, src.why
+		return Unknown, src.why
 	case dst.why != "":
-		return unknown, dst.why
+		return Unknown, dst.why
 	case !isMD5ETag(src.etag) || !isMD5ETag(dst.etag):
-		return unknown, why
+		return Unknown, why
 	}
 	same, w := compareValues(src.etag, dst.etag, src, dst)
-	switch same {
-	case Unknown:
-		return unknown, "ETag: " + w
-	case Unproven:
+	if same == Unknown {
 		return same, "ETag: " + w
 	}
 	return same, ""
@@ -418,7 +393,7 @@ func compareValues(a, b string, ra, rb *remoteObject) (Result, string) {
 	if same {
 		var err error
 		if same, err = sameParts(na, ra.part, rb.part); err != nil {
-			return unprovenIf(err, Unknown), "the part sizes can't be read: " + err.Error()
+			return Unknown, "the part sizes can't be read: " + err.Error()
 		}
 	}
 	if !same {

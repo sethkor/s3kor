@@ -161,13 +161,6 @@ func (sy *BucketSyncer) decide(found bool, dest objDateSize, srcModified time.Ti
 			}
 			same = checksum.Unknown
 		}
-		if same == checksum.Unproven {
-			// A copy that wasn't needed costs less than a change that is never copied; compare can only say it can't tell.
-			same = checksum.Differs
-			if sy.reportOnly {
-				same = checksum.Unknown
-			}
-		}
 		if same == checksum.Unknown && sy.strict {
 			sy.uncomparable.Add(1)
 			sy.errors <- copyError{error: fmt.Errorf("--checksum --strict: %s can't be compared by content: %s", name, why)}
