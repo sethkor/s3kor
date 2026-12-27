@@ -91,12 +91,13 @@ func TestIntegrationFilesFrom(t *testing.T) {
 		checkObjects(t, other, "up/")
 	})
 
-	t.Run("mv: only the listed keys go", func(t *testing.T) {
+	t.Run("mv: only the listed keys go, each once", func(t *testing.T) {
 		bucket, other := newBucket(t, false), newBucket(t, false)
 		putFixture(t, bucket, "")
 		putObject(t, bucket, "unlisted", []byte("no\n"))
-		res := runS3korIn(t, nil, []byte(strings.Join(fixtureKeys(""), "\n")), "mv", "--files-from", "-", "s3://"+bucket, "s3://"+other+"/")
-		if res.code != 0 {
+		res := runS3korIn(t, nil, []byte(strings.Join(append(fixtureKeys(""), fixtureKeys("")...), "\n")), "mv", "--files-from", "-",
+			"s3://"+bucket, "s3://"+other+"/")
+		if res.code != 0 || !strings.Contains(res.stderr, "mv takes each key once") { // each is listed twice
 			t.Errorf("exit %d, stderr %q", res.code, res.stderr)
 		}
 		checkNotListed(t, res)

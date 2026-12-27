@@ -2815,15 +2815,16 @@ find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucke
   after it. With the flag, `mv` removes a listed link to a file, never the file. A file listed through a link to a folder is
   uploaded and stays, and so does that link, with a note, as the list may not name everything in the folder. A source
   folder that is itself a link is such a link too, with a `/` after it or not: `mv` with the flag then removes nothing.
-- **List a key once:** `sort -u` a list that may have any twice. `cp` copies such a key twice, and two downloads write
-  one file at once, so if either fails, the file may be missing or incomplete (the run exits `1`). `mv` from S3 fails
-  the second; from a local folder it either fails or uploads the file again. `restore` restores and counts it once. `rm`
-  sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete marker.
+- **A key listed twice:** `cp` skips a repeat while the same key is still being copied, so the two never write one file
+  at once; a repeat further down the list, read after that copy ended, is copied again over the first. `mv` moves each key
+  once and skips every repeat. For both, a note on stderr counts the repeats skipped, which don't fail the run. `restore`
+  restores and counts it once. `rm` sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete
+  marker. `sort -u` the list to have each key worked on exactly once.
 - **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
   GET. A slow `--max-bandwidth` on `cp` or `mv` lowers that ([Limiting bandwidth](#limiting-bandwidth---max-bandwidth)).
   `rm` sends only its deletes, up to 1,000 keys in each.
-- **Memory** doesn't grow with the list, but for `mv`'s record of what it moves, as with `-r`, and what `restore`
-  keeps: every key it has read, and its plan.
+- **Memory** doesn't grow with the list, but for what `mv` and `restore` keep: every key they have read, and `mv`'s record
+  of what it moves, as with `-r`, or `restore`'s plan.
 - **Refused with it** (exit `2`): `-r`, wildcards in the source (give `--raw` if they're part of its name),
   `--include`, `--exclude`, the size and date filters, `--start-after`, `--stop-at`, `--version-id`, `--all-versions`,
   `--multi-part`, `--multi-part-only`, `--upload-id`, `--tar`, and `-` as `cp`'s source or destination.

@@ -48,6 +48,9 @@ func newMover(detectRegion bool, source, dest string, threads int, recursive boo
 	cp.rep = &moveReporter{reporter: rep, cp: cp}
 	cp.claim = destinationClaims()
 	cp.requireTags = true
+	if cp.repeats != nil {
+		cp.repeats.once = true
+	}
 	return cp, nil
 }
 

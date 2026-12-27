@@ -289,6 +289,7 @@ func multipartUploadTemplate(template transfermanager.UploadObjectInput) *s3.Cre
 func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 
 	defer rp.threads.release(1)
+	defer rp.repeats.ended(aws.ToString(object.Key))
 
 	if rp.notStarted(s3URI(rp.source.Host, aws.ToString(object.Key))) {
 		return
