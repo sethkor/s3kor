@@ -344,20 +344,25 @@ func TestVersionsStop(t *testing.T) {
 	}
 }
 
-// The listing of one key ends once it is past the key: the keys that it starts aren't paged through.
+// The listing of one key ends once it is past the key: the keys that it starts aren't paged through. With
+// --no-parallel-listing, for a store that lists keys in some other order, only the key itself or the last page ends it.
 func TestListOnlyKeyStops(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		keys []string
-		want []string
+		name   string
+		keys   []string
+		serial bool // --no-parallel-listing
+		want   []string
+		pages  int
 	}{
-		{"found", append([]string{"log"}, numbered("log", 100)...), []string{"log"}},
-		{"not there", numbered("log", 100), nil},
+		{"found", append([]string{"log"}, numbered("log", 100)...), false, []string{"log"}, 1},
+		{"not there", numbered("log", 100), false, nil, 1},
+		{"found, no order", append([]string{"log"}, numbered("log", 100)...), true, []string{"log"}, 1},
+		{"found last, no order", append(numbered("log", 100), "log"), true, []string{"log"}, 11},
 	} {
 		b := &fakeBucket{keys: tc.keys, pageSize: 10, serialDelay: -1}
 		bl := NewBucketListerWithSvc(url.URL{Scheme: "s3", Host: "b", Path: "/log"}, nil, false, 2,
 			offlineSessionWith(t, &fakeS3{answer: b.answer}).s3Client())
-		bl.onlyKey = "log"
+		bl.onlyKey, bl.serial = "log", tc.serial
 		bl.objects = make(chan []types.Object, 20)
 		if err := bl.listObjects(false); err != nil {
 			t.Fatal(err)
@@ -368,8 +373,8 @@ func TestListOnlyKeyStops(t *testing.T) {
 				got = append(got, aws.ToString(o.Key))
 			}
 		}
-		if !slices.Equal(got, tc.want) || len(b.lists) != 1 {
-			t.Errorf("%s: listed %q in %d pages, want %q in 1", tc.name, got, len(b.lists), tc.want)
+		if !slices.Equal(got, tc.want) || len(b.lists) != tc.pages {
+			t.Errorf("%s: listed %q in %d pages, want %q in %d", tc.name, got, len(b.lists), tc.want, tc.pages)
 		}
 	}
 }
