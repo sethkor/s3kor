@@ -266,6 +266,37 @@ func TestGetAwsSessionNoVerifySSL(t *testing.T) {
 	}
 }
 
+// https://github.com/sethkor/s3kor/issues/389: with --custom-endpoint-url, --region comes first, then AWS_REGION, then the
+// profile's region, as without it, and customEndpointRegion only when there is none.
+func TestCustomEndpointSigningRegion(t *testing.T) {
+	const endpoint = "http://127.0.0.1:8333"
+	savedEndpoint, savedRegion, savedProfile := *pCustomEndpointURL, *pRegion, *pProfile
+	t.Cleanup(func() { *pCustomEndpointURL, *pRegion, *pProfile = savedEndpoint, savedRegion, savedProfile })
+	for _, tt := range []struct{ name, flag, env, profileConfig, want string }{
+		{"--region", "eu-west-1", "eu-central-1", "region = us-west-2\n", "eu-west-1"},
+		{"AWS_REGION", "", "eu-central-1", "region = us-west-2\n", "eu-central-1"},
+		{"the profile's region", "", "", "region = us-west-2\n", "us-west-2"},
+		{"none", "", "", "", customEndpointRegion},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			destProfileEnvWith(t, tt.profileConfig)
+			t.Setenv("AWS_REGION", tt.env)
+			*pCustomEndpointURL, *pRegion, *pProfile = endpoint, tt.flag, "other"
+			sess, err := getAwsSession(silentReporter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := sess.s3Client().Options()
+			if got := aws.ToString(opts.BaseEndpoint); got != endpoint {
+				t.Errorf("endpoint %q, want %q", got, endpoint)
+			}
+			if opts.Region != tt.want {
+				t.Errorf("signs for region %q, want %q", opts.Region, tt.want)
+			}
+		})
+	}
+}
+
 // maxDownloadWriteBuffer copies feature/s3/transfermanager's maxWriteSize, which isn't exported, so the download
 // memory bounds hold only for the version it was read from. This fails when go.mod moves to another version or
 // replaces it: read maxWriteSize in the new one, update maxDownloadWriteBuffer if it changed, then this test.
