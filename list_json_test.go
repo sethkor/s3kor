@@ -26,7 +26,7 @@ func TestListJSON(t *testing.T) {
 	close(bl.objects)
 	j.start(layoutCount)
 	bl.printAllObjects(false)
-	j.end(nil)
+	_ = j.end(nil)
 
 	records, summary := parseJSONLines(t, out.String())
 	seven, zero := int64(7), int64(0)
@@ -65,7 +65,7 @@ func TestListVersionsJSON(t *testing.T) {
 			IsLatest: aws.Bool(false), ETag: aws.String(`"e"`)}},
 		[]types.DeleteMarkerEntry{{Key: aws.String("k"), VersionId: aws.String("v2"), IsLatest: aws.Bool(true)}},
 	)
-	j.end(nil)
+	_ = j.end(nil)
 
 	records, summary := parseJSONLines(t, out.String())
 	if len(records) != 2 {

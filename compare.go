@@ -285,7 +285,7 @@ func (c *compareReporter) done(ev objectEvent) {
 		if ev.op == opDiffers {
 			rec.DstSize = &ev.dstBytes
 		}
-		c.json.write(rec)
+		_ = c.json.write(rec)
 		return
 	}
 	c.println(c.out, line)

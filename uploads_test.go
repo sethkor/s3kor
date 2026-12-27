@@ -103,7 +103,7 @@ func TestLsUploadsJSON(t *testing.T) {
 	if err == nil || plain != "" {
 		t.Errorf("error %v, plain output %q", err, plain)
 	}
-	j.end(err) // as switchCommand does: no second error or summary
+	_ = j.end(err) // as switchCommand does: no second error or summary
 	records, summary := parseJSONLines(t, out.String())
 	if len(records) != 4 {
 		t.Fatalf("records %+v, want a, b, d and the error", records)

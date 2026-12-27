@@ -79,7 +79,7 @@ type BucketLister struct {
 	onExcluded func(key string)
 }
 
-// stop ends the object listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
+// stop ends the listing early, at once: the cancel aborts the page in flight too, and that is no error. Its
 // channel is still closed.
 func (bl *BucketLister) stop() {
 	bl.cancel()
@@ -199,22 +199,14 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 	}
 	processListObjectsVersionsOutputFunc := bl.processListObjectsVersionsOutput(exactMatchKey)
 
-	var err error
-	pages := s3.NewListObjectVersionsPaginator(bl.svc, &listVersionsInput)
-	for pages.HasMorePages() {
-		var result *s3.ListObjectVersionsOutput
-		result, err = pages.NextPage(context.Background())
-		if err != nil {
-			break
-		}
-
+	err := eachVersionsPage(bl.ctx, bl.svc, listVersionsInput, func(result *s3.ListObjectVersionsOutput) bool {
 		// The page ends at NextKeyMarker when there are more: past --stop-at, no later page of a listing in order has a
 		// key to keep.
 		rl.keys(len(result.Versions), func(i int) string { return aws.ToString(result.Versions[i].Key) })
 		rl.keys(len(result.DeleteMarkers), func(i int) string { return aws.ToString(result.DeleteMarkers[i].Key) })
 		past := bounded && rl.stop(aws.ToString(result.NextKeyMarker))
 		if exactMatchKey != "" && aws.ToString(result.NextKeyMarker) > exactMatchKey {
-			past = true // S3 lists in key order, so a key before any that it starts (as undelete's eachKey)
+			past = true // S3 lists in key order, and a key sorts before every key that it is a prefix of (as undelete's eachKey)
 		}
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
@@ -229,6 +221,7 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		}
 		if bl.json != nil {
 			bl.listedVersions(result.Versions, result.DeleteMarkers)
+			past = past || bl.writeErr != nil // written from this goroutine
 		} else if bl.view.long {
 			bl.printLongVersions(result.Versions, result.DeleteMarkers)
 			past = past || bl.writeErr != nil // written from this goroutine
@@ -238,11 +231,12 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 			// consumer than the channel's buffer (listObjects).
 			processListObjectsVersionsOutputFunc(result.Versions, result.DeleteMarkers)
 		}
-		if past {
-			break
-		}
-	}
+		return !past
+	})
 
+	if err != nil && bl.ctx.Err() != nil {
+		err = nil // stopped on purpose (stop)
+	}
 	if err != nil {
 		err = fmt.Errorf("listing versions in s3://%s: %w", bl.source.Host, err)
 		bl.setListError(err)
@@ -259,16 +253,28 @@ func (bl *BucketLister) stdout() io.Writer {
 	return bl.out
 }
 
-// printLine writes a line of ls's. With --long, the first that can't be written stops the listing, and no more are
-// tried. One goroutine calls it: List's printer, or with --all-versions --long the listing's own (printLongVersions).
-// List reads writeErr once both are done.
+// printLine writes a line of ls's. The first that can't be written stops the listing, and no more are tried. One goroutine
+// calls it: List's printer, or with --all-versions --long the listing's own (printLongVersions). List reads writeErr once
+// both are done.
 func (bl *BucketLister) printLine(line string) {
 	if bl.writeErr != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil && bl.view.long {
+	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil {
 		bl.writeErr = err
-		bl.stop() // no effect on a versions listing, which checks writeErr after each page
+		bl.stop()
+	}
+}
+
+// listedJSON is printLine for a record of --output json. With --all-versions the listing's own goroutine calls it
+// (listedVersions).
+func (bl *BucketLister) listedJSON(rec jsonRecord) {
+	if bl.writeErr != nil {
+		return
+	}
+	if err := bl.json.listed(rec); err != nil {
+		bl.writeErr = err
+		bl.stop()
 	}
 }
 
@@ -288,7 +294,7 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 		for item := range bl.objects {
 			for _, object := range item {
 				if bl.json != nil {
-					bl.json.listed(bl.listRecord(object.Key, object.Size, object.LastModified, object.ETag,
+					bl.listedJSON(bl.listRecord(object.Key, object.Size, object.LastModified, object.ETag,
 						string(object.StorageClass), nil))
 					continue
 				}
@@ -304,13 +310,13 @@ func (bl *BucketLister) listedVersions(versions []types.ObjectVersion, markers [
 	for _, v := range versions {
 		rec := bl.listRecord(v.Key, v.Size, v.LastModified, v.ETag, string(v.StorageClass), v.IsLatest)
 		rec.VersionID = aws.ToString(v.VersionId)
-		bl.json.listed(rec)
+		bl.listedJSON(rec)
 	}
 	for _, m := range markers {
 		rec := bl.listRecord(m.Key, nil, m.LastModified, nil, "", m.IsLatest)
 		rec.VersionID = aws.ToString(m.VersionId)
 		rec.DeleteMarker = true
-		bl.json.listed(rec)
+		bl.listedJSON(rec)
 	}
 }
 
@@ -346,10 +352,9 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
 
-	// A single key (mv without -r) is one listing's worth of work, ls keeps its key order, and serial is the user's
-	// choice: each lists serially.
+	// ls keeps its key order, and serial is the user's choice: each lists serially.
 	workers := min(listWorkers, bl.threads)
-	if bl.onlyKey != "" || bl.keyOrder || bl.serial {
+	if bl.keyOrder || bl.serial {
 		workers = 1
 	}
 	// --start-after and --stop-at bound the listing, but not for a single key (mv without -r): before the range, it
@@ -362,7 +367,13 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 	}
 	// emit is called from several listing goroutines at once: it touches only atomics, the channels and onExcluded.
 	prefix := bl.sel.listPrefix(bl.source)
-	err := listRange(bl.ctx, bl.svc, bl.source.Host, prefix, ranged.rangeListing(bl.source.Host), workers,
+	list := func(emit func([]types.Object)) error {
+		if bl.onlyKey != "" {
+			return bl.listOnlyKey(bl.svc, prefix, emit)
+		}
+		return listRange(bl.ctx, bl.svc, bl.source.Host, prefix, ranged.rangeListing(bl.source.Host), workers, emit)
+	}
+	err := list(
 		func(contents []types.Object) {
 			if bl.onlyKey != "" {
 				contents = slices.DeleteFunc(contents, func(o types.Object) bool { return aws.ToString(o.Key) != bl.onlyKey })
@@ -395,6 +406,29 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 		bl.setListError(err)
 	}
 	return err
+}
+
+// listOnlyKey lists prefix a page at a time until it has given onlyKey, or a page is past it: a key sorts before every key
+// that it is a prefix of, and there may be any number of those. A directory bucket lists in no order, so there only the
+// key itself, or the listing's end, is the end.
+func (bl *BucketLister) listOnlyKey(api s3.ListObjectsV2APIClient, prefix string, emit func([]types.Object)) error {
+	pages := newPager(api, s3.ListObjectsV2Input{Bucket: aws.String(bl.source.Host), Prefix: nonEmpty(prefix)})
+	for pages.more() {
+		page, err := pages.next(bl.ctx)
+		if err != nil {
+			return err
+		}
+		n := len(page.Contents)
+		if n == 0 {
+			continue
+		}
+		last := aws.ToString(page.Contents[n-1].Key) // before emit, which filters the page in place
+		emit(page.Contents)
+		if bl.onlyKeyFound.Load() || last > bl.onlyKey && !isDirectoryBucket(bl.source.Host) {
+			return nil
+		}
+	}
+	return nil
 }
 
 // selectPage keeps, in place, the objects of a listed page that sel selects: its key filters, then the size and date
@@ -744,6 +778,26 @@ func (p *pager) next(ctx context.Context) (*s3.ListObjectsV2Output, error) {
 	return page, nil
 }
 
+// eachVersionsPage gives do each page of a versions listing, until its end or do says not to go on. A truncated page with no
+// new marker is errNoContinuation, as with pager: the SDK's paginator would start again from the first page, for ever.
+func eachVersionsPage(ctx context.Context, svc *s3.Client, input s3.ListObjectVersionsInput,
+	do func(*s3.ListObjectVersionsOutput) bool) error {
+	for {
+		page, err := svc.ListObjectVersions(ctx, &input)
+		if err != nil {
+			return err
+		}
+		if !do(page) || !aws.ToBool(page.IsTruncated) {
+			return nil
+		}
+		key, version := aws.ToString(page.NextKeyMarker), aws.ToString(page.NextVersionIdMarker)
+		if key == "" || key == aws.ToString(input.KeyMarker) && version == aws.ToString(input.VersionIdMarker) {
+			return fmt.Errorf("%w (prefix %q)", errNoContinuation, aws.ToString(input.Prefix))
+		}
+		input.KeyMarker, input.VersionIdMarker = page.NextKeyMarker, page.NextVersionIdMarker
+	}
+}
+
 // listPages lists input's pages one at a time, from its ContinuationToken if it has one, giving each page's objects to
 // emit.
 func listPages(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
@@ -827,9 +881,11 @@ type race struct {
 	// folder, and hands none over (noJumps).
 	stay bool
 	// greatest is the last entry of the level, and beside whether a key comes after the folder gone down into, at a level
-	// above: what a jump should find (missing). Set only once each level has been read in full.
+	// above: what a jump should find (missing). Set only once each level has been read in full, whole then too for the
+	// level's.
 	greatest string
 	beside   bool
+	whole    bool
 	// within is the folder all the keys of the serial listing's last pages were in ("" for none), pages of them.
 	within string
 	pages  int
@@ -1389,7 +1445,7 @@ func (r *race) feedLevel(ctx context.Context, api s3.ListObjectsV2APIClient, inp
 			note(entry{}) // the level's end
 			r.mu.Lock()
 			maps.Copy(r.next, links)
-			r.greatest = latest
+			r.greatest, r.whole = latest, true
 			r.mu.Unlock()
 		}
 		for _, f := range queue {

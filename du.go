@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -123,13 +124,8 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 		after = aws.String(a) // matchKey keeps the range exact either way
 	}
 	if allVersions {
-		pages := s3.NewListObjectVersionsPaginator(svc, &s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: p,
-			KeyMarker: after})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("listing versions in s3://%s: %w", bucket, err)
-			}
+		in := s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: p, KeyMarker: after}
+		err := eachVersionsPage(ctx, svc, in, func(page *s3.ListObjectVersionsOutput) bool {
 			for _, v := range page.Versions {
 				if !sel.matchKey(aws.ToString(v.Key)) ||
 					!sel.keepAttrs(aws.ToString(v.Key), aws.ToInt64(v.Size), aws.ToTime(v.LastModified)) {
@@ -139,9 +135,10 @@ func countObjects(ctx context.Context, svc *s3.Client, bucket, prefix string, se
 			}
 			rl.keys(len(page.Versions), func(i int) string { return aws.ToString(page.Versions[i].Key) })
 			rl.keys(len(page.DeleteMarkers), func(i int) string { return aws.ToString(page.DeleteMarkers[i].Key) })
-			if rl.stop(aws.ToString(page.NextKeyMarker)) {
-				break
-			}
+			return !rl.stop(aws.ToString(page.NextKeyMarker))
+		})
+		if err != nil {
+			return nil, fmt.Errorf("listing versions in s3://%s: %w", bucket, err)
 		}
 		return t, nil
 	}
@@ -203,9 +200,11 @@ func diskUsage(sess *awsSession, detectRegion bool, uri string, humanize, byClas
 	if err != nil {
 		return err
 	}
-	t.write(out, humanize, byClass)
+	var lines bytes.Buffer
+	t.write(&lines, humanize, byClass)
 	if uploads != nil {
-		uploads.writeUploads(out, humanize, byClass)
+		uploads.writeUploads(&lines, humanize, byClass)
 	}
-	return nil
+	_, err = out.Write(lines.Bytes())
+	return err
 }

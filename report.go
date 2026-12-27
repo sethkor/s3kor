@@ -649,7 +649,8 @@ type jsonRecord struct {
 	// restore's: an archived Intelligent-Tiering object's tier, and a restored copy's expiry (RFC 3339, UTC).
 	ArchiveStatus string `json:"archive_status,omitempty"`
 	Expiry        string `json:"expiry,omitempty"`
-	// Markers is an undelete record's: the delete markers removed; and, in undelete's summary, all of them.
+	// Markers is an undelete record's: the delete markers removed; and, in undelete's summary, all of them. In the summary
+	// of ls --all-versions, the delete markers listed.
 	Markers *int64 `json:"markers,omitempty"`
 	DryRun  bool   `json:"dry_run,omitempty"` // --dry-run: an object event that would happen, and the summary
 
@@ -724,6 +725,7 @@ type jsonReporter struct {
 	mu       sync.Mutex // one line at a time
 	t        tally
 	finished bool
+	writeErr error // the first line that couldn't be written, which fails the run (end)
 }
 
 func (j *jsonReporter) start(layout)       { j.t.begin() }
@@ -746,25 +748,31 @@ func (j *jsonReporter) done(ev objectEvent) {
 		(ev.op != opAbort || ev.counted) {
 		rec.Size = &ev.bytes
 	}
-	j.write(rec)
+	_ = j.write(rec)
 }
 
 // listed reports one object (or version, or delete marker) that ls found.
-func (j *jsonReporter) listed(rec jsonRecord) {
+// listed writes a record of ls's, and gives the error of one that can't be written. A delete marker is counted apart: it
+// isn't an object.
+func (j *jsonReporter) listed(rec jsonRecord) error {
 	rec.Op = string(opList)
+	if rec.DeleteMarker {
+		j.t.markers.Add(1)
+		return j.write(rec)
+	}
 	var size int64
 	if rec.Size != nil {
 		size = *rec.Size
 	}
 	j.t.add(objectEvent{op: opList, bytes: size})
-	j.write(rec)
+	return j.write(rec)
 }
 
 func (j *jsonReporter) failed(err error) {
 	j.t.failures.Add(1)
 	rec := jsonRecord{Op: "error", Error: err.Error()}
 	rec.Src, rec.Dst, rec.VersionID = failedObject(err)
-	j.write(rec)
+	_ = j.write(rec)
 }
 
 // objectError is a failure of the one object src (at versionID, if given) that the error itself doesn't name in a
@@ -826,7 +834,7 @@ func (j *jsonReporter) info(_ string, _ bool, rec *jsonRecord) {
 	case rec.Op == "summary":
 		j.finishWith(*rec)
 	default:
-		j.write(*rec)
+		_ = j.write(*rec)
 	}
 }
 
@@ -879,31 +887,43 @@ func (j *jsonReporter) finishWith(rec jsonRecord) {
 		}
 		rec.Seconds = &seconds
 	}
-	rec.Schema, rec.Op = jsonSchema, "summary"
-	_ = j.enc.Encode(rec)
+	rec.Op = "summary"
+	_ = j.encode(rec) // end gives the error
 }
 
 // end closes the stream for a command that returned err, so it always ends with a summary: a command stopped before
 // it started reporting (a setup error, exit 2), or ls, whose listing error comes back here, has its error reported
-// first. A command that has finished already reported its errors as they came.
-func (j *jsonReporter) end(err error) {
+// first. A command that has finished already reported its errors as they came. It gives the error of the first line that
+// couldn't be written, if any: the stream is short.
+func (j *jsonReporter) end(err error) error {
 	j.mu.Lock()
 	finished := j.finished
 	j.mu.Unlock()
-	if finished {
-		return
+	if !finished {
+		if err != nil {
+			j.failed(err)
+		}
+		j.finish()
 	}
-	if err != nil {
-		j.failed(err)
-	}
-	j.finish()
-}
-
-func (j *jsonReporter) write(rec jsonRecord) {
-	rec.Schema = jsonSchema
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	_ = j.enc.Encode(rec)
+	return j.writeErr
+}
+
+func (j *jsonReporter) write(rec jsonRecord) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.encode(rec)
+}
+
+// encode writes a line. j.mu is held.
+func (j *jsonReporter) encode(rec jsonRecord) error {
+	rec.Schema = jsonSchema
+	err := j.enc.Encode(rec)
+	if j.writeErr == nil {
+		j.writeErr = err
+	}
+	return err
 }
 
 // s3URI is the s3://bucket/key form of an object, as the chatty output names it. The key is printed as it is: one

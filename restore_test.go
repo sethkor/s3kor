@@ -874,7 +874,7 @@ func TestRestoreStatusJSON(t *testing.T) {
 		t.Fatalf("err %v, want 1 failure", err)
 	}
 	if j, ok := rep.(*jsonReporter); ok {
-		j.end(err) // as switchCommand does: the summary is there already, so it adds nothing
+		_ = j.end(err) // as switchCommand does: the summary is there already, so it adds nothing
 	}
 	recs := map[string]jsonRecord{}
 	var summaries []jsonRecord

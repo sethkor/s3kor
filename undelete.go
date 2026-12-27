@@ -300,7 +300,7 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 		ids[i] = types.ObjectIdentifier{Key: aws.String(m.key), VersionId: aws.String(m.versionID)}
 	}
 	retryer := newDeleteRetryer(limit)
-	out, err := u.svc.DeleteObjects(context.Background(), &s3.DeleteObjectsInput{
+	out, err := deleteKeys(context.Background(), u.svc, &s3.DeleteObjectsInput{
 		Bucket: aws.String(u.source.Host),
 		Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)},
 	}, retryer.use)

@@ -340,3 +340,40 @@ func TestStdoutWriteFails(t *testing.T) {
 		}
 	}
 }
+
+// A directory bucket lists in no order, so a key past the one wanted doesn't end the listing of that one.
+func TestListOnlyKeyDirectoryBucket(t *testing.T) {
+	b := &fakeBucket{keys: []string{"d/log2", "d/log3", "d/log", "d/log4"}, pageSize: 1, serialDelay: -1}
+	bl := NewBucketListerWithSvc(url.URL{Scheme: "s3", Host: "b--use1-az4--x-s3", Path: "/d/log"}, nil, false, 2, nil)
+	bl.onlyKey = "d/log"
+	found := 0
+	err := bl.listOnlyKey(b, "d/log", func(objects []types.Object) {
+		if aws.ToString(objects[0].Key) == bl.onlyKey {
+			found++
+			bl.onlyKeyFound.Store(true)
+		}
+	})
+	if err != nil || found != 1 || len(b.lists) != 3 {
+		t.Errorf("error %v, found %d times in %d pages, want once in 3", err, found, len(b.lists))
+	}
+}
+
+// Any command's --output json that can't be written fails its run: end, which every one comes to, gives the first error.
+func TestJSONWriteFails(t *testing.T) {
+	j := newReporter(outputJSON, &fullDisk{}, io.Discard, false).(*jsonReporter)
+	j.start(layoutCount)
+	j.done(objectEvent{op: opCopy, src: "s3://b/k"})
+	j.finish()
+	if err := j.end(nil); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("error %v, want the write's", err)
+	}
+}
+
+func TestInXML(t *testing.T) {
+	for s, want := range map[string]bool{"a/b c\t\r\nü\U0001F600\uFFFD": true, "": true, "a\x01": false, "\x1f": false, "a\xff": false,
+		"\uFFFE": false, "\uFFFF": false} {
+		if inXML(s) != want {
+			t.Errorf("inXML(%q) = %v, want %v", s, !want, want)
+		}
+	}
+}

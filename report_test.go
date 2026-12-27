@@ -417,7 +417,7 @@ func jsonString(s string) string {
 func TestJSONReporterEnd(t *testing.T) {
 	var out bytes.Buffer
 	j := newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
-	j.end(errors.New("no such file: a&b<c"))
+	_ = j.end(errors.New("no such file: a&b<c"))
 	records, summary := parseJSONLines(t, out.String())
 	if len(records) != 1 || records[0] != (jsonRecord{Schema: jsonSchema, Op: "error", Error: "no such file: a&b<c"}) {
 		t.Errorf("records %+v, want the one error", records)
@@ -434,8 +434,8 @@ func TestJSONReporterEnd(t *testing.T) {
 	j.start(layoutCount)
 	j.failed(errors.New("k: AccessDenied"))
 	j.finish()
-	j.end(errors.New("k: AccessDenied"))
-	j.end(nil)
+	_ = j.end(errors.New("k: AccessDenied"))
+	_ = j.end(nil)
 	if records, summary := parseJSONLines(t, out.String()); len(records) != 1 || *summary.Failed != 1 {
 		t.Errorf("records %+v, summary %+v: want the error once and one summary", records, summary)
 	}
@@ -443,7 +443,7 @@ func TestJSONReporterEnd(t *testing.T) {
 	out.Reset()
 	j = newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
 	j.start(layoutCount)
-	j.end(nil)
+	_ = j.end(nil)
 	if records, summary := parseJSONLines(t, out.String()); len(records) != 0 || *summary.Failed != 0 {
 		t.Errorf("records %+v, summary %+v: want the summary alone", records, summary)
 	}

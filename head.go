@@ -168,7 +168,9 @@ func headObject(sess *awsSession, detectRegion bool, uri, versionID string, out,
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintln(out, string(body))
+	if _, err := fmt.Fprintln(out, string(body)); err != nil {
+		return err
+	}
 	if tagErr != nil {
 		_, _ = fmt.Fprintf(errOut, "s3kor: %s: tags not read, so TagSet shows none: %v\n", s3URI(bucket, key), tagErr)
 	}

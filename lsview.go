@@ -192,7 +192,10 @@ func (bl *BucketLister) listLevel() error {
 					continue
 				}
 				if bl.json != nil {
-					bl.json.listed(bl.listRecord(o.Key, o.Size, o.LastModified, o.ETag, string(o.StorageClass), nil))
+					if err := bl.json.listed(bl.listRecord(o.Key, o.Size, o.LastModified, o.ETag, string(o.StorageClass),
+						nil)); err != nil {
+						return err
+					}
 				} else if _, err := fmt.Fprintln(bl.stdout(), bl.view.objectLine(o)); err != nil {
 					return err
 				}
@@ -205,7 +208,9 @@ func (bl *BucketLister) listLevel() error {
 			}
 			listed++
 			if bl.json != nil {
-				bl.json.write(jsonRecord{Op: "folder", Src: s3URI(bl.source.Host, name), Key: name})
+				if err := bl.json.write(jsonRecord{Op: "folder", Src: s3URI(bl.source.Host, name), Key: name}); err != nil {
+					return err
+				}
 			} else if _, err := fmt.Fprintln(bl.stdout(), bl.view.folderLine(name)); err != nil {
 				return err
 			}

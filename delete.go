@@ -15,6 +15,7 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 type deleteError struct {
@@ -118,7 +119,7 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			return
 		}
 		retryer := newDeleteRetryer(limit)
-		out, err := bd.svc.DeleteObjects(context.Background(), &deleteInput, retryer.use)
+		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer.use)
 		if err != nil {
 			bd.errors <- deleteError{
 				error:             err,
@@ -148,6 +149,43 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			bd.rep.done(bd.deleted(aws.ToString(id.Key), aws.ToString(id.VersionId)))
 		}
 	}
+}
+
+// deleteKeys is svc's DeleteObjects, but for the keys that its XML can't carry (inXML), which would name other keys: those
+// go one at a time, each in a DeleteObject's URL, and a failure of one is in the output's Errors as S3's are.
+func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (
+	*s3.DeleteObjectsOutput, error) {
+	var batch, alone []types.ObjectIdentifier
+	for _, id := range in.Delete.Objects {
+		if inXML(aws.ToString(id.Key)) {
+			batch = append(batch, id)
+		} else {
+			alone = append(alone, id)
+		}
+	}
+	out := &s3.DeleteObjectsOutput{}
+	if len(batch) > 0 {
+		var err error
+		out, err = svc.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: in.Bucket,
+			Delete: &types.Delete{Objects: batch, Quiet: in.Delete.Quiet}}, optFns...)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range alone {
+		_, err := svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: in.Bucket, Key: id.Key, VersionId: id.VersionId}, optFns...)
+		if err == nil {
+			continue
+		}
+		code, message := "Failed", err.Error()
+		var ae smithy.APIError
+		if errors.As(err, &ae) {
+			code, message = ae.ErrorCode(), ae.ErrorMessage()
+		}
+		out.Errors = append(out.Errors, types.Error{Key: id.Key, VersionId: id.VersionId, Code: aws.String(code),
+			Message: aws.String(message)})
+	}
+	return out, nil
 }
 
 // objectID names an object version for comparing a batch with DeleteObjects' errors: its key, and its version if

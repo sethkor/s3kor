@@ -89,7 +89,7 @@ func listBuckets(sess *awsSession, out io.Writer, long bool, jsonRep *jsonReport
 		}
 		for _, b := range page.Buckets {
 			if jsonRep != nil {
-				jsonRep.write(bucketRecord(b))
+				_ = jsonRep.write(bucketRecord(b))
 			} else if _, err = fmt.Fprintln(out, bucketLine(b, long)); err != nil {
 				break
 			}
