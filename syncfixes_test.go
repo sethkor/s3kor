@@ -173,6 +173,28 @@ func TestSyncDeleteTrailingDot(t *testing.T) {
 	}
 }
 
+// So is one that a filter leaves out.
+func TestSyncDeleteTrailingDotExcluded(t *testing.T) {
+	dest := t.TempDir()
+	for run := 1; run <= 2; run++ {
+		var opts []copierOption
+		if run == 2 {
+			opts = append(opts, withSelection(&selectFlags{rules: []filterRule{{pattern: "a.", glob: mustGlob(t, "a.", true)}}}))
+		}
+		rec := &recordingReporter{}
+		sy, err := NewSync(false, "s3://bucket/", dest, 2, rec, offlineSessionWith(t, newClaimStub("a.", "plain").client()),
+			uploadTemplate(), "", false, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sy.withDelete(-1)
+		waitOrFail(t, func() { err = sy.sync() })
+		if gone := opsOf(rec, opDelete); err != nil || len(gone) != 0 {
+			t.Errorf("run %d: %v, deleted %q; want none", run, err, gone)
+		}
+	}
+}
+
 func TestWindowsName(t *testing.T) {
 	for name, want := range map[string]string{
 		"a": "a", "a.": "a", "a .. ": "a", "d./b": "d/b", "d /b": "d /b", "d../b.": "d../b", ".a/b.c": ".a/b.c", ".../x": ".../x",

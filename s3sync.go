@@ -365,7 +365,7 @@ func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details
 // no file either.
 func (sy *BucketSyncer) uncleanFile(key string) (objDateSize, bool) {
 	rel, ok := sy.localRel(key)
-	if !ok || rel == key || linkedBelow(sy.destRoot, path.Dir(rel)) {
+	if !ok || rel == key && storedName(rel) == rel || linkedBelow(sy.destRoot, path.Dir(rel)) {
 		return objDateSize{}, false
 	}
 	info, err := os.Lstat(filepath.Join(sy.destRoot, filepath.FromSlash(rel)))

@@ -94,7 +94,7 @@ func (sy *BucketSyncer) attrOutSource(name string) {
 // goroutine.
 func (sy *BucketSyncer) excludedSource(key string) {
 	rel, ok := sy.localRel(key)
-	if !ok || rel == key {
+	if !ok || rel == key && storedName(rel) == rel {
 		return
 	}
 	sy.excludedMu.Lock()
@@ -121,11 +121,16 @@ func (sy *BucketSyncer) localRel(key string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	rel = filepath.ToSlash(rel)
+	return filepath.ToSlash(rel), true
+}
+
+// storedName is the path below the local destination folder that the walk may give for the file written to rel: another on
+// Windows for some (windowsName). Only may, as it stores a long path as it is.
+func storedName(rel string) string {
 	if runtime.GOOS == "windows" {
-		rel = windowsName(rel)
+		return windowsName(rel)
 	}
-	return rel, true
+	return rel
 }
 
 // windowsName is the path that Windows stores the relative path rel under, both with / between folders: without the dots
@@ -388,7 +393,7 @@ func endpointName(endpoint *string) string {
 //     the copies: on a case-insensitive file system (macOS, Windows) it is the file just downloaded. A key that had
 //     one is that file's, so another file whose name differs only in case is one the source doesn't have, as in a
 //     bucket. The map path has such keys in both seen and destMap; the join leaves them out of seen, but for an
-//     unclean key's (a//b, for the file a/b).
+//     unclean key's (a//b, for the file a/b). On Windows, so is the file a for the key "a." (storedName).
 //   - what the source's wildcards and --include/--exclude don't select (selectedAtDest), or, S3 to local, a file a
 //     key they leave out maps to (excludedSource): the listing and the walk leave it out of seen, so it must be left
 //     out here too.
@@ -406,6 +411,7 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		for k := range sy.seen {
 			if _, exact := sy.destMap[k]; !exact {
 				folded[strings.ToLower(k)] = true
+				folded[strings.ToLower(storedName(k))] = true
 			}
 		}
 		// What --delete keeps for the source (excludedAt) is always folded, a file of exactly its name or not: a
@@ -414,6 +420,7 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		sy.excludedMu.Lock()
 		for k := range sy.excludedAt {
 			folded[strings.ToLower(k)] = true
+			folded[strings.ToLower(storedName(k))] = true
 		}
 		sy.excludedMu.Unlock()
 	}
