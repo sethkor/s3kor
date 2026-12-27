@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -139,6 +140,13 @@ func (sy *BucketSyncer) syncS3ToS3() {
 	pair := func(object types.Object, destKey string, details objDateSize, ok bool) {
 		key := aws.ToString(object.Key)
 		src := s3URI(sy.source.Host, key)
+		if !sy.reportOnly {
+			// Before the comparison: one of two keys that go to destKey fails on every run, not only on those that copy.
+			if err := sy.claims.claim(key, s3URI(sy.dest.Host, destKey)); err != nil {
+				sy.errors <- copyError{error: err}
+				return
+			}
+		}
 		sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
 			func() string { return s3URI(sy.dest.Host, destKey) },
 			func() (checksum.Result, string) {
@@ -339,6 +347,17 @@ func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details
 		}
 		return
 	}
+	if path, err := localPath(sy.dest.Path, key); err == nil && namesFile(key) { // else downloadObjects refuses it
+		if !sy.reportOnly { // before the comparison, as in syncS3ToS3
+			if err := sy.claims.claim(key, path); err != nil {
+				sy.errors <- copyError{error: err}
+				return
+			}
+		}
+		if !ok {
+			details, ok = sy.uncleanFile(key)
+		}
+	}
 	sy.decide(ok, details, aws.ToTime(object.LastModified), aws.ToInt64(object.Size), src,
 		func() string { return sy.downloadPath(key) },
 		func() (checksum.Result, string) {
@@ -349,6 +368,20 @@ func (sy *BucketSyncer) pairDownload(d *downloader, object types.Object, details
 			return checksum.FileAndObject(sy.svc, path, details.size, sy.source.Host, key)
 		},
 		func() { d.start(object) }, skip)
+}
+
+// uncleanFile is the local folder's file for a key whose path there isn't the key as it stands (a//b, for the file a/b), so
+// that the comparison by name can't find it. Nothing for any other key, or where the walk finds no file either.
+func (sy *BucketSyncer) uncleanFile(key string) (objDateSize, bool) {
+	rel, ok := sy.localRel(key)
+	if !ok || rel == key || linkedBelow(sy.destRoot, path.Dir(rel)) {
+		return objDateSize{}, false
+	}
+	info, err := os.Lstat(filepath.Join(sy.destRoot, filepath.FromSlash(rel)))
+	if err != nil || !info.Mode().IsRegular() {
+		return objDateSize{}, false
+	}
+	return newObjDateSize(info.ModTime(), info.Size()), true
 }
 
 // markerUpToDate reports whether a folder marker needs no download: its folder already exists, whatever the compare

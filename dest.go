@@ -295,6 +295,10 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 		return
 	}
 	destKey := rp.s3DestKey(aws.ToString(object.Key))
+	if err := rp.claimCopy(aws.ToString(object.Key), s3URI(rp.dest.Host, destKey)); err != nil {
+		rp.errors <- copyError{error: err}
+		return
+	}
 	kept, err := rp.keepObject(destKey, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
 	if err != nil {
 		rp.errors <- copyError{error: err}

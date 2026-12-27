@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -145,9 +146,10 @@ func TestOverlappingMove(t *testing.T) {
 	}
 }
 
-func TestDestinationClaims(t *testing.T) {
-	claim := destinationClaims()
-	for _, tc := range []struct {
+// mv's claims: a source's destination is its own for the run, and is compared as any file system might.
+func TestMoveClaims(t *testing.T) {
+	c := moveClaims(&BucketCopier{source: url.URL{Scheme: "s3", Host: "b"}})
+	for i, tc := range []struct {
 		dst string
 		ok  bool
 	}{
@@ -161,9 +163,12 @@ func TestDestinationClaims(t *testing.T) {
 		{filepath.Join("d.", "baz"), true},
 		{filepath.Join("d", "baz"), false},
 	} {
-		if got := claim(tc.dst); got != tc.ok {
-			t.Errorf("claim(%q) = %v, want %v", tc.dst, got, tc.ok)
+		if err := c.claim(fmt.Sprintf("source %d", i), tc.dst); (err == nil) != tc.ok {
+			t.Errorf("claim(%q) = %v, want it given %v", tc.dst, err, tc.ok)
 		}
+	}
+	if err := c.claim("source 0", "s3://b/k"); err != nil {
+		t.Errorf("claimed again for the same source: %v", err)
 	}
 }
 
@@ -183,20 +188,21 @@ func TestLocalClaim(t *testing.T) {
 
 // mv refuses a copy onto the source's own key before sending it, so flags that rewrite the object never run.
 func TestClaimCopy(t *testing.T) {
-	if err := (&BucketCopier{}).claimCopy("s3://b/k", "s3://b/k"); err != nil {
-		t.Errorf("cp: %v, want every copy sent", err)
+	cp := &BucketCopier{source: url.URL{Scheme: "s3", Host: "b"}}
+	if err := cp.claimCopy("k", "s3://b/k"); err != nil {
+		t.Errorf("cp: %v, want the copy sent", err)
 	}
-	cp := &BucketCopier{claim: destinationClaims()}
-	if err := cp.claimCopy("s3://b/k", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "onto itself") {
+	cp.claims = moveClaims(cp)
+	if err := cp.claimCopy("k", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "onto itself") {
 		t.Errorf("onto itself: %v, want refused", err)
 	}
-	if err := cp.claimCopy("s3://b/x", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "another source") {
+	if err := cp.claimCopy("x", "s3://b/k"); err == nil || !strings.Contains(err.Error(), "another source of this move, s3://b/k") {
 		t.Errorf("onto a key that a copy onto itself claimed: %v, want refused", err)
 	}
-	if err := cp.claimCopy("s3://b/a", "s3://c/k"); err != nil {
+	if err := cp.claimCopy("a", "s3://c/k"); err != nil {
 		t.Errorf("first claim: %v", err)
 	}
-	if err := cp.claimCopy("s3://b/b", "s3://c/k"); err == nil || !strings.Contains(err.Error(), "another source") {
+	if err := cp.claimCopy("b", "s3://c/k"); err == nil || !strings.Contains(err.Error(), "another source of this move, s3://b/a") {
 		t.Errorf("second claim: %v, want refused", err)
 	}
 }

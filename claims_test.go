@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // claimStub serves the bucket named bucket, whose objects are a byte each (keyByte), and records what is copied to any
@@ -236,5 +238,79 @@ func TestSyncUncleanKeyUpToDate(t *testing.T) {
 		if got := opsOf(rec, opSame); err != nil || len(got) != 3 || len(rec.events) != 3 {
 			t.Errorf("compare, %s: %v, events %+v; want three the same", run, err, rec.events)
 		}
+	}
+}
+
+// cp and sync hold no claims for ordinary keys, whose copies would otherwise make memory grow with the listing: only for
+// unclean ones, and in a folder that ignores case. A bucket whose keys all start with / costs one listing of the folder
+// they would share with another's, not a HeadObject each.
+func TestClaimsHeld(t *testing.T) {
+	stub := newClaimStub("/logs/a", "/logs/b", "/logs/c", "plain", "sub/x")
+	cp, err := NewBucketCopier(false, "s3://bucket/", "s3://dest/", 4, nil, offlineSessionWith(t, stub.client()),
+		uploadTemplate(), "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitOrFail(t, func() { err = cp.copy() })
+	if err != nil || len(stub.copied) != 5 {
+		t.Fatalf("%v, copied %q; want all five", err, stub.copied)
+	}
+	if len(cp.claims.taken) != 3 {
+		t.Errorf("claims %v, want those of the three keys that start with /", cp.claims.taken)
+	}
+	if stub.heads != 0 || !maps.Equal(cp.claims.folders, map[string]bool{"logs/": false}) {
+		t.Errorf("%d HeadObjects, folders asked for %v; want logs/ alone", stub.heads, cp.claims.folders)
+	}
+}
+
+// The clean one of two keys is out of the way if this run doesn't copy it.
+func TestClaimsLeftOutKey(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		sel    *selectFlags
+	}{
+		{"s3://bucket/", &selectFlags{rules: []filterRule{{pattern: "a/b", glob: mustGlob(t, "a/b", true)}}}},
+		{"s3://bucket/", &selectFlags{attrs: attrFilter{newer: time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)}}},
+		{"s3://bucket/a//", nil},
+	} {
+		dest := t.TempDir()
+		stub := newClaimStub("a//b", "a/b")
+		stub.list.buckets["bucket"][0].modified = "2022-01-01T00:00:00.000Z"
+		rec, err := claimRun(t, "cp -r", tc.source, dest, stub, withSelection(tc.sel))
+		if err != nil || len(rec.failures) != 0 {
+			t.Errorf("%s %+v: %v, failures %v; want a//b copied", tc.source, tc.sel, err, rec.failures)
+		}
+		if b, err := os.ReadFile(filepath.Join(dest, "a", "b")); err != nil || string(b) != stub.keyByte("a//b") {
+			t.Errorf("%s %+v: the file has %q (%v), want a//b's", tc.source, tc.sel, b, err)
+		}
+	}
+}
+
+// Two listed keys are held against each other, and a key listed again is still its own.
+func TestClaimsFilesFrom(t *testing.T) {
+	stub := newClaimStub("a//b", "a/b", "plain")
+	list := newKeyList("list", strings.NewReader("a/b\nplain\na//b\nplain\n"), false)
+	dest := t.TempDir()
+	rec, err := claimRun(t, "cp -r", "s3://bucket/", dest, stub, withKeyList(list))
+	oneRefused(t, "cp --files-from", rec, err, "a/b", "a//b")
+}
+
+// foldsCase says what the system does with the two names, from a file that is there or one it makes, and leaves none.
+func TestFoldsCase(t *testing.T) {
+	dir := t.TempDir()
+	made := foldsCase(dir, false)
+	if got := folderNamesIn(t, dir); len(got) != 0 {
+		t.Errorf("left %q", got)
+	}
+	if !foldsCase(dir, true) {
+		t.Error("an empty folder, --dry-run: false; want true, as it can't be told")
+	}
+	writeTree(t, dir, []string{"Name"})
+	want := exists(filepath.Join(dir, "nAME"))
+	if there := foldsCase(dir, true); there != want || made != want {
+		t.Errorf("foldsCase: %v from a file made, %v from one there; want %v", made, there, want)
+	}
+	if !foldsCase(filepath.Join(dir, "missing"), false) {
+		t.Error("a missing folder: false; want true, as it can't be told")
 	}
 }
