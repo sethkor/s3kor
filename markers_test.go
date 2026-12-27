@@ -211,7 +211,7 @@ func TestClaimAsksOnce(t *testing.T) {
 }
 
 // sync --checksum copies a file whose value differs from that of an object of more parts than are read, though the object
-// is the newer: it may have changed. compare, which can't tell, takes them for the same. Where the last parts show that the
+// is the newer: it may have changed. compare says that they differ. Where the last parts show that the
 // object isn't in even parts, the values say nothing, and the date decides.
 func TestChecksumManyParts(t *testing.T) {
 	const n = 1500
@@ -272,8 +272,8 @@ func TestChecksumManyParts(t *testing.T) {
 			if compare {
 				want = 0
 				waitOrFail(t, func() { err = sy.compare() })
-				if same := opsOf(rec, opSame); len(same) != 1 || len(rec.notes) != 1 {
-					t.Errorf("compare, %s: the same %q, notes %q; want one, with a note", tc.name, same, rec.notes)
+				if same := opsOf(rec, opSame); len(same) != 1-tc.copied || len(rec.notes) != 1-tc.copied {
+					t.Errorf("compare, %s: the same %q, notes %q; want %d, with a note", tc.name, same, rec.notes, 1-tc.copied)
 				}
 			} else {
 				waitOrFail(t, func() { err = sy.sync() })

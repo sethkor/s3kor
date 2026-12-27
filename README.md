@@ -2119,15 +2119,13 @@ file whose part count doesn't fit that size can't be compared that way. Where th
 each other part too, a HeadObject each, since an object can be uploaded in parts of uneven sizes: a difference counts only if
 the parts are the same, and otherwise the pair can't be compared.
 
-That is for up to 1,000 parts. Of an object of more, which could take 10,000 requests, only the last few are read. If those
-don't show other parts, it can't be told whether the content differs: `sync` copies the pair again, whatever its dates, and
-`compare` takes it as one that can't be compared. So a `sync` from S3 downloads such an object on each run if its uneven
-parts are earlier ones.
+That is for up to 1,000 parts. Of an object of more, which could take 10,000 requests, only the last 16 or so are read,
+and if those are the same the pair counts as different: `sync` copies it and `compare` reports it. That is wrong only for an
+object whose uneven parts are all earlier ones: a `sync` from S3 downloads it on each run.
 
-A pair that can't be compared (the table's last row, values that differ only because the part sizes differ, or, in
-`compare`, that differ in an object of more than 1,000 parts, an object whose HeadObject fails, such as one without
-`s3:GetObject`) falls back to the default rule, and `sync` prints one warning on stderr per run naming the first such
-object. The summary counts each pair as copied or up to date as usual.
+A pair that can't be compared (the table's last row, values that differ only because the part sizes differ, an object
+whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and `sync` prints one warning
+on stderr per run naming the first such object. The summary counts each pair as copied or up to date as usual.
 
 #### Checksums of objects written in parts
 

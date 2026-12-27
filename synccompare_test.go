@@ -135,21 +135,19 @@ func TestDecideChecksum(t *testing.T) {
 	run("edited, destination newer", true, destNewer, 5, checksum.Differs)
 	run("unknown, destination newer", true, destNewer, 5, checksum.Unknown)
 	run("unknown, source newer", true, destOlder, 5, checksum.Unknown)
-	run("unproven, destination newer", true, destNewer, 5, checksum.Unproven)
 	sy.checker.wait()
 
 	want := map[string]string{
 		"new": "copy", "resized": "copy", "same content, source touched": "skip", "edited, destination newer": "copy",
 		"unknown, destination newer": "skip", "unknown, source newer": "copy",
-		"unproven, destination newer": "copy",
 	}
 	for name, w := range want {
 		if got[name] != w {
 			t.Errorf("%s: %s, want %s", name, got[name], w)
 		}
 	}
-	if compared != 5 {
-		t.Errorf("compared %d pairs, want only the 5 of the same size", compared)
+	if compared != 4 {
+		t.Errorf("compared %d pairs, want only the 4 of the same size", compared)
 	}
 	if len(rep.notes) != 1 || !strings.Contains(rep.notes[0], "a reason") || !strings.Contains(rep.notes[0], "unknown") {
 		t.Errorf("notes %q, want one warning naming the first pair and why", rep.notes)

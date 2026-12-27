@@ -356,7 +356,7 @@ func (c countedHeader) HeadObject(ctx context.Context, in *s3.HeadObjectInput, f
 }
 
 // Telling whether two values that differ are of the same parts doesn't read up to 10,000 parts' sizes: parts that differ,
-// as they mostly do towards the end, are found in a few, and past maxPartChecks the answer is that it isn't proven.
+// as they mostly do towards the end, are found in a few, and past maxPartChecks only the last few are read.
 func TestPartReadsBounded(t *testing.T) {
 	parts := func(n int, last ...int64) []int64 {
 		p := slices.Repeat([]int64{2}, n)
@@ -371,8 +371,8 @@ func TestPartReadsBounded(t *testing.T) {
 		reads int64 // the most
 	}{
 		{"1,000 parts", 1000, nil, Differs, 2000},
-		{"1,001 parts", 1001, nil, Unproven, 40},
-		{"10,000 parts", 10000, nil, Unproven, 40},
+		{"1,001 parts", 1001, nil, Differs, 40},
+		{"10,000 parts", 10000, nil, Differs, 40},
 		{"10,000 parts, uneven", 10000, []int64{3, 1}, Unknown, 40},
 		{"1,000 parts, uneven", 1000, []int64{3, 1}, Unknown, 100},
 	} {
