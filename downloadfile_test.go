@@ -68,10 +68,10 @@ func TestCopyArchivedLeavesFileAsItWas(t *testing.T) {
 
 // Any other download that fails before writing anything leaves the old file as it was too: a key deleted since the
 // listing (gone, 404), or one whose first body broke before its first byte and whose retry was refused (reset: the
-// retry's reset mustn't empty it). One that fails after writing part of it empties it, so a later sync or
-// --if-size-differ doesn't take a part for the object: a body cut short on every read (short), or a transfer manager
-// download whose second part is refused after its first was written (parts). None leaves a file where there was
-// none.
+// retry's reset mustn't empty it). So does one that fails after writing part of the object
+// (https://github.com/sethkor/s3kor/issues/384): a body cut short on every read (short), or a transfer manager download
+// whose second part is refused after its first was written (parts). None leaves a file where there was none, nor a
+// temporary one.
 func TestCopyFailedDownloadOldFile(t *testing.T) {
 	const partsSize = transferPartSize + 1
 	stub := sizedObjectsStub(map[string]int64{"gone": 10, "reset": 10, "short": 10, "parts": partsSize})
@@ -96,8 +96,8 @@ func TestCopyFailedDownloadOldFile(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/short"):
 			return objectResponse(10, strings.NewReader("01234")), nil
 		case strings.HasSuffix(r.URL.Path, "/parts") && !strings.HasPrefix(r.Header.Get("Range"), "bytes=0-"):
-			// Refused only once the first part is written: the file, old or new, then starts with its zeros.
-			waitForZeros(filepath.Join(dest, "parts"))
+			// Refused only once the first part is written: a file then starts with its zeros.
+			waitForZeros(dest)
 			resp := okResponse(`<Error><Code>AccessDenied</Code><Message>no</Message></Error>`)
 			resp.StatusCode = http.StatusForbidden
 			return resp, nil
@@ -121,52 +121,18 @@ func TestCopyFailedDownloadOldFile(t *testing.T) {
 		if err = cp.copy(); err == nil {
 			t.Fatal("cp: want the downloads' failures, got nil")
 		}
-		for name, kept := range map[string]bool{"gone": true, "reset": true, "short": false, "parts": false} {
+		if got := folderNamesIn(t, dest); existing && len(got) != 4 || !existing && len(got) != 0 {
+			t.Errorf("in the folder %q; want the old files, if there were any, and nothing else", got)
+		}
+		for _, name := range []string{"gone", "reset", "short", "parts"} {
 			b, err := os.ReadFile(filepath.Join(dest, name))
 			switch {
 			case !existing && !os.IsNotExist(err):
 				t.Errorf("%s: %d bytes, %v; want no file", name, len(b), err)
-			case existing && kept && (err != nil || string(b) != "old contents"):
+			case existing && (err != nil || string(b) != "old contents"):
 				t.Errorf("%s: %q, %v; want the old file as it was", name, b, err)
-			case existing && !kept && (err != nil || len(b) != 0):
-				t.Errorf("%s: %d bytes, %v; want it emptied", name, len(b), err)
 			}
 		}
-	}
-}
-
-// downloadFile empties the old file at the first change, once, so a part written at an offset (the transfer manager's
-// WriteAt) leaves none of the old bytes, and a download interrupted then leaves no mix of old and new.
-func TestDownloadFileEmptiesAtFirstWrite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(path, []byte("old contents"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, _, err := (&BucketCopier{}).createFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := newDownloadFile(f)
-	if err := d.Truncate(0); err != nil || d.changed.Load() { // a retry's reset before any write
-		t.Fatalf("Truncate before a write: %v, changed %v; want nothing done", err, d.changed.Load())
-	}
-	if d.changed.Load() {
-		t.Fatal("changed before any write")
-	}
-	if b, _ := os.ReadFile(path); string(b) != "old contents" {
-		t.Fatalf("opened: %q, want the old file as it was", b)
-	}
-	if _, err := d.WriteAt([]byte("ab"), 4); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.WriteAt([]byte("cd"), 0); err != nil { // a second change doesn't empty it again
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(path); string(b) != "cd\x00\x00ab" || !d.changed.Load() {
-		t.Errorf("%q, changed %v; want \"cd\\x00\\x00ab\", true", b, d.changed.Load())
 	}
 }
 
@@ -189,12 +155,15 @@ func TestCopyEmptyObjectOverFile(t *testing.T) {
 	}
 }
 
-// waitForZeros waits, up to 10 s, until the file at path starts with a zero byte: the transfer manager has written
-// its first part there.
-func waitForZeros(path string) {
+// waitForZeros waits, up to 10 s, until a file in dir starts with a zero byte: the transfer manager has written its
+// first part there.
+func waitForZeros(dir string) {
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if b, err := os.ReadFile(path); err == nil && len(b) > 0 && b[0] == 0 {
-			return
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if b, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil && len(b) > 0 && b[0] == 0 {
+				return
+			}
 		}
 	}
 }

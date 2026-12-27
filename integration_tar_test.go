@@ -130,6 +130,19 @@ func TestIntegrationCpTar(t *testing.T) {
 		}
 	})
 
+	// https://github.com/sethkor/s3kor/issues/386: a mistyped prefix doesn't cost the archive that is there.
+	t.Run("nothing to archive", func(t *testing.T) {
+		archive := filepath.Join(t.TempDir(), "arc.tar")
+		if err := os.WriteFile(archive, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := runS3kor(t, nil, "cp", "-r", "s3://"+bucket+"/typo/", "--tar", archive)
+		if b, err := os.ReadFile(archive); res.code != exitUsage || err != nil || string(b) != "old" {
+			t.Errorf("exit %d, the archive has %d bytes (%v); want exit %d and the old archive\nstderr: %s", res.code,
+				len(b), err, exitUsage, res.stderr)
+		}
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		for _, args := range [][]string{
 			{"cp", "s3://" + bucket + "/arc/", "--tar", "-"},                    // no -r

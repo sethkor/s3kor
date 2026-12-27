@@ -140,10 +140,12 @@ type tarCopier struct {
 	buffer  *partSemaphore  // tarBufferBytes in units of tarBufferUnit
 	ctx     context.Context // the downloads': never cancelled but with upload
 	upload  *tarUpload      // --tar to S3 (tars3.go), or nil
+	listed  int64           // the objects the source's listing gave
 }
 
 // NewTarCopier makes the copier for cp -r s3://... --tar FILE: NewBucketCopier's download from S3, but into a tar
-// archive. FILE (and the manifest's file, if any) is created here, so a path that can't be written is a setup error.
+// archive. FILE's temporary file (and the manifest's file, if any) is created here, so a path that can't be written is a
+// setup error.
 func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threads int, rep reporter,
 	sess *awsSession, opts ...copierOption) (*BucketCopier, error) {
 	if err := validateCpArgs(source, "", tarPath, manifestPath, true, ""); err != nil {
@@ -177,12 +179,11 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 	return cp, nil
 }
 
-// openTarOutputs opens the archive (stdout for -), the --tar-manifest file if any, and the manifest's spool. The steps
-// that can be refused come before the archive's file is created, so a refused start (a missing folder, the manifest
-// being the archive by another name) leaves an archive already at that path as it was: the sidecar is opened without
-// truncating and checked against the archive by os.SameFile (./a.tar or a link to it would be overwritten by the
-// sidecar's copy), and the spool is made first. Only truncating a regular sidecar comes after; should that fail, an
-// archive this run made is removed, but one it replaced is already empty.
+// openTarOutputs opens the archive (stdout for -), the --tar-manifest file if any, and the manifest's spool. The archive
+// is written beside its path and takes its place at the end (destFile), and finish empties the sidecar only then, so a
+// start that is refused, or a run that archives nothing, leaves an archive already there and its manifest as they were.
+// For an archive written where it is, such as stdout, the sidecar is emptied here, as the last step. The sidecar is checked against the archive by os.SameFile: ./a.tar or a link to it
+// would be overwritten by the sidecar's copy.
 func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err error) {
 	tarIsFile := tarPath != "-"
 	var existing os.FileInfo
@@ -194,9 +195,10 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 	// /dev/stdout redirected to a file stats as that file, but its folder is /dev: the spool goes elsewhere.
 	spoolBeside := tarIsFile && !namesStdout(tarPath)
 	var sidecar *os.File
+	made := false // the sidecar's file, here, so it is removed again if nothing is archived
 	if manifestPath != "" {
 		_, statErr := os.Stat(manifestPath)
-		made := errors.Is(statErr, fs.ErrNotExist) // made here, so removed again if the start fails
+		made = errors.Is(statErr, fs.ErrNotExist)
 		if sidecar, err = os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE, 0o666); err != nil {
 			return nil, err
 		}
@@ -212,9 +214,10 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 			return nil, errors.New("--tar-manifest must be a different file from the archive")
 		}
 	}
-	if archive, err = newTarArchive(io.Discard, nil, sidecar, spoolDirs(tarPath, spoolBeside, manifestPath)); err != nil {
+	if archive, err = newTarArchive(io.Discard, sidecar, spoolDirs(tarPath, spoolBeside, manifestPath)); err != nil {
 		return nil, err
 	}
+	archive.sideMade = made
 	spool := archive.spool // not archive in the closure: an error return sets archive to nil
 	defer func() {
 		if err != nil {
@@ -222,43 +225,31 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 			_ = os.Remove(spool.Name())
 		}
 	}()
-	archiveMade := false
 	if tarPath == "-" {
 		// stdout redirected to the sidecar's file (--tar-manifest out.tar > out.tar) would be overwritten by it.
 		if err := sameFileCheck(os.Stdout, sidecar); err != nil {
 			return nil, err
 		}
 		archive.out.Reset(os.Stdout)
-	} else {
-		archiveMade = existing == nil
-		f, err := os.Create(tarPath)
-		if err != nil {
-			return nil, err
-		}
-		// The sidecar's open made the path if neither existed: the same file once more.
-		if err := sameFileCheck(f, sidecar); err != nil {
-			_ = f.Close()
-			if archiveMade {
-				_ = os.Remove(tarPath)
-			}
-			return nil, err
-		}
-		archive.out.Reset(f)
-		archive.closer = f
+		archive.emptySidecar()
+		return archive, nil
 	}
-	// Only a regular file can (and need) be truncated: a pipe, /dev/stderr or /dev/null can't.
+	file, err := openDestFile(tarPath, false)
+	if err != nil {
+		return nil, err
+	}
+	// The sidecar's open made the path if neither existed: the same file once more.
 	if sidecar != nil {
-		if info, err := sidecar.Stat(); err == nil && info.Mode().IsRegular() {
-			if err := sidecar.Truncate(0); err != nil {
-				if archive.closer != nil {
-					_ = archive.closer.Close()
-				}
-				if archiveMade {
-					_ = os.Remove(tarPath)
-				}
-				return nil, err
-			}
+		at, atErr := os.Stat(tarPath)
+		if info, err := sidecar.Stat(); err == nil && atErr == nil && os.SameFile(info, at) {
+			file.discard()
+			return nil, errors.New("--tar-manifest must be a different file from the archive")
 		}
+	}
+	archive.out.Reset(file)
+	archive.file = file
+	if file.temp == "" {
+		archive.emptySidecar()
 	}
 	return archive, nil
 }
@@ -320,11 +311,38 @@ func (cp *BucketCopier) copyS3ToTar() {
 // archiveAllObjects writes every listed object to the archive (archiveObjects), then the manifest.
 func (cp *BucketCopier) archiveAllObjects() {
 	defer cp.wg.Done()
-	cp.archiveObjects(cp.listedObjects())
-	if err := cp.tar.archive.finish(); err != nil {
+	next := cp.listedObjects()
+	cp.archiveObjects(func() (types.Object, bool) {
+		object, ok := next()
+		if ok {
+			cp.tar.listed++
+		}
+		return object, ok
+	})
+	archive := cp.tar.archive
+	listErr := cp.srcLister.listError() // which finish, the copier's, reports
+	// Without all of the listing, the archive would lack no one knows what: it doesn't take the place of one that may be
+	// there. A stream, or a file written in place, has what was listed, and ends as a whole archive does.
+	cut := listErr != nil && archive.replaces()
+	if !archive.broken() && (cut || archive.entries == 0) {
+		archive.discard()
+		switch {
+		case listErr != nil:
+		case cp.tar.listed == 0:
+			cp.errors <- copyError{error: errNothingListed()}
+		default: // each refused, skipped (--skip-archived) or the top folder's own marker
+			cp.errors <- copyError{error: errors.New("not written: no object was left to archive")}
+		}
+	} else if err := archive.finish(); err != nil {
 		cp.errors <- copyError{error: err}
 	}
 	close(cp.errors)
+}
+
+// errNothingListed is the failure of a --tar whose source has no object.
+func errNothingListed() error {
+	return asSetupError(errors.New("not written: the source has no object to archive, so check its bucket, prefix " +
+		"and filters"))
 }
 
 // listedObjects gives the source's objects one at a time, as they are listed, and false once there are no more.
@@ -807,12 +825,13 @@ func manifestHeader(size int64) *tar.Header {
 type tarArchive struct {
 	mu       sync.Mutex
 	out      *bufio.Writer
-	closer   io.Closer // the archive's file, nil for stdout
+	file     *destFile // the archive's file, nil for stdout and --tar to S3
 	tw       *tar.Writer
 	spool    *os.File
 	manifest *bufio.Writer
 	sidecar  sidecarFile // --tar-manifest, or nil
 	sidePath string      // its path
+	sideMade bool        // whether that made it
 	err      error       // the first failure to write the archive or the manifest: nothing more is written
 	failed   atomic.Bool // err is set, or an upload's run was stopped; read without mu by broken
 	entries  int64       // the manifest's lines: the objects archived
@@ -846,7 +865,7 @@ func spoolDirs(tarPath string, tarIsFile bool, manifestPath string) []string {
 }
 
 // newTarArchive makes the archive, with its manifest spooled in the first of dirs where a file can be made.
-func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dirs []string) (*tarArchive, error) {
+func newTarArchive(w io.Writer, sidecar *os.File, dirs []string) (*tarArchive, error) {
 	var spool *os.File
 	var errs []any
 	for _, dir := range dirs {
@@ -871,7 +890,6 @@ func newTarArchive(w io.Writer, closer io.Closer, sidecar *os.File, dirs []strin
 	out := bufio.NewWriterSize(w, 1<<20)
 	a := &tarArchive{
 		out:      out,
-		closer:   closer,
 		tw:       tar.NewWriter(out),
 		spool:    spool,
 		manifest: bufio.NewWriter(spool),
@@ -1017,23 +1035,41 @@ func (a *tarArchive) end() error {
 	return nil
 }
 
-// discard closes the files of an archive that finish hasn't, and removes the spooled manifest.
+// discard closes the files of an archive that finish hasn't, and removes the archive's temporary file and the spooled
+// manifest: an archive, and a manifest, that were there stay as they were.
 func (a *tarArchive) discard() {
+	if a.file != nil {
+		a.file.discard()
+	}
 	_ = a.closeFiles()
+	if a.sideMade {
+		_ = os.Remove(a.sidePath)
+	}
 	_ = os.Remove(a.spool.Name())
 }
 
-// finish appends the manifest as the archive's last entry, ends the archive, copies the manifest to the sidecar, and
-// closes the files. It returns the first failure to write any of them. An archive that couldn't be written to its end
-// is reported as incomplete, and the sidecar then lists what was in it (endSidecar). A sidecar that can't take all of a
-// whole archive's manifest is emptied.
+// replaces reports whether the archive is written under a temporary name, to take the place of the one before it.
+func (a *tarArchive) replaces() bool { return a.file != nil && a.file.temp != "" }
+
+// finish appends the manifest as the archive's last entry, ends the archive, puts it in its place, copies the manifest to
+// the sidecar, and closes the files. It returns the first failure to write any of them. An archive that couldn't be
+// written to its end is reported as incomplete. If it was to replace another, that one and its manifest stay (discard);
+// else the sidecar lists what was in it (endSidecar). A sidecar that can't take all of a whole archive's manifest is
+// emptied.
 func (a *tarArchive) finish() error {
 	defer func() { _ = os.Remove(a.spool.Name()) }()
 	err := a.locked(func(a *tarArchive) error {
 		if err := a.endLocked(); err != nil {
 			return err
 		}
+		if a.file != nil {
+			if err := a.file.commit(nil); err != nil {
+				a.ended = false
+				return a.fail(fmt.Errorf("writing the archive: %w", err))
+			}
+		}
 		if a.sidecar != nil {
+			a.emptySidecar() // of an older archive's
 			if err := a.copySpool(); err != nil {
 				a.emptySidecar() // cut off between two lines, it would pass for a complete one
 				return a.fail(err)
@@ -1046,6 +1082,13 @@ func (a *tarArchive) finish() error {
 		if !a.ended {
 			err = fmt.Errorf("the archive is incomplete, cut off after %d objects (%s): %w", a.entries,
 				humanBytes(a.bytes), err)
+			if a.replaces() {
+				a.discard()
+				return fmt.Errorf("not written: %w", err)
+			}
+			if a.file != nil {
+				_ = a.file.f.Close()
+			}
 			if sideErr := a.endSidecar(err); sideErr != nil {
 				err = fmt.Errorf("%w (and writing --tar-manifest: %w)", err, sideErr)
 			}
@@ -1102,6 +1145,9 @@ func (a *tarArchive) copySpool() error {
 
 // emptySidecar drops what a failed write left in the sidecar, if it is a regular file: what went to a pipe is gone.
 func (a *tarArchive) emptySidecar() {
+	if a.sidecar == nil {
+		return
+	}
 	if info, err := a.sidecar.Stat(); err == nil && info.Mode().IsRegular() {
 		if a.sidecar.Truncate(0) == nil {
 			_, _ = a.sidecar.Seek(0, io.SeekStart)
@@ -1119,11 +1165,6 @@ func (a *tarArchive) closeFiles() error {
 				_ = os.Truncate(a.sidePath, 0)
 			}
 			errs = append(errs, fmt.Errorf("writing --tar-manifest: %w", err))
-		}
-	}
-	if a.closer != nil {
-		if err := a.closer.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("writing the archive: %w", err))
 		}
 	}
 	return errors.Join(errs...)

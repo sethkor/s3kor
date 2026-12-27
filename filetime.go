@@ -23,19 +23,19 @@ func newObjectTimes(rep reporter) *objectTimes {
 }
 
 // set gives the file at path, complete and closed (a later write would change the time again), the modification time
-// its object was listed with. The listed time and not the download's own answer: it is what the next sync compares
+// its object was listed with. name is the file's own, for the note: path may be a temporary one (destFile). The listed time and not the download's own answer: it is what the next sync compares
 // with, and an object replaced between the two is then newer than its file, so it is downloaded again.
 //
 // A failure is a note, once per run, not a failed download: the file is complete, and its time is the download's,
 // newer than the object's unless this machine's clock is behind, so it still counts as up to date.
-func (o *objectTimes) set(path string, modified *time.Time) {
+func (o *objectTimes) set(path, name string, modified *time.Time) {
 	if o == nil || modified == nil || modified.IsZero() {
 		return
 	}
 	if err := o.apply(path, *modified); err != nil {
 		o.warn.Do(func() {
 			o.rep.note(fmt.Sprintf("%s keeps the time it was downloaded, as its modification time couldn't be set to its "+
-				"object's (%v); any others like it do too", path, err))
+				"object's (%v); any others like it do too", name, err))
 		})
 	}
 }
