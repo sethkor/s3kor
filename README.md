@@ -35,7 +35,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   overwritten mid-copy fails rather than mixing two versions. An S3 to S3 copy keeps metadata, headers and tags, or
   sets them from flags (`--metadata-directive REPLACE`, `--tags`). `cp --no-clobber`, `--if-size-differ` and
   `--if-source-newer` keep a destination that exists rather than overwrite it.
-- **Built to keep going:** a request the server throttles (SlowDown, any other 503 but a restore's
+- **Built to keep going:** a request the server throttles (SlowDown, any other 503 of S3's own but a restore's
   `GlacierExpeditedRetrievalNotAvailable`) is retried 30 times, backing off up to 5 minutes (a batch of deletes 119
   times, up to 5 seconds: [Concurrency](#concurrency)), with no shared retry quota, so a burst of errors across
   thousands of parallel transfers doesn't leave later requests without retries. Other
@@ -371,7 +371,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 
 | Command or flag | IAM actions |
 |---|---|
-| Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region. Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
+| Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region (not a directory bucket's, which is in its name). Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
 | `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
 | `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
@@ -720,7 +720,9 @@ An S3 to S3 `cp`, `mv` or `sync` between buckets in different regions needs it w
 bucket is then reached in its own region, and the copy still runs inside S3 (CopyObject, or UploadPartCopy over
 5 GiB), sent to the destination bucket's region. Without it, both buckets are reached in `--region`, and any bucket
 elsewhere answers with a redirect (301). With no region configured at all, each bucket's region is found anyway,
-by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China accounts: they need one of their own regions set.
+by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China accounts: they need one of their own regions set. A
+[directory bucket](#directory-buckets-s3-express-one-zone)'s region is read from the zone in its name. With a
+[custom endpoint](#custom-endpoints), only that endpoint is asked, never AWS.
 
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm`, `undelete`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
