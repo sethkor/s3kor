@@ -424,21 +424,21 @@ func TestRmFilesFromBatches(t *testing.T) {
 	}
 }
 
-// A key that S3 refuses, or that can't be sent as it is, fails on its own, and the others are deleted.
+// A key that S3 refuses, or that no S3 key can be, fails on its own, and the others are deleted (bell\x07 not in the DeleteObjects).
 func TestRmFilesFromFailures(t *testing.T) {
 	stub := newListedS3("b/a", "b/c", "b/locked")
 	stub.refused["locked"] = true
 	rec := &recordingReporter{}
 	err := runListed(t, stub.fake, rec, strings.NewReader("a\nlocked\nbell\x07\nlatin\xe9\n"+strings.Repeat("k", maxKeyLength+1)+"\nc\n"),
 		"rm", "--files-from", "-", "s3://b/")
-	if exitCode(err) != exitFailed || failureCount(err) != 4 {
-		t.Errorf("exit %d, %v; want 1, with 4 failures", exitCode(err), err)
+	if exitCode(err) != exitFailed || failureCount(err) != 3 {
+		t.Errorf("exit %d, %v; want 1, with 3 failures", exitCode(err), err)
 	}
 	if got, want := stub.deleted(), []string{"a", "c", "locked"}; !slices.Equal(got, want) {
 		t.Errorf("sent %q, want %q", got, want)
 	}
-	if len(rec.events) != 2 || len(rec.failures) != 4 {
-		t.Errorf("events %v, failures %v; want 2 and 4", rec.events, rec.failures)
+	if len(rec.events) != 3 || len(rec.failures) != 3 {
+		t.Errorf("events %v, failures %v; want 3 and 3", rec.events, rec.failures)
 	}
 	for _, f := range rec.failures {
 		if src, _, _ := failedObject(f); !strings.HasPrefix(src, "s3://b/") {
