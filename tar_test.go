@@ -525,7 +525,7 @@ func TestSpoolDirs(t *testing.T) {
 func TestSpoolFallsThrough(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	next := t.TempDir()
-	a, err := newTarArchive(io.Discard, nil, nil, []string{missing, next})
+	a, err := newTarArchive(io.Discard, nil, []string{missing, next})
 	if err != nil {
 		t.Fatalf("with a folder to fall back to: %v", err)
 	}
@@ -536,12 +536,12 @@ func TestSpoolFallsThrough(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		_ = os.Remove(a.spool.Name())
 	}
-	if _, err := newTarArchive(io.Discard, nil, nil, []string{missing}); err == nil ||
+	if _, err := newTarArchive(io.Discard, nil, []string{missing}); err == nil ||
 		!strings.Contains(err.Error(), "the manifest's temporary file") {
 		t.Errorf("with no folder that takes it: %v, want the temporary file's error", err)
 	}
 	// Each folder's error stays wrapped, on one line.
-	_, err = newTarArchive(io.Discard, nil, nil, []string{missing, filepath.Join(missing, "too")})
+	_, err = newTarArchive(io.Discard, nil, []string{missing, filepath.Join(missing, "too")})
 	if !errors.Is(err, fs.ErrNotExist) || strings.Count(err.Error(), "; ") != 1 || strings.Contains(err.Error(), "\n") {
 		t.Errorf("with two folders that don't take it: %v, want both errors wrapped (fs.ErrNotExist), on one line", err)
 	}
@@ -550,7 +550,7 @@ func TestSpoolFallsThrough(t *testing.T) {
 // https://github.com/sethkor/s3kor/issues/225: a read that fails with S3's InvalidObjectState after the entry has
 // started leaves a zero-filled entry, so its error mustn't count as archived: --skip-archived would call it skipped.
 func TestTarEntryStartedNotArchived(t *testing.T) {
-	a, err := newTarArchive(io.Discard, nil, nil, []string{t.TempDir()})
+	a, err := newTarArchive(io.Discard, nil, []string{t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,6 +754,8 @@ func TestCopyS3ToTarCutOffManifest(t *testing.T) {
 	}
 	w := &failingWriter{}
 	w.n.Store(2 << 20)
+	cp.tar.archive.file.discard()
+	cp.tar.archive.file = nil // a stream: a file's archive, and its manifest, would stay as they were
 	cp.tar.archive.out.Reset(w)
 	var copyErr error
 	waitOrFail(t, func() { copyErr = cp.copy() })
@@ -773,7 +775,7 @@ func TestEndSidecarSpoolFails(t *testing.T) {
 	if _, err := sidecar.WriteString(`{"name":"part of a li`); err != nil { // as a copy cut short leaves it
 		t.Fatal(err)
 	}
-	a, err := newTarArchive(io.Discard, nil, sidecar, []string{dir})
+	a, err := newTarArchive(io.Discard, sidecar, []string{dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -823,7 +825,7 @@ func TestTarSidecarCloseFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := newTarArchive(io.Discard, nil, f, []string{dir})
+	a, err := newTarArchive(io.Discard, f, []string{dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -862,7 +864,7 @@ func TestTarSidecarDiskFull(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a, err := newTarArchive(io.Discard, nil, f, []string{dir})
+			a, err := newTarArchive(io.Discard, f, []string{dir})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -932,10 +934,9 @@ func TestTarStdoutClosed(t *testing.T) {
 // replaceArchive points cp's archive at w, closing the one NewTarCopier opened.
 func replaceArchive(t *testing.T, cp *BucketCopier, w io.Writer) {
 	t.Helper()
-	_ = cp.tar.archive.closeFiles()
-	_ = os.Remove(cp.tar.archive.spool.Name())
+	cp.tar.archive.discard()
 	var err error
-	if cp.tar.archive, err = newTarArchive(w, nil, nil, []string{""}); err != nil {
+	if cp.tar.archive, err = newTarArchive(w, nil, []string{""}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1057,7 +1058,7 @@ func TestCopyS3ToTarLargeUnreadable(t *testing.T) {
 // A header tar can't encode fails that object only: the archive goes on.
 func TestTarArchiveBadHeader(t *testing.T) {
 	var buf bytes.Buffer
-	a, err := newTarArchive(&buf, nil, nil, []string{t.TempDir()})
+	a, err := newTarArchive(&buf, nil, []string{t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

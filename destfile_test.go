@@ -477,9 +477,11 @@ func TestCopyS3ToTarKeepsOldArchive(t *testing.T) {
 					if b, err := os.ReadFile(archive); err != nil || string(b) != "old" {
 						t.Errorf("the old archive now has %d bytes (%v)", len(b), err)
 					}
-					if b, err := os.ReadFile(manifest); !tt.cut && (err != nil || string(b) != "old") {
+					if b, err := os.ReadFile(manifest); err != nil || string(b) != "old" {
 						t.Errorf("the old archive's manifest is now %q (%v)", b, err)
 					}
+				} else if exists(manifest) {
+					t.Error("left a manifest, of no archive")
 				}
 				if got := folderNamesIn(t, dir); old && len(got) != 1 || !old && len(got) != 0 {
 					t.Errorf("in the archive's folder %q; want the old archive, if there was one, and nothing else", got)
@@ -525,5 +527,180 @@ func TestCopyS3ToTarReplacesArchiveLast(t *testing.T) {
 	}
 	if got := folderNamesIn(t, dir); len(got) != 1 {
 		t.Errorf("in the folder %q, want the archive alone", got)
+	}
+}
+
+// A file written in place is emptied at the first change, once, so a part written at an offset (the transfer manager's
+// WriteAt) leaves none of the old bytes; given up, it is left empty, or as it was if nothing was written.
+func TestDestFileInPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	open := func() *destFile {
+		if err := os.WriteFile(path, []byte("old contents"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &destFile{f: f, target: path, regular: true}
+	}
+	check := func(want string) {
+		t.Helper()
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Errorf("%q (%v), want %q", b, err, want)
+		}
+	}
+	d := open()
+	if err := d.Truncate(0); err != nil || d.changed.Load() { // a retry's reset before any write
+		t.Fatalf("Truncate before a write: %v, changed %v; want nothing done", err, d.changed.Load())
+	}
+	check("old contents")
+	if _, err := d.WriteAt([]byte("ab"), 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.WriteAt([]byte("cd"), 0); err != nil { // a second change doesn't empty it again
+		t.Fatal(err)
+	}
+	if err := d.commit(nil); err != nil {
+		t.Fatal(err)
+	}
+	check("cd\x00\x00ab")
+	d = open()
+	d.discard()
+	check("old contents")
+	d = open()
+	if _, err := d.Write([]byte("ab")); err != nil {
+		t.Fatal(err)
+	}
+	d.discard()
+	check("")
+}
+
+// openDestFile leaves a file that is there as it was until commit; under --no-clobber it is refused (fs.ErrExist), as is
+// a link that leads nowhere.
+func TestOpenDestFileExisting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openDestFile(path, true); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("err %v, want fs.ErrExist", err)
+	}
+	d, err := openDestFile(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Write([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "keep" {
+		t.Errorf("before commit the file is %q, want it as it was", b)
+	}
+	if err := d.commit(nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "new" {
+		t.Errorf("after commit the file is %q", b)
+	}
+	makeLinks(t, dir, map[string]string{"nowhere": "missing"})
+	if _, err := openDestFile(filepath.Join(dir, "nowhere"), true); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("a link that leads nowhere: err %v, want fs.ErrExist", err)
+	}
+	if got := folderNamesIn(t, dir); len(got) != 2 {
+		t.Errorf("in the folder %q, want f and nowhere", got)
+	}
+}
+
+// A dangling link isn't an existing file: the target is made, through any links between, and the link stays
+// (https://github.com/sethkor/s3kor/issues/225). The next download replaces the target.
+func TestDestFileDanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	makeLinks(t, dir, map[string]string{
+		"link":    filepath.Join(dir, "sub", "mid"),
+		"sub/mid": filepath.Join("..", "target"), // relative, through a second link
+	})
+	for _, content := range []string{"one", "two"} {
+		writeDest(t, filepath.Join(dir, "link"), content)
+		if b, err := os.ReadFile(filepath.Join(dir, "target")); err != nil || string(b) != content {
+			t.Errorf("target: %q (%v), want %q", b, err, content)
+		}
+		if info, err := os.Lstat(filepath.Join(dir, "link")); err != nil || !isLink(info) {
+			t.Errorf("link now %v, %v; want it left a link", info, err)
+		}
+	}
+	if got := folderNamesIn(t, dir); !slices.Equal(got, []string{"link", "sub", "target"}) {
+		t.Errorf("in the folder %q", got)
+	}
+}
+
+// writeDest writes content to path as a download does.
+func writeDest(t *testing.T, path, content string) {
+	t.Helper()
+	d, err := openDestFile(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.Write([]byte(content)); err == nil {
+		err = d.commit(nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A relative link that isn't the chain's last, through a linked folder: link -> s/../l2, where s -> other/deep, so
+// s/.. is other, and other/l2 -> target makes other/target, not target beside link
+// (https://github.com/sethkor/s3kor/issues/225).
+func TestDestFileLinkChainThroughLinkedFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes .. off a path before it follows a link in it")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "other", "deep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	makeLinks(t, dir, map[string]string{"link": "s/../l2", "s": "other/deep", "other/l2": "target"})
+	for _, content := range []string{"one", "two"} {
+		writeDest(t, filepath.Join(dir, "link"), content)
+		if b, err := os.ReadFile(filepath.Join(dir, "other", "target")); err != nil || string(b) != content {
+			t.Errorf("other/target: %q (%v), want %q", b, err, content)
+		}
+	}
+	if exists(filepath.Join(dir, "target")) {
+		t.Error("made target beside the link, which the link doesn't name")
+	}
+}
+
+// Where a file system has no hard links, --no-clobber takes the name with an empty file first, which doesn't stay if the
+// rename then fails.
+func TestRenameNewLeavesNoEmptyFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := renameNew(filepath.Join(dir, "missing"), filepath.Join(dir, "f")); err == nil {
+		t.Error("no error for a file that isn't there")
+	}
+	if got := folderNamesIn(t, dir); len(got) != 0 {
+		t.Errorf("left %q", got)
+	}
+}
+
+func TestIsTempName(t *testing.T) {
+	for name, want := range map[string]bool{
+		tempName():                      true,
+		leftover:                        true,
+		".s3kor-0123456789ABCDEF.tmp":   false,
+		".s3kor-0123456789abcde.tmp":    false,
+		".s3kor-0123456789abcdeg.tmp":   false,
+		".s3kor-0123456789abcdef.tmp.x": false,
+		"s3kor-0123456789abcdef.tmp":    false,
+		".s3kor-manifest-123.jsonl":     false,
+		"a":                             false,
+	} {
+		if got := isTempName(name); got != want {
+			t.Errorf("isTempName(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

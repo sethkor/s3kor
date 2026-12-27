@@ -136,41 +136,6 @@ func TestCopyFailedDownloadOldFile(t *testing.T) {
 	}
 }
 
-// downloadFile empties the old file at the first change, once, so a part written at an offset (the transfer manager's
-// WriteAt) leaves none of the old bytes, and a download interrupted then leaves no mix of old and new.
-func TestDownloadFileEmptiesAtFirstWrite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(path, []byte("old contents"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, _, err := (&BucketCopier{}).createFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := newDownloadFile(f)
-	if err := d.Truncate(0); err != nil || d.changed.Load() { // a retry's reset before any write
-		t.Fatalf("Truncate before a write: %v, changed %v; want nothing done", err, d.changed.Load())
-	}
-	if d.changed.Load() {
-		t.Fatal("changed before any write")
-	}
-	if b, _ := os.ReadFile(path); string(b) != "old contents" {
-		t.Fatalf("opened: %q, want the old file as it was", b)
-	}
-	if _, err := d.WriteAt([]byte("ab"), 4); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.WriteAt([]byte("cd"), 0); err != nil { // a second change doesn't empty it again
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(path); string(b) != "cd\x00\x00ab" || !d.changed.Load() {
-		t.Errorf("%q, changed %v; want \"cd\\x00\\x00ab\", true", b, d.changed.Load())
-	}
-}
-
 // An empty object downloaded over a file that exists, which writes nothing, still ends with an empty file.
 func TestCopyEmptyObjectOverFile(t *testing.T) {
 	dest := t.TempDir()
