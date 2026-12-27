@@ -1077,7 +1077,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   archive is whole ([Downloaded files](#downloaded-files)), so then, or if the listing fails, or the run is interrupted,
   an archive that was there and its `--tar-manifest` file stay as they were. So they do if there is nothing to archive:
   no object under the source (a mistyped prefix, say; exit 2), or none left once the failed and skipped ones are out
-  (exit 1). A stream (`-`, a tape) can't be taken back: after a failure to write it, the `--tar-manifest` file lists
+  (exit 1). A stream (`-`) with nothing to archive gets nothing written to it, not an empty archive, and exits the same.
+  A stream (`-`, a tape) can't be taken back: after a failure to write it, the `--tar-manifest` file lists
   the objects written until then and ends with a line that no complete one has: `{"incomplete":true,"error":"..."}`.
   The last objects it lists may be missing from the archive: up to about 1 MiB of it was still in memory, and a pipe
   holds some more. If the manifest's own disk is full, it may have that line alone, or be empty; a whole archive's is emptied
@@ -2601,7 +2602,8 @@ ignore. `--tags` needs no directive: the copy gets those tags instead of the sou
 `cp`, `mv` and `sync` write each download to a temporary file in the destination's folder, `.s3kor-<16 hex digits>.tmp`,
 and rename it to its own name once it is whole; `--tar FILE` writes its archive the same way. So a download that fails,
 or a run that is interrupted or killed, leaves the file that was there as it was, or none, never part of an object that a
-later `sync` could take as up to date.
+later `sync` could take as up to date. A power cut or a system crash is different: s3kor doesn't wait for the disk to have
+the file before the rename, so a file just written can still be lost or damaged.
 
 - The old file stays until then, so replacing one takes room for both. With `--concurrent`, that is so of each file being
   downloaded at the time.
