@@ -54,7 +54,7 @@ func TestListJSON(t *testing.T) {
 }
 
 // ls --all-versions --output=json gives each version its version ID and is_latest, and marks a delete marker, which
-// has no size.
+// has no size and is counted apart: it isn't an object.
 func TestListVersionsJSON(t *testing.T) {
 	var out bytes.Buffer
 	j := newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
@@ -79,7 +79,7 @@ func TestListVersionsJSON(t *testing.T) {
 	if m.Key != "k" || m.VersionID != "v2" || m.IsLatest == nil || !*m.IsLatest || !m.DeleteMarker || m.Size != nil {
 		t.Errorf("delete marker %+v", m)
 	}
-	if *summary.Objects != 2 || *summary.Bytes != 3 {
-		t.Errorf("summary %+v, want 2 objects, 3 bytes", summary)
+	if *summary.Objects != 1 || *summary.Bytes != 3 || summary.Markers == nil || *summary.Markers != 1 {
+		t.Errorf("summary %+v, want 1 object, 3 bytes and 1 marker", summary)
 	}
 }
