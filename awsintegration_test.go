@@ -6,7 +6,7 @@
 // names, and start the benchmarks' CodeBuild builds; CONTRIBUTING.md says how.
 //
 // They need the build tag awsintegration and S3KOR_AWS_TEST=1, with credentials for the test account in the
-// environment. Seven buckets, named sethkor-s3kor-test-<name>-<account>:
+// environment. Eight buckets, named sethkor-s3kor-test-<name>-<account>:
 //   - staging: the golden set (internal/stagingset), read-only to the tests.
 //   - main: versioned, ap-southeast-2. Each run works under its own prefix, the run ID (S3KOR_AWS_RUN), and starts by
 //     copying staging's golden/ there server-side (the reset). Each test works under <run>/<test name>/.
@@ -14,6 +14,7 @@
 //   - payer: Requester Pays. xregion: us-east-1.
 //   - restore: unversioned, ap-southeast-2, objects expire after 14 days: awsrestore_test.go's real restores.
 //   - lock: versioned, ap-southeast-2, with Object Lock: awslock_test.go. Its objects can't be deleted for a day.
+//   - kms: versioned, ap-southeast-2, encrypts with SSE-KMS under aws/s3 by default: awskms_test.go.
 //
 // and two buckets of each run's own, which the tests make and remove: sethkor-s3kor-mb-<run> (us-east-1, mb and rb)
 // and sethkor-s3kor-mb-<run>-all (ap-southeast-2, rm of a whole bucket).
@@ -64,7 +65,7 @@ const (
 )
 
 var (
-	awsRun     string // this run's prefix in main, payer and xregion, and part of its mb buckets' names
+	awsRun     string // this run's prefix in main, payer, kms and xregion, and part of its mb buckets' names
 	awsBinary  string // the s3kor binary under test
 	awsAccount string // the test account's ID
 	awsStaging string
@@ -131,7 +132,7 @@ func runAWS(m *testing.M) (code int, err error) {
 	}
 	awsStaging, awsMain, awsScratch = bucket("staging"), bucket("main"), bucket("scratch")
 	awsPayer, awsXReg = bucket("payer"), bucket("xregion")
-	awsRestore, awsLock = bucket("restore"), bucket("lock")
+	awsRestore, awsLock, awsKMS = bucket("restore"), bucket("lock"), bucket("kms")
 	awsMbName = awsMbPrefix + awsRun
 	awsMbAll = awsMbName + "-all"
 
@@ -196,14 +197,15 @@ func runAWS(m *testing.M) (code int, err error) {
 // awsInCI reports whether the tests run in GitHub Actions.
 func awsInCI() bool { return os.Getenv("GITHUB_ACTIONS") == "true" }
 
-// awsCleanup removes everything this run made: its prefix in main, scratch, payer, xregion and awsTwoName, every version
-// and multipart upload, and its mb buckets; and, with sweep, any mb bucket but awsTwoName over awsMbMaxAge old, left by
-// a run that died. Never anything in awsLock: S3 refuses to delete a locked version, so every run would fail.
+// awsCleanup removes everything this run made: its prefix in main, scratch, payer, kms, xregion and awsTwoName, every
+// version and multipart upload, and its mb buckets; and, with sweep, any mb bucket but awsTwoName over awsMbMaxAge old,
+// left by a run that died. Never anything in awsLock: S3 refuses to delete a locked version, so every run would fail.
 func awsCleanup(sweep bool) error {
 	errs := []error{
 		awsEmpty(awsMain, awsRun+"/", awsRegion),
 		awsEmpty(awsScratch, awsRun+"/", awsRegion),
 		awsEmpty(awsPayer, awsRun+"/", awsRegion),
+		awsEmpty(awsKMS, awsRun+"/", awsRegion),
 		awsEmpty(awsXReg, awsRun+"/", awsXRegion),
 	}
 	// Shared, and there only once a run with a B2 key has made it. A warning only: a run without the key, such as a
