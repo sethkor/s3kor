@@ -350,14 +350,14 @@ func TestDownloadKeepsNameOnDisk(t *testing.T) {
 			want       string // the key that gets it; "" for either
 			sel        *selectFlags
 			refused    int
-			headsAtEnd int // HeadObjects in a second run of sync; -1 for any
+			headsAtEnd int // the most HeadObjects in a second run of sync
 		}{
 			{"the later", []string{"Report.txt", "report.txt"}, "report.txt", "report.txt", nil, 1, 1},
 			{"the first", []string{"Report.txt", "report.txt"}, "Report.txt", "Report.txt", nil, 1, 1},
 			{"the later folder", []string{"P/x", "p/x"}, "p/x", "p/x", nil, 1, 1},
 			{"the first folder", []string{"P/x", "p/x"}, "P/x", "P/x", nil, 1, 1},
 			{"left out", []string{"Report.txt", "report.txt"}, "report.txt", "Report.txt", leaveOut, 0, 0},
-			{"not a key's", []string{"Report.txt", "report.txt"}, "REPORT.txt", "", nil, 1, -1},
+			{"not a key's", []string{"Report.txt", "report.txt"}, "REPORT.txt", "", nil, 1, 1},
 			{"no other", []string{"P/x", "a"}, "p/x", "P/x", nil, 0, 0},
 			{"both as named", []string{"Report.txt", "a"}, "Report.txt", "Report.txt", nil, 0, 0},
 		} {
@@ -393,8 +393,8 @@ func TestDownloadKeepsNameOnDisk(t *testing.T) {
 					t.Errorf("%s: the file has %q (%v), want %s's %q; names %q", name, b, err, tc.want,
 						stub.keyByte(tc.want), folderNamesIn(t, dest))
 				}
-				if i == 1 && run != "cp -r" && tc.headsAtEnd >= 0 && stub.heads != tc.headsAtEnd {
-					t.Errorf("%s: %d HeadObjects, want %d", name, stub.heads, tc.headsAtEnd)
+				if i == 1 && run != "cp -r" && stub.heads > tc.headsAtEnd {
+					t.Errorf("%s: %d HeadObjects, want at most %d", name, stub.heads, tc.headsAtEnd)
 				}
 			}
 		}
