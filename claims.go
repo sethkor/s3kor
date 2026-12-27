@@ -109,13 +109,7 @@ func (cp *BucketCopier) cleanKey(key string) string {
 	if cp.toName {
 		return key
 	}
-	drop := 0
-	switch {
-	case cp.single:
-		drop = len(sourceFolder(cp.source.Path))
-	case cp.dest.Scheme == "s3" && strings.HasSuffix(cp.source.Path, "/"):
-		drop = len(cp.source.Path) - 1
-	}
+	drop := cp.leftOff()
 	rest := key[drop:]
 	if cp.dest.Scheme == "s3" {
 		return key[:drop] + strings.TrimLeft(rest, "/")

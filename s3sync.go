@@ -557,6 +557,7 @@ func NewSync(detectRegion bool, source string, dest string, threads int, rep rep
 		return nil, err
 	}
 
+	sy.wholeKeys = sy.dest.Scheme != "s3"
 	sy.files = make(chan fileJob, bigChanSize)
 	sy.times = newObjectTimes(sy.rep)
 

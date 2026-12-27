@@ -163,6 +163,9 @@ type BucketCopier struct {
 	// p/x.txt), and an upload keeps the file's name. sync is always recursive, so it has neither.
 	single bool
 	toName bool
+	// wholeKeys is set for a sync or compare from S3 to a local folder, where every key goes by its whole path, from a
+	// source that ends in / too: a sync --delete covers the prefix's folder alone.
+	wholeKeys bool
 
 	// links is what the walk of a local source does with symbolic links (--follow-symlinks, symlinks.go).
 	links sourceLinks
@@ -325,25 +328,27 @@ func (cp *BucketCopier) s3DestKey(key string) string {
 	if cp.toName {
 		return strings.TrimLeft(cp.dest.Path, "/")
 	}
-	if cp.single {
-		return joinKey(cp.dest.Path, key[len(sourceFolder(cp.source.Path)):])
+	return joinKey(cp.dest.Path, key[cp.leftOff():])
+}
+
+// leftOff is how much of the start of each source key a copy leaves off below the destination.
+func (cp *BucketCopier) leftOff() int {
+	switch {
+	case cp.single:
+		return len(sourceFolder(cp.source.Path))
+	case strings.HasSuffix(cp.source.Path, "/") && !cp.wholeKeys:
+		return len(cp.source.Path) - 1
 	}
-	if strings.HasSuffix(cp.source.Path, "/") {
-		key = key[len(cp.source.Path)-1:]
-	}
-	return joinKey(cp.dest.Path, key)
+	return 0
 }
 
 // localDest is where a download of key goes: the destination itself when it names the file (toName), else under the
-// destination folder (localPath), relative to the source's folder for a single source (single).
+// destination folder (localPath) by the rule s3DestKey has, but for sync's (wholeKeys).
 func (cp *BucketCopier) localDest(key string) (string, error) {
 	if cp.toName {
 		return cp.dest.Path, nil
 	}
-	if cp.single {
-		return localPath(cp.dest.Path, key[len(sourceFolder(cp.source.Path)):])
-	}
-	return localPath(cp.dest.Path, key)
+	return localPath(cp.dest.Path, key[cp.leftOff():])
 }
 
 // sourceFolder is the folder part of an S3 source's path, without the URL path's leading / (a key's own leading /,

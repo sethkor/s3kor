@@ -957,7 +957,7 @@ Please raise an issue if theres a specific feature you. would like considered or
 
 Args:
   <source>         file or s3 location, or - for stdin
-  [<destination>]  file or s3 location, or - for stdout (none with --tar). Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder.
+  [<destination>]  file or s3 location, or - for stdout (none with --tar). Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder. With -r, each goes into it by its path below a source that is a local folder or ends in /.
 ```
 
 `cp` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold), [object property](#object-properties---content-type---metadata---tags-and-more) and [overwrite](#not-overwriting---no-clobber---if-size-differ---if-source-newer)
@@ -988,6 +988,22 @@ still exits 0, leaving `reports/q1.csv` as it was: name the key itself or its fo
 
 A recursive copy of a local folder skips its symbolic links, with a note, unless given `--follow-symlinks`
 ([Symbolic links](#symbolic-links---follow-symlinks)).
+
+From an S3 source that ends in `/`, a recursive copy (or one with a wildcard, from the pattern's folder) puts each object
+under the destination by its path below the source, to a local folder as to S3, as `aws s3 cp --recursive` does: `s3kor cp
+-r s3://bucket/photos/ out` writes `out/a.jpg` for the key `photos/a.jpg`, and `s3kor cp -r out s3://bucket/photos/` puts it
+back. Without the `/`, the source is a prefix of the key's text and the whole key is kept: `s3kor cp -r s3://bucket/photos out`
+writes `out/photos/a.jpg`, and `out/photos2/b.jpg` too if there is one.
+
+**Upgrading:** in v0.30.1 and earlier, a download by `cp` or `mv` kept each object's whole key: `s3kor cp -r
+s3://bucket/photos/ out` wrote `out/photos/a.jpg`. It now writes `out/a.jpg`. So a repeated `cp -r` into a folder that an
+earlier version filled downloads everything again, beside the old `out/photos/`, which it neither updates nor removes; and
+a file already at `out/a.jpg` is overwritten, unless `--no-clobber` or the like keeps it. To go on with the old layout, name its
+folder: `s3kor cp -r s3://bucket/photos/ out/photos`. S3 to S3 copies, `--tar` and `sync` haven't changed.
+
+`sync` and `compare` still keep the whole key in a local folder: `s3kor sync s3://bucket/photos/ out` writes `out/photos/a.jpg`.
+So to use them after a `cp -r`, give `cp` the folder they use: `s3kor cp -r s3://bucket/photos/ out/photos`, then `s3kor sync
+s3://bucket/photos/ out`.
 
 A recursive copy from S3 to a local folder creates the folder if it doesn't exist yet, as `aws s3 cp --recursive` does.
 A folder marker (an empty object whose key ends in `/`, as the S3 console's "Create folder" makes) becomes a folder,
@@ -1373,7 +1389,7 @@ stay. A recursive move from a folder deletes its files but leaves its folders.
 
 Args:
   <source>       file or s3 location
-  <destination>  file or s3 location. Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder.
+  <destination>  file or s3 location. Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder. With -r, each goes into it by its path below a source that is a local folder or ends in /.
 ```
 
 `mv` also takes the [transfer size](#transfer-sizes---part-size---multipart-threshold), [object property](#object-properties---content-type---metadata---tags-and-more) and [overwrite](#not-overwriting---no-clobber---if-size-differ---if-source-newer) flags.
@@ -2115,7 +2131,7 @@ source doesn't, within the part of the destination the source maps onto:
   `/` (folder markers): a local folder walk lists files only, so it can't tell whether a marker's folder is gone.
 - S3 to S3: the keys the source's prefix maps to, as the copies name them: `sync s3://a/photos/ s3://b/mirror` covers
   `mirror/`, and `sync s3://a/photos s3://b/mirror` (no trailing `/`, so the prefix is kept) covers `mirror/photos`.
-- S3 to a local folder: the files under the source's prefix inside the folder (a download keeps each key's whole path),
+- S3 to a local folder: the files under the source's prefix inside the folder (`sync` keeps each key's whole path there),
   so `sync s3://a/photos/ out` covers `out/photos/` and leaves the rest of `out` alone.
 
 As with the listing, a prefix is plain text: `s3://bucket/photos` covers `photos2/` as well as `photos/`; end it in
@@ -2724,10 +2740,11 @@ s3kor rm -r 's3://bucket/tmp/2024-*'      # every key in each tmp/2024-... folde
 Without `-r`, a pattern selects the keys it matches and no others; with `-r`, also everything in a folder it matches,
 as `rm -r dir/*` does in a shell (`sync` always works as with `-r`, so its `*.gz` also takes everything in a
 folder named `x.gz/`). A wildcard source needs no `-r` for several keys: the pattern names them, so
-`rm 's3://bucket/*.tmp'` deletes every `.tmp` key at the top of the bucket. An S3 to S3 copy names its destinations relative
+`rm 's3://bucket/*.tmp'` deletes every `.tmp` key at the top of the bucket. A copy names its destinations relative
 to the pattern's folder, as for a source ending in `/`: `cp -r 's3://a/logs/2024-*' s3://b/old/` writes
-`old/2024-01/...`; a download keeps each key's whole path below the local folder, as it does without a pattern. `mv` with a pattern refuses a destination in the same bucket that overlaps the pattern's folder,
-as `mv -r` does, since `**` could reach what it has just written.
+`old/2024-01/...`, and to a local folder `old`, the same files; but `sync` keeps each key's whole path there. `mv` with
+a pattern refuses a destination in the same bucket that overlaps the pattern's folder, as `mv -r` does, since `**` could
+reach what it has just written.
 
 **`--raw`** takes `*` and `?` in an S3 key as part of the key: `rm --raw 's3://bucket/what?.txt'` deletes the key
 `what?.txt` only. A destination's key is never a pattern: a `*` or `?` in it is refused (exit 2) unless `--raw` says

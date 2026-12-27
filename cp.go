@@ -10,7 +10,7 @@ import (
 )
 
 // destinationHelp is cp's and mv's help on where a single source goes (https://github.com/sethkor/s3kor/issues/143).
-const destinationHelp = "Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder."
+const destinationHelp = "Without -r, one object or file is written to this name, or into it under its own name if it is a bucket, ends in / or is an existing folder. With -r, each goes into it by its path below a source that is a local folder or ends in /."
 
 // cpGiven is whether cp's --storage-class was given. It's declared before the flags that set it: Go initialises
 // package variables in order, and a flag waiting for this one would move to the end of --help.

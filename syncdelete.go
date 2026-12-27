@@ -133,7 +133,7 @@ func (sy *BucketSyncer) sourcePrefix() string {
 // nothing outside it. A listing's prefix is a plain string, so s3://bucket/a covers ab too, on both sides alike.
 //   - S3 to S3: where s3DestKey puts the source prefix's keys.
 //   - Local to S3: everything under the destination path ("" for a whole bucket).
-//   - S3 to local: a download keeps each key's whole path under the folder, so the source prefix below it.
+//   - S3 to local: sync keeps each key's whole path under the folder, so the source prefix below it.
 func (sy *BucketSyncer) deleteScope() string {
 	switch {
 	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
