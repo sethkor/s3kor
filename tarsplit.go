@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -295,15 +296,14 @@ func (cp *BucketCopier) tarSetKept(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("%s exists and is too large to be an index, and --no-clobber keeps it: write to another name",
 				where)
 		}
-		var data bytes.Buffer
-		if _, _, err := getWhole(destinationRead(ctx), cp.destSvc, cp.dest.Host, key, head.ETag, &data, func() error {
-			data.Reset()
+		var start startOf
+		if _, _, err := getWhole(destinationRead(ctx), cp.destSvc, cp.dest.Host, key, head.ETag, &start, func() error {
+			start.buf.Reset()
 			return nil
-		}); err != nil {
+		}); err != nil && !errors.Is(err, errStartRead) {
 			return false, fmt.Errorf("reading the index %s: %w", where, err)
 		}
-		var index tarIndex
-		if err := json.Unmarshal(data.Bytes(), &index); err != nil || !index.Complete {
+		if !indexComplete(&start.buf) {
 			return false, fmt.Errorf("the index %s exists and isn't a complete set's, and --no-clobber keeps it: write to "+
 				"another name, or run without --no-clobber", where)
 		}
@@ -324,6 +324,46 @@ func (cp *BucketCopier) tarSetKept(ctx context.Context) (bool, error) {
 			"--no-clobber", someOf(there))
 	}
 	return false, nil
+}
+
+// tarIndexStart is how much of an index is read to see whether it is complete: far more than what comes before that in
+// one (tarIndex).
+const tarIndexStart = 64 << 10
+
+// startOf keeps the first tarIndexStart bytes or so written to it, then ends the copy with errStartRead.
+type startOf struct{ buf bytes.Buffer }
+
+var errStartRead = errors.New("the start has been read")
+
+func (s *startOf) Write(p []byte) (int, error) {
+	if s.buf.Len() >= tarIndexStart {
+		return 0, errStartRead
+	}
+	return s.buf.Write(p)
+}
+
+// indexComplete reports whether start, the start of a JSON object, says "complete": true, as a tarIndex does before its
+// archives.
+func indexComplete(start io.Reader) bool {
+	dec := json.NewDecoder(start)
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	for dec.More() {
+		name, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if name == "complete" {
+			var complete bool
+			return dec.Decode(&complete) == nil && complete
+		}
+		var other json.RawMessage
+		if dec.Decode(&other) != nil {
+			return false
+		}
+	}
+	return false
 }
 
 // numberedKeys lists the keys of names in to's bucket that are after piece number after.

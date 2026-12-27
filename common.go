@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -53,14 +54,53 @@ func unknownAccessKey(err error) bool {
 	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "InvalidAccessKeyId" || apiErr.ErrorCode() == "InvalidToken")
 }
 
+// zoneIDRegion matches the ID of an S3 Express One Zone zone (use1-az4, or usw2-lax1-az1 of a Local Zone): its region's
+// area, whether it is a GovCloud (US) one, its direction and its number.
+var zoneIDRegion = regexp.MustCompile(`^([a-z]{2})(g?)(ne|nw|se|sw|n|e|s|w|c)([0-9])-`)
+
+// zoneDirections are the directions in a region's name, by their letters in a zone's ID.
+var zoneDirections = map[string]string{"n": "north", "ne": "northeast", "e": "east", "se": "southeast", "s": "south",
+	"sw": "southwest", "w": "west", "nw": "northwest", "c": "central"}
+
+// directoryBucketRegion is the region of a directory bucket, from the zone's ID in its name (base--use1-az4--x-s3), or ""
+// if bucket isn't one or its zone's ID isn't of the known form. The name is all there is to go by: S3 has no
+// GetBucketLocation for a directory bucket, whose host name holds the region itself.
+func directoryBucketRegion(bucket string) string {
+	parts := strings.Split(bucket, "--")
+	if !isDirectoryBucket(bucket) || len(parts) < 3 {
+		return ""
+	}
+	m := zoneIDRegion.FindStringSubmatch(parts[len(parts)-2])
+	if m == nil {
+		return ""
+	}
+	area := m[1]
+	if m[2] != "" {
+		area += "-gov"
+	}
+	return area + "-" + zoneDirections[m[3]] + "-" + m[4]
+}
+
 // checkBucket gives a client for the bucket's region: the session's own, unless detectRegion or it has none. The
-// region is then what GetBucketLocation says, or, where that fails, the header of the response to an unsigned
-// HeadBucket, which S3 sends even with its refusal. With no region set, both are asked in bucketListRegion, since the
-// SDK sends nothing without one; an access key unknown there, as one of GovCloud or China is, ends it.
+// region is then a directory bucket's from its name, else what GetBucketLocation says, or, where that fails, the header
+// of the response to an unsigned HeadBucket, which S3 sends even with its refusal. With no region set, both are asked in
+// bucketListRegion, since the SDK sends nothing without one; an access key unknown there, as one of GovCloud or China
+// is, ends it. With a custom endpoint, both are asked there, never AWS.
 func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Client, err error) {
 	svc = sess.s3Client()
 	if !detectRegion && sess.cfg.Region != "" {
 		return svc, nil
+	}
+
+	if isDirectoryBucket(bucket) { // neither request below works for one, and the SDK panics on the unsigned one
+		if region := directoryBucketRegion(bucket); region != "" && !sess.hasCustomEndpoint() {
+			return sess.s3Client(withRegion(region)), nil
+		}
+		if sess.cfg.Region != "" {
+			return svc, nil
+		}
+		return svc, fmt.Errorf("finding the region of directory bucket %s: the zone in its name isn't one s3kor knows; "+
+			"set the region, with --region", bucket)
 	}
 
 	region := sess.cfg.Region
@@ -89,11 +129,13 @@ func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Cl
 	}
 
 	// Try getting the region via head-bucket, unsigned. Like aws-sdk-go v1's anonymous session, this client has the
-	// region above but none of the session's S3 client options (custom endpoint, path-style, accelerate).
+	// region above but none of the session's S3 client options, except a custom endpoint and its path-style addressing: on
+	// AWS, the bucket of that name is somebody else's.
+	endpoint := svc.Options()
 	anon := s3.NewFromConfig(sess.cfg, func(o *s3.Options) {
 		o.Region = region
 		o.Credentials = aws.AnonymousCredentials{}
-		o.BaseEndpoint = nil // not even a profile's endpoint_url, which v1 never read
+		o.BaseEndpoint, o.UsePathStyle = endpoint.BaseEndpoint, endpoint.UsePathStyle
 	})
 
 	head, err := anon.HeadBucket(ctx, &s3.HeadBucketInput{
@@ -103,14 +145,16 @@ func checkBucket(sess *awsSession, detectRegion bool, bucket string) (svc *s3.Cl
 		if msg, ok := noSuchBucket(err); ok {
 			return anon, fmt.Errorf("%s: %s", msg, bucket)
 		}
-		// Not with a custom endpoint: this asked AWS, where a private bucket of that name is somebody else's.
-		if found := refusedBucketRegion(err); found != "" && !sess.hasCustomEndpoint() {
+		if found := refusedBucketRegion(err); found != "" {
 			return sess.s3Client(withRegion(found)), nil
 		}
 		return anon, fmt.Errorf("finding the region of bucket %s: %w", bucket, err)
 	}
 
-	// HeadBucket's BucketRegion is the X-Amz-Bucket-Region response header.
+	// HeadBucket's BucketRegion is the X-Amz-Bucket-Region response header, which another store may not send.
+	if head.BucketRegion == nil {
+		return svc, nil
+	}
 	return sess.s3Client(withRegion(normalizeBucketLocation(aws.ToString(head.BucketRegion)))), nil
 }
 
