@@ -38,6 +38,8 @@ func TestAWSFilesFrom(t *testing.T) {
 	}
 
 	// A key that a DeleteObjects can't carry goes too, on its own (https://github.com/sethkor/s3kor/issues/391).
+	// Its versions go here: the run's cleanup, with the aws CLI's DeleteObjects, can't name them, and fails.
+	t.Cleanup(func() { s3korAWS(t, "rm", "--all-versions", uri+control) })
 	runOK(t, runS3korAWS(t, []byte("x"), "cp", "-", uri+control))
 	runOK(t, runS3korAWS(t, append(list, "\x00"+control...), "rm", "--from0", "--files-from", "-", uri))
 	if out := s3korAWS(t, "ls", uri).stdout; strings.Contains(out, control) {
