@@ -918,6 +918,9 @@ Example with a Snowball:
 
 `s3kor --custom-endpoint-url=http://10.20.30.40:8080 --profile=snowball ls s3://name-of-the-snowball-bucket/`
 
+Requests are signed for the region of `--region`, else `AWS_REGION`, else the profile's; with none of them, for a
+placeholder, `customendpoint`, which a server that checks the region refuses.
+
 With `--dest-profile`, the destination bucket is reached through the destination profile's own endpoint, if its config
 has one (`endpoint_url`), otherwise through AWS, in that profile's region: `--custom-endpoint-url` and `--region` apply
 to the source only. The `AWS_ENDPOINT_URL` / `AWS_ENDPOINT_URL_S3` environment variables, if set, apply to both sides
