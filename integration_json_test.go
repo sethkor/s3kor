@@ -194,8 +194,8 @@ func TestIntegrationJSONOutput(t *testing.T) {
 		if latest != 1 {
 			t.Errorf("%d records are the latest, want 1 (the delete marker)", latest)
 		}
-		if *summary.Objects != 3 {
-			t.Errorf("summary %+v, want 3", summary)
+		if *summary.Objects != 2 || summary.Markers == nil || *summary.Markers != 1 {
+			t.Errorf("summary %+v, want 2 objects and 1 marker", summary)
 		}
 
 		res = s3kor(t, "--output", "json", "rm", "-r", "--all-versions", "s3://"+versioned)

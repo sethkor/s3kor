@@ -15,11 +15,11 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 type deleteError struct {
-	error             error
-	deleteObjectInput *s3.DeleteObjectsInput
+	error error
 }
 
 type deleteErrorList struct {
@@ -80,11 +80,50 @@ type keyFailed struct {
 }
 
 func (kf keyFailed) Error() string {
-	what := kf.uri
-	if kf.versionID != "" {
-		what += " (version " + kf.versionID + ")"
+	return fmt.Sprintf("%s: %s: %s", objectName(kf.uri, kf.versionID), kf.code, kf.message)
+}
+
+// objectName is an object as an error names it: its S3 URI, and its version if one was given.
+func objectName(uri, versionID string) string {
+	if versionID == "" {
+		return uri
 	}
-	return fmt.Sprintf("%s: %s: %s", what, kf.code, kf.message)
+	return uri + " (version " + versionID + ")"
+}
+
+// failedBatch is a DeleteObjects that failed as a whole: err is why, for every one of its keys.
+type failedBatch struct {
+	err  error
+	keys []batchKey
+}
+
+// batchKey is one key of a failedBatch. It is a failure of its own, in the counts and in --output=json, but errorLines
+// prints the batch once (text).
+type batchKey struct {
+	batch          *failedBatch
+	uri, versionID string
+}
+
+func (k batchKey) Error() string { return objectName(k.uri, k.versionID) + ": " + k.batch.err.Error() }
+func (k batchKey) Unwrap() error { return k.batch.err }
+
+// add adds a key to the batch.
+func (b *failedBatch) add(uri, versionID string) {
+	b.keys = append(b.keys, batchKey{b, uri, versionID})
+}
+
+// text is the batch's failure for stderr: its first few keys, how many more, and the one error.
+func (b *failedBatch) text() string {
+	const most = 3
+	var names []string
+	for _, k := range b.keys[:min(most, len(b.keys))] {
+		names = append(names, objectName(k.uri, k.versionID))
+	}
+	more := ""
+	if n := len(b.keys) - most; n > 0 {
+		more = fmt.Sprintf(" and %d more", n)
+	}
+	return strings.Join(names, ", ") + more + ": " + b.err.Error()
 }
 
 // deleted is the event for a deleted object: its S3 URI, and its version where one was given.
@@ -118,17 +157,22 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			return
 		}
 		retryer := newDeleteRetryer(limit)
-		out, err := bd.svc.DeleteObjects(context.Background(), &deleteInput, retryer.use)
-		if err != nil {
-			bd.errors <- deleteError{
-				error:             err,
-				deleteObjectInput: &deleteInput,
-			}
-			return
-		}
+		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer, false)
 		// With Quiet set, S3 lists only the keys it couldn't delete; every other key in the batch is gone.
 		// An error without a version ID (an S3-compatible server may leave it out) fails every version of its key.
 		failed := make(map[string]bool, len(out.Errors))
+		if err != nil {
+			batch := &failedBatch{err: err}
+			for _, id := range item {
+				if inXML(aws.ToString(id.Key)) {
+					failed[objectID(id.Key, id.VersionId)] = true
+					batch.add(s3URI(bd.source.Host, aws.ToString(id.Key)), aws.ToString(id.VersionId))
+				}
+			}
+			for _, k := range batch.keys {
+				bd.errors <- deleteError{error: k}
+			}
+		}
 		throttled := false
 		for _, e := range out.Errors {
 			throttled = throttled || throttleCode(aws.ToString(e.Code))
@@ -136,9 +180,11 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			bd.errors <- deleteError{error: keyFailed{uri: s3URI(bd.source.Host, aws.ToString(e.Key)),
 				versionID: aws.ToString(e.VersionId), code: aws.ToString(e.Code), message: aws.ToString(e.Message)}}
 		}
-		if throttled {
+		switch {
+		case err != nil: // its retries have told limit
+		case throttled:
 			limit.throttled(retryer.sent)
-		} else {
+		default:
 			limit.succeeded(retryer.sent)
 		}
 		for _, id := range item {
@@ -148,6 +194,54 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			bd.rep.done(bd.deleted(aws.ToString(id.Key), aws.ToString(id.VersionId)))
 		}
 	}
+}
+
+// deleteKeys is svc's DeleteObjects, but for the keys that its XML can't carry (inXML), which would name other keys: those
+// go one at a time, each in a DeleteObject's URL, and a failure of one is in the output's Errors as S3's are. An error is
+// the DeleteObjects' failure as a whole, for each key inXML; the output still has what became of the others.
+// inOrder leaves the rest of a key's versions alone once one of them has failed, with no error for each.
+// retryer is the DeleteObjects'; each DeleteObject has its own, with the same limit.
+func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, retryer *deleteRetryer,
+	inOrder bool) (*s3.DeleteObjectsOutput, error) {
+	var batch, alone []types.ObjectIdentifier
+	for _, id := range in.Delete.Objects {
+		if inXML(aws.ToString(id.Key)) {
+			batch = append(batch, id)
+		} else {
+			alone = append(alone, id)
+		}
+	}
+	out := &s3.DeleteObjectsOutput{}
+	var batchErr error
+	if len(batch) > 0 {
+		sent, err := svc.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: in.Bucket,
+			Delete: &types.Delete{Objects: batch, Quiet: in.Delete.Quiet}}, retryer.use)
+		if err != nil {
+			batchErr = err
+		} else {
+			out = sent
+		}
+	}
+	stopped := map[string]bool{} // by key
+	for _, id := range alone {
+		if stopped[aws.ToString(id.Key)] {
+			continue
+		}
+		_, err := svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: in.Bucket, Key: id.Key, VersionId: id.VersionId},
+			newDeleteRetryer(retryer.limit).use)
+		if err == nil {
+			continue
+		}
+		stopped[aws.ToString(id.Key)] = inOrder
+		code, message := "Failed", err.Error()
+		var ae smithy.APIError
+		if errors.As(err, &ae) {
+			code, message = ae.ErrorCode(), ae.ErrorMessage()
+		}
+		out.Errors = append(out.Errors, types.Error{Key: id.Key, VersionId: id.VersionId, Code: aws.String(code),
+			Message: aws.String(message)})
+	}
+	return out, batchErr
 }
 
 // objectID names an object version for comparing a batch with DeleteObjects' errors: its key, and its version if

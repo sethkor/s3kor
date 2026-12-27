@@ -35,7 +35,8 @@ func init() {
 	addCommand(compareCmd, command{run: runCompare, quiet: compareQuiet})
 }
 
-// runCompare is compare: exit 0 when the two sides match, 1 when they differ (differencesFound), 2 on any failure.
+// runCompare is compare: exit 0 when the two sides match, 1 when they differ (differencesFound), 2 on any failure, output
+// that can't be written included.
 func runCompare(sess *awsSession, rep reporter) error {
 	mode := compareSizeOnly
 	if *compareChecksumOn {
@@ -128,6 +129,10 @@ func (sy *BucketSyncer) compare() error {
 		return asSetupError(err)
 	}
 	if c, ok := sy.rep.(*compareReporter); ok {
+		// Exit 2, not 1: a script takes 1 for differences, and a short list of them mustn't pass for the whole.
+		if err := c.outputFailed(); err != nil {
+			return asSetupError(fmt.Errorf("writing the output: %w", err))
+		}
 		if n := c.differences(); n > 0 {
 			return differencesFound{n}
 		}
@@ -208,6 +213,7 @@ type compareReporter struct {
 	out, errOut io.Writer     // the text output: nil for silent
 	verbose     bool
 	mu          sync.Mutex // one line at a time
+	writeErr    error      // the first line of out that couldn't be written (outputFailed)
 	started     time.Time
 
 	same, differs, onlySource, onlyDest compareCount
@@ -285,7 +291,7 @@ func (c *compareReporter) done(ev objectEvent) {
 		if ev.op == opDiffers {
 			rec.DstSize = &ev.dstBytes
 		}
-		c.json.write(rec)
+		_ = c.json.write(rec)
 		return
 	}
 	c.println(c.out, line)
@@ -343,6 +349,18 @@ func (c *compareReporter) summary(elapsed time.Duration) string {
 	return s
 }
 
+// outputFailed is the error of the first line, or JSON record, that couldn't be written to stdout; nil for none.
+func (c *compareReporter) outputFailed() error {
+	if c.json != nil {
+		c.json.mu.Lock()
+		defer c.json.mu.Unlock()
+		return c.json.writeErr
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.writeErr
+}
+
 // println writes line to w, if there is one (silent has none).
 func (c *compareReporter) println(w io.Writer, line string) {
 	if w == nil {
@@ -350,5 +368,7 @@ func (c *compareReporter) println(w io.Writer, line string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, _ = fmt.Fprintln(w, line)
+	if _, err := fmt.Fprintln(w, line); err != nil && w == c.out && c.writeErr == nil {
+		c.writeErr = err
+	}
 }

@@ -174,7 +174,7 @@ func listUploads(svc *s3.Client, source url.URL, sel *selection, threads int, ou
 			listed++
 			bytes += n.bytes
 			if jsonRep != nil {
-				jsonRep.write(uploadRecord(source.Host, u, n))
+				_ = jsonRep.write(uploadRecord(source.Host, u, n))
 			} else if _, err := fmt.Fprintln(out, uploadLine(u, n)); err != nil {
 				return err
 			}

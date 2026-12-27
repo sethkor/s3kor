@@ -161,6 +161,15 @@ func TestAWSDirectoryBucketWrites(t *testing.T) {
 			t.Errorf("storage class %s, want EXPRESS_ONEZONE", h.StorageClass)
 		}
 	})
+	// The bucket's Region comes from its name: S3 has no GetBucketLocation for it, and its host is in no other Region
+	// (issue 391).
+	for _, args := range [][]string{{"--region", "us-east-1", "--detect-region"}, {"--region", ""}} {
+		t.Run("ls "+strings.Join(args, " "), func(t *testing.T) {
+			if out := s3korAWS(t, append(args, "ls", s3uri(awsExpress, p+"cp/"))...).stdout; !strings.Contains(out, "small.txt") {
+				t.Errorf("no small.txt in\n%s", out)
+			}
+		})
+	}
 	t.Run("cp --sse", func(t *testing.T) {
 		s3korAWS(t, "cp", "--sse", "AES256", small, s3uri(awsExpress, p+"sse/"))
 		check(t, "sse/", []string{"small.txt"})

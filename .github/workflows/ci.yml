@@ -1,6 +1,6 @@
-# CI: build, vet and race-enabled tests on Linux, macOS and Windows, golangci-lint, and govulncheck for known
-# vulnerabilities in the code paths s3kor actually calls (the Go vulnerability database, so it runs on a schedule too:
-# a new advisory can turn an unchanged tree red).
+# CI: build, vet and race-enabled tests on Linux, macOS and Windows, golangci-lint, a GoReleaser snapshot, and
+# govulncheck for known vulnerabilities in the code paths s3kor actually calls (the Go vulnerability database, so it runs
+# on a schedule too: a new advisory can turn an unchanged tree red).
 name: CI
 
 on:
@@ -105,10 +105,38 @@ jobs:
       - if: needs.changes.outputs.code == 'true'
         run: make vuln
 
+  goreleaser:
+    # The build a release makes (.goreleaser.yml), published nowhere, with the GoReleaser it uses: a new version, or a
+    # configuration it refuses, fails here, on the pull request, and not once a release has its tag. Not a check the
+    # branch ruleset requires; release.yml needs every job here before it makes the tag.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # as release.yml's: a release's build takes nothing from a cache (zizmor cache-poisoning)
+      - name: GoReleaser's version
+        id: version
+        run: |
+          version=$(sed -n 's|^ *image: goreleaser/goreleaser:\(v[0-9.]*\)$|\1|p' tools/compose.yml)
+          [ -n "$version" ] || { echo "::error::no GoReleaser version in tools/compose.yml"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ steps.version.outputs.version }}
+          args: release --snapshot --clean --skip=publish # make snapshot's
+
   changes:
-    # Whether a pull request changes anything but Markdown: one that doesn't skips the integration tests (the
-    # integration check below still reports green) and the steps of test, lint and govulncheck. Any other event (a
-    # push, the schedule, release.yml's call) runs everything.
+    # Whether a pull request changes anything but Markdown: one that doesn't skips goreleaser, the integration
+    # tests (the integration check below still reports green) and the steps of test, lint and govulncheck. Any other event
+    # (a push, the schedule, release.yml's call) runs everything.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -159,7 +187,7 @@ jobs:
     env:
       S3KOR_TEST_BACKEND: ${{ matrix.backend }}
       S3KOR_TEST_ENDPOINT: http://127.0.0.1:${{ matrix.port }}
-      AWS_ACCESS_KEY_ID: s3kor-test   # a test key for the throwaway server above, not a secret
+      AWS_ACCESS_KEY_ID: s3kor-test   # a test key for tools/compose.yml's throwaway servers, not a secret
       AWS_SECRET_ACCESS_KEY: s3kor-test-secret
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

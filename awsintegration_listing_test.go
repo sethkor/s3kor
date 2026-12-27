@@ -124,23 +124,48 @@ func TestAWSFlatListing(t *testing.T) {
 	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
 		t.Errorf("du:\n%s\nwant\n%s", res.stdout, w)
 	}
-	ranges := 0 // the listings from a start-after, as the trace gives them (listtrace.go)
-	for line := range strings.Lines(res.stderr) {
-		if _, fields, ok := strings.Cut(line, "\tlist request\t"); ok {
-			var req struct {
-				StartAfter string `json:"start_after"`
-			}
-			if err := json.Unmarshal([]byte(fields), &req); err != nil {
-				t.Fatalf("trace line %q: %v", line, err)
-			}
-			if req.StartAfter != "" {
-				ranges++
+	traced := func(res awsResult) (ranges, plain int) { // the listings from a start-after, and those with no delimiter (listtrace.go)
+		for line := range strings.Lines(res.stderr) {
+			if _, fields, ok := strings.Cut(line, "\tlist request\t"); ok {
+				var req struct {
+					StartAfter string `json:"start_after"`
+					Delimiter  string `json:"delimiter"`
+				}
+				if err := json.Unmarshal([]byte(fields), &req); err != nil {
+					t.Fatalf("trace line %q: %v", line, err)
+				}
+				if req.StartAfter != "" {
+					ranges++
+				}
+				if req.Delimiter == "" {
+					plain++
+				}
 			}
 		}
+		return ranges, plain
 	}
-	if ranges == 0 {
+	if ranges, _ := traced(res); ranges == 0 {
 		t.Error("du listed nothing from a start-after; want key ranges listed at once")
 	}
+	// A pattern of one level (https://github.com/sethkor/s3kor/issues/391): by key range too, with a delimiter.
+	res = s3korAWS(t, "--debug", "du", s3uri(awsMain, p+"*"))
+	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+		t.Errorf("du of *:\n%s\nwant\n%s", res.stdout, w)
+	}
+	if ranges, plain := traced(res); ranges == 0 || plain != 0 {
+		t.Errorf("du of *: %d listings from a start-after and %d with no delimiter, want some and none", ranges, plain)
+	}
+	// Its versions too, one page after another: here the first page's last entry, its 1,000th, is a folder, which the next
+	// page starts after.
+	folder := s3uri(awsMain, p+want[998]+"!/")
+	for _, k := range []string{"a", "b"} {
+		runOK(t, runS3korAWS(t, []byte("x"), "cp", "-", folder+k))
+	}
+	res = s3korAWS(t, "du", "--all-versions", s3uri(awsMain, p+"*"))
+	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w {
+		t.Errorf("du --all-versions of *:\n%s\nwant\n%s", res.stdout, w)
+	}
+	s3korAWS(t, "rm", "-r", "-q", folder)
 	// Without the prefix's /, the keys are all in the one folder found: the listing may go on by key range from
 	// there (with 4 pages it may also end first), and must give every key once either way.
 	res = s3korAWS(t, "du", s3uri(awsMain, strings.TrimSuffix(p, "/")))

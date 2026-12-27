@@ -1124,6 +1124,30 @@ func TestAWSOverwrite(t *testing.T) {
 	}
 }
 
+// TestAWSControlCharacter: S3 lists a key with a character that XML 1.0 can't carry, and s3kor lists, counts and removes
+// it as any other (https://github.com/sethkor/s3kor/issues/391).
+func TestAWSControlCharacter(t *testing.T) {
+	needAWS(t)
+	p := testPrefix(t)
+	key := p + "a\x01b"
+	for _, k := range []string{key, p + "plus+and space"} {
+		runOK(t, runS3korAWS(t, []byte("x"), "cp", "-", s3uri(awsMain, k)))
+	}
+	for _, args := range [][]string{{"ls"}, {"ls", "--folders"}, {"ls", "--all-versions"}} {
+		out := s3korAWS(t, append(args, s3uri(awsMain, p))...).stdout
+		if !strings.Contains(out, key+"\n") || !strings.Contains(out, "plus+and space\n") {
+			t.Errorf("%q printed %q, want both keys", args, out)
+		}
+	}
+	if out := s3korAWS(t, "du", s3uri(awsMain, p)).stdout; !strings.Contains(out, "Total Objects: 2\n") {
+		t.Errorf("du printed %q, want 2 objects", out)
+	}
+	s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p))
+	if out := s3korAWS(t, "ls", "--all-versions", s3uri(awsMain, p)).stdout; out != "" {
+		t.Errorf("left after rm -r --all-versions: %q", out)
+	}
+}
+
 // TestAWSVersions: --version-id on cp, cat, head and rm, delete markers, undelete, and rm -r --all-versions.
 func TestAWSVersions(t *testing.T) {
 	needAWS(t)

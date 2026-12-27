@@ -300,16 +300,21 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 		ids[i] = types.ObjectIdentifier{Key: aws.String(m.key), VersionId: aws.String(m.versionID)}
 	}
 	retryer := newDeleteRetryer(limit)
-	out, err := u.svc.DeleteObjects(context.Background(), &s3.DeleteObjectsInput{
+	out, err := deleteKeys(context.Background(), u.svc, &s3.DeleteObjectsInput{
 		Bucket: aws.String(u.source.Host),
 		Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)},
-	}, retryer.use)
+	}, retryer, true) // in order, so a key's newest marker stays if an older one does (decide)
 	if err != nil {
+		batch := &failedBatch{err: err}
 		for _, m := range markers {
-			failed[m.key] = true
+			if inXML(m.key) && !failed[m.key] {
+				failed[m.key] = true
+				batch.add(s3URI(u.source.Host, m.key), "")
+			}
 		}
-		u.failed(err)
-		return
+		for _, k := range batch.keys {
+			u.failed(k)
+		}
 	}
 	throttled := false
 	for _, e := range out.Errors { // with Quiet set, only what S3 couldn't delete
@@ -318,9 +323,11 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 		u.failed(keyFailed{uri: s3URI(u.source.Host, aws.ToString(e.Key)), versionID: aws.ToString(e.VersionId),
 			code: aws.ToString(e.Code), message: aws.ToString(e.Message)})
 	}
-	if throttled {
+	switch {
+	case err != nil: // its retries have told limit
+	case throttled:
 		limit.throttled(retryer.sent)
-	} else {
+	default:
 		limit.succeeded(retryer.sent)
 	}
 }
@@ -400,19 +407,14 @@ func (v *keyVersions) unsure() bool {
 // its versions are listed. With one ("" for none) it gives that key alone, and stops after it. After a failure, the key
 // that was being read isn't given: the rest of it isn't known.
 func (u *undeleter) eachKey(one string, do func(*keyVersions)) error {
-	in := &s3.ListObjectVersionsInput{Bucket: aws.String(u.source.Host), Prefix: nonEmpty(u.sel.listPrefix(u.source))}
+	in := s3.ListObjectVersionsInput{Bucket: aws.String(u.source.Host), Prefix: nonEmpty(u.sel.listPrefix(u.source))}
 	rl := u.sel.rangeListing(u.source.Host)
 	if one == "" {
 		in.KeyMarker = nonEmpty(rl.startAfter()) // the keys after it; matchKey keeps the range exact either way
 	}
 	var order []bool
 	var open *keyVersions // the key being read
-	pages := s3.NewListObjectVersionsPaginator(u.svc, in)
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(context.Background(), withVersionOrder(&order))
-		if err != nil {
-			return err
-		}
+	err := eachVersionsPage(context.Background(), u.svc, in, u.sel.levelOnly(), func(page *s3.ListObjectVersionsOutput) bool {
 		if i := slices.Index(order, true); i >= 0 && slices.Contains(order[i:], false) {
 			u.interleaved = true
 		}
@@ -432,12 +434,13 @@ func (u *undeleter) eachKey(one string, do func(*keyVersions)) error {
 		rl.keys(len(page.Versions), func(i int) string { return aws.ToString(page.Versions[i].Key) })
 		rl.keys(len(page.DeleteMarkers), func(i int) string { return aws.ToString(page.DeleteMarkers[i].Key) })
 		next := aws.ToString(page.NextKeyMarker)
-		if one == "" && rl.stop(next) || one != "" && next > one {
-			break // S3 lists in key order, so a key before any that it starts
+		if one != "" {
+			return next <= one // S3 lists in key order, so a key before any that it starts
 		}
-		if aws.ToBool(page.IsTruncated) && next == "" { // the paginator would start again from the first page
-			return fmt.Errorf("%w (prefix %q)", errNoContinuation, aws.ToString(in.Prefix))
-		}
+		return !rl.stop(next)
+	}, withVersionOrder(&order))
+	if err != nil {
+		return err
 	}
 	if open != nil {
 		do(open)

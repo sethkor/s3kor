@@ -15,7 +15,7 @@ import (
 )
 
 func init() {
-	wantFlags["rm"] = append([]string{"quiet q false", "recursive r false", "all-versions  false", "multi-part  false", "multi-part-only  false", "upload-id  ", "concurrent c 30", "version-id  ", "parallel-listing  true"}, slices.Concat(selectFlagNames, keyListFlagNames)...)
+	wantFlags["rm"] = append([]string{"quiet q false", "recursive r false", "all-versions  false", "yes  false", "multi-part  false", "multi-part-only  false", "upload-id  ", "concurrent c 30", "version-id  ", "parallel-listing  true"}, slices.Concat(selectFlagNames, keyListFlagNames)...)
 }
 
 // https://github.com/sethkor/s3kor/issues/159: rm --multi-part aborts only the uploads of the keys rm selects. A
@@ -269,13 +269,15 @@ func TestRmAllVersionsOneKeyAmongSiblings(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		pages    [][]string // the keys of each page of versions
+		serial   bool       // --no-parallel-listing, for a store that lists keys in some other order
 		want     []string   // the keys deleted, one for each version
 		listings int
 	}{
-		{"siblings on later pages", [][]string{{"k", "k.1"}, {"k.2"}, {"k.3"}}, []string{"k"}, 1},
-		{"versions on two pages", [][]string{{"k"}, {"k", "k.1"}, {"k.2"}}, []string{"k", "k"}, 2},
-		{"the key ends its page", [][]string{{"k", "k"}, {"k.1"}, {"k.2"}}, []string{"k", "k"}, 2},
-		{"no such key", [][]string{{"k.1"}, {"k.2"}}, nil, 1},
+		{"siblings on later pages", [][]string{{"k", "k.1"}, {"k.2"}, {"k.3"}}, false, []string{"k"}, 1},
+		{"versions on two pages", [][]string{{"k"}, {"k", "k.1"}, {"k.2"}}, false, []string{"k", "k"}, 2},
+		{"the key ends its page", [][]string{{"k", "k"}, {"k.1"}, {"k.2"}}, false, []string{"k", "k"}, 2},
+		{"no such key", [][]string{{"k.1"}, {"k.2"}}, false, nil, 1},
+		{"no order", [][]string{{"k.1"}, {"k.2"}, {"k"}}, true, []string{"k"}, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -322,6 +324,7 @@ func TestRmAllVersionsOneKeyAmongSiblings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			bd.lister.serial = tc.serial
 			if err := bd.delete(); err != nil {
 				t.Errorf("rm failed: %v", err)
 			}
