@@ -796,7 +796,8 @@ func TestListedRepeats(t *testing.T) {
 	}
 }
 
-// Every way a listed key's copy can end lets cp forget the key: done, failed, not there, or a dry run.
+// cp forgets a listed key once its copy is done or has failed, it isn't there, or a dry run has reported it, whichever
+// way it is copied.
 func TestListedRepeatsEnd(t *testing.T) {
 	stub := newListedS3("b/p/a", "b/p/refused")
 	answer := func(r *http.Request) (int, http.Header, string) {

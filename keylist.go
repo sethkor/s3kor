@@ -20,8 +20,8 @@ import (
 
 // --files-from: cp, mv, rm and restore work on a list of keys rather than on a listing
 // (https://github.com/sethkor/s3kor/issues/371). The list is read as it is worked on, never held whole, though
-// restore (planKeys) and mv (listedRepeats) keep the keys they have read. An empty one does nothing: no code here falls back to the source's
-// prefix, which would be everything under it.
+// restore (planKeys) and mv (listedRepeats) keep the keys they have read. An empty one does nothing: no code here falls
+// back to the source's prefix, which would be everything under it.
 
 const (
 	// maxListedItem is the longest line (or NUL-separated item) of a list: over any S3 key (maxKeyLength) or local path,

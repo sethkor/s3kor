@@ -2819,7 +2819,8 @@ find . -type f -name '*.jpg' -newer stamp | s3kor cp --files-from - . s3://bucke
   at once; a repeat further down the list, read after that copy ended, is copied again over the first. `mv` moves each key
   once and skips every repeat. For both, a note on stderr counts the repeats skipped, which don't fail the run. `restore`
   restores and counts it once. `rm` sends it once per batch of 1,000, and in a versioned bucket each delete adds a delete
-  marker. `sort -u` the list to have each key worked on exactly once.
+  marker. To have each key worked on exactly once, `sort -u` the list, with each path in it written one way (`./a` and `a`
+  are one file).
 - **Requests:** `cp`, `mv` and `restore` read each S3 key with a HeadObject first, `--concurrent` at once, billed as a
   GET. A slow `--max-bandwidth` on `cp` or `mv` lowers that ([Limiting bandwidth](#limiting-bandwidth---max-bandwidth)).
   `rm` sends only its deletes, up to 1,000 keys in each.
