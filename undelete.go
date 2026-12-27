@@ -307,7 +307,7 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 	if err != nil {
 		batch := &failedBatch{err: err}
 		for _, m := range markers {
-			if !failed[m.key] {
+			if inXML(m.key) && !failed[m.key] {
 				failed[m.key] = true
 				batch.add(s3URI(u.source.Host, m.key), "")
 			}
@@ -315,7 +315,6 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 		for _, k := range batch.keys {
 			u.failed(k)
 		}
-		return
 	}
 	throttled := false
 	for _, e := range out.Errors { // with Quiet set, only what S3 couldn't delete
@@ -324,9 +323,11 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 		u.failed(keyFailed{uri: s3URI(u.source.Host, aws.ToString(e.Key)), versionID: aws.ToString(e.VersionId),
 			code: aws.ToString(e.Code), message: aws.ToString(e.Message)})
 	}
-	if throttled {
+	switch {
+	case err != nil: // its retries have told limit
+	case throttled:
 		limit.throttled(retryer.sent)
-	} else {
+	default:
 		limit.succeeded(retryer.sent)
 	}
 }

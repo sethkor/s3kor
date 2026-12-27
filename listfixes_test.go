@@ -193,6 +193,68 @@ func TestDeleteControlCharacters(t *testing.T) {
 	}
 }
 
+// When the DeleteObjects fails as a whole, the keys deleted on their own are still tried, and each is reported by its own
+// result: rm's (so rb --force's and sync --delete's), and undelete's.
+func TestDeleteControlCharactersBatchFails(t *testing.T) {
+	answer := func(r *http.Request) (int, http.Header, string) {
+		if r.Method == http.MethodDelete && !strings.HasSuffix(r.URL.Path, "refused") {
+			return 204, nil, ""
+		}
+		return 403, nil, s3Error(map[string]string{http.MethodDelete: "KeyRefused", http.MethodPost: "BatchRefused"}[r.Method])
+	}
+	keys := []string{"a", "b\x01", "c\x02refused", "d"}
+	check := func(t *testing.T, rep *recordingReporter) {
+		t.Helper()
+		if len(rep.events) != 1 || rep.events[0].src != "s3://bkt/b\x01" {
+			t.Errorf("events %+v, want b's alone", rep.events)
+		}
+		got := map[string]string{}
+		for _, err := range rep.failures {
+			src, _, _ := failedObject(err)
+			got[src] += err.Error()
+		}
+		for key, code := range map[string]string{"a": "BatchRefused", "c\x02refused": "KeyRefused", "d": "BatchRefused"} {
+			if !strings.Contains(got["s3://bkt/"+key], code) {
+				t.Errorf("%q failed with %q, want %s", key, got["s3://bkt/"+key], code)
+			}
+		}
+		if len(rep.failures) != 3 {
+			t.Errorf("failures %q, want 3", rep.failures)
+		}
+	}
+
+	t.Run("rm", func(t *testing.T) {
+		rep := &recordingReporter{}
+		bd := &BucketDeleter{source: url.URL{Scheme: "s3", Host: "bkt"}, rep: rep, objects: make(chan []types.Object, 1),
+			svc: offlineSessionWith(t, &fakeS3{answer: answer}).s3Client(), errors: make(chan deleteError, 4), threads: 1}
+		var page []types.Object
+		for _, k := range keys {
+			page = append(page, types.Object{Key: aws.String(k)})
+		}
+		bd.objects <- page
+		close(bd.objects)
+		bd.ewg.Add(1)
+		go bd.collectErrors()
+		bd.deleteAllObjects(false)
+		bd.ewg.Wait()
+		check(t, rep)
+	})
+	t.Run("undelete", func(t *testing.T) {
+		rep := &recordingReporter{}
+		u := &undeleter{source: url.URL{Scheme: "s3", Host: "bkt"}, rep: rep,
+			svc: offlineSessionWith(t, &fakeS3{answer: answer}).s3Client()}
+		var batch []undeletion
+		for _, k := range keys {
+			batch = append(batch, undeletion{key: k, markers: []deleteMarker{{key: k, versionID: "m"}}})
+		}
+		limit := newDeleteLimit(1)
+		limit.acquire()
+		u.remove(batch, limit)
+		limit.release()
+		check(t, rep)
+	})
+}
+
 // Each key deleted on its own has its own retries: the failures of those before it don't use them up.
 func TestDeleteControlCharactersRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -158,19 +158,21 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 		}
 		retryer := newDeleteRetryer(limit)
 		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer)
+		// With Quiet set, S3 lists only the keys it couldn't delete; every other key in the batch is gone.
+		// An error without a version ID (an S3-compatible server may leave it out) fails every version of its key.
+		failed := make(map[string]bool, len(out.Errors))
 		if err != nil {
 			batch := &failedBatch{err: err}
 			for _, id := range item {
-				batch.add(s3URI(bd.source.Host, aws.ToString(id.Key)), aws.ToString(id.VersionId))
+				if inXML(aws.ToString(id.Key)) {
+					failed[objectID(id.Key, id.VersionId)] = true
+					batch.add(s3URI(bd.source.Host, aws.ToString(id.Key)), aws.ToString(id.VersionId))
+				}
 			}
 			for _, k := range batch.keys {
 				bd.errors <- deleteError{error: k}
 			}
-			return
 		}
-		// With Quiet set, S3 lists only the keys it couldn't delete; every other key in the batch is gone.
-		// An error without a version ID (an S3-compatible server may leave it out) fails every version of its key.
-		failed := make(map[string]bool, len(out.Errors))
 		throttled := false
 		for _, e := range out.Errors {
 			throttled = throttled || throttleCode(aws.ToString(e.Code))
@@ -178,9 +180,11 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			bd.errors <- deleteError{error: keyFailed{uri: s3URI(bd.source.Host, aws.ToString(e.Key)),
 				versionID: aws.ToString(e.VersionId), code: aws.ToString(e.Code), message: aws.ToString(e.Message)}}
 		}
-		if throttled {
+		switch {
+		case err != nil: // its retries have told limit
+		case throttled:
 			limit.throttled(retryer.sent)
-		} else {
+		default:
 			limit.succeeded(retryer.sent)
 		}
 		for _, id := range item {
@@ -193,7 +197,8 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 }
 
 // deleteKeys is svc's DeleteObjects, but for the keys that its XML can't carry (inXML), which would name other keys: those
-// go one at a time, each in a DeleteObject's URL, and a failure of one is in the output's Errors as S3's are.
+// go one at a time, each in a DeleteObject's URL, and a failure of one is in the output's Errors as S3's are. An error is
+// the DeleteObjects' failure as a whole, for each key inXML; the output still has what became of the others.
 // retryer is the DeleteObjects'; each DeleteObject has its own, with the same limit.
 func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, retryer *deleteRetryer) (
 	*s3.DeleteObjectsOutput, error) {
@@ -206,12 +211,14 @@ func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, 
 		}
 	}
 	out := &s3.DeleteObjectsOutput{}
+	var batchErr error
 	if len(batch) > 0 {
-		var err error
-		out, err = svc.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: in.Bucket,
+		sent, err := svc.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: in.Bucket,
 			Delete: &types.Delete{Objects: batch, Quiet: in.Delete.Quiet}}, retryer.use)
 		if err != nil {
-			return nil, err
+			batchErr = err
+		} else {
+			out = sent
 		}
 	}
 	for _, id := range alone {
@@ -228,7 +235,7 @@ func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, 
 		out.Errors = append(out.Errors, types.Error{Key: id.Key, VersionId: id.VersionId, Code: aws.String(code),
 			Message: aws.String(message)})
 	}
-	return out, nil
+	return out, batchErr
 }
 
 // objectID names an object version for comparing a batch with DeleteObjects' errors: its key, and its version if
