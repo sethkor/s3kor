@@ -35,7 +35,8 @@ When they do open:
   (`analyze`) and zizmor (on the workflows) are required to merge to `master`. OpenSSF Scorecard also runs, and
   `goreleaser`, the build a release makes, published nowhere: it isn't a required check, but a release needs it.
   A pull request that changes only Markdown skips the tests, lint, govulncheck and the integration tests, whose
-  checks still report green, and `goreleaser`. Locally: `make test`, `make lint` and `make vuln`.
+  checks still report green, and `goreleaser`, whose check shows as skipped. Locally: `make test`, `make lint` and
+  `make vuln`.
 - **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
 - **A code owner review** ([.github/CODEOWNERS](.github/CODEOWNERS)).
 
