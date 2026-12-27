@@ -182,7 +182,8 @@ func NewTarCopier(detectRegion bool, source, tarPath, manifestPath string, threa
 // openTarOutputs opens the archive (stdout for -), the --tar-manifest file if any, and the manifest's spool. The archive
 // is written beside its path and takes its place at the end (destFile), and finish empties the sidecar only then, so a
 // start that is refused, or a run that archives nothing, leaves an archive already there and its manifest as they were.
-// For an archive written where it is, such as stdout, the sidecar is emptied here, as the last step. The sidecar is checked against the archive by os.SameFile: ./a.tar or a link to it
+// For an archive written where it is, a file's sidecar is emptied with its first entry (addLocked), and a stream's, such as
+// stdout's, here, as the last step. The sidecar is checked against the archive by os.SameFile: ./a.tar or a link to it
 // would be overwritten by the sidecar's copy.
 func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err error) {
 	tarIsFile := tarPath != "-"
@@ -199,7 +200,13 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 	if manifestPath != "" {
 		_, statErr := os.Stat(manifestPath)
 		made = errors.Is(statErr, fs.ErrNotExist)
-		if sidecar, err = os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE, 0o666); err != nil {
+		if made {
+			sidecar, err = unfinished.create(manifestPath, os.O_WRONLY, 0o666)
+		}
+		if !made || errors.Is(err, fs.ErrExist) { // a link that leads nowhere is there, too
+			sidecar, err = os.OpenFile(manifestPath, os.O_WRONLY|os.O_CREATE, 0o666)
+		}
+		if err != nil {
 			return nil, err
 		}
 		defer func() {
@@ -207,6 +214,7 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 				_ = sidecar.Close()
 				if made {
 					_ = os.Remove(manifestPath)
+					unfinished.done(manifestPath)
 				}
 			}
 		}()
@@ -248,7 +256,7 @@ func openTarOutputs(tarPath, manifestPath string) (archive *tarArchive, err erro
 	}
 	archive.out.Reset(file)
 	archive.file = file
-	if file.temp == "" {
+	if file.temp == "" && !file.regular {
 		archive.emptySidecar()
 	}
 	return archive, nil
@@ -314,8 +322,8 @@ func (cp *BucketCopier) archiveAllObjects() {
 	next := cp.listedObjects()
 	cp.archiveObjects(func() (types.Object, bool) {
 		object, ok := next()
-		if ok {
-			cp.tar.listed++
+		if ok && (!isFolderMarker(object) || strings.Trim(aws.ToString(object.Key), "/") != "") {
+			cp.tar.listed++ // the top folder's own marker, which no entry is for, isn't an object to archive
 		}
 		return object, ok
 	})
@@ -330,7 +338,7 @@ func (cp *BucketCopier) archiveAllObjects() {
 		case listErr != nil:
 		case cp.tar.listed == 0:
 			cp.errors <- copyError{error: errNothingListed()}
-		default: // each refused, skipped (--skip-archived) or the top folder's own marker
+		default: // each refused or skipped (--skip-archived)
 			cp.errors <- copyError{error: errors.New("not written: no object was left to archive")}
 		}
 	} else if err := archive.finish(); err != nil {
@@ -947,6 +955,9 @@ func (zeroFill) Read(p []byte) (int, error) {
 // addLocked is add, with the archive held. It returns errArchiveFailed if the archive couldn't be written, or the
 // read error of an object that ended early, whose entry is then padded with zeros to its size.
 func (a *tarArchive) addLocked(hdr *tar.Header, body io.Reader, key string, m objectMeta) error {
+	if a.entries == 0 && a.file != nil && !a.replaces() {
+		a.emptySidecar() // of the archive this one is written over
+	}
 	if err := a.tw.WriteHeader(hdr); err != nil {
 		// A header tar can't encode is refused before anything is written and leaves the writer usable (Flush
 		// succeeds): that object fails on its own. Any other error is the archive's.
@@ -1044,6 +1055,7 @@ func (a *tarArchive) discard() {
 	_ = a.closeFiles()
 	if a.sideMade {
 		_ = os.Remove(a.sidePath)
+		unfinished.done(a.sidePath)
 	}
 	_ = os.Remove(a.spool.Name())
 }
@@ -1058,12 +1070,17 @@ func (a *tarArchive) replaces() bool { return a.file != nil && a.file.temp != ""
 // emptied.
 func (a *tarArchive) finish() error {
 	defer func() { _ = os.Remove(a.spool.Name()) }()
+	defer unfinished.done(a.sidePath)
+	var misplaced error // a whole archive that couldn't take its place
 	err := a.locked(func(a *tarArchive) error {
 		if err := a.endLocked(); err != nil {
 			return err
 		}
 		if a.file != nil {
 			if err := a.file.commit(nil); err != nil {
+				if a.replaces() {
+					misplaced = err
+				}
 				a.ended = false
 				return a.fail(fmt.Errorf("writing the archive: %w", err))
 			}
@@ -1079,6 +1096,10 @@ func (a *tarArchive) finish() error {
 	})
 	if errors.Is(err, errArchiveFailed) {
 		err = a.err
+		if misplaced != nil {
+			a.discard()
+			return fmt.Errorf("not written: the archive couldn't be put in its place: %w", misplaced)
+		}
 		if !a.ended {
 			err = fmt.Errorf("the archive is incomplete, cut off after %d objects (%s): %w", a.entries,
 				humanBytes(a.bytes), err)

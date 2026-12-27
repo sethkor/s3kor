@@ -308,13 +308,13 @@ func (m *moveReporter) checkNotSource(ctx context.Context, bucket, key string, e
 	return false, nil
 }
 
-// missingKey is the error for a one-key mv (no -r), or a cp to the copy's own name (toName), whose key the listing
-// didn't find: aws s3 mv and cp fail there too, and a script checking the exit code would otherwise take the object
-// as moved or copied. done is "moved" or "copied".
+// missingKey is the error for a one-key mv or cp (no -r) whose key the listing didn't find: aws s3 mv and cp fail there
+// too, and a script checking the exit code would otherwise take the object as moved or copied. done is "moved" or "copied".
 func missingKey(cp *BucketCopier, done string) error {
 	if cp.srcLister == nil || cp.srcLister.onlyKey == "" || cp.srcLister.onlyKeyFound.Load() ||
 		cp.srcLister.versionID != "" { // listVersion reads the one key itself, and fails the listing if it's not there
 		return nil
 	}
-	return fmt.Errorf("%s: no such object, nothing %s", s3URI(cp.source.Host, cp.srcLister.onlyKey), done)
+	return fmt.Errorf("%s: no such object, nothing %s (for the keys under it, give -r)",
+		s3URI(cp.source.Host, cp.srcLister.onlyKey), done)
 }

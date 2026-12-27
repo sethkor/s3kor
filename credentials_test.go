@@ -82,8 +82,13 @@ func (f *expiringS3) Do(r *http.Request) (*http.Response, error) {
 	case "create":
 		resp = okResponse(`<InitiateMultipartUploadResult><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>`)
 	case "get":
-		resp = okResponse(strings.Repeat("x", int(f.size)))
-		resp.ContentLength = f.size
+		var first, last int64
+		if n, _ := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &first, &last); n != 2 {
+			last = f.size - 1
+		}
+		resp = okResponse(strings.Repeat("x", int(last-first+1)))
+		resp.ContentLength = last - first + 1
+		resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, f.size))
 	}
 	resp.Header.Set("ETag", `"e"`)
 	return resp, nil

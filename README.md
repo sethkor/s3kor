@@ -507,6 +507,13 @@ Errors go to stderr. The exit code is:
   `restore`'s refusals after its plan, before any restore is requested (a missing `--days`, a declined question). A failure
   found later, such as a bucket listing refused or not found with `--region` given, exits `1`.
 
+A run that is interrupted (Ctrl-C, SIGTERM, SIGHUP) ends by that signal, so a shell gives 128 and its number (`130` for
+Ctrl-C), but on Windows it exits `1`. It first removes its unfinished downloads ([Downloaded files](#downloaded-files))
+and aborts the multipart uploads in flight, of uploads and copies, whose parts S3 would otherwise keep, and bill for: up to
+about half a minute, if S3 is slow to answer. If S3 refuses an abort, stderr has the `s3kor rm --multi-part-only`
+command that does it. A second Ctrl-C ends s3kor at once, and leaves the parts, as `kill -9` does; so can an interrupt at the
+moment an upload is being created. `s3kor ls --multi-part` lists them.
+
 A bucket listing that fails part way still copies what was listed before the failure, then exits `1`. `sync` to a
 bucket transfers nothing if the destination bucket can't be listed, since there is nothing to compare against. `sync`
 from a bucket also counts errors walking the local destination folder as failures. `sync --delete` deletes nothing
@@ -961,11 +968,17 @@ destination as `aws s3 cp` does:
 
 - A destination that names an object or file is the copy's own name: `s3kor cp s3://bucket/x.txt s3://bucket/y.txt`
   writes `y.txt`, and `s3kor cp s3://bucket/dir/x.txt ./y.txt` writes `./y.txt` (making `./y.txt`'s folder if it's
-  missing). Only that key is copied, not others it prefixes, and a key that doesn't exist fails the copy (exit 1).
+  missing).
 - A destination that is a bucket, ends in `/` (or `\` on Windows), or is an existing local folder gets the copy under
   its own name: `s3kor cp s3://bucket/dir/x.txt s3://bucket/p/` writes `p/x.txt`, and into `.` writes `./x.txt`. A
-  local folder named this way must exist. From S3, every key the source prefixes is copied (`x.txt.bak` too), each
-  under its name after the source's folder (`p/x.txt.bak`).
+  local folder named this way must exist.
+
+From S3, only that key is copied, not others it prefixes (`x.txt.bak`), and a key that doesn't exist fails the copy (exit
+1). For all the keys under a prefix, give `-r`, a source that ends in `/`, or a [wildcard](#wildcards-and-filters) (`'s3://bucket/x.txt*'`).
+
+**Upgrading:** in v0.30.1 and earlier, a `cp` of one key into a bucket, prefix or folder also copied every other key that it
+prefixes: `s3kor cp s3://bucket/logs ./logs/` took `logs/a` and `logs.txt`, and exited 0 if there was nothing. It now copies
+the key `logs` alone, as `mv` and `aws s3 cp` do, and fails (exit 1) if there is no such key. A script that relied on it needs `-r`.
 
 Before v0.8.0 the destination was always a folder and an S3 source kept its whole key under it: the first example
 wrote `y.txt/x.txt`, and `s3://bucket/dir/x.txt` into `s3://bucket/p/` wrote `p/dir/x.txt`. With `-r`, or a wildcard,
@@ -988,9 +1001,11 @@ failure (exit 1) that names both, on every run, where `aws s3` leaves whichever 
 - **Keys that a copy spells the same:** `a//b`, `a/./b` and `a/b` are one file in a local folder, and from S3 to S3
   `dir//a` and `dir/a` are one key when `dir/` is the source. The key spelled the same as its destination (`a/b`) gets
   it, if the source has one and the filters keep it. To find out, each other key (`a//b`) costs a HeadObject, unless the
-  source has no such folder, which takes one listing request a folder.
+  source has no such folder, which takes one listing request a folder. One that can't be read, such as an archived
+  object, doesn't count: `a//b` is then copied.
 - **Keys that differ only in case** are one file in a folder that ignores case, as macOS's and Windows's do by default. The
-  first to be reached gets it. s3kor looks at the folder itself to see whether it does; on Windows it always takes it to,
+  first to be reached gets it. s3kor looks at the destination folder to see whether it does (for one it has yet to make, at
+  the folder that will be in, and for a `--dry-run` into an empty one, at the names above it); on Windows it always takes it to,
   and names that differ only by trailing dots or spaces (`a.` and `a`) as one too. Keys that differ only in Unicode
   normalisation aren't told apart from others: both are downloaded, and on macOS the last one stays.
 - To copy the other one too, give it a name of its own: `s3kor cp 's3://bucket/a//b' ./other-name`.
@@ -1091,7 +1106,8 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   itself can't be written (a full disk, or a pipe whose reader has gone), s3kor stops downloading and listing, and
   reports once that the archive is incomplete, and how much went into it (exit 1). `FILE` is written only once the
   archive is whole ([Downloaded files](#downloaded-files)), so then, or if the listing fails, or the run is interrupted,
-  an archive that was there and its `--tar-manifest` file stay as they were. So they do if there is nothing to archive:
+  an archive that was there and its `--tar-manifest` file stay as they were, and a `--tar-manifest` file that the run made
+  is removed. So they do if there is nothing to archive:
   no object under the source (a mistyped prefix, say; exit 2), or none left once the failed and skipped ones are out
   (exit 1). A stream (`-`) with nothing to archive gets nothing written to it, not an empty archive, and exits the same.
   A stream (`-`, a tape) can't be taken back: after a failure to write it, the `--tar-manifest` file lists
@@ -1100,7 +1116,7 @@ with `tar`, s3kor refuses to write an archive to a terminal: redirect or pipe it
   holds some more. If the manifest's own disk is full, it may have that line alone, or be empty; a whole archive's is emptied
   too if it can't all be written (exit 1). A manifest without that line is
   a whole archive's only if s3kor exited `0`: objects left out (above) are reported, not marked in it. An interrupted run (Ctrl-C) can't resume, and
-  leaves a stream's `--tar-manifest` file empty: run it again.
+  leaves a stream's `--tar-manifest` file empty, or removes it if the run made it: run it again.
 - **Size:** expect about 2 KB per object on top of the data: tar's 512-byte header and padding, a PAX header for the
   metadata, and the object's manifest line (2.1 KB measured on buckets of 2,000 and 264 objects).
 - **Compression** isn't built in: pipe it. It pays only for text (logs, CSV, JSON, templates, source code), which
@@ -1365,8 +1381,7 @@ Args:
 Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
 
 - Without `-r`, an S3 source moves that one key only, or with wildcards the keys they match
-  ([Wildcards and filters](#wildcards-and-filters)). (`cp` into a folder copies every key the source prefixes:
-  `s3://bucket/x.txt` would also copy `x.txt.bak`.) A bucket or a key ending in `/` without `-r` or a wildcard is refused (exit 2).
+  ([Wildcards and filters](#wildcards-and-filters)). A bucket or a key ending in `/` without `-r` or a wildcard is refused (exit 2).
 - Two sources that would land on one destination aren't both moved: the first to be reached gets it, and the other is
   reported as a failure and kept. That's keys a local path makes one file (`a//b` and `a/b`), and, for a download, keys differing only
   in case (one file on macOS's and Windows' default file systems) or by a name's trailing dots and spaces (`a.` and `a`,
@@ -2063,8 +2078,9 @@ local file, at most 16 pairs at once (fewer if `--concurrent` is lower), with `-
 Current AWS SDKs and CLIs (s3kor included), and AWS S3 itself since December 2024, give new objects an additional
 checksum by default, so most recent objects on AWS S3 compare by one. The part size is read with a HeadObject for
 part 1 (`PartNumber=1`), one more request per such object, and every part but the last is taken to be that size. A
-file whose part count doesn't fit that size can't be compared that way. An object uploaded in parts of uneven sizes
-whose part count still fits compares with a file as different and is copied again: it never compares as the same.
+file whose part count doesn't fit that size can't be compared that way. Where the values differ, s3kor reads the size of
+each other part too, a HeadObject each, since an object can be uploaded in parts of uneven sizes: a difference counts only if
+the parts are the same, and otherwise the pair can't be compared.
 
 A pair that can't be compared (the table's last row, values that differ only because the part sizes
 differ, an object whose HeadObject fails, such as one without `s3:GetObject`) falls back to the default rule, and
@@ -2625,7 +2641,7 @@ the file before the rename, so a file just written can still be lost or damaged.
 - The old file stays until then, so replacing one takes room for both. With `--concurrent`, that is so of each file being
   downloaded at the time.
 - A failed download, and an interrupted run (Ctrl-C, SIGTERM, SIGHUP), remove their temporary files. One that is killed
-  (`kill -9`, a power cut) can't: s3kor never uploads, compares or deletes a file with such a name that it finds in a
+  (`kill -9`, a power cut, a second Ctrl-C) can't: s3kor never uploads, compares or deletes a file with such a name that it finds in a
   folder, and you can delete it when no s3kor is running.
 - The new file has the old one's permissions, but is another file: it doesn't keep another owner, an ACL, extended
   attributes or hard links (the other names keep the old contents). A symbolic link stays, and the file it leads to is
@@ -2726,7 +2742,7 @@ folder, with `/` between folders on Windows too, or a single file's name. In a f
 `aws s3`'s do. `[` is refused: `aws s3` reads `[...]` as a set of characters, which s3kor doesn't support, so the
 same filter would select other keys.
 
-With `-r`, for `sync`, and for `cp` without `-r` (which, into a folder, copies every key its source prefixes), an S3 source with
+With `-r`, for `sync`, and for `cp` without `-r`, an S3 source with
 filters must end in `/` or have a wildcard, and is refused otherwise (exit 2), whatever the destination: `aws s3` reads `s3://bucket/logs` as
 the folder `logs/`, while s3kor lists the prefix `logs`. `cp --version-id`, which names one key, is exempt.
 

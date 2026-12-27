@@ -137,7 +137,11 @@ func listSource(source string, raw, follow bool) error {
 		return err
 	}
 	if u.Scheme != "s3" {
-		info, err := os.Lstat(u.Path)
+		path := u.Path
+		if path != "" {
+			path = filepath.Clean(path) // with a / after it, a link is followed
+		}
+		info, err := os.Lstat(path)
 		if err == nil && isLink(info) {
 			if !follow {
 				return fmt.Errorf("%s is a symbolic link: with --files-from, give the folder it points to, or "+

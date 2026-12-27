@@ -342,6 +342,7 @@ func newTransferManager(svc *s3.Client, sizes transferSizes, optFns ...func(*tra
 		o.Concurrency = transferConcurrency
 		o.GetObjectType = tmtypes.GetObjectRanges
 		o.RequestChecksumCalculation = svc.Options().RequestChecksumCalculation
+		o.FailTimeout = streamAbortTimeout // an interrupt cancels the upload's own context, which the abort can't use then
 		o.S3 = fullChecksumClient{o.S3, svc}
 	}}, optFns...)...)
 }

@@ -107,14 +107,16 @@ func TestPartSizeFits(t *testing.T) {
 	}
 }
 
-// remote is a remoteObject for tests, its part 1 part bytes (0: none to read).
+// remote is a remoteObject for tests, its parts part bytes, the last one aside (0: none to read).
 func remote(size int64, etag, why string, sums map[string]string, part int64) *remoteObject {
-	return &remoteObject{size: size, etag: etag, why: why, sums: sums, firstPart: func() (int64, error) {
+	parts := func(int) (int64, error) {
 		if part == 0 {
 			return 0, errors.New("no part sizes")
 		}
 		return part, nil
-	}}
+	}
+	return &remoteObject{size: size, etag: etag, why: why, sums: sums, part: parts,
+		firstPart: func() (int64, error) { return parts(1) }}
 }
 
 // sums of "abcdefghij" and of a same-sized edit, "abcdefghiJ".

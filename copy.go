@@ -459,8 +459,10 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 				return err
 			}
 			input.IfNoneMatch = ifNoneMatch // on the PutObject, or the CompleteMultipartUpload of a file in parts
-			_, err := cp.uploadManager.UploadObject(context.Background(), &input, parts.listen)
-			return err
+			return cp.interruptible(key, func(ctx context.Context) error {
+				_, err := cp.uploadManager.UploadObject(ctx, &input, parts.listen)
+				return err
+			})
 		})
 		closeErr := f.Close()
 
@@ -969,11 +971,13 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			// The destination bucket's client, in its Region.
 			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), true, func(ifNoneMatch *string) error {
 				copyInput.IfNoneMatch = ifNoneMatch
-				out, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
-				if err == nil {
-					destVersion = aws.ToString(out.VersionId)
-				}
-				return err
+				return cp.interruptible(aws.ToString(copyInput.Key), func(ctx context.Context) error {
+					out, err := cp.destSvc.CopyObject(ctx, &copyInput)
+					if err == nil {
+						destVersion = aws.ToString(out.VersionId)
+					}
+					return err
+				})
 			})
 
 			if err != nil {
@@ -998,14 +1002,16 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				copyInput.IfNoneMatch = ifNoneMatch // on the CompleteMultipartUpload
 				// This attempt's parts: a retry without the condition copies them all again.
 				var attempt atomic.Int64
-				out, err := cm.Copy(&cmi, func(c *Copyer) {
-					c.PartCopied = func(bytes int64) { parts.advance(attempt.Add(bytes)) }
+				return cp.interruptible(aws.ToString(copyInput.Key), func(ctx context.Context) error {
+					out, err := cm.CopyWithContext(ctx, &cmi, func(c *Copyer) {
+						c.PartCopied = func(bytes int64) { parts.advance(attempt.Add(bytes)) }
+					})
+					if err == nil {
+						etag = aws.ToString(out.SourceETag) // the listed one, or without one, the version the parts read
+						destVersion = aws.ToString(out.VersionID)
+					}
+					return err
 				})
-				if err == nil {
-					etag = aws.ToString(out.SourceETag) // the listed one, or without one, the version the parts read
-					destVersion = aws.ToString(out.VersionID)
-				}
-				return err
 			})
 
 			if err != nil {
@@ -1460,8 +1466,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.srcLister.threads = threads
 		cp.srcLister.serial = cp.serialListing
 		cp.srcLister.sizeChan = cp.sizeChan
-		if cp.toName {
-			// Copied to one name, so only the key itself, not the others it prefixes (x.txt.bak too would overwrite it).
+		if cp.single { // only the key itself, not the others it prefixes (x.txt.bak)
 			cp.srcLister.onlyKey = strings.TrimPrefix(cp.source.Path, "/") // as the lister and mv take the key
 		}
 	} else {

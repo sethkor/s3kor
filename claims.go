@@ -28,7 +28,7 @@ import (
 // destination's name spells. The clean one, if the source has it, is asked for (inSource) and keeps the destination,
 // whichever is listed first, so every run of a sync decides the same; only unclean keys are held, against each other.
 type destClaims struct {
-	cp   *BucketCopier // nil in mv's tests
+	cp   *BucketCopier
 	move bool
 
 	detect      sync.Once // cp and sync: sets every and fold
@@ -131,7 +131,7 @@ func (cp *BucketCopier) cleanKey(key string) string {
 	return key[:drop] + filepath.ToSlash(rel)
 }
 
-// inSource reports whether the source has the object key and selects it. It is asked only for an unclean key's clean one,
+// inSource reports whether the source has the object key, selects it, and can read it (not archived). It is asked only for an unclean key's clean one,
 // and first looks from the top for a folder of it that has nothing under it, each once, so that a bucket all of whose keys
 // start with / costs a listing or so, not a HeadObject for each key.
 func (c *destClaims) inSource(key string) (bool, error) {
@@ -152,6 +152,10 @@ func (c *destClaims) inSource(key string) (bool, error) {
 	}
 	if err != nil {
 		return false, err
+	}
+	switch state, _ := restoreState(string(head.StorageClass), string(head.ArchiveStatus), aws.ToString(head.Restore)); state {
+	case "", reasonInProgress: // archived, so S3 refuses to read it
+		return false, nil
 	}
 	return !cp.sel.hasAttrs() || cp.sel.attrs.keep(aws.ToInt64(head.ContentLength), aws.ToTime(head.LastModified)), nil
 }
@@ -174,14 +178,24 @@ func (c *destClaims) hasFolder(prefix string) bool {
 }
 
 // foldsCase reports whether names that differ only in case are one file in the folder dir. A name that is there is looked
-// up in the other case; in an empty folder that is a file made for it, but not by a dry run. Where it can't be told it is
-// true, which costs memory (destClaims) and, on a file system that keeps both, refuses one of two such keys. So it is on
+// up in the other case; in an empty folder that is a file made for it, or for a dry run, which writes nothing, the names of
+// the folder and those above it (wrong only for an empty disk mounted in another kind). One that isn't made yet will be
+// as the nearest folder above it that is there. Only this folder is looked at: one under it that differs from it, such as
+// another disk, isn't seen. Where it can't be told it is true, which costs memory (destClaims) and, on a file system that keeps both, refuses one of two such keys. So it is on
 // Windows, which also ignores trailing dots and spaces.
 func foldsCase(dir string, dryRun bool) bool {
 	if runtime.GOOS == "windows" {
 		return true
 	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
 	f, err := os.Open(dir) //nolint:gosec // the user's own destination
+	for errors.Is(err, os.ErrNotExist) && filepath.Dir(dir) != dir {
+		dir = filepath.Dir(dir)
+		f, err = os.Open(dir) //nolint:gosec // as above
+	}
 	if err != nil {
 		return true
 	}
@@ -196,6 +210,11 @@ func foldsCase(dir string, dryRun bool) bool {
 		}
 	}
 	if dryRun {
+		for ; filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
+			if folds, ok := sameInOtherCase(dir); ok {
+				return folds
+			}
+		}
 		return true
 	}
 	probe := &destFile{target: filepath.Join(dir, "probe")}

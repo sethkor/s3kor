@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -77,7 +78,9 @@ func interruptedCopy(t *testing.T, run, dir string) {
 		case r.Method == http.MethodHead:
 			return objectResponse(int(size), strings.NewReader("")), nil
 		case r.Method == http.MethodGet:
-			return objectResponse(transferPartSize, io.LimitReader(zeros{}, transferPartSize)), nil
+			resp := objectResponse(transferPartSize, io.LimitReader(zeros{}, transferPartSize))
+			resp.Header.Set("Content-Range", strings.Replace(r.Header.Get("Range"), "=", " ", 1)+fmt.Sprintf("/%d", size))
+			return resp, nil
 		case r.Method == http.MethodPost && q.Has("uploads"):
 			return okResponse(`<InitiateMultipartUploadResult><Bucket>dest</Bucket><Key>big</Key><UploadId>up</UploadId>` +
 				`</InitiateMultipartUploadResult>`), nil
@@ -212,7 +215,9 @@ func TestDestProfilePartRetries(t *testing.T) {
 				gets.Add(1)
 				if strings.HasPrefix(r.Header.Get("Range"), fmt.Sprintf("bytes=%d-", transferPartSize)) &&
 					(second.Add(1) == 1 || broken) {
-					return objectResponse(transferPartSize, failingBody{strings.NewReader("part of it")}), nil
+					resp := objectResponse(transferPartSize, failingBody{strings.NewReader("part of it")})
+					resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", transferPartSize, 2*transferPartSize-1, size))
+					return resp, nil
 				}
 			}
 			return serve(r)
@@ -259,7 +264,7 @@ func TestCpOneKey(t *testing.T) {
 			stub := newClaimStub("d/data.csv", "d/data.csv.bak", "d/data.csv/x", "other")
 			rec := &recordingReporter{}
 			cp, err := NewBucketCopier(false, tc.source, "s3://dest/to/", 2, rec, offlineSessionWith(t, stub.client()),
-				uploadTemplate(), "", tc.recursive, false)
+				uploadTemplate(), "", tc.recursive, false, withSelection(&selectFlags{}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -529,5 +534,28 @@ func TestTarOnlyTopMarker(t *testing.T) {
 	}
 	if exists(path) {
 		t.Error("wrote an archive")
+	}
+}
+
+// renameExclusive takes the place of nothing that is there. A file system without it says so with another error, and
+// renameNew then goes on.
+func TestRenameExclusive(t *testing.T) {
+	dir := t.TempDir()
+	temp, target := filepath.Join(dir, "temp"), filepath.Join(dir, "target")
+	writeTree(t, dir, []string{"temp", "target"})
+	if err := os.WriteFile(target, []byte("there"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameExclusive(temp, target); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("over a file: %v, want fs.ErrExist", err)
+	}
+	if b, err := os.ReadFile(target); err != nil || string(b) != "there" {
+		t.Errorf("the file there has %q (%v), want it as it was", b, err)
+	}
+	if err := renameExclusive(temp, filepath.Join(dir, "new")); err != nil {
+		t.Errorf("to a free name: %v", err)
+	}
+	if got, want := folderNamesIn(t, dir), []string{"new", "target"}; !slices.Equal(got, want) {
+		t.Errorf("left %q, want %q", got, want)
 	}
 }

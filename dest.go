@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -22,13 +21,6 @@ const maxParts = 10000
 // by default), or larger where that many parts would pass maxParts (objects over about 48.8 GiB at 5 MiB).
 func (s transferSizes) remotePartSize(size int64) int64 {
 	return max(s.partSize(), (size+maxParts-1)/maxParts)
-}
-
-type chunk struct {
-	buffer io.ReadCloser
-	start  int64
-	finish int64
-	num    int32
 }
 
 // remoteCopyParts is how many parts of large objects a --dest-profile copy has in flight at once, over all of them.
@@ -51,179 +43,112 @@ func (s transferSizes) smallCopySlots(size int64) int {
 	return s.smallUploadSlots(2 * size)
 }
 
-func (rp *remoteCopy) downloadChunks(object types.Object, part int64, chunks chan chunk) {
-
-	// Always closed, on an error too: uploadChunks waits for it, then aborts the upload if a part is missing.
-	defer close(chunks)
-
-	// IfMatch ties every part to the listed version (as the HeadObject before it): an object overwritten mid-copy
-	// fails with 412 rather than mixing two versions' bytes.
-	downloadInput := s3.GetObjectInput{
-		Bucket:  aws.String(rp.source.Host),
-		Key:     object.Key,
-		IfMatch: object.ETag,
-	}
-
-	// Parts of part bytes, the last one shorter (ranges are inclusive).
+// copyParts copies object, in parts of part bytes, to the multipart upload uploadID of key, and gives the parts to complete
+// it with. Each part is reported as progress. The first part that fails ends the copy: no more are read, and those in
+// flight are cancelled.
+func (rp *remoteCopy) copyParts(ctx context.Context, object types.Object, key, uploadID *string, part int64) ([]types.CompletedPart, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	size := aws.ToInt64(object.Size)
-	num := int32(1)
-	for first := int64(0); first < size; first += part {
-		last := min(first+part, size) - 1
-		downloadInput.Range = aws.String(fmt.Sprintf("bytes=%d-%d", first, last))
-
+	done := make([]types.CompletedPart, (size+part-1)/part)
+	var wg sync.WaitGroup
+	for i := range done {
 		rp.chunkThreads.acquire(1)
 		if err := expiredFor(rp.destSvc); err != nil { // no part can be uploaded any more, so none is downloaded
+			cancel(fmt.Errorf("not copied: %w", err))
+		}
+		if ctx.Err() != nil {
 			rp.chunkThreads.release(1)
-			src := s3URI(rp.source.Host, aws.ToString(object.Key))
-			rp.errors <- copyError{error: fmt.Errorf("%s: not copied: %w", src, err), src: src}
-			return
-		}
-
-		// The downloader's client: the source's.
-		resp, err := rp.svc.GetObject(context.Background(), &downloadInput)
-
-		if err != nil {
-			rp.chunkThreads.release(1)
-			rp.errors <- copyError{error: err, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
-				size: aws.ToInt64(object.Size)}
-			return
-		}
-
-		chunks <- chunk{
-			buffer: resp.Body,
-			start:  first,
-			finish: last,
-			num:    num,
-		}
-		num++
-	}
-}
-
-// uploadChunk uploads one part. input is a copy for this part alone: the parts upload at once.
-func (rp *remoteCopy) uploadChunk(input s3.UploadPartInput, chunk chunk, cmu *types.CompletedMultipartUpload, wg *sync.WaitGroup) {
-
-	defer wg.Done()
-	defer rp.chunkThreads.release(1)
-	defer func() { _ = chunk.buffer.Close() }()
-
-	buffer, err := io.ReadAll(chunk.buffer)
-	if err != nil {
-		rp.errors <- copyError{error: err}
-		return
-	}
-
-	writer := bytes.NewReader(buffer)
-
-	input.Body = writer
-	input.PartNumber = aws.Int32(chunk.num)
-
-	// The uploader's client: the destination's.
-	resp, err := rp.destSvc.UploadPart(context.Background(), &input) // sends input.ChecksumAlgorithm, or the SDK's CRC32
-	if err != nil {
-		rp.errors <- copyError{error: err}
-		return
-	}
-	rp.rep.progress((chunk.finish - chunk.start) + 1)
-
-	cmu.Parts[chunk.num-1] = types.CompletedPart{
-		ETag:              resp.ETag,
-		PartNumber:        aws.Int32(chunk.num),
-		ChecksumCRC32:     resp.ChecksumCRC32, // the one the part was sent with; nil without a checksum
-		ChecksumCRC64NVME: resp.ChecksumCRC64NVME,
-	}
-
-}
-
-// uploadChunks uploads the parts as downloadChunks reads them, then completes the upload, or aborts it if a part is
-// missing. Each part uploaded is reported as progress; the object is reported done, with object's size, once the upload
-// is complete.
-func (rp *remoteCopy) uploadChunks(object types.Object, bucket *string, key *string, uploadID *string, chunks chan chunk, parts int64) {
-
-	var wg sync.WaitGroup
-
-	var cmu types.CompletedMultipartUpload
-	cmu.Parts = make([]types.CompletedPart, parts)
-
-	input := s3.UploadPartInput{
-		Bucket:   aws.String(rp.dest.Host),
-		Key:      key,
-		UploadId: uploadID,
-	}
-	var checksumType types.ChecksumType
-	if fullObjectChecksums(rp.destSvc, rp.dest.Host) { // as remoteCopyObject created the upload
-		input.ChecksumAlgorithm, checksumType = types.ChecksumAlgorithmCrc64nvme, types.ChecksumTypeFullObject
-	}
-
-	for chunk := range chunks {
-		wg.Add(1)
-		go rp.uploadChunk(input, chunk, &cmu, &wg)
-	}
-
-	wg.Wait()
-
-	// check to see if all parts are here.   If they are not there must have been an error so abort the multipart upload
-	ok := true
-	for i := int64(0); i < parts; i++ {
-		if cmu.Parts[i].PartNumber == nil {
-			ok = false
 			break
 		}
-	}
-
-	var err error
-
-	if ok {
-		// Under --no-clobber, writeOnce sends If-None-Match: * on the Complete; to an endpoint that answers 501 it heads
-		// the destination and sends it again without the condition only if it isn't there. A 412 with the destination
-		// there, or its HEAD refused (403), counts as kept: the Complete carries no source condition.
-		var kept bool
-		kept, err = rp.writeOnce(aws.ToString(key), false, func(ifNoneMatch *string) error {
-			_, err := rp.destSvc.CompleteMultipartUpload(context.Background(), &s3.CompleteMultipartUploadInput{
-				MultipartUpload: &cmu,
-				Bucket:          bucket,
-				Key:             key,
-				UploadId:        uploadID,
-				IfNoneMatch:     ifNoneMatch,
-				ChecksumType:    checksumType,
-			})
-			return err
-		})
-		if err != nil || kept {
-			// A Complete that failed or was refused leaves the upload and its parts: abort it, or they're stored (and
-			// billed) for good.
-			_, abortErr := rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
-				Bucket: bucket, Key: key, UploadId: uploadID})
-			if err != nil && abortErr != nil {
-				err = errors.Join(err, &abortFailed{uploadID: aws.ToString(uploadID), err: abortErr})
+		wg.Go(func() {
+			defer rp.chunkThreads.release(1)
+			first := int64(i) * part // the last part is shorter (ranges are inclusive)
+			var err error
+			if done[i], err = rp.copyPart(ctx, object, key, uploadID, int32(i+1), first, min(first+part, size)-1); err != nil {
+				cancel(err)
 			}
-		}
-		if kept {
-			size := aws.ToInt64(object.Size)
-			rp.rep.done(objectEvent{op: opKept, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
-				dst: s3URI(rp.dest.Host, aws.ToString(key)), bytes: size, reported: size})
-			return
-		}
-
-	} else {
-		_, err = rp.destSvc.AbortMultipartUpload(context.Background(), &s3.AbortMultipartUploadInput{
-			Bucket:   bucket,
-			Key:      key,
-			UploadId: uploadID,
 		})
-		if err != nil {
-			err = &abortFailed{uploadID: aws.ToString(uploadID), err: err}
-		}
 	}
+	wg.Wait()
+	return done, context.Cause(ctx)
+}
 
+// copyPart copies bytes first to last of object as part num of the upload.
+func (rp *remoteCopy) copyPart(ctx context.Context, object types.Object, key, uploadID *string, num int32, first, last int64) (types.CompletedPart, error) {
+	// The source's client. Every part is of the listed version (as the HeadObject before it): an object overwritten
+	// mid-copy fails with 412 rather than mixing two versions' bytes.
+	body, err := fetchPart(ctx, rp.svc, rp.source.Host, aws.ToString(object.Key), object.ETag, first, last)
 	if err != nil {
-		rp.errors <- copyError{error: rp.withLeftover(aws.ToString(key), err)}
-		return
+		return types.CompletedPart{}, err
 	}
-	if ok {
-		size := aws.ToInt64(object.Size)
-		rp.rep.done(objectEvent{op: opCopy, src: s3URI(rp.source.Host, aws.ToString(object.Key)),
-			dst: s3URI(rp.dest.Host, aws.ToString(key)), bytes: size, reported: size})
+	input := s3.UploadPartInput{
+		Bucket:     aws.String(rp.dest.Host),
+		Key:        key,
+		UploadId:   uploadID,
+		PartNumber: aws.Int32(num),
+		Body:       bytes.NewReader(body),
 	}
+	if fullObjectChecksums(rp.destSvc, rp.dest.Host) { // as remoteCopyObject created the upload
+		input.ChecksumAlgorithm = types.ChecksumAlgorithmCrc64nvme
+	}
+	resp, err := rp.destSvc.UploadPart(ctx, &input) // sends input.ChecksumAlgorithm, or the SDK's CRC32
+	if err != nil {
+		return types.CompletedPart{}, err
+	}
+	rp.rep.progress(last - first + 1)
+	return types.CompletedPart{
+		ETag:              resp.ETag,
+		PartNumber:        aws.Int32(num),
+		ChecksumCRC32:     resp.ChecksumCRC32, // the one the part was sent with; nil without a checksum
+		ChecksumCRC64NVME: resp.ChecksumCRC64NVME,
+	}, nil
+}
+
+// complete completes the upload of parts. kept is writeOnce's: --no-clobber found the destination there.
+func (rp *remoteCopy) complete(ctx context.Context, key, uploadID *string, parts []types.CompletedPart) (kept bool, err error) {
+	var checksumType types.ChecksumType
+	if fullObjectChecksums(rp.destSvc, rp.dest.Host) { // as remoteCopyObject created the upload
+		checksumType = types.ChecksumTypeFullObject
+	}
+	// Under --no-clobber, writeOnce sends If-None-Match: * on the Complete; to an endpoint that answers 501 it heads
+	// the destination and sends it again without the condition only if it isn't there. A 412 with the destination
+	// there, or its HEAD refused (403), counts as kept: the Complete carries no source condition.
+	return rp.writeOnce(aws.ToString(key), false, func(ifNoneMatch *string) error {
+		_, err := rp.destSvc.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+			MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+			Bucket:          aws.String(rp.dest.Host),
+			Key:             key,
+			UploadId:        uploadID,
+			IfNoneMatch:     ifNoneMatch,
+			ChecksumType:    checksumType,
+		})
+		return err
+	})
+}
+
+// copyInParts copies object to params' key as a multipart upload in parts of part bytes. An upload that isn't completed,
+// kept ones included, is aborted, or its parts would be stored (and billed) for good.
+func (rp *remoteCopy) copyInParts(ctx context.Context, object types.Object, params *s3.CreateMultipartUploadInput, part int64) (kept bool, err error) {
+	resp, err := rp.destSvc.CreateMultipartUpload(ctx, params)
+	if err != nil {
+		return false, err
+	}
+	parts, err := rp.copyParts(ctx, object, params.Key, resp.UploadId, part)
+	if err == nil {
+		kept, err = rp.complete(ctx, params.Key, resp.UploadId, parts)
+	}
+	if err == nil && !kept {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), streamAbortTimeout) // an interrupt has cancelled ctx
+	defer cancel()
+	_, abortErr := rp.destSvc.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+		Bucket: params.Bucket, Key: params.Key, UploadId: resp.UploadId})
+	if err != nil && abortErr != nil {
+		err = errors.Join(err, &abortFailed{uploadID: aws.ToString(resp.UploadId), err: abortErr})
+	}
+	return kept, err
 }
 
 // copySingleOperationWithDestinationProfile copies an object of up to one part to the destination profile's bucket:
@@ -261,8 +186,10 @@ func (rp *remoteCopy) copySingleOperationWithDestinationProfile(object types.Obj
 	kept, err := rp.writeOnce(aws.ToString(input.Key), false, func(ifNoneMatch *string) error {
 		input.Body = bytes.NewReader(buf.Bytes())
 		input.IfNoneMatch = ifNoneMatch
-		_, err := rp.uploadManager.UploadObject(context.Background(), &input)
-		return err
+		return rp.interruptible(aws.ToString(input.Key), func(ctx context.Context) error {
+			_, err := rp.uploadManager.UploadObject(ctx, &input)
+			return err
+		})
 	})
 	if err != nil {
 		rp.errors <- copyError{error: rp.withLeftover(aws.ToString(input.Key), err)}
@@ -359,22 +286,24 @@ func (rp *remoteCopy) remoteCopyObject(object types.Object) {
 	params.Bucket = aws.String(rp.dest.Host)
 	params.Key = aws.String(destKey)
 
-	// Create the multipart
-	resp, err := rp.destSvc.CreateMultipartUpload(context.Background(), params)
+	src, size := s3URI(rp.source.Host, aws.ToString(object.Key)), aws.ToInt64(object.Size)
+	err = rp.interruptible(destKey, func(ctx context.Context) (err error) {
+		kept, err = rp.copyInParts(ctx, object, params, rp.sizes.remotePartSize(size))
+		return err
+	})
 	if err != nil {
-		rp.errors <- copyError{error: err}
+		var left *abortFailed
+		if rp.skipArchived && archivedCount(err) > 0 && errors.As(err, &left) { // skipped, but not the upload it left
+			rp.errors <- copyError{error: fmt.Errorf("%s: %w", src, rp.withLeftover(destKey, left))}
+		}
+		rp.errors <- copyError{error: fmt.Errorf("%s: %w", src, rp.withLeftover(destKey, err)), src: src, size: size}
 		return
 	}
-
-	part := rp.sizes.remotePartSize(aws.ToInt64(object.Size))
-	parts := (aws.ToInt64(object.Size) + part - 1) / part
-
-	chunks := make(chan chunk, 20)
-
-	go rp.downloadChunks(object, part, chunks)
-
-	rp.uploadChunks(object, params.Bucket, params.Key, resp.UploadId, chunks, parts)
-
+	op := opCopy
+	if kept {
+		op = opKept
+	}
+	rp.rep.done(objectEvent{op: op, src: src, dst: s3URI(rp.dest.Host, destKey), bytes: size, reported: size})
 }
 
 func (rp *remoteCopy) remoteCopy() {
