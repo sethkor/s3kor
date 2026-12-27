@@ -13,8 +13,10 @@ import (
 	"hash"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -336,6 +338,60 @@ func TestUnevenParts(t *testing.T) {
 	} {
 		if got, why := Objects(tt.src, "b", "k", tt.dst, "b", "k"); got != tt.want {
 			t.Errorf("two objects, %s: %v (%q), want %v", tt.name, got, why, tt.want)
+		}
+	}
+}
+
+// countedHeader counts the HeadObjects of single parts.
+type countedHeader struct {
+	partsHeader
+	reads *atomic.Int64
+}
+
+func (c countedHeader) HeadObject(ctx context.Context, in *s3.HeadObjectInput, fns ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	if in.PartNumber != nil {
+		c.reads.Add(1)
+	}
+	return c.partsHeader.HeadObject(ctx, in, fns...)
+}
+
+// Telling whether two values that differ are of the same parts doesn't read up to 10,000 parts' sizes: parts that differ,
+// as they mostly do towards the end, are found in a few, and past maxPartChecks the answer is unknown.
+func TestPartReadsBounded(t *testing.T) {
+	parts := func(n int, last ...int64) []int64 {
+		p := slices.Repeat([]int64{2}, n)
+		copy(p[n-len(last):], last)
+		return p
+	}
+	for _, tt := range []struct {
+		name  string
+		n     int
+		last  []int64 // the sizes of the object's last parts; the others are 2, as all of the other side's are
+		want  Result
+		reads int64 // the most
+	}{
+		{"1,000 parts", 1000, nil, Differs, 2000},
+		{"1,001 parts", 1001, nil, Unknown, 2},
+		{"10,000 parts", 10000, nil, Unknown, 2},
+		{"1,000 parts, uneven", 1000, []int64{3, 1}, Unknown, 100},
+	} {
+		data := strings.Repeat("a", 2*tt.n)
+		edited := "b" + data[1:]
+		path := filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var reads atomic.Int64
+		object := countedHeader{newPartsHeader(edited, parts(tt.n, tt.last...)...), &reads}
+		if got, why := FileAndObject(object, path, int64(len(data)), "b", "k"); got != tt.want || reads.Load() > tt.reads {
+			t.Errorf("a file and an object, %s: %v (%q) in %d reads, want %v in at most %d", tt.name, got, why, reads.Load(),
+				tt.want, tt.reads)
+		}
+		reads.Store(0)
+		other := countedHeader{newPartsHeader(data, parts(tt.n)...), &reads}
+		if got, why := Objects(object, "b", "k", other, "b", "k"); got != tt.want || reads.Load() > tt.reads {
+			t.Errorf("two objects, %s: %v (%q) in %d reads, want %v in at most %d", tt.name, got, why, reads.Load(), tt.want,
+				tt.reads)
 		}
 	}
 }

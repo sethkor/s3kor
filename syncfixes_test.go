@@ -294,3 +294,73 @@ func TestWalkFileEnds(t *testing.T) {
 		t.Errorf("%d goroutines after %d walks, %d before", after, walks, before)
 	}
 }
+
+// A sync or cp -r into its own source is refused where one of the two is named by an access point alias too. Only a copy
+// that such an alias could nest costs the listings that tell.
+func TestNestedCopyAccessPointAlias(t *testing.T) {
+	const alias = "acc-hrzrlukc5m36ft7okagglf3gmwluquse1b-s3alias"
+	const day1, day2 = "2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z"
+	objects := []stubObject{{"p/a", day1}, {"x", day1}}
+	for _, tc := range []struct {
+		source, dest string
+		atDest       []stubObject
+		denied       bool // the destination can't be listed
+		refused      bool
+		lists        int // of the destination by cp -r
+	}{
+		{"s3://bucket/", "s3://" + alias + "/backup/", objects, false, true, 1},
+		{"s3://" + alias + "/", "s3://bucket/backup/", objects, false, true, 1},
+		{"s3://" + alias + "/p/", "s3://bucket/p/old/", objects, false, true, 1},
+		{"s3://bucket/", "s3://" + alias + "/backup/", []stubObject{{"p/a", day2}, {"y", day1}}, false, false, 1}, // another bucket's
+		{"s3://bucket/", "s3://" + alias + "/backup/", nil, false, false, 1},                                      // an empty one's
+		{"s3://bucket/", "s3://" + alias + "/backup/", objects, true, false, 0},
+		{"s3://bucket/p/", "s3://" + alias + "/q/", objects, false, false, 0},
+		{"s3://bucket/p/", "s3://" + alias + "/p/", objects, false, false, 0},
+		{"s3://bucket/", "s3://other/backup/", objects, false, false, 0},
+	} {
+		src, dst := strings.Split(tc.source, "/")[2], strings.Split(tc.dest, "/")[2]
+		for _, name := range []string{"cp -r", "sync"} {
+			if tc.denied && name == "sync" {
+				continue // it needs the destination's listing
+			}
+			stub := &bucketsStub{buckets: map[string][]stubObject{src: objects, dst: tc.atDest}}
+			serve := stub.client()
+			client := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+				if tc.denied && strings.HasPrefix(r.URL.Host, dst+".") && r.URL.Query().Has("list-type") {
+					resp := okResponse(s3Error("AccessDenied"))
+					resp.StatusCode = http.StatusForbidden
+					return resp, nil
+				}
+				return serve(r)
+			})
+			sess, rec := offlineSessionWith(t, client), &recordingReporter{}
+			var err error
+			if name == "sync" {
+				var sy *BucketSyncer
+				if sy, err = NewSync(false, tc.source, tc.dest, 2, rec, sess, uploadTemplate(), "", false); err == nil {
+					waitOrFail(t, func() { err = sy.sync() })
+				}
+			} else {
+				var cp *BucketCopier
+				if cp, err = NewBucketCopier(false, tc.source, tc.dest, 2, rec, sess, uploadTemplate(), "", true, false); err == nil {
+					waitOrFail(t, func() { err = cp.copy() })
+				}
+			}
+			switch {
+			case tc.refused && (exitCode(err) != exitUsage || len(stub.copied) != 0):
+				t.Errorf("%s %s %s: %v, copied %q; want it refused", name, tc.source, tc.dest, err, stub.copied)
+			case !tc.refused && (err != nil || len(stub.copied) == 0):
+				t.Errorf("%s %s %s: %v, copied %q; want it done", name, tc.source, tc.dest, err, stub.copied)
+			}
+			lists := 0
+			for _, p := range stub.prefixes {
+				if strings.HasPrefix(p, dst+"/") {
+					lists++
+				}
+			}
+			if name == "cp -r" && lists != tc.lists {
+				t.Errorf("%s %s %s: %d listings of the destination, want %d", name, tc.source, tc.dest, lists, tc.lists)
+			}
+		}
+	}
+}

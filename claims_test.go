@@ -332,3 +332,101 @@ func TestFoldsCase(t *testing.T) {
 		t.Errorf("foldsCase: %v from a file made, %v from one there; want %v", made, there, want)
 	}
 }
+
+// Of two keys that differ only in case, in a folder that ignores it, the one spelled as the file there is named gets it,
+// whichever is reached first, so the first run settles it and later ones agree.
+func TestDownloadKeepsNameOnDisk(t *testing.T) {
+	probe := t.TempDir()
+	writeTree(t, probe, []string{"Name"})
+	if !exists(filepath.Join(probe, "nAME")) {
+		t.Skip("this file system keeps names that differ in case apart")
+	}
+	leaveOut := &selectFlags{rules: []filterRule{{pattern: "report.txt", glob: mustGlob(t, "report.txt", true)}}}
+	for _, run := range linkRuns {
+		for _, tc := range []struct {
+			name       string
+			keys       []string
+			there      string // the file there before the first run
+			want       string // the key that gets it; "" for either
+			sel        *selectFlags
+			refused    int
+			headsAtEnd int // HeadObjects in a second run of sync; -1 for any
+		}{
+			{"the later", []string{"Report.txt", "report.txt"}, "report.txt", "report.txt", nil, 1, 1},
+			{"the first", []string{"Report.txt", "report.txt"}, "Report.txt", "Report.txt", nil, 1, 1},
+			{"the later folder", []string{"P/x", "p/x"}, "p/x", "p/x", nil, 1, 1},
+			{"the first folder", []string{"P/x", "p/x"}, "P/x", "P/x", nil, 1, 1},
+			{"left out", []string{"Report.txt", "report.txt"}, "report.txt", "Report.txt", leaveOut, 0, 0},
+			{"not a key's", []string{"Report.txt", "report.txt"}, "REPORT.txt", "", nil, 1, -1},
+			{"no other", []string{"P/x", "a"}, "p/x", "P/x", nil, 0, 0},
+			{"both as named", []string{"Report.txt", "a"}, "Report.txt", "Report.txt", nil, 0, 0},
+		} {
+			dest := t.TempDir()
+			writeTree(t, dest, []string{tc.there})
+			file := filepath.Join(dest, filepath.FromSlash(tc.there))
+			if err := os.WriteFile(file, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stub := newClaimStub(tc.keys...)
+			var opts []copierOption
+			if tc.sel != nil {
+				opts = append(opts, withSelection(tc.sel))
+			}
+			if tc.want != "" && tc.refused > 0 {
+				rec, err := claimRun(t, run, "s3://bucket/", dest, stub, append(opts, dryRunOption)...)
+				oneRefused(t, run+" --dry-run, "+tc.name, rec, err, tc.keys...)
+				if got := opsOf(rec, opDownload); len(got) != 1 || !strings.Contains(got[0], "s3://bucket/"+tc.want) {
+					t.Errorf("%s --dry-run, %s: would download %q, want %s", run, tc.name, got, tc.want)
+				}
+			}
+			for i := range 2 {
+				name := fmt.Sprintf("%s, %s, run %d", run, tc.name, i+1)
+				stub.heads = 0
+				rec, err := claimRun(t, run, "s3://bucket/", dest, stub, opts...)
+				if tc.refused > 0 {
+					oneRefused(t, name, rec, err, tc.keys...)
+				} else if err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+				b, err := os.ReadFile(file)
+				if err != nil || tc.want != "" && string(b) != stub.keyByte(tc.want) {
+					t.Errorf("%s: the file has %q (%v), want %s's %q; names %q", name, b, err, tc.want,
+						stub.keyByte(tc.want), folderNamesIn(t, dest))
+				}
+				if i == 1 && run != "cp -r" && tc.headsAtEnd >= 0 && stub.heads != tc.headsAtEnd {
+					t.Errorf("%s: %d HeadObjects, want %d", name, stub.heads, tc.headsAtEnd)
+				}
+			}
+		}
+
+		// With nothing there, whichever the first run downloads stays.
+		dest := t.TempDir()
+		stub := newClaimStub("Report.txt", "report.txt")
+		var first []byte
+		for i := range 3 {
+			rec, err := claimRun(t, run, "s3://bucket/", dest, stub)
+			oneRefused(t, run, rec, err, "Report.txt", "report.txt")
+			b, err := os.ReadFile(filepath.Join(dest, "report.txt"))
+			if err != nil || i > 0 && string(b) != string(first) {
+				t.Errorf("%s, run %d: the file has %q (%v), want the first run's %q", run, i+1, b, err, first)
+			}
+			first = b
+		}
+	}
+}
+
+// The name a file has after another is renamed over it by a name that differs in case, which settles which key has it.
+func TestRenameOverCase(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, []string{"Report.txt", "temp"})
+	if !exists(filepath.Join(dir, "rEPORT.txt")) {
+		t.Skip("this file system keeps names that differ in case apart")
+	}
+	if err := renameOver(filepath.Join(dir, "temp"), filepath.Join(dir, "report.txt")); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"darwin": "Report.txt", "windows": "report.txt"}[runtime.GOOS]
+	if got := folderNamesIn(t, dir); len(got) != 1 || got[0] != want {
+		t.Errorf("the file is named %q, want %s", got, want)
+	}
+}

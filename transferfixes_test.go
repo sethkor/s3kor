@@ -543,3 +543,31 @@ func TestRenameExclusive(t *testing.T) {
 		t.Errorf("left %q, want %q", got, want)
 	}
 }
+
+// A second interrupt ends the run at once, though the first's removal of the temporary files hangs, as on a network share
+// that has gone.
+func TestSecondInterruptDuringRemoval(t *testing.T) {
+	if dir := os.Getenv(interruptDirEnv); dir != "" {
+		interrupts.catch()
+		unfinished.making.RLock() // the removal waits for this for ever
+		mark(dir, "ready")
+		p, err := os.FindProcess(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 50 {
+			time.Sleep(100 * time.Millisecond)
+			if err := p.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Fatal("still running after 50 interrupts")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no way to send another process a signal but Kill")
+	}
+	out, state := interruptedRun(t, "removal", t.TempDir())
+	if state.Exited() {
+		t.Errorf("exit %d, want the run ended by the second signal:\n%s", state.ExitCode(), out)
+	}
+}
