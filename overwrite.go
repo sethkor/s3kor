@@ -206,35 +206,6 @@ func (cp *BucketCopier) writeOnce(key string, sourceCondition bool, write func(i
 	return false, err
 }
 
-// createFile opens the download's local file, and says which file it made (made, "" if none), so a failed download
-// can remove it again. It creates it exclusively (O_EXCL); with --no-clobber a file that exists, made since keepFile
-// looked, is then never touched, and the error is os.ErrExist. Otherwise one that exists is opened without
-// truncating it: the download empties it at its first write (downloadFile). That open creates nothing, so a file
-// removed between the two opens, or a dangling link, isn't made by it and reported as one that was there
-// (https://github.com/sethkor/s3kor/issues/225): what the path names is then created exclusively, as made.
-func (cp *BucketCopier) createFile(path string) (f *os.File, made string, err error) {
-	if f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666); err == nil {
-		return f, path, nil
-	}
-	if cp.overwrite.noClobber || !errors.Is(err, os.ErrExist) {
-		return nil, "", err
-	}
-	if f, err = os.OpenFile(path, os.O_RDWR, 0); err == nil || !errors.Is(err, os.ErrNotExist) {
-		return f, "", err
-	}
-	// Gone since the first open, or a dangling link: create the file it names (a link's target, as os.Create did),
-	// so the link stays and only the file this download made is removed if it fails.
-	target := linkTarget(path)
-	if f, err = os.OpenFile(target, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666); err == nil {
-		return f, target, nil
-	}
-	if !errors.Is(err, os.ErrExist) {
-		return nil, "", err
-	}
-	f, err = os.OpenFile(path, os.O_RDWR, 0) // made by someone else since: one that was there
-	return f, "", err
-}
-
 // linkTarget is the path a chain of symbolic links starting at path ends at: path itself if it isn't a link. A chain
 // longer than 40 ends where it got to, which the system then refuses.
 func linkTarget(path string) string {

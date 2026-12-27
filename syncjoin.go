@@ -1130,6 +1130,10 @@ func (l localSide) read(rel string) []localEntry {
 	out := make([]localEntry, 0, len(dirEntries))
 	var gone error
 	for _, d := range dirEntries {
+		if isTempName(d.Name()) {
+			l.leaveOut(filepath.FromSlash(rel + d.Name()))
+			continue
+		}
 		info, err := d.Info()
 		if os.IsNotExist(err) {
 			gone = err

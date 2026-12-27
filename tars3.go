@@ -94,7 +94,7 @@ type tarUpload struct {
 
 // newArchive makes an archive to upload: its writer goes nowhere until uploadArchive gives it the upload's pipe.
 func (u *tarUpload) newArchive() (*tarArchive, error) {
-	archive, err := newTarArchive(io.Discard, nil, nil, u.spoolDirs)
+	archive, err := newTarArchive(io.Discard, nil, u.spoolDirs)
 	if err != nil {
 		return nil, err
 	}
@@ -333,8 +333,7 @@ func (e *tarEstimate) unusable() error {
 			"(up to %d are named): %s", e.refused, tarRefusalsShown, strings.Join(e.refusals, "; "))
 	}
 	if e.objects == 0 && e.archived == 0 {
-		return asSetupError(errors.New("not written: the source has no object to archive, so check its bucket, prefix " +
-			"and filters"))
+		return errNothingListed()
 	}
 	return nil
 }
