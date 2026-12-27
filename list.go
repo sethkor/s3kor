@@ -206,8 +206,10 @@ func (bl *BucketLister) listObjectVersions(exactMatch bool) error {
 		rl.keys(len(result.Versions), func(i int) string { return aws.ToString(result.Versions[i].Key) })
 		rl.keys(len(result.DeleteMarkers), func(i int) string { return aws.ToString(result.DeleteMarkers[i].Key) })
 		past := bounded && rl.stop(aws.ToString(result.NextKeyMarker))
-		if exactMatchKey != "" && aws.ToString(result.NextKeyMarker) > exactMatchKey {
-			past = true // S3 lists in key order, so a key before any that it starts (as undelete's eachKey)
+		if exactMatchKey != "" && !bl.serial && aws.ToString(result.NextKeyMarker) > exactMatchKey {
+			// S3 lists in key order, so a key before any that it starts (as undelete's eachKey). A store that
+			// --no-parallel-listing is given for may not.
+			past = true
 		}
 		if bl.sel != nil {
 			result.Versions = slices.DeleteFunc(result.Versions, func(v types.ObjectVersion) bool {
@@ -411,8 +413,8 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 }
 
 // listOnlyKey lists prefix a page at a time until it has given onlyKey, or a page is past it: a key sorts before every key
-// that it is a prefix of, and there may be any number of those. A directory bucket lists in no order, so there only the
-// key itself, or the listing's end, is the end.
+// that it is a prefix of, and there may be any number of those. A directory bucket lists in no order, and nor may a store
+// that --no-parallel-listing is given for, so there only the key itself, or the listing's end, is the end.
 func (bl *BucketLister) listOnlyKey(api s3.ListObjectsV2APIClient, prefix string, emit func([]types.Object)) error {
 	pages := newPager(api, s3.ListObjectsV2Input{Bucket: aws.String(bl.source.Host), Prefix: nonEmpty(prefix)})
 	for pages.more() {
@@ -426,7 +428,7 @@ func (bl *BucketLister) listOnlyKey(api s3.ListObjectsV2APIClient, prefix string
 		}
 		last := aws.ToString(page.Contents[n-1].Key) // before emit, which filters the page in place
 		emit(page.Contents)
-		if bl.onlyKeyFound.Load() || last > bl.onlyKey && !isDirectoryBucket(bl.source.Host) {
+		if bl.onlyKeyFound.Load() || last > bl.onlyKey && !bl.serial && !isDirectoryBucket(bl.source.Host) {
 			return nil
 		}
 	}

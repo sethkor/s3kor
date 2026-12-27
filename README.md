@@ -890,7 +890,8 @@ directory buckets always list everything under the prefix.
 
 **`--no-parallel-listing`** turns all of this off: each listing goes one page at a time, while copies, deletes and
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
-parallel, or for making fewer requests at once. `cp`, `mv`, `rm`, `rb` (for `--force`), `sync`,
+parallel, or for making fewer requests at once. With it, `cp` and `mv` of one key list on until they find it, and `rm --all-versions`
+of one key lists everything the key is a prefix of, rather than stop where key order says that the key is past. `cp`, `mv`, `rm`, `rb` (for `--force`), `sync`,
 `compare`, `restore` and `du` take it.
 `sync` and `compare` list the two sides at the same time, a page at a time each, and still join them as they list them,
 which needs key order too: for a store without it, give `--no-merge-join` as well
