@@ -3,7 +3,7 @@ services:
   # CI's integration test servers (ci.yml, integration-backend), and for a local run: CONTRIBUTING.md, "Integration
   # tests". Its default command, `weed mini -dir=/data`, serves S3 on 8333 and creates the access key from the env.
   seaweedfs:
-    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
     ports: ["127.0.0.1:8333:8333"]
     environment: # a test key for a throwaway server, not a secret
       AWS_ACCESS_KEY_ID: s3kor-test
