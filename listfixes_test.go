@@ -271,7 +271,7 @@ func TestDeleteControlCharactersInOrder(t *testing.T) {
 		in := &s3.DeleteObjectsInput{Bucket: aws.String("bkt"), Delete: &types.Delete{Objects: []types.ObjectIdentifier{
 			{Key: aws.String("\x01a"), VersionId: aws.String("old")}, {Key: aws.String("\x01a"), VersionId: aws.String("new")},
 			{Key: aws.String("\x01b"), VersionId: aws.String("new")}}}}
-		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteRetryer(newDeleteLimit(1)),
+		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteLimit(1),
 			inOrder)
 		if err != nil || len(out.Errors) != 1 {
 			t.Errorf("in order %v: %+v, %v, want one key's error", inOrder, out, err)
@@ -300,7 +300,7 @@ func TestDeleteControlCharactersRetries(t *testing.T) {
 		for _, key := range []string{"a\x01", "b\x01", "c\x01"} {
 			in.Delete.Objects = append(in.Delete.Objects, types.ObjectIdentifier{Key: aws.String(key)})
 		}
-		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteRetryer(newDeleteLimit(1)), false)
+		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteLimit(1), false)
 		if err != nil || len(out.Errors) != 0 {
 			t.Errorf("error %v, failures %+v after %v tries; want none", err, out, tries)
 		}
@@ -495,4 +495,244 @@ func TestInXML(t *testing.T) {
 			t.Errorf("inXML(%q) = %v, want %v", s, !want, want)
 		}
 	}
+}
+
+// namesS3 answers every listing with all of keys on one page that says EncodingType=url when asked to, encoded or, as a
+// store with that bug, not.
+func namesS3(keys []string, encodes bool) *fakeS3 {
+	return &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		q := r.URL.Query()
+		name, encoding := func(s string) string { return s }, ""
+		if q.Get("encoding-type") == "url" {
+			encoding = "<EncodingType>url</EncodingType>"
+			if encodes {
+				name = url.QueryEscape
+			}
+		}
+		result, open, end := "ListBucketResult", "<Contents><Key>", "</Key><Size>1</Size></Contents>"
+		switch {
+		case q.Has("versions"):
+			result, open, end = "ListVersionsResult", "<Version><Key>", "</Key><VersionId>v</VersionId><Size>1</Size></Version>"
+		case q.Has("uploads"):
+			result, open, end = "ListMultipartUploadsResult", "<Upload><Key>", "</Key><UploadId>u</UploadId></Upload>"
+		}
+		var b strings.Builder
+		for _, k := range keys {
+			b.WriteString(open + name(k) + end)
+		}
+		return 200, nil, "<" + result + "><IsTruncated>false</IsTruncated>" + encoding + b.String() + "</" + result + ">"
+	}}
+}
+
+// A store that says EncodingType=url but sends the names as they are has them read as they are: decoded, a+b would be the
+// key "a b". It is asked once, by a listing without the encoding, and only where an endpoint is set: AWS isn't asked.
+func TestListNamesNotEncoded(t *testing.T) {
+	list := map[string]func(*s3.Client) ([]string, error){
+		"objects": func(svc *s3.Client) (keys []string, err error) {
+			out, err := svc.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: aws.String("bkt")})
+			if err == nil {
+				for _, o := range out.Contents {
+					keys = append(keys, aws.ToString(o.Key))
+				}
+			}
+			return keys, err
+		},
+		"versions": func(svc *s3.Client) (keys []string, err error) {
+			out, err := svc.ListObjectVersions(t.Context(), &s3.ListObjectVersionsInput{Bucket: aws.String("bkt")})
+			if err == nil {
+				for _, o := range out.Versions {
+					keys = append(keys, aws.ToString(o.Key))
+				}
+			}
+			return keys, err
+		},
+		"uploads": func(svc *s3.Client) (keys []string, err error) {
+			out, err := svc.ListMultipartUploads(t.Context(), &s3.ListMultipartUploadsInput{Bucket: aws.String("bkt")})
+			if err == nil {
+				for _, o := range out.Uploads {
+					keys = append(keys, aws.ToString(o.Key))
+				}
+			}
+			return keys, err
+		},
+	}
+	for _, tc := range []struct {
+		name           string
+		keys           []string
+		encodes, aws   bool
+		wantedRequests int // for two listings
+	}{
+		{"not encoded", []string{"a b", "a+b", "x%41"}, false, false, 3},
+		{"not encoded, nothing but a pair", []string{"a b", "a+b"}, false, false, 3},
+		{"encoded, a pair", []string{"a b", "a+b"}, true, false, 3},
+		{"not encoded, and not decodable", []string{"100%"}, false, false, 3},
+		{"encoded", []string{"a b", "a+b", "x%41", "100%"}, true, false, 3},
+		{"encoded, AWS", []string{"a b", "a+b", "x%41", "100%"}, true, true, 2},
+		{"names that encoding leaves alone", []string{"a", "b"}, true, false, 2},
+	} {
+		for kind, keys := range list {
+			t.Run(tc.name+", "+kind, func(t *testing.T) {
+				fake := namesS3(tc.keys, tc.encodes)
+				sess := offlineSessionWith(t, fake)
+				if !tc.aws {
+					sess.endpoint = aws.String("http://s3.example.test")
+				}
+				svc := sess.s3Client()
+				for range 2 {
+					if got, err := keys(svc); err != nil || !slices.Equal(got, tc.keys) {
+						t.Errorf("listed %q, error %v, want %q", got, err, tc.keys)
+					}
+				}
+				if len(fake.calls) != tc.wantedRequests {
+					t.Errorf("%d requests, want %d: %q", len(fake.calls), tc.wantedRequests, fake.calls)
+				}
+			})
+		}
+	}
+}
+
+// A store that encodes the keys, but sends back the request's own prefix as it is, has them decoded.
+func TestListNamesEchoedPrefix(t *testing.T) {
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		name, encoding := func(s string) string { return s }, ""
+		if r.URL.Query().Get("encoding-type") == "url" {
+			name, encoding = url.QueryEscape, "<EncodingType>url</EncodingType>"
+		}
+		return 200, nil, "<ListBucketResult><IsTruncated>false</IsTruncated><Prefix>a+b/100%</Prefix><StartAfter>a+b/1</StartAfter>" +
+			encoding + "<Contents><Key>" + name("a+b/100%") + "</Key></Contents></ListBucketResult>"
+	}}
+	sess := offlineSessionWith(t, fake)
+	sess.endpoint = aws.String("http://s3.example.test")
+	out, err := sess.s3Client().ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: aws.String("bkt")})
+	if err != nil || len(out.Contents) != 1 || aws.ToString(out.Contents[0].Key) != "a+b/100%" {
+		t.Errorf("listed %+v, error %v, want a+b/100%%", out, err)
+	}
+}
+
+// A check that failed or was stopped fails its listing, and settles nothing for the next; one that failed because XML
+// can't carry a name shows that the store encodes.
+func TestListNamesCheckFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		status       int
+		fails        bool
+		want         string // the key of the listing after it
+	}{
+		{"refused", s3Error("AccessDenied"), 403, true, "a+b"},
+		{"cut short", "<ListBucketResult><Contents>", 200, true, "a+b"},
+		{"unreadable", "<ListBucketResult><Contents><Key>&#x1;</Key></Contents></ListBucketResult>", 200, false, "a b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, plain := namesS3([]string{"a+b"}, false), 0
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				if r.URL.Query().Get("encoding-type") == "" {
+					if plain++; plain == 1 {
+						return tc.status, nil, tc.answer
+					}
+				}
+				return store.answer(r)
+			}}
+			sess := offlineSessionWith(t, fake)
+			sess.endpoint = aws.String("http://s3.example.test")
+			svc := sess.s3Client()
+			in := &s3.ListObjectsV2Input{Bucket: aws.String("bkt")}
+			if _, err := svc.ListObjectsV2(t.Context(), in); (err != nil) != tc.fails {
+				t.Errorf("the first listing: error %v, want one: %v", err, tc.fails)
+			}
+			out, err := svc.ListObjectsV2(t.Context(), in)
+			if err != nil || len(out.Contents) != 1 || aws.ToString(out.Contents[0].Key) != tc.want {
+				t.Errorf("the next: %+v, error %v, want %q", out, err, tc.want)
+			}
+		})
+	}
+}
+
+// A listing that waits for another's check ends when it is stopped.
+func TestListNamesCheckStopped(t *testing.T) {
+	asked, answer := make(chan struct{}), make(chan struct{})
+	store := namesS3([]string{"a+b"}, false)
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		if r.URL.Query().Get("encoding-type") == "" {
+			close(asked)
+			<-answer
+		}
+		return store.answer(r)
+	}}
+	sess := offlineSessionWith(t, fake)
+	sess.endpoint = aws.String("http://s3.example.test")
+	svc := sess.s3Client()
+	in := &s3.ListObjectsV2Input{Bucket: aws.String("bkt")}
+	first := make(chan error)
+	go func() {
+		_, err := svc.ListObjectsV2(context.Background(), in)
+		first <- err
+	}()
+	select {
+	case <-asked:
+	case err := <-first:
+		t.Fatalf("the first listing ended with no check: error %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := svc.ListObjectsV2(ctx, in); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the one that waits: error %v, want it stopped", err)
+	}
+	close(answer)
+	if err := <-first; err != nil {
+		t.Errorf("the first: %v", err)
+	}
+}
+
+// A key deleted on its own tells the limit of deletes at once how it ended, as a DeleteObjects does: taken after a
+// throttled attempt, it counts towards the next round, and throttled for good, it halves the limit.
+func TestDeleteAloneTellsLimit(t *testing.T) {
+	for _, key := range []string{"a", "a\x01"} { // in a DeleteObjects, and on its own
+		t.Run(fmt.Sprintf("taken, %q", key), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tries := 0
+				fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) {
+					time.Sleep(time.Second) // so that the limit is cut after the first attempt was sent
+					if tries++; tries == 1 {
+						return 503, http.Header{"X-Amz-Request-Id": {"r"}}, s3Error("SlowDown")
+					}
+					return 200, nil, "<DeleteResult></DeleteResult>"
+				}}
+				limit := newDeleteLimit(deleteBatchesAtStart)
+				deleteWithLimit(t, fake, limit, key)
+				if limit.limit != 2 || tries != 2 { // 3, halved to 1, and one more after a round of one
+					t.Errorf("limit %d after %d tries, want 2 after 2", limit.limit, tries)
+				}
+			})
+		})
+	}
+	t.Run("throttled for good", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var limit *deleteLimit
+			tries := 0
+			fake := &fakeS3{}
+			fake.answer = func(*http.Request) (int, http.Header, string) {
+				if tries++; tries == deleteMaxAttempts { // others have raised it since the attempt before
+					limit.mu.Lock()
+					limit.limit = 8
+					limit.mu.Unlock()
+				}
+				return 503, http.Header{"X-Amz-Request-Id": {"r"}}, s3Error("SlowDown")
+			}
+			limit = newDeleteLimit(deleteBatchesAtStart)
+			deleteWithLimit(t, fake, limit, "a\x01")
+			if limit.limit != 4 || tries != deleteMaxAttempts {
+				t.Errorf("limit %d after %d tries, want 8 halved after %d", limit.limit, tries, deleteMaxAttempts)
+			}
+		})
+	})
+}
+
+// deleteWithLimit has rm delete key in a place of limit's.
+func deleteWithLimit(t *testing.T, fake *fakeS3, limit *deleteLimit, key string) {
+	t.Helper()
+	bd := &BucketDeleter{source: url.URL{Scheme: "s3", Host: "bkt"}, rep: &recordingReporter{},
+		svc: offlineSessionWith(t, fake).s3Client(), errors: make(chan deleteError, 1)}
+	bd.wg.Add(1)
+	limit.acquire()
+	bd.deleteObjects(limit)([]types.ObjectIdentifier{{Key: aws.String(key)}})
 }
