@@ -177,8 +177,9 @@ func (c *namesCheck) sentRaw(ctx context.Context, plain middleware.InitializeInp
 	return c.raw, nil
 }
 
-// setAside empties a listing's output, and gives the function that puts it back: the SDK reads each answer to one call
-// into the same output, and would add the second page's entries to the first's.
+// setAside empties a listing's output, and gives the function that puts it back. The SDK makes one output for a call, not
+// one for each answer (deserializeResponseMiddleware's, in service/s3 v1.119.2; older ones made one each), so the second
+// page's entries would be added to the first's: TestListNamesNotEncoded fails without this.
 func setAside(page any) func() {
 	switch page := page.(type) {
 	case *s3.ListObjectsV2Output:
