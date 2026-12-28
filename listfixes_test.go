@@ -563,6 +563,8 @@ func TestListNamesNotEncoded(t *testing.T) {
 		wantedRequests int // for two listings
 	}{
 		{"not encoded", []string{"a b", "a+b", "x%41"}, false, false, 3},
+		{"not encoded, nothing but a pair", []string{"a b", "a+b"}, false, false, 3},
+		{"encoded, a pair", []string{"a b", "a+b"}, true, false, 3},
 		{"not encoded, and not decodable", []string{"100%"}, false, false, 3},
 		{"encoded", []string{"a b", "a+b", "x%41", "100%"}, true, false, 3},
 		{"encoded, AWS", []string{"a b", "a+b", "x%41", "100%"}, true, true, 2},
@@ -586,6 +588,98 @@ func TestListNamesNotEncoded(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A store that encodes the keys, but sends back the request's own prefix as it is, has them decoded.
+func TestListNamesEchoedPrefix(t *testing.T) {
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		name, encoding := func(s string) string { return s }, ""
+		if r.URL.Query().Get("encoding-type") == "url" {
+			name, encoding = url.QueryEscape, "<EncodingType>url</EncodingType>"
+		}
+		return 200, nil, "<ListBucketResult><IsTruncated>false</IsTruncated><Prefix>a+b/100%</Prefix><StartAfter>a+b/1</StartAfter>" +
+			encoding + "<Contents><Key>" + name("a+b/100%") + "</Key></Contents></ListBucketResult>"
+	}}
+	sess := offlineSessionWith(t, fake)
+	sess.endpoint = aws.String("http://s3.example.test")
+	out, err := sess.s3Client().ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: aws.String("bkt")})
+	if err != nil || len(out.Contents) != 1 || aws.ToString(out.Contents[0].Key) != "a+b/100%" {
+		t.Errorf("listed %+v, error %v, want a+b/100%%", out, err)
+	}
+}
+
+// A check that failed or was stopped fails its listing, and settles nothing for the next; one that failed because XML
+// can't carry a name shows that the store encodes.
+func TestListNamesCheckFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		status       int
+		fails        bool
+		want         string // the key of the listing after it
+	}{
+		{"refused", s3Error("AccessDenied"), 403, true, "a+b"},
+		{"cut short", "<ListBucketResult><Contents>", 200, true, "a+b"},
+		{"unreadable", "<ListBucketResult><Contents><Key>&#x1;</Key></Contents></ListBucketResult>", 200, false, "a b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, plain := namesS3([]string{"a+b"}, false), 0
+			fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+				if r.URL.Query().Get("encoding-type") == "" {
+					if plain++; plain == 1 {
+						return tc.status, nil, tc.answer
+					}
+				}
+				return store.answer(r)
+			}}
+			sess := offlineSessionWith(t, fake)
+			sess.endpoint = aws.String("http://s3.example.test")
+			svc := sess.s3Client()
+			in := &s3.ListObjectsV2Input{Bucket: aws.String("bkt")}
+			if _, err := svc.ListObjectsV2(t.Context(), in); (err != nil) != tc.fails {
+				t.Errorf("the first listing: error %v, want one: %v", err, tc.fails)
+			}
+			out, err := svc.ListObjectsV2(t.Context(), in)
+			if err != nil || len(out.Contents) != 1 || aws.ToString(out.Contents[0].Key) != tc.want {
+				t.Errorf("the next: %+v, error %v, want %q", out, err, tc.want)
+			}
+		})
+	}
+}
+
+// A listing that waits for another's check ends when it is stopped.
+func TestListNamesCheckStopped(t *testing.T) {
+	asked, answer := make(chan struct{}), make(chan struct{})
+	store := namesS3([]string{"a+b"}, false)
+	fake := &fakeS3{answer: func(r *http.Request) (int, http.Header, string) {
+		if r.URL.Query().Get("encoding-type") == "" {
+			close(asked)
+			<-answer
+		}
+		return store.answer(r)
+	}}
+	sess := offlineSessionWith(t, fake)
+	sess.endpoint = aws.String("http://s3.example.test")
+	svc := sess.s3Client()
+	in := &s3.ListObjectsV2Input{Bucket: aws.String("bkt")}
+	first := make(chan error)
+	go func() {
+		_, err := svc.ListObjectsV2(context.Background(), in)
+		first <- err
+	}()
+	select {
+	case <-asked:
+	case err := <-first:
+		t.Fatalf("the first listing ended with no check: error %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := svc.ListObjectsV2(ctx, in); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the one that waits: error %v, want it stopped", err)
+	}
+	close(answer)
+	if err := <-first; err != nil {
+		t.Errorf("the first: %v", err)
 	}
 }
 
