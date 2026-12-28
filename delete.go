@@ -156,8 +156,7 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 			}
 			return
 		}
-		retryer := newDeleteRetryer(limit)
-		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, retryer, false)
+		out, err := deleteKeys(context.Background(), bd.svc, &deleteInput, limit, false)
 		// With Quiet set, S3 lists only the keys it couldn't delete; every other key in the batch is gone.
 		// An error without a version ID (an S3-compatible server may leave it out) fails every version of its key.
 		failed := make(map[string]bool, len(out.Errors))
@@ -173,19 +172,10 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 				bd.errors <- deleteError{error: k}
 			}
 		}
-		throttled := false
 		for _, e := range out.Errors {
-			throttled = throttled || throttleCode(aws.ToString(e.Code))
 			failed[objectID(e.Key, e.VersionId)] = true
 			bd.errors <- deleteError{error: keyFailed{uri: s3URI(bd.source.Host, aws.ToString(e.Key)),
 				versionID: aws.ToString(e.VersionId), code: aws.ToString(e.Code), message: aws.ToString(e.Message)}}
-		}
-		switch {
-		case err != nil: // its retries have told limit
-		case throttled:
-			limit.throttled(retryer.sent)
-		default:
-			limit.succeeded(retryer.sent)
 		}
 		for _, id := range item {
 			if failed[objectID(id.Key, id.VersionId)] || failed[objectID(id.Key, nil)] {
@@ -200,8 +190,9 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 // go one at a time, each in a DeleteObject's URL, and a failure of one is in the output's Errors as S3's are. An error is
 // the DeleteObjects' failure as a whole, for each key inXML; the output still has what became of the others.
 // inOrder leaves the rest of a key's versions alone once one of them has failed, with no error for each.
-// retryer is the DeleteObjects'; each DeleteObject has its own, with the same limit.
-func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, retryer *deleteRetryer,
+// Each request has its own retries, and limit is told how they ended: of each key throttled for good, and once, for all of
+// them together, that none was throttled (a key on its own is no batch).
+func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, limit *deleteLimit,
 	inOrder bool) (*s3.DeleteObjectsOutput, error) {
 	var batch, alone []types.ObjectIdentifier
 	for _, id := range in.Delete.Objects {
@@ -213,13 +204,21 @@ func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, 
 	}
 	out := &s3.DeleteObjectsOutput{}
 	var batchErr error
+	var sent time.Time // the DeleteObjects' last attempt, or with none the last DeleteObject's
+	throttled := false
 	if len(batch) > 0 {
-		sent, err := svc.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: in.Bucket,
+		retryer := newDeleteRetryer(limit)
+		done, err := svc.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: in.Bucket,
 			Delete: &types.Delete{Objects: batch, Quiet: in.Delete.Quiet}}, retryer.use)
 		if err != nil {
-			batchErr = err
+			batchErr = err // its retries have told limit
 		} else {
-			out = sent
+			out = done
+		}
+		sent = retryer.sent
+		if slices.ContainsFunc(out.Errors, func(e types.Error) bool { return throttleCode(aws.ToString(e.Code)) }) {
+			throttled = true
+			limit.throttled(sent)
 		}
 	}
 	stopped := map[string]bool{} // by key
@@ -227,8 +226,12 @@ func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, 
 		if stopped[aws.ToString(id.Key)] {
 			continue
 		}
+		retryer := newDeleteRetryer(limit)
 		_, err := svc.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: in.Bucket, Key: id.Key, VersionId: id.VersionId},
-			newDeleteRetryer(retryer.limit).use)
+			retryer.use)
+		if len(batch) == 0 {
+			sent = retryer.sent
+		}
 		if err == nil {
 			continue
 		}
@@ -238,8 +241,15 @@ func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, 
 		if errors.As(err, &ae) {
 			code, message = ae.ErrorCode(), ae.ErrorMessage()
 		}
+		if retryer.throttle.IsErrorThrottle(err) == aws.TrueTernary {
+			throttled = true
+			limit.throttled(retryer.sent)
+		}
 		out.Errors = append(out.Errors, types.Error{Key: id.Key, VersionId: id.VersionId, Code: aws.String(code),
 			Message: aws.String(message)})
+	}
+	if batchErr == nil && !throttled {
+		limit.succeeded(sent)
 	}
 	return out, batchErr
 }

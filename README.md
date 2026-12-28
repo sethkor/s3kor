@@ -943,6 +943,9 @@ in parts get [another one](#checksums-of-objects-written-in-parts). For an S3-co
 `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`: checksums then go only with requests that require one (such as
 `rm`'s DeleteObjects), and those are CRC32 too, never Content-MD5. `--accelerate` can't be used with a custom endpoint.
 
+Listings ask for URL-encoded key names. At a custom endpoint, the first page with a name that this changes is asked for
+once more without it, to see that the server does encode them: one that only says so would have `a+b` read as `a b`.
+
 
 
 ## Copy - cp

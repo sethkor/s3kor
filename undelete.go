@@ -299,11 +299,10 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 	for i, m := range markers {
 		ids[i] = types.ObjectIdentifier{Key: aws.String(m.key), VersionId: aws.String(m.versionID)}
 	}
-	retryer := newDeleteRetryer(limit)
 	out, err := deleteKeys(context.Background(), u.svc, &s3.DeleteObjectsInput{
 		Bucket: aws.String(u.source.Host),
 		Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)},
-	}, retryer, true) // in order, so a key's newest marker stays if an older one does (decide)
+	}, limit, true) // in order, so a key's newest marker stays if an older one does (decide)
 	if err != nil {
 		batch := &failedBatch{err: err}
 		for _, m := range markers {
@@ -316,19 +315,10 @@ func (u *undeleter) removeMarkers(markers []deleteMarker, limit *deleteLimit, fa
 			u.failed(k)
 		}
 	}
-	throttled := false
 	for _, e := range out.Errors { // with Quiet set, only what S3 couldn't delete
-		throttled = throttled || throttleCode(aws.ToString(e.Code))
 		failed[aws.ToString(e.Key)] = true
 		u.failed(keyFailed{uri: s3URI(u.source.Host, aws.ToString(e.Key)), versionID: aws.ToString(e.VersionId),
 			code: aws.ToString(e.Code), message: aws.ToString(e.Message)})
-	}
-	switch {
-	case err != nil: // its retries have told limit
-	case throttled:
-		limit.throttled(retryer.sent)
-	default:
-		limit.succeeded(retryer.sent)
 	}
 }
 

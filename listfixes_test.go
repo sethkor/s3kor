@@ -271,7 +271,7 @@ func TestDeleteControlCharactersInOrder(t *testing.T) {
 		in := &s3.DeleteObjectsInput{Bucket: aws.String("bkt"), Delete: &types.Delete{Objects: []types.ObjectIdentifier{
 			{Key: aws.String("\x01a"), VersionId: aws.String("old")}, {Key: aws.String("\x01a"), VersionId: aws.String("new")},
 			{Key: aws.String("\x01b"), VersionId: aws.String("new")}}}}
-		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteRetryer(newDeleteLimit(1)),
+		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteLimit(1),
 			inOrder)
 		if err != nil || len(out.Errors) != 1 {
 			t.Errorf("in order %v: %+v, %v, want one key's error", inOrder, out, err)
@@ -300,7 +300,7 @@ func TestDeleteControlCharactersRetries(t *testing.T) {
 		for _, key := range []string{"a\x01", "b\x01", "c\x01"} {
 			in.Delete.Objects = append(in.Delete.Objects, types.ObjectIdentifier{Key: aws.String(key)})
 		}
-		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteRetryer(newDeleteLimit(1)), false)
+		out, err := deleteKeys(t.Context(), offlineSessionWith(t, fake).s3Client(), in, newDeleteLimit(1), false)
 		if err != nil || len(out.Errors) != 0 {
 			t.Errorf("error %v, failures %+v after %v tries; want none", err, out, tries)
 		}
@@ -691,6 +691,7 @@ func TestDeleteAloneTellsLimit(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				tries := 0
 				fake := &fakeS3{answer: func(*http.Request) (int, http.Header, string) {
+					time.Sleep(time.Second) // so that the limit is cut after the first attempt was sent
 					if tries++; tries == 1 {
 						return 503, http.Header{"X-Amz-Request-Id": {"r"}}, s3Error("SlowDown")
 					}
