@@ -351,61 +351,6 @@ func (c Copyer) CopyWithContext(ctx context.Context, input *MultiCopyInput, opts
 	return i.copy()
 }
 
-// CopyWithIterator will copy a batched amount of srcObjects to S3. This operation uses
-// the iterator pattern to know which object to copy next. Since this is an interface this
-// allows for custom defined functionality.
-//
-// Example:
-//	svc:= s3manager.NewCopyer(sess)
-//
-//	srcObjects := []BatchCopyObject{
-//		{
-//			Object:	&s3manager.MultiCopyInput {
-//				Key: aws.String("key"),
-//				Bucket: aws.String("bucket"),
-//			},
-//		},
-//	}
-//
-//	iter := &s3manager.CopyObjectsIterator{Objects: srcObjects}
-//	if err := svc.CopyWithIterator(aws.BackgroundContext(), iter); err != nil {
-//		return err
-//	}
-//func (u Copyer) CopyWithIterator(ctx aws.Context, iter BatchCopyIterator, opts ...func(*Copyer)) error {
-//	var errs []Error
-//	for iter.Next() {
-//		object := iter.CopyObject()
-//		if _, err := u.CopyWithContext(ctx, object.Object, opts...); err != nil {
-//			s3Err := Error{
-//				OrigErr: err,
-//				Bucket:  object.Object.Bucket,
-//				Key:     object.Object.Key,
-//			}
-//
-//			errs = append(errs, s3Err)
-//		}
-//
-//		if object.After == nil {
-//			continue
-//		}
-//
-//		if err := object.After(); err != nil {
-//			s3Err := Error{
-//				OrigErr: err,
-//				Bucket:  object.Object.Bucket,
-//				Key:     object.Object.Key,
-//			}
-//
-//			errs = append(errs, s3Err)
-//		}
-//	}
-//
-//	if len(errs) > 0 {
-//		return NewBatchError("BatchedCopyIncomplete", "some srcObjects have failed to copy.", errs)
-//	}
-//	return nil
-//}
-
 // internal structure to manage a copy to S3.
 type copyer struct {
 	ctx context.Context
@@ -416,8 +361,6 @@ type copyer struct {
 	parts int64
 
 	head *s3.HeadObjectOutput
-
-	bufferPool sync.Pool
 }
 
 // internal logic for deciding whether to copy a single part or use a
@@ -466,10 +409,6 @@ func (c *copyer) init() {
 	}
 	if c.cfg.MaxCopyParts == 0 {
 		c.cfg.MaxCopyParts = MaxCopyParts
-	}
-
-	c.bufferPool = sync.Pool{
-		New: func() interface{} { return make([]byte, c.cfg.PartSize) },
 	}
 }
 
@@ -664,7 +603,10 @@ func (u *multicopyer) fail() {
 		Key:      u.in.Input.Key,
 		UploadId: &u.uploadID,
 	}
-	_, err := u.cfg.S3.AbortMultipartUpload(u.ctx, params, u.cfg.RequestOptions...)
+	// Not with u.ctx, which an interrupt has cancelled.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(u.ctx), streamAbortTimeout)
+	defer cancel()
+	_, err := u.cfg.S3.AbortMultipartUpload(ctx, params, u.cfg.RequestOptions...)
 	if err != nil {
 		zap.S().Debugf("failed to abort multipart copy, %v", err)
 		u.seterr(errors.Join(u.geterr(), &abortFailed{uploadID: u.uploadID, err: err}))

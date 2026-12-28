@@ -264,7 +264,7 @@ func TestIntegrationComboMv(t *testing.T) {
 		if n := len(reads(res.reqs)); n != 2 {
 			t.Errorf("downloaded in %d requests, want 2 of 6 MiB", n)
 		}
-		if got, err := os.ReadFile(filepath.Join(out, "down", "big.bin")); err != nil || !bytes.Equal(got, big) {
+		if got, err := os.ReadFile(filepath.Join(out, "big.bin")); err != nil || !bytes.Equal(got, big) {
 			t.Errorf("downloaded %d bytes (%v), want the 12 MiB moved", len(got), err)
 		}
 		gone(t, bucket, "down/")

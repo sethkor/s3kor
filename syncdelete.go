@@ -94,7 +94,7 @@ func (sy *BucketSyncer) attrOutSource(name string) {
 // goroutine.
 func (sy *BucketSyncer) excludedSource(key string) {
 	rel, ok := sy.localRel(key)
-	if !ok || rel == key {
+	if !ok || rel == key && storedName(rel) == rel {
 		return
 	}
 	sy.excludedMu.Lock()
@@ -124,6 +124,33 @@ func (sy *BucketSyncer) localRel(key string) (string, bool) {
 	return filepath.ToSlash(rel), true
 }
 
+// storedName is the path below the local destination folder that the walk may give for the file written to rel: another on
+// Windows for some (windowsName). Only may, as it stores a long path as it is.
+func storedName(rel string) string {
+	if runtime.GOOS == "windows" {
+		return windowsName(rel)
+	}
+	return rel
+}
+
+// windowsName is the path that Windows stores the relative path rel under, both with / between folders: without the dots
+// and spaces that end it, nor a single dot that ends a folder's name.
+func windowsName(rel string) string {
+	elems := strings.Split(rel, "/")
+	for i, e := range elems {
+		t := strings.TrimRight(e, ". ")
+		if i < len(elems)-1 {
+			if t = strings.TrimSuffix(e, "."); strings.HasSuffix(t, ".") {
+				t = e
+			}
+		}
+		if t != "" {
+			elems[i] = t
+		}
+	}
+	return strings.Join(elems, "/")
+}
+
 // sourcePrefix is the prefix the source listing asks for.
 func (sy *BucketSyncer) sourcePrefix() string {
 	return strings.TrimPrefix(sy.source.Path, "/")
@@ -133,7 +160,7 @@ func (sy *BucketSyncer) sourcePrefix() string {
 // nothing outside it. A listing's prefix is a plain string, so s3://bucket/a covers ab too, on both sides alike.
 //   - S3 to S3: where s3DestKey puts the source prefix's keys.
 //   - Local to S3: everything under the destination path ("" for a whole bucket).
-//   - S3 to local: a download keeps each key's whole path under the folder, so the source prefix below it.
+//   - S3 to local: sync keeps each key's whole path under the folder, so the source prefix below it.
 func (sy *BucketSyncer) deleteScope() string {
 	switch {
 	case sy.source.Scheme == "s3" && sy.dest.Scheme == "s3":
@@ -192,9 +219,13 @@ func (sy *BucketSyncer) checkDelete() error {
 	if !sy.deleteExtra {
 		return nil
 	}
-	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" && sy.source.Host == sy.dest.Host {
+	sameName := sy.source.Host == sy.dest.Host
+	if sy.source.Scheme == "s3" && sy.dest.Scheme == "s3" && (sameName || maybeOneBucket(sy.source.Host, sy.dest.Host)) {
 		src, scope := sy.sourcePrefix(), sy.deleteScope()
 		if strings.HasPrefix(src, scope) || strings.HasPrefix(scope, src) {
+			if !sameName { // an access point's alias names some bucket: this one, if what is in the two is the same
+				return sy.checkNotOneBucket(src, scope)
+			}
 			// Two buckets of one name, on providers that are clearly not the same, can't overlap: by the endpoints'
 			// names, then, as one store can have two names, by what is in them.
 			from, to := sy.svc.Options().BaseEndpoint, sy.destSvc.Options().BaseEndpoint
@@ -225,6 +256,19 @@ func (sy *BucketSyncer) checkDelete() error {
 	return nil
 }
 
+// isAlias reports whether bucket is an access point's alias, which S3 takes for the name of the access point's bucket. A
+// directory bucket's access point has none but its own name
+// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-directory-buckets-naming.html).
+func isAlias(bucket string) bool {
+	return strings.HasSuffix(bucket, "-s3alias") || strings.HasSuffix(bucket, "--xa-s3")
+}
+
+// maybeOneBucket reports whether two names that differ could be one bucket's: one is an alias, and both are of a directory
+// bucket or neither is.
+func maybeOneBucket(a, b string) bool {
+	return a != b && (isAlias(a) || isAlias(b)) && isDirectoryBucket(a) == isDirectoryBucket(b)
+}
+
 // awsDomain stands for all of AWS's own endpoints in endpointDomain.
 const awsDomain = "amazonaws.com"
 
@@ -248,48 +292,97 @@ func clearlyDifferentEndpoints(a, b *string) bool {
 // the source is a folder inside the deletes' scope they would still take all the rest of the bucket: the whole scope is
 // then compared instead.
 func (sy *BucketSyncer) checkNotOneBucket(src, scope string) error {
-	page := func(svc *s3.Client, side, prefix string) ([]types.Object, error) {
-		pages := newPager(svc, s3.ListObjectsV2Input{Bucket: aws.String(sy.source.Host), Prefix: aws.String(prefix)})
-		for pages.more() {
-			out, err := pages.next(context.Background())
-			if err != nil {
-				return nil, fmt.Errorf("--delete: checking that the source and destination, both s3://%s, aren't one bucket: "+
-					"listing the %s: %w", sy.source.Host, side, err)
-			}
-			if len(out.Contents) > 0 {
-				return out.Contents, nil
-			}
-		}
-		return nil, nil
+	failed := func(doing string, err error) error {
+		return fmt.Errorf("--delete: checking that the source, s3://%s, and the destination, s3://%s, aren't one "+
+			"bucket: %s: %w", sy.source.Host, sy.dest.Host, doing, err)
 	}
 	overlap := max(src, scope) // one is a prefix of the other, so max is the longer
-	atSource, err := page(sy.svc, "source", overlap)
+	atSource, err := firstObjects(sy.svc, sy.source.Host, overlap)
 	if err == nil && len(atSource) == 0 && len(scope) < len(src) {
 		// An empty source folder says nothing, and the deletes would take everything around it: compare that instead.
 		// Only then, as a source key may be allowed to list no more than its own folder.
 		overlap = scope
-		atSource, err = page(sy.svc, "source", overlap)
+		atSource, err = firstObjects(sy.svc, sy.source.Host, overlap)
 	}
-	if err != nil || len(atSource) == 0 {
-		return err
-	}
-	atDest, err := page(sy.destSvc, "destination", overlap)
 	if err != nil {
-		return err
+		return failed("listing the source", err)
 	}
-	dest := make(map[string]types.Object, len(atDest))
-	for _, o := range atDest {
-		dest[aws.ToString(o.Key)] = o
+	key, ok, err := sharedObject(sy.destSvc, sy.dest.Host, overlap, atSource)
+	if err != nil {
+		return failed("listing the destination", err)
 	}
-	for _, s := range atSource {
-		if d, ok := dest[aws.ToString(s.Key)]; ok && sameListed(s, d) {
-			return fmt.Errorf("--delete: the source and destination look like one bucket, s3://%s, reached through two "+
-				"endpoints (%s and %s): %q has the same ETag, size and modified time on both sides, so the deletes "+
-				"could include the source", sy.source.Host, endpointName(sy.svc.Options().BaseEndpoint),
-				endpointName(sy.destSvc.Options().BaseEndpoint), aws.ToString(s.Key))
+	if ok {
+		names := fmt.Sprintf("s3://%s, reached through two endpoints (%s and %s)", sy.source.Host,
+			endpointName(sy.svc.Options().BaseEndpoint), endpointName(sy.destSvc.Options().BaseEndpoint))
+		if sy.source.Host != sy.dest.Host {
+			names = fmt.Sprintf("under two names, s3://%s and s3://%s", sy.source.Host, sy.dest.Host)
 		}
+		return fmt.Errorf("--delete: the source and destination look like one bucket, %s: %q has the same ETag, size and "+
+			"modified time on both sides, so the deletes could include the source", names, key)
 	}
 	return nil
+}
+
+// firstObjects is the first page with any keys of a listing of prefix.
+func firstObjects(svc *s3.Client, bucket, prefix string) ([]types.Object, error) {
+	pages := newPager(svc, s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)})
+	for pages.more() {
+		out, err := pages.next(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		if len(out.Contents) > 0 {
+			return out.Contents, nil
+		}
+	}
+	return nil, nil
+}
+
+// sharedReads is how many of a listing's objects sharedObject looks up, one or more of which may have changed since.
+const sharedReads = 10
+
+// sharedObject looks in bucket for one of listed, the first objects under prefix of what may be the same bucket, and gives
+// its key if it is the same there (sameListed). It lists prefix there too, but for a directory bucket, which lists its keys
+// in no order, so that two listings may share none: it asks for a few of the objects by key.
+func sharedObject(svc *s3.Client, bucket, prefix string, listed []types.Object) (key string, ok bool, err error) {
+	if len(listed) == 0 {
+		return "", false, nil
+	}
+	if !isDirectoryBucket(bucket) {
+		there, err := firstObjects(svc, bucket, prefix)
+		if err != nil {
+			return "", false, err
+		}
+		key, ok = commonObject(listed, there)
+		return key, ok, nil
+	}
+	for _, o := range listed[:min(sharedReads, len(listed))] {
+		h, err := svc.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: o.Key})
+		if isNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if sameListed(o, types.Object{ETag: h.ETag, Size: h.ContentLength, LastModified: h.LastModified}) {
+			return aws.ToString(o.Key), true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// commonObject is the key of an object that is the same in both listings (sameListed), if there is one.
+func commonObject(a, b []types.Object) (string, bool) {
+	inB := make(map[string]types.Object, len(b))
+	for _, o := range b {
+		inB[aws.ToString(o.Key)] = o
+	}
+	for _, o := range a {
+		if other, ok := inB[aws.ToString(o.Key)]; ok && sameListed(o, other) {
+			return aws.ToString(o.Key), true
+		}
+	}
+	return "", false
 }
 
 // sameListed reports whether two listings' entries for one key are the same object: its ETag, size and modified time. A
@@ -356,7 +449,7 @@ func endpointName(endpoint *string) string {
 //     the copies: on a case-insensitive file system (macOS, Windows) it is the file just downloaded. A key that had
 //     one is that file's, so another file whose name differs only in case is one the source doesn't have, as in a
 //     bucket. The map path has such keys in both seen and destMap; the join leaves them out of seen, but for an
-//     unclean key's (a//b, for the file a/b).
+//     unclean key's (a//b, for the file a/b). On Windows, so is the file a for the key "a." (storedName).
 //   - what the source's wildcards and --include/--exclude don't select (selectedAtDest), or, S3 to local, a file a
 //     key they leave out maps to (excludedSource): the listing and the walk leave it out of seen, so it must be left
 //     out here too.
@@ -374,6 +467,7 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		for k := range sy.seen {
 			if _, exact := sy.destMap[k]; !exact {
 				folded[strings.ToLower(k)] = true
+				folded[strings.ToLower(storedName(k))] = true
 			}
 		}
 		// What --delete keeps for the source (excludedAt) is always folded, a file of exactly its name or not: a
@@ -382,6 +476,7 @@ func (sy *BucketSyncer) deleteCandidates() []string {
 		sy.excludedMu.Lock()
 		for k := range sy.excludedAt {
 			folded[strings.ToLower(k)] = true
+			folded[strings.ToLower(storedName(k))] = true
 		}
 		sy.excludedMu.Unlock()
 	}

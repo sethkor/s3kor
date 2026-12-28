@@ -327,6 +327,8 @@ func (s *completeStub) Do(r *http.Request) (*http.Response, error) {
 		case !s.exists:
 			resp.StatusCode = http.StatusNotFound
 		}
+	case r.Method == http.MethodPost && q.Has("uploads"):
+		resp = okResponse("<InitiateMultipartUploadResult><UploadId>up</UploadId></InitiateMultipartUploadResult>")
 	case r.Method == http.MethodPost && q.Has("uploadId"):
 		status := http.StatusOK
 		if n := len(s.ifNoneMatch); n < len(s.complete) {
@@ -381,22 +383,17 @@ func TestDestProfileCompleteNoClobber(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rec := &recordingReporter{}
 			cp := &BucketCopier{source: *src, dest: *dest, destSvc: offlineSessionWith(t, tt.stub).s3Client(),
-				overwrite: overwritePolicy{noClobber: true}, rep: rec, errors: make(chan copyError, 4)}
-			chunks := make(chan chunk)
-			close(chunks) // no parts: the Complete is what's tested
-			newRemoteCopier(cp).uploadChunks(types.Object{Key: aws.String("k"), Size: aws.Int64(3)},
-				aws.String("bucket"), aws.String("k"), aws.String("up"), chunks, 0)
+				overwrite: overwritePolicy{noClobber: true}}
+			// An empty object, so no parts: the Complete is what's tested.
+			kept, err := newRemoteCopier(cp).copyInParts(t.Context(), types.Object{Key: aws.String("k"), Size: aws.Int64(0)},
+				&s3.CreateMultipartUploadInput{Bucket: aws.String("bucket"), Key: aws.String("k")}, 1)
 			if fmt.Sprint(tt.stub.ifNoneMatch) != fmt.Sprint(tt.ifNoneMatch) || tt.stub.aborts != tt.aborts {
 				t.Errorf("Complete If-None-Match %q, %d aborts; want %q, %d", tt.stub.ifNoneMatch, tt.stub.aborts,
 					tt.ifNoneMatch, tt.aborts)
 			}
-			switch {
-			case tt.op == "" && (len(cp.errors) != 1 || len(rec.events) != 0):
-				t.Errorf("%d failures, events %+v; want one failure", len(cp.errors), rec.events)
-			case tt.op != "" && (len(cp.errors) != 0 || len(rec.events) != 1 || rec.events[0].op != tt.op):
-				t.Errorf("%d failures, events %+v; want one %s", len(cp.errors), rec.events, tt.op)
+			if (err != nil) != (tt.op == "") || kept != (tt.op == opKept) {
+				t.Errorf("kept %v, %v; want %q (a failure if empty)", kept, err, tt.op)
 			}
 		})
 	}

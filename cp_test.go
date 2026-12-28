@@ -13,10 +13,10 @@ func init() {
 			"max-bandwidth  "}, selectFlagNames, keyListFlagNames)
 }
 
-// https://github.com/sethkor/s3kor/issues/159: cp without -r lists every key its source prefixes, so runCp refuses
+// https://github.com/sethkor/s3kor/issues/159: cp without -r matches them from the folder above its key, so runCp refuses
 // filters on a source that is a bare prefix (exit 2), before any request, as -r does; a folder, a wildcard, the whole
-// bucket, a local source and --version-id (one exact key) aren't refused by it. A destination naming the copy is
-// refused the same way, though only that key would be listed: the rule doesn't depend on the destination.
+// bucket, a local source and --version-id (one exact key) aren't refused by it. The
+// rule doesn't depend on the destination.
 func TestCpFiltersNeedFolder(t *testing.T) {
 	src, dst, rec, vid, tar, rules, conc := *cpSource, *cpDestination, *cpRecursive, *cpVersionID, *cpTar, cpSelect.rules,
 		*cpConcurrent

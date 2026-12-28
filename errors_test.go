@@ -19,7 +19,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
-	"github.com/iafan/cwalk"
 )
 
 func TestExitCode(t *testing.T) {
@@ -85,41 +84,36 @@ func TestReportErrorPlain(t *testing.T) {
 	}
 }
 
-// The walker's own errors can't be unwrapped, so their text is checked.
-func TestIsTooManyOpenFilesByText(t *testing.T) {
-	if !isTooManyOpenFiles(errors.New("open /src: " + errTooManyOpenFiles.Error())) {
-		t.Error("want true for the EMFILE text")
-	}
-}
-
-func TestReportWalkErrors(t *testing.T) {
+// Each file that the walk function fails is one failure, which can be unwrapped, and the walk goes on; so is a root that
+// isn't there.
+func TestWalkTreeErrors(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"a", "b"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
-			t.Fatal(err)
+	writeTree(t, dir, []string{"a", "b", "c/d/e"})
+	var mu sync.Mutex
+	var got []error
+	failed := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, err)
+	}
+	walkTree(dir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && info.Mode().IsRegular() {
+			return &os.PathError{Op: "read", Path: path, Err: errTooManyOpenFiles}
+		}
+		return err
+	}, failed)
+	if len(got) != 3 {
+		t.Fatalf("%q, want one error per file", got)
+	}
+	for _, err := range got {
+		if !isTooManyOpenFiles(err) {
+			t.Errorf("%v: not told apart as too many open files", err)
 		}
 	}
-	walkErr := cwalk.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if info != nil && info.Mode().IsRegular() {
-			return errors.New("cannot read " + path)
-		}
-		return nil
-	})
-	if walkErr == nil {
-		t.Fatal("cwalk.Walk: want an error list, got nil")
-	}
-
-	errs := make(chan copyError, 10)
-	reportWalkErrors(walkErr, errs)
-	reportWalkErrors(cwalk.ErrNotDir, errs) // walking a single file isn't a failure
-	reportWalkErrors(nil, errs)
-	close(errs)
-	var got []string
-	for e := range errs {
-		got = append(got, e.Error())
-	}
-	if len(got) != 2 {
-		t.Fatalf("reported %q, want one error per file", got)
+	got = nil
+	walkTree(filepath.Join(dir, "none"), func(_ string, _ os.FileInfo, err error) error { return err }, failed)
+	if len(got) != 1 || !os.IsNotExist(got[0]) {
+		t.Errorf("a root that isn't there: %q, want the one error", got)
 	}
 }
 

@@ -136,9 +136,9 @@ type BucketCopier struct {
 	// and an s3kor optimisation class's choice.
 	expectedSize int64
 
-	// claim, when set (mv), is asked for each download's file and server-side copy's key before it is written, and
-	// refuses (false) one that another object of this run has claimed: see destinationClaims.
-	claim func(dst string) bool
+	// claims, for an S3 source, is asked for each download's file and copy's key before it is written, and refuses one
+	// that another object of this run goes to.
+	claims *destClaims
 	// requireTags, when set (mv), makes a multipart S3 to S3 copy read the source's tags even when its HeadObject gave
 	// no tag count, and fail if they can't be read: see Copyer.TagsRequired.
 	requireTags bool
@@ -163,6 +163,9 @@ type BucketCopier struct {
 	// p/x.txt), and an upload keeps the file's name. sync is always recursive, so it has neither.
 	single bool
 	toName bool
+	// wholeKeys is set for a sync or compare from S3 to a local folder, where every key goes by its whole path, from a
+	// source that ends in / too: a sync --delete covers the prefix's folder alone.
+	wholeKeys bool
 
 	// links is what the walk of a local source does with symbolic links (--follow-symlinks, symlinks.go).
 	links sourceLinks
@@ -300,7 +303,7 @@ func listObjectsReported(lister *BucketLister, withSize bool, what string) {
 	}
 }
 
-// uploadPaths gives the local file to open and the object key for a file to upload. The walk (cwalk) gives each file's
+// uploadPaths gives the local file to open and the object key for a file to upload. The walk (walkTree) gives each file's
 // path relative to the source folder, so a walked file keeps its folders under the destination, with forward slashes.
 // A single file (cp without -r, or a walk whose source is itself a file, which it reports with an empty path) keeps
 // only its base name. The key has no leading "/" and no "//" where the parts join: aws-sdk-go-v2 sends a key as it
@@ -325,25 +328,27 @@ func (cp *BucketCopier) s3DestKey(key string) string {
 	if cp.toName {
 		return strings.TrimLeft(cp.dest.Path, "/")
 	}
-	if cp.single {
-		return joinKey(cp.dest.Path, key[len(sourceFolder(cp.source.Path)):])
+	return joinKey(cp.dest.Path, key[cp.leftOff():])
+}
+
+// leftOff is how much of the start of each source key a copy leaves off below the destination.
+func (cp *BucketCopier) leftOff() int {
+	switch {
+	case cp.single:
+		return len(sourceFolder(cp.source.Path))
+	case strings.HasSuffix(cp.source.Path, "/") && !cp.wholeKeys:
+		return len(cp.source.Path) - 1
 	}
-	if strings.HasSuffix(cp.source.Path, "/") {
-		key = key[len(cp.source.Path)-1:]
-	}
-	return joinKey(cp.dest.Path, key)
+	return 0
 }
 
 // localDest is where a download of key goes: the destination itself when it names the file (toName), else under the
-// destination folder (localPath), relative to the source's folder for a single source (single).
+// destination folder (localPath) by the rule s3DestKey has, but for sync's (wholeKeys).
 func (cp *BucketCopier) localDest(key string) (string, error) {
 	if cp.toName {
 		return cp.dest.Path, nil
 	}
-	if cp.single {
-		return localPath(cp.dest.Path, key[len(sourceFolder(cp.source.Path)):])
-	}
-	return localPath(cp.dest.Path, key)
+	return localPath(cp.dest.Path, key[cp.leftOff():])
 }
 
 // sourceFolder is the folder part of an S3 source's path, without the URL path's leading / (a key's own leading /,
@@ -459,8 +464,10 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 				return err
 			}
 			input.IfNoneMatch = ifNoneMatch // on the PutObject, or the CompleteMultipartUpload of a file in parts
-			_, err := cp.uploadManager.UploadObject(context.Background(), &input, parts.listen)
-			return err
+			return cp.interruptible(key, func(ctx context.Context) error {
+				_, err := cp.uploadManager.UploadObject(ctx, &input, parts.listen)
+				return err
+			})
 		})
 		closeErr := f.Close()
 
@@ -553,6 +560,12 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			cp.errors <- copyError{error: fmt.Errorf("%s: not copied, its key doesn't end in a file name", key)}
 			return
 		}
+		if !isFolderMarker(object) { // two markers can make one folder
+			if err := cp.claims.claim(key, theFilePath); err != nil {
+				cp.errors <- copyError{error: err}
+				return
+			}
+		}
 		if cp.dryRun {
 			// keepFile only reads, so a dry run shows what --no-clobber and the --if-* flags would keep.
 			if !isFolderMarker(object) {
@@ -609,10 +622,6 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 			}
 		}
 
-		if cp.claim != nil && !cp.claim(theFilePath) {
-			cp.errors <- copyError{error: errClaimed(s3URI(cp.source.Host, key), theFilePath)}
-			return
-		}
 		kept, err := cp.keepFile(theFilePath, aws.ToInt64(object.Size), aws.ToTime(object.LastModified))
 		// The object is written beside its file and put in its place once whole (destFile), so a download that fails, or
 		// is killed, leaves the file that was there (https://github.com/sethkor/s3kor/issues/384).
@@ -931,8 +940,8 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		copyInput.CopySource = aws.String(copySource(cp.source.Host, key))
 		copyInput.CopySourceIfMatch = object.ETag // the listed version, whose size chose CopyObject or multipart
 		copyInput.Key = aws.String(cp.s3DestKey(key))
-		if err := cp.claimCopy(s3URI(cp.source.Host, key), s3URI(cp.dest.Host, aws.ToString(copyInput.Key))); err != nil {
-			cp.errors <- copyError{error: err}
+		if err := cp.claimCopy(object, s3URI(cp.dest.Host, aws.ToString(copyInput.Key))); err != nil {
+			cp.notClaimed(object, err)
 			return
 		}
 		if cp.replaceMetadata { // --metadata-directive REPLACE; a multipart copy creates its upload with these too
@@ -967,11 +976,13 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 			// The destination bucket's client, in its Region.
 			kept, err = cp.writeOnce(aws.ToString(copyInput.Key), true, func(ifNoneMatch *string) error {
 				copyInput.IfNoneMatch = ifNoneMatch
-				out, err := cp.destSvc.CopyObject(context.Background(), &copyInput)
-				if err == nil {
-					destVersion = aws.ToString(out.VersionId)
-				}
-				return err
+				return cp.interruptible(aws.ToString(copyInput.Key), func(ctx context.Context) error {
+					out, err := cp.destSvc.CopyObject(ctx, &copyInput)
+					if err == nil {
+						destVersion = aws.ToString(out.VersionId)
+					}
+					return err
+				})
 			})
 
 			if err != nil {
@@ -996,14 +1007,16 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				copyInput.IfNoneMatch = ifNoneMatch // on the CompleteMultipartUpload
 				// This attempt's parts: a retry without the condition copies them all again.
 				var attempt atomic.Int64
-				out, err := cm.Copy(&cmi, func(c *Copyer) {
-					c.PartCopied = func(bytes int64) { parts.advance(attempt.Add(bytes)) }
+				return cp.interruptible(aws.ToString(copyInput.Key), func(ctx context.Context) error {
+					out, err := cm.CopyWithContext(ctx, &cmi, func(c *Copyer) {
+						c.PartCopied = func(bytes int64) { parts.advance(attempt.Add(bytes)) }
+					})
+					if err == nil {
+						etag = aws.ToString(out.SourceETag) // the listed one, or without one, the version the parts read
+						destVersion = aws.ToString(out.VersionID)
+					}
+					return err
 				})
-				if err == nil {
-					etag = aws.ToString(out.SourceETag) // the listed one, or without one, the version the parts read
-					destVersion = aws.ToString(out.VersionID)
-				}
-				return err
 			})
 
 			if err != nil {
@@ -1168,6 +1181,9 @@ func (cp *BucketCopier) copyS3ToFile() {
 }
 
 func (cp *BucketCopier) copy() error {
+	if err := cp.checkNested(); err != nil {
+		return asSetupError(err)
+	}
 	cp.wg.Add(1)
 	cp.rep.start(layoutCountAndBytes)
 	go cp.collectErrors()
@@ -1374,6 +1390,10 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 	cp.single, cp.toName = singleCopy(cp.source, cp.dest, recursive || cp.sel.hasPattern() ||
 		(cp.streams && (source == stdio || dest == stdio)))
 
+	if cp.source.Scheme == "s3" {
+		cp.claims = newDestClaims(cp)
+	}
+
 	// A recursive copy from S3 creates a missing local destination folder when it starts (copyS3ToFile), and a single
 	// object's download makes the file it names (toName).
 	if cp.streams && dest == stdio {
@@ -1454,8 +1474,7 @@ func NewBucketCopier(detectRegion bool, source string, dest string, threads int,
 		cp.srcLister.threads = threads
 		cp.srcLister.serial = cp.serialListing
 		cp.srcLister.sizeChan = cp.sizeChan
-		if cp.toName {
-			// Copied to one name, so only the key itself, not the others it prefixes (x.txt.bak too would overwrite it).
+		if cp.single { // only the key itself, not the others it prefixes (x.txt.bak)
 			cp.srcLister.onlyKey = strings.TrimPrefix(cp.source.Path, "/") // as the lister and mv take the key
 		}
 	} else {

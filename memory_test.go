@@ -551,6 +551,11 @@ func sizedObjectsStub(sizes map[string]int64) httpClientFunc {
 		}
 		size, ok := sizes[path.Base(r.URL.Path)]
 		if !ok {
+			if r.Method == http.MethodHead {
+				resp := okResponse("")
+				resp.StatusCode = http.StatusNotFound
+				return resp, nil
+			}
 			return nil, fmt.Errorf("no object at %s", r.URL.Path)
 		}
 		rng := r.Header.Get("Range")
