@@ -69,7 +69,7 @@ func urlEncodeListing(ctx context.Context, in middleware.InitializeInput, next m
 		return out, metadata, nil
 	}
 	if check != nil {
-		if raw, err := check.sentRaw(ctx, plain, next, names); raw || err != nil {
+		if raw, err := check.sentRaw(ctx, plain, next, out.Result, names); raw || err != nil {
 			return out, metadata, err
 		}
 	}
@@ -125,8 +125,9 @@ type namesCheck struct {
 // sentRaw reports whether names, of the entries of a page that says they are encoded, are to be taken as they are. The
 // first page with a name that decoding would change is asked for again without the encoding (plain): there, a store that
 // encodes has the decoded name, and one that doesn't the same one. A page that doesn't tell leaves it to a later one.
+// page is the page's output, which is as it was afterwards.
 func (c *namesCheck) sentRaw(ctx context.Context, plain middleware.InitializeInput, next middleware.InitializeHandler,
-	names []**string) (bool, error) {
+	page any, names []**string) (bool, error) {
 	select {
 	case c.asking <- struct{}{}:
 		defer func() { <-c.asking }()
@@ -149,6 +150,7 @@ func (c *namesCheck) sentRaw(ctx context.Context, plain middleware.InitializeInp
 	if len(changed) == 0 {
 		return false, nil
 	}
+	defer setAside(page)()
 	out, _, err := next.HandleInitialize(ctx, plain)
 	if err != nil {
 		// A name that XML can't carry: only encoded could the page be read.
@@ -173,6 +175,26 @@ func (c *namesCheck) sentRaw(ctx context.Context, plain middleware.InitializeInp
 	}
 	c.settled, c.raw = raw != encoded, raw && !encoded // neither, or both, if the bucket changed in between
 	return c.raw, nil
+}
+
+// setAside empties a listing's output, and gives the function that puts it back: the SDK reads each answer to one call
+// into the same output, and would add the second page's entries to the first's.
+func setAside(page any) func() {
+	switch page := page.(type) {
+	case *s3.ListObjectsV2Output:
+		first := *page
+		*page = s3.ListObjectsV2Output{}
+		return func() { *page = first }
+	case *s3.ListObjectVersionsOutput:
+		first := *page
+		*page = s3.ListObjectVersionsOutput{}
+		return func() { *page = first }
+	case *s3.ListMultipartUploadsOutput:
+		first := *page
+		*page = s3.ListMultipartUploadsOutput{}
+		return func() { *page = first }
+	}
+	return func() {}
 }
 
 // notInXML reports whether a page couldn't be read for a character that XML can't carry, rather than for being cut short.
