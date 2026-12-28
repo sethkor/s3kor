@@ -52,7 +52,8 @@ func skillCommands(skill string) []string {
 	return cmds
 }
 
-// Every command line in the skill is one s3kor's parser takes: the command exists, and has the flags it is given.
+// Every command line in the skill names a command that exists and only flags that command has. ParseContext goes no
+// further: it doesn't check a flag's value (--tier bulk) or a missing argument, so those are for review.
 func TestSkillCommandsParse(t *testing.T) {
 	cmds := skillCommands(readSkill(t))
 	if len(cmds) < 20 {

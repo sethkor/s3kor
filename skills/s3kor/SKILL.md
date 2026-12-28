@@ -61,8 +61,8 @@ A version in brackets is the first with that feature.
 - **Quote wildcards** (`'s3://bucket/logs/*.gz'`). In the S3 source, `*` stops at `/` and `**` doesn't. **In `--include` and
   `--exclude`, `*` matches `/` too**, so `--include '*.tmp'` takes keys at every depth. With them, end the S3 source in `/`.
   The last filter that matches decides, so to take only some keys give `--exclude '*'` first.
-- **Links in a local folder are skipped,** by `compare` too, so it doesn't notice they're missing. `--follow-symlinks`
-  (0.30.0) on both takes what they point to.
+- **`cp`, `mv`, `sync` and `compare` skip the symbolic links in a local folder,** so `compare` doesn't notice that a copy lacks
+  them. Give `--follow-symlinks` (0.30.0) to the copy and to `compare` to take what they point to.
 
 ## Before you delete, move or restore
 
