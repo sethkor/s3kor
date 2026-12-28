@@ -190,8 +190,9 @@ func (bd *BucketDeleter) deleteObjects(limit *deleteLimit) func(item []types.Obj
 // go one at a time, each in a DeleteObject's URL, and a failure of one is in the output's Errors as S3's are. An error is
 // the DeleteObjects' failure as a whole, for each key inXML; the output still has what became of the others.
 // inOrder leaves the rest of a key's versions alone once one of them has failed, with no error for each.
-// Each request has its own retries, and limit is told how they ended: of each key throttled for good, and once, for all of
-// them together, that none was throttled (a key on its own is no batch).
+// Each request has its own retries, which tell limit of each throttled attempt that another follows. deleteKeys tells it of
+// the keys that end throttled, and once, for all the requests together, that nothing failed as a whole or ended throttled
+// (a key on its own is no batch). A DeleteObjects that fails as a whole on its last attempt isn't told again.
 func deleteKeys(ctx context.Context, svc *s3.Client, in *s3.DeleteObjectsInput, limit *deleteLimit,
 	inOrder bool) (*s3.DeleteObjectsOutput, error) {
 	var batch, alone []types.ObjectIdentifier
