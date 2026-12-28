@@ -1,0 +1,14 @@
+{
+  "name": "s3kor",
+  "description": "The s3kor skill for Claude Code, from s3kor's own repository",
+  "owner": {"name": "sethkor"},
+  "plugins": [
+    {
+      "name": "s3kor",
+      "source": "./skills/s3kor",
+      "description": "Teaches Claude to use the s3kor CLI for Amazon S3 and S3-compatible storage",
+      "homepage": "https://github.com/sethkor/s3kor",
+      "license": "GPL-3.0-only"
+    }
+  ]
+}

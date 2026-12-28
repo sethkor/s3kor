@@ -134,7 +134,7 @@ jobs:
           args: release --snapshot --clean --skip=publish # make snapshot's
 
   changes:
-    # Whether a pull request changes anything but Markdown: one that doesn't skips goreleaser, the integration
+    # Whether a pull request changes anything but Markdown outside skills/: one that doesn't skips goreleaser, the integration
     # tests (the integration check below still reports green) and the steps of test, lint and govulncheck. Any other event
     # (a push, the schedule, release.yml's call) runs everything.
     runs-on: ubuntu-latest
@@ -157,7 +157,8 @@ jobs:
           if [ "$EVENT" = pull_request ]; then
             files=$(git diff --no-renames --name-only "$BASE...$HEAD") # a rename to .md lists its old path too
             printf 'changed:\n%s\n' "$files"
-            if [ -n "$files" ] && ! grep -qvE '\.md$' <<<"$files"; then code=false; fi
+            # skills/ counts as code: skill_test.go checks its commands and flags against s3kor's.
+            if [ -n "$files" ] && ! grep -qE '^skills/' <<<"$files" && ! grep -qvE '\.md$' <<<"$files"; then code=false; fi
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 

@@ -31,10 +31,13 @@ When they do open:
 - **A new AWS call is in the IAM table:** a change that makes a new SDK call, or an existing one from a new command or
   flag, updates README.md's [IAM permissions](README.md#iam-permissions) table (and its example policies, if the
   call is one they cover) in the same PR.
+- **The agent skill stays true:** a change that makes a line of [skills/s3kor/SKILL.md](skills/s3kor/SKILL.md) wrong
+  fixes it in the same PR, with the version a new feature comes in. `skill_test.go` checks only that its commands and
+  flags exist. Keep it to one page: `--help` and README.md have the rest.
 - **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint, govulncheck, the integration tests, CodeQL
   (`analyze`) and zizmor (on the workflows) are required to merge to `master`. OpenSSF Scorecard also runs, and
   `goreleaser`, the build a release makes, published nowhere: it isn't a required check, but a release needs it.
-  A pull request that changes only Markdown skips the tests, lint, govulncheck and the integration tests, whose
+  A pull request that changes only Markdown outside `skills/` skips the tests, lint, govulncheck and the integration tests, whose
   checks still report green, and `goreleaser`, whose check shows as skipped. Locally: `make test`, `make lint` and
   `make vuln`.
 - **A change to a command is covered end to end** by the integration tests (below) where it changes what reaches S3.
@@ -63,7 +66,7 @@ runs on both but these:
 The top-level tests run in parallel (`-parallel 8`): each creates its own buckets and gets its own recording proxy
 (`itProxy`), which its subtests share, running one at a time. A new test calls `t.Parallel()` first, and anything it
 shares beyond its own buckets goes through its proxy, never a package variable. A pull request that changes only
-Markdown skips them; the `integration` check still reports green.
+Markdown outside `skills/` skips them; the `integration` check still reports green.
 
 The build tag `integration` keeps them out of `go test ./...`.
 

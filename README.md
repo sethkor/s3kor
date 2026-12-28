@@ -73,6 +73,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   checksum where it has one.
 - **Scriptable:** errors on stderr, exit codes `0`/`1`/`2`, `--output` modes from silent to a line per object,
   `--output=json` for scripts, and `--log-file`. A key that would write outside the destination folder (`../`) is refused.
+- **An agent skill** for AI coding tools ([Using s3kor with AI tools](#using-s3kor-with-ai-tools)).
 
 ## Performance
 
@@ -451,7 +452,7 @@ for `restore`, and the KMS actions on the key for an SSE-KMS bucket.
 
 The tests keep this section true to the code: `iam_test.go` lists every AWS API call s3kor makes with the IAM actions
 it can need, fails when the code makes a call that list lacks, and fails when this section leaves out an action from the
-list or names one that isn't in it. A pull request that changes only Markdown skips the tests, so a change to this
+list or names one that isn't in it. A pull request that changes only Markdown outside `skills/` skips the tests, so a change to this
 section alone is checked by the next run that tests code (a code pull request, or the push to `master`).
 
 ### Long runs and expiring credentials
@@ -3039,6 +3040,26 @@ doesn't have. It should work there, since the AWS SDK picks the endpoints from t
 - `restore --estimate` gives no estimate there.
 
 If you use it in either, an issue saying what worked and what didn't helps others.
+
+## Using s3kor with AI tools
+
+AI coding tools know `aws s3` and tend to use it, or its flags, even where s3kor is installed. The skill in
+[skills/s3kor](skills/s3kor/SKILL.md) tells them when to use s3kor, where it differs from `aws s3`, and what to check
+before a delete, a move or a restore. It's one page in the [Agent Skills](https://agentskills.io) format; s3kor itself
+is installed separately ([Requirements](#requirements)).
+
+In Claude Code:
+
+```
+/plugin marketplace add sethkor/s3kor
+/plugin install s3kor@s3kor
+```
+
+To update it, run `/plugin marketplace update s3kor`, then `claude plugin update s3kor@s3kor` in a shell. For another tool
+that reads Agent Skills, copy the `skills/s3kor` folder to where that tool looks for them.
+
+It's advice to a model, not a safeguard: what a tool can do to your buckets is up to the credentials you give it, so
+give it [only the permissions it needs](#iam-permissions).
 
 ## Contributing
 
