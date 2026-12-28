@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -342,7 +344,7 @@ func TestUnevenParts(t *testing.T) {
 	}
 }
 
-// countedHeader counts the HeadObjects of single parts.
+// countedHeader counts the HeadObjects of single parts, which take a millisecond each.
 type countedHeader struct {
 	partsHeader
 	reads *atomic.Int64
@@ -351,13 +353,20 @@ type countedHeader struct {
 func (c countedHeader) HeadObject(ctx context.Context, in *s3.HeadObjectInput, fns ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
 	if in.PartNumber != nil {
 		c.reads.Add(1)
+		time.Sleep(time.Millisecond)
 	}
 	return c.partsHeader.HeadObject(ctx, in, fns...)
 }
 
 // Telling whether two values that differ are of the same parts doesn't read up to 10,000 parts' sizes: parts that differ,
 // as they mostly do towards the end, are found in a few, and past maxPartChecks only the last few are read.
+// On synctest's clock the goroutines that read keep in step: with reads that took no time, one of them left waiting by the
+// scheduler let the others go on far past the part that differs.
 func TestPartReadsBounded(t *testing.T) {
+	synctest.Test(t, testPartReadsBounded)
+}
+
+func testPartReadsBounded(t *testing.T) {
 	parts := func(n int, last ...int64) []int64 {
 		p := slices.Repeat([]int64{2}, n)
 		copy(p[n-len(last):], last)
