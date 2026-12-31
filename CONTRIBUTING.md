@@ -364,7 +364,8 @@ between two hosts, or to `mv`'s round trips; the two-bucket ones can, for a pull
 `mv` sample moves a tree of its own, uploaded before it, untimed. The 4 GiB ones show a change to how many parts one
 object has in flight, which 128 MiB, over in about half a second beside the buckets, is too short for. They keep the
 disk out of the time: the file uploaded is sparse, and the download goes to `/dev/null`. All five are recorded, not
-gated, and have no trend (no nightly run times them).
+gated, and have no trend (no nightly run times them); [the trend page](#the-trend-page) shows their newest results on
+`master`.
 
 **Peak memory:** each benchmark also records the most memory a sample of each binary held (`peak_mib`, `base_peak_mib`:
 Linux's high-water mark of the resident set, read every 20 ms, so a command over in a few hundredths of a second may
@@ -411,26 +412,36 @@ The nightly runs' medians over time are published at <https://sethkor.github.io/
 ([issue 429](https://github.com/sethkor/s3kor/issues/429)): one chart for each benchmark, this build's median against
 the base binary's, and the newest night's ratios beside the gate's. It shows what the Trend column's 7 nights can't:
 a slow drift over weeks, or a step at one commit. Below them is the weekly [listing benchmark](#listing-benchmark):
-one chart for each layout, `du` on `master` against the newest release's, with `ls` and `compare` in its table.
+one chart for each layout, `du` on `master` against the newest release's, with `ls` and `compare` in its table. The
+benchmarks only by-hand runs time have a table, "On demand", under the newest night's
+([issue 443](https://github.com/sethkor/s3kor/issues/443)): each one's newest result from a by-hand run on `master`,
+with its date, run, commit and base, and no chart, since those runs are irregular and may differ in base.
 
 - **What builds it:** [bench-trend.yml](.github/workflows/bench-trend.yml), every six hours, runs
-  [tools/benchtrend/update.sh](tools/benchtrend/update.sh): it adds each successful nightly run it doesn't hold yet
-  (the run's `benchmarks` artifact, so only nights where every benchmark was timed) and each weekly listing run (its
-  `benchmarks-listing` artifact, a failed run's too: a slower listing fails the run) to the histories, and
-  [tools/benchtrend](tools/benchtrend) draws the page from them, as plain HTML and SVG with no outside script or
-  font. It deploys with GitHub Pages only when a night or a week was added, on a push to `master` that changes the
-  page's own files, or by hand (**Actions → Benchmark trend → Run workflow**).
-- **Where the histories live:** in the page itself: `history.jsonl`, one line a night (the run, its date and commit,
-  the base, where it ran and each benchmark's two medians), and `listing.jsonl`, one line a week (the same, with each
-  layout's `ls`, `du` and `compare` medians). Each run reads the published ones back and deploys them again with the
-  new runs, so nothing is written to the repository, no job has `contents: write`, and they outlive the artifacts' 90
-  days. Each deploy also keeps both as the run's `bench-history` artifact (90 days; only one from a run whose deploy
-  succeeded counts): if the page is gone (a 404), the next run starts from the newest of those and deploys it again,
-  and with neither from the nightly and weekly runs' own artifacts (the last 30 nights, and about 13 weeks, since
-  those are kept 90 days). Any other answer from the page, a history with fewer entries than that artifact's, or a
-  line it can't read, fails the run and deploys nothing, so a damaged history never replaces a good one.
-- **A run is added once.** Re-running a weekly run that is already on the page doesn't change its line: the first
-  attempt the page saw stays. A weekly run whose files can't be read is skipped with a warning.
+  [tools/benchtrend/update.sh](tools/benchtrend/update.sh): it adds each successful nightly run it doesn't hold yet (the
+  run's `benchmarks` artifact, so only nights where every benchmark was timed), each successful by-hand run on `master`
+  (the same artifact) and each weekly listing run (its `benchmarks-listing` artifact, a failed run's too: a slower
+  listing fails the run) to the histories, and [tools/benchtrend](tools/benchtrend) draws the page from them, as plain
+  HTML and SVG with no outside script or font. It deploys with GitHub Pages only when a run was added, on a push to
+  `master` that changes the page's own files, or by hand (**Actions → Benchmark trend → Run workflow**).
+- **Where the histories live:** in the page itself: `history.jsonl`, one line a night (the run, its date and commit, the
+  base, where it ran and each benchmark's two medians), `ondemand.jsonl`, the same for the by-hand runs, kept apart so
+  they never enter the nightly charts, and `listing.jsonl`, one line a week (the same, with each layout's `ls`, `du` and
+  `compare` medians). Each run reads the published ones back and deploys them again with the new runs, so nothing is
+  written to the repository, no job has `contents: write`, and they outlive the artifacts' 90 days. Each deploy also
+  keeps all three as the run's `bench-history` artifact (90 days; only one from a run whose deploy succeeded counts): if
+  the page is gone (a 404), the next run starts from the newest of those and deploys it again, and with neither from the
+  runs' own artifacts (the last 30 nights and 30 by-hand runs, and about 13 weeks, since artifacts are kept 90 days).
+  Any other answer from the page, a history with fewer entries than that artifact's, or a line it can't read, fails the
+  run and deploys nothing, so a damaged history never replaces a good one.
+- **A run is added once.** Re-running a run that is already on the page doesn't change its line: the first attempt the
+  page saw stays. A weekly or by-hand run whose files can't be read is skipped, with a warning for its first two days;
+  after that each update still tries it, saying so only in its log, until its artifact expires or is deleted.
+- **Which benchmarks are on demand** isn't listed anywhere: a by-hand run times the nightly ones too, and the table
+  leaves out any that the newest night timed, or the last night before that run did. After taking one off the nightly
+  run, wait for the next night before running it by hand, or that result is taken for a nightly one's and never shown.
+  One removed from the code keeps its last row, with its date: there is no list to take it off, so dropping it needs a
+  line in `onDemand` ([ondemand.go](tools/benchtrend/ondemand.go)) that skips its name.
 - **A run that fails with "fewer than artifact":** just after a deploy it can be Pages' cache still serving the
   history from before it, and the next run passes. If it keeps failing, the published history really lost entries. To
   bring them back, turn Pages off (the page then answers 404), run the workflow by hand (its build starts from the
@@ -440,7 +451,10 @@ one chart for each layout, `du` on `master` against the newest release's, with `
 - **Runs from another place aren't drawn.** The charts show the nights (and the weeks) that ran where the newest one
   did (GitHub's runners, or the same CodeBuild project), as the Trend column counts them; the page says how many it
   left out, and they stay in the history.
-- **Not on the page:** by-hand, release and push runs, and failed nights.
+- **To refresh the on-demand figures:** a by-hand **Integration (AWS)** run on `master` with `bench_where` set to
+  `codebuild` (paid: "Benchmarks" above has the cost). The page picks it up within six hours.
+- **Not on the page:** by-hand runs on other branches (they time code that may never merge), release and push runs,
+  and nights or by-hand runs that failed.
 - **Pages' settings** (the repository's, set once): **Settings → Pages → Source: GitHub Actions**. The
   `github-pages` environment GitHub then makes deploys only from `master`.
 - **To see the page before a change merges:** `S3KOR_TREND_URL=https://sethkor.github.io/s3kor/

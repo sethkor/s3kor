@@ -75,6 +75,7 @@ type pageData struct {
 	Compute     string
 	Elsewhere   []placeCount // nights that ran somewhere else, and so aren't drawn
 	Latest      *latestView
+	OnDemand    []onDemandRow
 	Charts      []chartView
 	Listing     *listingView
 	Points      [][]point // each chart's nights or weeks, the nightly charts' then the listing's, for the hover
@@ -136,9 +137,9 @@ type point struct {
 	BaseTag string  `json:"n,omitempty"`
 }
 
-// render draws the page: the nights that ran in the same place as the newest one, then the listing weeks that ran
-// where the newest of those did.
-func render(nights []Night, weeks []Week, g gate, repo string) ([]byte, error) {
+// render draws the page: the nights that ran in the same place as the newest one, each on-demand benchmark's
+// newest result from the by-hand runs, then the listing weeks that ran where the newest of those did.
+func render(nights, byHand []Night, weeks []Week, g gate, repo string) ([]byte, error) {
 	d := pageData{Repo: repo, W: chartW}
 	if len(nights) > 0 {
 		newest := nights[len(nights)-1]
@@ -156,6 +157,7 @@ func render(nights []Night, weeks []Week, g gate, repo string) ([]byte, error) {
 		d.First, d.Last = day(drawn[0].time()), day(newest.time())
 		d.Place, d.Location, d.Compute = newest.place(), newest.Location, newest.Compute
 		d.Latest = latest(newest, g)
+		d.OnDemand = onDemand(byHand, nights)
 		d.Charts = charts(drawn, g)
 		for i := range d.Charts {
 			c := &d.Charts[i]
