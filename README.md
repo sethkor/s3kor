@@ -2663,7 +2663,7 @@ Flags that `cp`, `mv` and `sync` share come in groups, each added to a command a
 
 Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, 5 parts at once per object. An object
 uploaded from or downloaded to disk has up to 20 while few are being copied, and one in a `--dest-profile` copy up to 20
-in any case ([Concurrency](#concurrency)).
+too ([Concurrency](#concurrency)).
 `cp`, `mv` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
 uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
 `KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts

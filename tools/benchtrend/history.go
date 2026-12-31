@@ -15,10 +15,11 @@ import (
 	"time"
 )
 
-// historySchema is the version of a line of history.jsonl, and of listing.jsonl.
+// historySchema is the version of a line of history.jsonl, and of ondemand.jsonl and listing.jsonl.
 const historySchema = 1
 
-// Night is one nightly run's medians: one line of history.jsonl.
+// Night is one nightly run's medians: one line of history.jsonl. A by-hand run's, a line of ondemand.jsonl, are the
+// same.
 type Night struct {
 	Schema int    `json:"schema"`
 	Run    int64  `json:"run"`    // the workflow run's ID
@@ -98,7 +99,7 @@ func (n Night) check() error {
 	return nil
 }
 
-// entry is a line of a history: a night of history.jsonl, or a week of listing.jsonl.
+// entry is a line of a history: a night of history.jsonl, a by-hand run of ondemand.jsonl, or a week of listing.jsonl.
 type entry interface {
 	check() error
 	id() int64
@@ -139,16 +140,16 @@ func readHistory[T entry](path string) ([]T, error) {
 	return all, nil
 }
 
-// readNight makes a night from an -add value, RUN,DATE,FILE: the run's ID, when it was created and its
+// readNight makes a night from an -add or -add-ondemand value, RUN,DATE,FILE: the run's ID, when it was created and its
 // benchmarks.json.
 func readNight(spec string) (Night, error) {
 	parts := strings.SplitN(spec, ",", 3)
 	if len(parts) != 3 {
-		return Night{}, fmt.Errorf("-add %q: want RUN,DATE,FILE", spec)
+		return Night{}, fmt.Errorf("run to add %q: want RUN,DATE,FILE", spec)
 	}
 	run, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
-		return Night{}, fmt.Errorf("-add %q: run: %w", spec, err)
+		return Night{}, fmt.Errorf("run to add %q: run: %w", spec, err)
 	}
 	data, err := os.ReadFile(parts[2])
 	if err != nil {

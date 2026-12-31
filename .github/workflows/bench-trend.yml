@@ -1,17 +1,19 @@
 # The benchmark trend page (CONTRIBUTING.md, "The trend page"; issue 429): the nightly benchmarks' medians over time,
-# one chart a benchmark, and the weekly listing benchmark's, one a layout, published with GitHub Pages.
+# one chart a benchmark, and the weekly listing benchmark's, one a layout, and the newest results of the benchmarks
+# only by-hand runs time, published with GitHub Pages.
 #
-# Every six hours it adds the successful nightly runs of integration-aws.yml it doesn't hold yet (their benchmarks
-# artifacts), and the weekly runs of bench-listing.yml (their benchmarks-listing artifacts), to the page's two
-# histories and, if that added any, builds the page and deploys it (tools/benchtrend/update.sh). Not a job of
-# integration-aws.yml: release.yml calls that workflow, and would have to grant it Pages' permissions. Not on
-# workflow_run, a trigger this repository keeps away from (integration-aws.yml's header), nor at one fixed time after
-# the nightly run, which starts hours late some nights: a run with nothing new costs under a minute.
+# Every six hours it adds the successful nightly runs of integration-aws.yml it doesn't hold yet and the successful
+# by-hand ones on master (their benchmarks artifacts), and the weekly runs of bench-listing.yml (their
+# benchmarks-listing artifacts), to the page's three histories and, if that added any, builds the page and deploys it
+# (tools/benchtrend/update.sh). Not a job of integration-aws.yml: release.yml calls that workflow, and would have to
+# grant it Pages' permissions. Not on workflow_run, a trigger this repository keeps away from (integration-aws.yml's
+# header), nor at one fixed time after the nightly run, which starts hours late some nights: a run with nothing new
+# costs under a minute.
 #
-# The histories are the published page's own history.jsonl and listing.jsonl, read back over HTTPS and deployed again
-# with the new runs: nothing is written to the repository, so no job here has contents: write. Each deploy also keeps
-# them as the bench-history artifact (90 days): update.sh starts from it if the page is gone, deploying it again, and
-# stops if the page holds fewer entries than it.
+# The histories are the published page's own history.jsonl, ondemand.jsonl and listing.jsonl, read back over HTTPS and
+# deployed again with the new runs: nothing is written to the repository, so no job here has contents: write. Each
+# deploy also keeps them as the bench-history artifact (90 days): update.sh starts from it if the page is gone,
+# deploying it again, and stops if the page holds fewer entries than it.
 #
 # A push to master that changes the page's own files deploys too, and so does a run by hand (Actions → Benchmark
 # trend → Run workflow), whether or not there is a new run. It takes no AWS role and reads nothing but this
@@ -76,6 +78,7 @@ jobs:
           name: bench-history
           path: |
             site/history.jsonl
+            site/ondemand.jsonl
             site/listing.jsonl
           retention-days: 90
       - name: Upload the page

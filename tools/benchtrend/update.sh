@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# update.sh OUT: brings the benchmark trend page up to date in OUT (history.jsonl, listing.jsonl and index.html), for
-# bench-trend.yml (CONTRIBUTING.md, "The trend page").
+# update.sh OUT: brings the benchmark trend page up to date in OUT (history.jsonl, ondemand.jsonl, listing.jsonl
+# and index.html), for bench-trend.yml (CONTRIBUTING.md, "The trend page").
 #
-# There are two histories, one entry a line: history.jsonl, the nightly benchmarks, and listing.jsonl, the weekly
-# listing benchmark. Each one so far is the published page's own file (S3KOR_TREND_URL, the page's address): nothing
-# is written to the repository. If the page doesn't have it (404: before its first deploy, or with Pages off), it is
-# the one in the newest unexpired bench-history artifact of a master run that succeeded instead, and with neither it
-# starts empty. Any other answer from the page stops here, and so does a file with fewer entries than that artifact's
-# (an empty or cut-short answer), so a history that couldn't be read is never replaced by a shorter one.
+# There are three histories, one entry a line: history.jsonl, the nightly benchmarks, ondemand.jsonl, the by-hand runs
+# of the same workflow, and listing.jsonl, the weekly listing benchmark. Each one so far is the published page's own
+# file (S3KOR_TREND_URL, the page's address): nothing is written to the repository. If the page doesn't have it (404:
+# before its first deploy, or with Pages off), it is the one in the newest unexpired bench-history artifact of a master
+# run that succeeded instead, and with neither it starts empty. Any other answer from the page stops here, and so does a
+# file with fewer entries than that artifact's (an empty or cut-short answer), so a history that couldn't be read is
+# never replaced by a shorter one.
 #
-# To history.jsonl are added the successful nightly master runs of integration-aws.yml, and to listing.jsonl the
-# weekly ones of bench-listing.yml, failed ones too (a slower listing fails the run, and is what the page is for).
-# Each time it looks at the last S3KOR_TREND_RUNS (default 30) and takes those the history doesn't hold yet whose
-# latest attempt kept its artifact (tools/benchgate/fetch-artifact.sh). tools/benchtrend skips a weekly run
-# whose files it can't read, with a warning, so it doesn't hold up the nights.
+# To history.jsonl are added the successful nightly master runs of integration-aws.yml, to ondemand.jsonl the successful
+# by-hand ones on master (never a branch's, which times code that may not merge), and to listing.jsonl the weekly ones
+# of bench-listing.yml, failed ones too (a slower listing fails the run, and is what the page is for). Each time it
+# looks at the last S3KOR_TREND_RUNS (default 30) and takes those the history doesn't hold yet whose latest attempt kept
+# its artifact (tools/benchgate/fetch-artifact.sh). tools/benchtrend skips a weekly or by-hand run whose files it can't
+# read, so it doesn't hold up the nights, with a warning while the run is new.
 #
-# Prints changed=true or changed=false on its last line (and to GITHUB_OUTPUT, if set): whether either history
+# Prints changed=true or changed=false on its last line (and to GITHUB_OUTPUT, if set): whether any history
 # differs from the one so far, or was brought back from the artifact, so the page needs deploying.
 #
 # Needs gh, logged in with read access to the repository's Actions, curl, jq and go. Writes only OUT and a
@@ -102,25 +104,32 @@ sofar() {
 	jq -r .run "$work/sofar/$file" >"$work/known.$file"
 }
 sofar history.jsonl
+sofar ondemand.jsonl
 sofar listing.jsonl
 
 args=(-repo "$repo" -gate "$here/../benchgate/gate.json" -out "$out"
-	-history "$work/sofar/history.jsonl" -listing "$work/sofar/listing.jsonl")
+	-history "$work/sofar/history.jsonl" -ondemand "$work/sofar/ondemand.jsonl" -listing "$work/sofar/listing.jsonl")
 
-gh run list --repo "$repo" --workflow integration-aws.yml --branch master --event schedule --status success \
-	--limit "$runs" --json databaseId,createdAt --jq '.[] | "\(.databaseId) \(.createdAt)"' >"$work/nights"
-while read -r run created; do
-	if grep -qx "$run" "$work/known.history.jsonl"; then
-		continue
-	fi
-	if GITHUB_REPOSITORY=$repo "$here/../benchgate/fetch-artifact.sh" "$run" benchmarks "$work/$run" &&
-		[ -s "$work/$run/benchmarks.json" ]; then
-		echo "night $run: new"
-		args+=(-add "$run,$created,$work/$run/benchmarks.json")
-	else
-		echo "night $run: skipped"
-	fi
-done <"$work/nights"
+# timed EVENT FILE FLAG WHAT: adds integration-aws.yml's successful EVENT runs on master that FILE doesn't hold.
+timed() {
+	local event=$1 file=$2 flag=$3 what=$4 run created
+	gh run list --repo "$repo" --workflow integration-aws.yml --branch master --event "$event" --status success \
+		--limit "$runs" --json databaseId,createdAt --jq '.[] | "\(.databaseId) \(.createdAt)"' >"$work/runs.$event"
+	while read -r run created; do
+		if grep -qx "$run" "$work/known.$file"; then
+			continue
+		fi
+		if GITHUB_REPOSITORY=$repo "$here/../benchgate/fetch-artifact.sh" "$run" benchmarks "$work/$run" &&
+			[ -s "$work/$run/benchmarks.json" ]; then
+			echo "$what $run: new"
+			args+=("$flag" "$run,$created,$work/$run/benchmarks.json")
+		else
+			echo "$what $run: skipped"
+		fi
+	done <"$work/runs.$event"
+}
+timed schedule history.jsonl -add night
+timed workflow_dispatch ondemand.jsonl -add-ondemand "by-hand run"
 
 gh run list --repo "$repo" --workflow bench-listing.yml --branch master --event schedule --status completed \
 	--limit "$runs" --json databaseId,createdAt,headSha \
@@ -143,6 +152,7 @@ done <"$work/weeks"
 # A history brought back from the artifact is a change too: the page that held it is gone.
 changed=true
 if [ "$restored" = false ] && cmp -s "$work/sofar/history.jsonl" "$out/history.jsonl" &&
+	cmp -s "$work/sofar/ondemand.jsonl" "$out/ondemand.jsonl" &&
 	cmp -s "$work/sofar/listing.jsonl" "$out/listing.jsonl"; then
 	changed=false
 fi
