@@ -45,6 +45,12 @@ func providersEnv(t *testing.T, b2ID, b2Key string) []string {
 	if id == "" || secret == "" {
 		t.Skip("the test account's credentials aren't in the environment (AWS_ACCESS_KEY_ID)")
 	}
+	return providersEnvKeys(t, id, secret, token, b2ID, b2Key)
+}
+
+// providersEnvKeys is providersEnv with the test account's keys given: id, secret and, for temporary ones, token.
+func providersEnvKeys(t *testing.T, id, secret, token, b2ID, b2Key string) []string {
+	t.Helper()
 	awsKeys := "aws_access_key_id = " + id + "\naws_secret_access_key = " + secret + "\n"
 	if token != "" {
 		awsKeys += "aws_session_token = " + token + "\n"

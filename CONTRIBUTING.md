@@ -344,6 +344,19 @@ not one request's round trip; MiB/s is given only from 32 MiB up.
 | `rm-1000-small` | `rm -r --all-versions` of many objects | 1,000 objects | 5 | yes |
 | `sync-up-1000-small` | `sync` up to an empty prefix | 1,000 × 1 KiB | 5 | yes |
 | `sync-unchanged-1000-small` | a `sync` that copies nothing: listing and comparing alone | 1,000 × 1 KiB | 5 | yes |
+| `copy-1000-small-two-profiles` | `cp -r --dest-profile` between two buckets, main to scratch: each object downloaded and uploaded, through two clients | 1,000 × 1 KiB | 5 | no: by-hand runs in CodeBuild only |
+| `mv-1000-small-two-buckets` | `mv -r` between two buckets, main to scratch: a CopyObject, mv's two checks and a DeleteObject for each object | 1,000 × 1 KiB | 5 | no: by-hand runs in CodeBuild only |
+
+**The last two run only in a by-hand run in CodeBuild** ([issue 430](https://github.com/sethkor/s3kor/issues/430);
+for `run-bench.sh`, with `S3KOR_AWS_BENCH_EXTRA=1`), not in the nightly runs or a release's, nor on GitHub's runner:
+they make each round longer, and a run stops before a round it couldn't finish inside Go's timeout, so far from the
+buckets they could leave every benchmark fewer rounds. The same guard applies in CodeBuild, where Go's timeout is
+35m: the first by-hand run with them there, [run 52871161438](https://github.com/sethkor/s3kor/actions/runs/52871161438)
+of 2026-12-31, took 13 minutes 35 seconds for all eleven with every round (5, and 3 for the 5.5 GiB copy), base
+binary's build included. A run that loses a round says so in its log, and its table shows fewer samples. The
+others all work in one bucket, so they can't show a change to how connections are kept between two hosts, or to
+`mv`'s round trips; these two can, for a pull request that changes either. They are recorded, not gated, and have no
+trend (no nightly run times them). Each `mv` sample moves a tree of its own, uploaded before it, untimed.
 
 Listing is benchmarked by [bench-listing.yml](.github/workflows/bench-listing.yml) (below), branch against `master`,
 so `ls-listing-big` and `du-listing-big` are no longer here. The 5.5 GiB copy reads `bench/5.5GiB.bin`, an object of
@@ -379,6 +392,42 @@ renaming one starts its history again.
 - **A release with `benchmark` ticked** gets its results straight from the `benchmarks` job's outputs, that
   attempt's own, never an artifact: it attaches `benchmarks.json` (release assets don't expire, so those releases
   are the record) and puts the table in its release notes, if every benchmark was timed and the gate passed.
+
+#### The trend page
+
+The nightly runs' medians over time are published at <https://sethkor.github.io/s3kor/>
+([issue 429](https://github.com/sethkor/s3kor/issues/429)): one chart for each benchmark, this build's median against
+the base binary's, and the newest night's ratios beside the gate's. It shows what the Trend column's 7 nights can't:
+a slow drift over weeks, or a step at one commit.
+
+- **What builds it:** [bench-trend.yml](.github/workflows/bench-trend.yml), every six hours, runs
+  [tools/benchtrend/update.sh](tools/benchtrend/update.sh): it adds each successful nightly run it doesn't hold yet
+  (the run's `benchmarks` artifact, so only nights where every benchmark was timed) to the history, and
+  [tools/benchtrend](tools/benchtrend) draws the page from it, as plain HTML and SVG with no outside script or font.
+  It deploys with GitHub Pages only when a night was added, on a push to `master` that changes the page's own files,
+  or by hand (**Actions → Benchmark trend → Run workflow**).
+- **Where the history lives:** in the page itself, as its `history.jsonl`, one line a night (the run, its date and
+  commit, the base, where it ran and each benchmark's two medians). Each run reads the published one back and
+  deploys it again with the new nights, so nothing is written to the repository, no job has `contents: write`, and
+  the history outlives the artifacts' 90 days. Each deploy also keeps it as the run's `bench-history` artifact (90
+  days; only one from a run whose deploy succeeded counts): if the page is gone (a 404), the next run starts from
+  the newest of those and deploys it again, and with neither from the last 30 nightly runs' artifacts. Any other
+  answer from the page, a page with fewer nights than that artifact, or a line of the history it can't read, fails
+  the run and deploys nothing, so a damaged history never replaces a good one.
+- **A run that fails with "fewer nights than artifact":** just after a deploy it can be Pages' cache still serving
+  the history from before it, and the next run passes. If it keeps failing, the published history really lost
+  nights. To bring them back, turn Pages off (the page then answers 404), run the workflow by hand (its build starts
+  from the artifact; its deploy fails), turn Pages on again and re-run that run's failed job. To accept the shorter
+  history instead, delete that `bench-history` artifact.
+- **Runs from another place aren't drawn.** The charts show the nights that ran where the newest one did (GitHub's
+  runners, or the same CodeBuild project), as the Trend column counts them; the page says how many it left out, and
+  they stay in `history.jsonl`.
+- **Not on the page:** by-hand and release runs, failed nights, and the listing benchmark.
+- **Pages' settings** (the repository's, set once): **Settings → Pages → Source: GitHub Actions**. The
+  `github-pages` environment GitHub then makes deploys only from `master`.
+- **To see the page before a change merges:** `S3KOR_TREND_URL=https://sethkor.github.io/s3kor/
+  tools/benchtrend/update.sh /tmp/trend` builds it from the published history (it needs `gh`, logged in), and
+  `go test ./tools/benchtrend` covers the history's rules and what the page draws.
 
 #### Benchmarks on CodeBuild
 
@@ -430,6 +479,10 @@ rather than one in 3, so it costs about 3× that: about US$0.40 a run on GitHub'
 plus each benchmarked release. On CodeBuild the data stays in the Region, so there is no transfer out. Besides the
 S3 requests, the build's minutes are billed: US$0.01 each for `general1.medium` (ap-southeast-2 list price, December
 2026), so at most US$0.45 for a build that uses all of its 45 minutes. A second look is a build of its own.
+The two benchmarks of by-hand runs add about US$0.18 of requests to an A/B run (half that with no base binary), an
+estimate from those prices: about 30,000 PUT and COPY requests (each `mv` sample's tree is uploaded first) at
+US$0.0055 per 1,000, the GET, HEAD and DELETE requests coming to about a cent; nightly, that would be about US$5.50
+a month in requests, before the build's extra minutes.
 
 To run the benchmarks yourself, as the tests above, from the repo's root (`S3KOR_BENCH_BASE` names the base, a tag or
 commit; leave it out for no A/B; `S3KOR_AWS_BENCH_N` sets the rounds, 5 by default; `S3KOR_AWS_BENCH_OPS`, a
