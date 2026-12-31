@@ -11,9 +11,13 @@ var (
 	lsHumanize = ls.Flag("humanize", "With --long, sizes in binary units (KiB, MiB, GiB), rather than bytes").Default("false").Bool()
 	lsFolders  = ls.Flag("folders", "List one level only: the folders directly under the prefix, each ending in /, and the "+
 		"objects beside them").Default("false").Bool()
-	lsConcurrent = concurrentFlag(ls, DefaultConcurrent, "Maximum number of objects to work on at once.")
-	lsPath       = optionalArg(ls.Arg("S3Uri", "S3 URL. Without one, ls lists your buckets."))
-	lsSelect     = selectFlagsFor(ls)
+	lsConcurrent = concurrentFlag(ls, DefaultConcurrent, "Maximum number of key ranges of a large prefix to list at once, "+
+		"beside the first (never more than 16).")
+	lsParallelListing = ls.Flag("parallel-listing", "List a large prefix by several key ranges at once, still printed in key "+
+		"order; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order "+
+		"(README: Concurrency)").Default("true").Bool()
+	lsPath   = optionalArg(ls.Arg("S3Uri", "S3 URL. Without one, ls lists your buckets."))
+	lsSelect = selectFlagsFor(ls)
 )
 
 func init() {
@@ -44,7 +48,7 @@ func runLs(sess *awsSession, rep reporter) error {
 	lister, err = NewBucketLister(*pDetectRegion, lsPath.value, *lsAllVersions, *lsConcurrent, sess, lsSelect)
 	err = asSetupError(err)
 	if err == nil {
-		lister.view = view
+		lister.view, lister.serial = view, !*lsParallelListing
 		if jsonRep != nil {
 			lister.json = jsonRep
 			jsonRep.start(layoutCount)

@@ -406,10 +406,14 @@ func (s *spans) claim() *span {
 
 // begin claims the guess most worth making, if any is. s.mu is held.
 func (s *spans) begin() *span {
-	start := s.split()
-	if start == "" {
-		return nil
+	if start := s.split(); start != "" {
+		return s.beginAt(start)
 	}
+	return nil
+}
+
+// beginAt claims a guess at start, where no span starts. s.mu is held.
+func (s *spans) beginAt(start string) *span {
 	g := &span{start: start, pos: start}
 	g.ctx, g.stop = context.WithCancel(s.ctx)
 	at, _ := slices.BinarySearchFunc(s.all, start, func(l *span, k string) int {
@@ -452,14 +456,7 @@ func (s *spans) split() string {
 		if !l.owned || l.done {
 			continue
 		}
-		upper := s.limit
-		rest := s.all[i+1:]
-		if n := slices.IndexFunc(rest, func(n *span) bool { return n.owned }); n >= 0 {
-			if upper == "" || rest[n].start < upper {
-				upper = rest[n].start
-			}
-			rest = rest[:n]
-		}
+		upper, rest := s.left(i)
 		at, n := longestRun(s.folders.after(l.pos), upper, rest)
 		if n == 0 {
 			at, n = longestRun(l.guesses, upper, rest)
@@ -469,6 +466,19 @@ func (s *spans) split() string {
 		}
 	}
 	return best
+}
+
+// left is what a split of span s.all[i], owned and not done, must stay before ("" for no bound), and the guesses in flight
+// in it. s.mu is held.
+func (s *spans) left(i int) (upper string, guesses []*span) {
+	upper, guesses = s.limit, s.all[i+1:]
+	if n := slices.IndexFunc(guesses, func(n *span) bool { return n.owned }); n >= 0 {
+		if upper == "" || guesses[n].start < upper {
+			upper = guesses[n].start
+		}
+		guesses = guesses[:n]
+	}
+	return upper, guesses
 }
 
 // longestRun is the middle of the longest run of points before upper ("" for no bound) that none of the guesses
@@ -555,6 +565,23 @@ func (s *spans) own(g *span, page *s3.ListObjectsV2Output, err error) bool {
 // left out. The alphabet is what the page's keys hold at that character and the two after it, with every digit if
 // there is one; a character outside it (the "-" of a date, a name before a number) is left as it is.
 func splitGuesses(prefix string, keys []types.Object) []string {
+	points := splitPoints(prefix, keys)
+	guesses := make([]string, len(points))
+	for i, p := range points {
+		guesses[i] = p.key
+	}
+	return guesses
+}
+
+// splitPoint is one of splitGuesses' points, with how many pages after the page's last key it should be, by the same
+// reckoning.
+type splitPoint struct {
+	key   string
+	pages float64
+}
+
+// splitPoints is splitGuesses, with each point's distance.
+func splitPoints(prefix string, keys []types.Object) []splitPoint {
 	if len(keys) < 2 {
 		return nil
 	}
@@ -617,14 +644,15 @@ func splitGuesses(prefix string, keys []types.Object) []string {
 		return n
 	}
 
-	var guesses []string
+	var points []splitPoint
 	worth := 1 / float64(max(1, rank(last, c)-rank(first, c))) // a step's pages
 	for i, n := c, 0; n < guessPositions && i >= len(prefix); {
 		if r, _ := utf8.DecodeRuneInString(last[i:]); seen[r] {
 			step := int(math.Ceil(spanPages / worth))
-			for a := rank(last, i) - 1 + step; a < len(alphabet); a += step {
+			at := rank(last, i) - 1
+			for a := at + step; a < len(alphabet); a += step {
 				if g := last[:i] + string(alphabet[a]); len(g) <= 1024 { // S3's longest key
-					guesses = append(guesses, g)
+					points = append(points, splitPoint{key: g, pages: float64(a-at) * worth})
 				}
 			}
 			worth *= float64(len(alphabet))
@@ -636,5 +664,5 @@ func splitGuesses(prefix string, keys []types.Object) []string {
 		_, size := utf8.DecodeLastRuneInString(last[:i])
 		i -= size
 	}
-	return guesses
+	return points
 }

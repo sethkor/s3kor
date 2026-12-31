@@ -20,7 +20,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Large prefixes listed in parallel:** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder
   (or, without folders, by key range),
   up to 16 at once: `du` of 100,000 keys in 16 folders takes under 1 s rather than about 7 s
-  ([Performance](#performance)).
+  ([Performance](#performance)). `ls` lists one by key range too, and still prints in key order.
 - **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped
   (about 1 GB for downloads, 1.5 GB for uploads, 1 GB with `--dest-profile`, at the default part size). See [Concurrency](#concurrency). `sync`
   and `compare` join the two sides as they list them rather than holding the destination's listing: about 12 MiB at a
@@ -402,7 +402,7 @@ What the credentials must allow, by command, from the S3 calls s3kor makes. Unle
 | Command or flag | IAM actions |
 |---|---|
 | Any command on a bucket, when no Region is set (by `--region`, the profile or the environment) or with `--detect-region` | `s3:GetBucketLocation`, to find the bucket's Region (not a directory bucket's, which is in its name). Without it s3kor asks with an unsigned `HeadBucket`, which needs no permission ([Automatic region detection](#automatic-region-detection-for-your-buckets)) |
-| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed by folder in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time, except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
+| `ls`, `du`, `compare`; any S3 source of `cp`, `sync` or `mv`, even one key (except with `--version-id` or `--files-from`); `sync`'s S3 destination; `rm -r`, `restore -r` and wildcards | `s3:ListBucket`, with and without a delimiter and on the prefixes below the one given, for a large prefix listed in parallel ([Concurrency](#concurrency)): refused with a delimiter or below the prefix given, the listing goes on one page at a time (`ls`, by key ranges that don't begin at folders), except `ls --folders`, which always sends a delimiter and fails. `sync --delete` between two buckets of one name (`--dest-profile`) also lists the prefix that overlaps, on both sides |
 | `ls` with no argument | `s3:ListAllMyBuckets` (on `*`) |
 | `ls --multi-part`, `du --multi-part` | `s3:ListBucketMultipartUploads`, and `s3:ListMultipartUploadParts` on the objects for each upload's parts and size |
 | `--all-versions` (`ls`, `du`, `rm`), `undelete` | `s3:ListBucketVersions`, with a delimiter for a wildcard of one level: refused with it, everything under the prefix is listed |
@@ -786,8 +786,8 @@ by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China account
 ### Concurrency
 Every command (`cp`, `mv`, `sync`, `rm`, `undelete`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
 `sync` and 30 for `rm`, `undelete`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, `undelete` and `sync --delete` to S3, the most delete
-requests (each of up to 1,000 objects) at once, which adapts to S3 (**Deletes**, below); for `restore`, the most RestoreObject requests at once. `ls` reads the listing one page at a time, so for it the value only sets
-how many pages are buffered. The other commands list a large prefix in parallel, by folder or by key range (below).
+requests (each of up to 1,000 objects) at once, which adapts to S3 (**Deletes**, below); for `restore`, the most RestoreObject requests at once. For `ls` it is the most
+key ranges of a large prefix listed at once, beside the first (never more than 16). The other commands list a large prefix in parallel too, by folder or by key range (below).
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
 faster well past 100. Measured from S3 in us-east-1 to a Mac over a home connection (2026-12-18), each figure the
@@ -853,7 +853,8 @@ its copies, but a throttled one waits and is tried again as here.
 
 **Listing in parallel.** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder,
 up to 16 folders at once (fewer if `-c` is lower). Their objects then arrive in no particular order, as transfers
-already finish in none. How s3kor decides:
+already finish in none. `ls`, which prints in key order, has a way of its own (**`ls` in key order**, below). How s3kor
+decides for the others:
 
 - It lists the first page of 1,000 keys. If that is the whole listing, or its keys fall in more than 4 folders one
   level down (many small folders, where a request per folder would cost more than it saves), it carries on one page at
@@ -932,10 +933,23 @@ once, up to 16 beside the listing one page at a time (fewer if `-c` is lower), a
   everything too. With a key beside that folder, such as a folder marker `a/` where everything else is in `a/logs/`,
   they go folder by folder, and share out a huge folder's keys as they do for one of several.
 
+**`ls` in key order.** `ls` lists any prefix of more than two pages of keys by key range, whatever its folders, and prints
+each range after the one before it, so its output is the same as one page at a time gives. It keeps every rule above that
+makes each key come once and that fails a store out of byte order. What differs:
+
+- Its workers always take the earliest page there is to list, and begin new ranges a few pages ahead of the ones being
+  listed, rather than far ahead. So what waits in memory for its turn is what is printed next.
+- At most 16 MiB of lines wait (and what the up to 17 requests then in flight bring). After that, only the range being
+  printed goes on, and only when it has nothing waiting: `ls` piped to a pager that isn't reading stops listing. A closed
+  pipe (`ls … | head`) ends it at once, with its requests in flight cancelled.
+- It splits at the folders it finds, asking for a level's folders with `/` as the delimiter as it gets into them: up to 3
+  such requests, and one more for every 4 pages of keys. If one is refused, it splits at guesses only.
+- If a range fails, everything before it is still printed, then the error: the output stops where it would have one page at
+  a time, and never has a gap.
+
 **One level, for a wildcard that can't match below it** (`rm 's3://bucket/logs/*.tmp'`, and the same for `cp`, `mv`,
 `restore`, `ls` and `du`, without `-r`), is listed with `/` as the delimiter, so what is in the folders below isn't listed at all.
-Where the level has more than two pages of keys, its keys are shared out by key range as a flat key space's are (`ls` lists it
-one page at a time, in key order). If the first such request fails (an IAM policy with an `s3:delimiter` condition, a server
+Where the level has more than two pages of keys, its keys are shared out by key range as a flat key space's are. If the first such request fails (an IAM policy with an `s3:delimiter` condition, a server
 that doesn't take a delimiter), everything under the prefix is listed as it would be with `-r` (`--debug` says so).
 `--all-versions` and `undelete` list one level's versions the same way, one page at a time. `sync`, `compare` and
 directory buckets always list everything under the prefix.
@@ -944,15 +958,14 @@ directory buckets always list everything under the prefix.
 restores still run `-c` at once. It is for a store that doesn't list keys in byte order, which can fail a listing in
 parallel, or for making fewer requests at once. With it, `cp` and `mv` of one key list on until they find it, and `rm --all-versions`
 of one key lists everything the key is a prefix of, rather than stop where key order says that the key is past. `cp`, `mv`, `rm`, `rb` (for `--force`), `sync`,
-`compare`, `restore` and `du` take it.
+`compare`, `restore`, `du` and `ls` take it.
 `sync` and `compare` list the two sides at the same time, a page at a time each, and still join them as they list them,
 which needs key order too: for a store without it, give `--no-merge-join` as well
 ([Memory and key order](#memory-and-key-order---no-merge-join)).
 
 `--no-parallel-listing`, `-c 1`, `mv` of a single object, `cp --version-id`, every version listing (`--all-versions`, `undelete`),
 a listing bounded by `--start-after` or `--stop-at` (but for `sync --delete` and `compare` to a local folder, which list every key and keep
-the range themselves), and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls`, to keep its output in key order
-([List - ls](#list---ls)). A listing runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
+the range themselves), and S3 Express One Zone directory buckets (`--x-s3`, `--xa-s3`) always list one page at a time, and so does `ls --folders`. A listing (`ls`'s limit is above) runs no more than about `-c` pages ahead of the transfers or deletes using it (plus
 one page for each folder or key range being listed, up to 16, and one for the serial listing), so a bucket of millions
 of keys isn't held in memory while they catch up.
 
@@ -1702,8 +1715,8 @@ below it with a later date is removed too.
 ## List - ls
 `ls` prints the key of every object under the prefix, one per line, all the way down, with no sizes or dates (so a
 script can read it): `--long` adds those, and `--folders` lists one level, its folders and the objects beside them. Its output is in key order (S3's UTF-8 binary order; a directory bucket's
-listing has none): `ls` lists one page of 1,000 keys at a time, never folders or key ranges in parallel as the other commands do
-([Concurrency](#concurrency)). `--output=json` gives each object's size, date, ETag, storage class and, with
+listing has none), though it lists a large prefix by several key ranges at once
+([Concurrency](#concurrency); `--no-parallel-listing` lists one page of 1,000 keys at a time). `--output=json` gives each object's size, date, ETag, storage class and, with
 `--all-versions`, version ID ([JSON output](#json-output)). Remember S3 has prefixes, not directory paths, so `s3://bucket/a` matches
 `a/b` and `ab` alike. `ls 's3://bucket/logs/*.gz'` lists only the keys that match
 ([Wildcards and filters](#wildcards-and-filters)).
@@ -1731,7 +1744,9 @@ You can list all versions if you like, the version id is outputted first:
   -l, --[no-]long           Before each key, its modification time (UTC), size in bytes and storage class, with tabs between (README: List); without an S3 URL, each bucket's creation date and Region
       --[no-]humanize       With --long, sizes in binary units (KiB, MiB, GiB), rather than bytes
       --[no-]folders        List one level only: the folders directly under the prefix, each ending in /, and the objects beside them
-  -c, --concurrent=30       Maximum number of objects to work on at once.
+  -c, --concurrent=30       Maximum number of key ranges of a large prefix to list at once, beside the first (never more than 16).
+      --[no-]parallel-listing
+                            List a large prefix by several key ranges at once, still printed in key order; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order (README: Concurrency)
       --include=PATTERN ... Work on the keys or files that match PATTERN after all, even if an earlier --exclude left them out; repeatable, the last one that matches decides (README: Wildcards and filters).
       --exclude=PATTERN ... Leave out the keys or files that match PATTERN; repeatable, the last --include or --exclude that matches decides.
       --[no-]raw            Take * and ? in an S3 key as part of the key, not as wildcards.

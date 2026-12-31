@@ -169,7 +169,7 @@ each row is that benchmark's newest result, and can be older than the night's ab
 listing in parallel finds easy or hard, beside the newest release. These are <code>du</code>'s medians, {{if eq .Weeks 1}}one week so far, {{.Last}},{{else}}from
 {{.First}} to {{.Last}}: {{.Weeks}} weeks, all{{end}} run on
 <code>{{.Place}}</code>{{if .Location}} in {{.Location}}{{end}}{{if .Compute}} (<code>{{.Compute}}</code>){{end}}.
-Each chart's table also has <code>ls</code>, which lists one page after another, and <code>compare</code>.</p>
+Each chart's table also has <code>ls</code> one page at a time (<code>--no-parallel-listing</code>), and <code>compare</code>.</p>
 <p class="note">What the layouts are, and what fails the weekly run:
 <a href="https://github.com/{{$.Repo}}/blob/master/CONTRIBUTING.md#listing-benchmark">CONTRIBUTING.md, Listing benchmark</a>.
 The newest week: <a href="https://github.com/{{$.Repo}}/actions/runs/{{.Run}}">run {{.Run}}</a>.

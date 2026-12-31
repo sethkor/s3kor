@@ -26,7 +26,8 @@ type Week struct {
 	Layouts  []Layout `json:"layouts"`
 }
 
-// Layout is one layout of the listing set in a week: median seconds for ls and du on the build, du on the base, and
+// Layout is one layout of the listing set in a week: median seconds for ls one page at a time
+// (--no-parallel-listing) and du on the build, du on the base, and
 // compare on each. 0: not timed.
 type Layout struct {
 	Layout      string  `json:"layout"`

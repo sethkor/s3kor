@@ -412,7 +412,8 @@ The nightly runs' medians over time are published at <https://sethkor.github.io/
 ([issue 429](https://github.com/sethkor/s3kor/issues/429)): one chart for each benchmark, this build's median against
 the base binary's, and the newest night's ratios beside the gate's. It shows what the Trend column's 7 nights can't:
 a slow drift over weeks, or a step at one commit. Below them is the weekly [listing benchmark](#listing-benchmark):
-one chart for each layout, `du` on `master` against the newest release's, with `ls` and `compare` in its table. The
+one chart for each layout, `du` on `master` against the newest release's, with `ls` (one page at a time, as the
+benchmark's serial baseline) and `compare` in its table. The
 benchmarks only by-hand runs time have a table, "On demand", under the newest night's
 ([issue 443](https://github.com/sethkor/s3kor/issues/443)): each one's newest result from a by-hand run on `master`,
 with its date, run, commit and base, and no chart, since those runs are irregular and may differ in base.
@@ -569,29 +570,30 @@ That differs from the `benchmarks` artifact, since no gate compares with this on
 from it. `tools/benchgate/fetch-artifact.sh RUN benchmarks-listing DIR` reads it back, if the run's latest attempt
 uploaded it.
 
-Each layout is listed 3 times, taking turns run by run: `ls` on the branch (always serial), `du` on the branch, `du`
-on `master`, then `compare` of the layout with itself on the branch and on `master`. `compare` lists both sides as
+Each layout is listed 3 times, taking turns run by run: one page at a time on the branch (`ls --no-parallel-listing`, the
+serial baseline that the `Faster` bounds below are fractions of), `ls` on the branch and on `master`, `du` on each, then
+`compare` of the layout with itself on each. `compare` lists both sides as
 `sync` does and copies nothing, so it times `sync` with nothing to copy: since the merge-join
 ([issue 211](https://github.com/sethkor/s3kor/issues/211)) it joins the two listings, serially or folder by folder as
 each side's first page decides, where before it held the destination's whole listing. The job summary has the
-medians; the job fails if `du` or `compare` on the branch is slower than on `master` by more than 10% and more than
+medians; the job fails if `ls`, `du` or `compare` on the branch is slower than on `master` by more than 10% and more than
 half a second on any layout (the floor keeps jitter on the short layouts from failing a run), or if any listing gives
 the wrong number of keys.
 
-Then each layout is listed once more with `du --debug` and `compare --debug` on the branch, untimed. With `--debug`,
+Then each layout is listed once more with `ls`, `du` and `compare`, with `--debug`, on the branch, untimed. With `--debug`,
 s3kor logs every listing request as `list request` (listtrace.go): its prefix, delimiter and start-after, whether it
 continued a listing, its keys and folders, when it started and how long it took, and whether its connection was new
 (with its TLS handshake's time). A second table counts those requests by kind (the first page, a level's delimited
 listings, folders, listings from a start-after (a flat layout's key ranges), serial pages) with their median latency,
 the requests on new connections, and when the first started and the last ended: where a layout's time goes. A layout the
 parallel listing must speed up has a `Faster` bound ([listing.go](internal/stagingset/listing.go)): the job also fails
-if `du` or `compare` on the branch takes more than that fraction of its own `ls`'s time (`ls` lists serially in every
-build), so a threshold that judges a level mostly small too early, and lists it serially, fails the run instead of
+if `ls`, `du` or `compare` on the branch takes more than that fraction of its time one page at a time, so a threshold that judges a level mostly small too early, and lists it serially, fails the run instead of
 passing as no slower than `master`. Such a layout with no trace fails too, unless it's a baseline run of a branch that
 traces nothing at all.
 
 What `du` should do with each, in a build with the parallel listing ([PR
-194](https://github.com/sethkor/s3kor/pull/194); before it, `du` lists every layout serially, as `ls` does):
+194](https://github.com/sethkor/s3kor/pull/194); before it, `du` lists every layout serially), where "`ls`" is one page at a
+time:
 
 | Layout | Keys | What `du`'s parallel listing should do |
 |---|---|---|
@@ -609,13 +611,17 @@ What `du` should do with each, in a build with the parallel listing ([PR
 `compare` should be about as fast as on `master` on big (folder by folder) and tiny (serially: its first page
 says so), and within flat's `Faster` bound, as it joins that by key range (joinranges.go). It does the same from above
 flat's folder, once it has found that. mixed goes folder by folder until 32 folders are
-joined and its one-key folders prove small, then serially: about 60 ms more than `ls`. On smallfirst and medium,
+joined and its one-key folders prove small, then serially: about 60 ms more than one page at a time. On smallfirst and medium,
 `compare` lists the big folders folder by folder, as `du` does, within their `Faster` bounds; it judges on as many
 folders as `du` (`minFoldersToJudge`), since smallfirst's first 13 folders are mixed's, and its one-key folders finish
 first. It joins loosefirst by key range, as flat, from above its folder too, and goes folder by folder on twohuge, with
 each folder's key ranges shared out as `du` does.
 
-A run makes about 16,000 LIST requests, about US$0.09.
+`ls` itself goes by key range on every layout, printing in key order (listordered.go;
+[issue 425](https://github.com/sethkor/s3kor/issues/425)), and is held to the same `Faster` bounds. The five pages of mixed
+are too few to gain from it.
+
+A run makes about 20,000 LIST requests, about US$0.11.
 
 ### rm benchmark
 

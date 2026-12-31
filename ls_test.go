@@ -15,7 +15,7 @@ import (
 
 func init() {
 	wantFlags["ls"] = append([]string{"all-versions  false", "multi-part  false", "long l false", "humanize  false",
-		"folders  false", "concurrent c 30"}, selectFlagNames...)
+		"folders  false", "concurrent c 30", "parallel-listing  true"}, selectFlagNames...)
 }
 
 // bucketPages answers ListBuckets with two pages, the last bucket with no Region or date, as a server that doesn't

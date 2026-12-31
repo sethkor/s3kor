@@ -69,7 +69,8 @@ type BucketLister struct {
 	// sel, when set, is the source's wildcards and filters: the listing asks for its prefix and gives only the keys it
 	// selects (match.go).
 	sel *selection
-	// keyOrder keeps the listing in key order (ls): one request at a time, never folders or key ranges in parallel.
+	// keyOrder keeps listObjects' pages in key order (cp --tar's splits): one request at a time, never folders or key ranges
+	// in parallel. ls has a parallel listing of its own that does (listInOrder).
 	keyOrder bool
 	// serial (--no-parallel-listing) lists one page at a time, as with threads 1, which it leaves alone: transfers and
 	// deletes keep -c.
@@ -256,29 +257,52 @@ func (bl *BucketLister) stdout() io.Writer {
 	return bl.out
 }
 
-// printLine writes a line of ls's. The first that can't be written stops the listing, and no more are tried. One goroutine
-// calls it: List's printer, or with --all-versions --long the listing's own (printLongVersions). List reads writeErr once
-// both are done.
-func (bl *BucketLister) printLine(line string) {
-	if bl.writeErr != nil {
-		return
-	}
-	if _, err := fmt.Fprintln(bl.stdout(), line); err != nil {
-		bl.writeErr = err
-		bl.stop()
-	}
+// lsPage is a page of ls's output, written at once: its lines, or with --output=json its records, and what the summary
+// counts of them.
+type lsPage struct {
+	text                    []byte
+	objects, bytes, markers int64
 }
 
-// listedJSON is printLine for a record of --output json. With --all-versions the listing's own goroutine calls it
-// (listedVersions).
-func (bl *BucketLister) listedJSON(rec jsonRecord) {
-	if bl.writeErr != nil {
+// line adds a line.
+func (p *lsPage) line(text string) {
+	p.text = append(append(p.text, text...), '\n')
+}
+
+// object adds an object, as ls shows it.
+func (bl *BucketLister) object(p *lsPage, o types.Object) {
+	if bl.json == nil {
+		p.line(bl.view.objectLine(o))
 		return
 	}
-	if err := bl.json.listed(rec); err != nil {
-		bl.writeErr = err
+	p.listed(bl.listRecord(o.Key, o.Size, o.LastModified, o.ETag, string(o.StorageClass), nil))
+}
+
+// objectPage is a page of objects, as ls shows them.
+func (bl *BucketLister) objectPage(objects []types.Object) lsPage {
+	var p lsPage
+	for _, o := range objects {
+		bl.object(&p, o)
+	}
+	return p
+}
+
+// put writes a page of ls's. The first that can't be written stops the listing, and no more are tried. One goroutine
+// calls it: List's printer, or with --all-versions and json or --long the listing's own (listObjectVersions). List reads
+// writeErr once both are done.
+func (bl *BucketLister) put(p lsPage) error {
+	if bl.writeErr != nil || len(p.text) == 0 {
+		return bl.writeErr
+	}
+	if bl.json != nil {
+		bl.writeErr = bl.json.listedPage(p)
+	} else {
+		_, bl.writeErr = bl.stdout().Write(p.text)
+	}
+	if bl.writeErr != nil {
 		bl.stop()
 	}
+	return bl.writeErr
 }
 
 // Prints objets found in the list operation. With json or --long, versions are reported as they are listed
@@ -289,20 +313,15 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 			if bl.json != nil || bl.view.long {
 				continue
 			}
+			var p lsPage
 			for _, object := range item {
-				bl.printLine(aws.ToString(object.VersionId) + " " + aws.ToString(object.Key))
+				p.line(aws.ToString(object.VersionId) + " " + aws.ToString(object.Key))
 			}
+			_ = bl.put(p) // kept in writeErr
 		}
 	} else {
 		for item := range bl.objects {
-			for _, object := range item {
-				if bl.json != nil {
-					bl.listedJSON(bl.listRecord(object.Key, object.Size, object.LastModified, object.ETag,
-						string(object.StorageClass), nil))
-					continue
-				}
-				bl.printLine(bl.view.objectLine(object))
-			}
+			_ = bl.put(bl.objectPage(item)) // kept in writeErr
 		}
 	}
 
@@ -310,17 +329,19 @@ func (bl *BucketLister) printAllObjects(versions bool) {
 
 // listedVersions reports a page of versions and delete markers to bl.json.
 func (bl *BucketLister) listedVersions(versions []types.ObjectVersion, markers []types.DeleteMarkerEntry) {
+	var p lsPage
 	for _, v := range versions {
 		rec := bl.listRecord(v.Key, v.Size, v.LastModified, v.ETag, string(v.StorageClass), v.IsLatest)
 		rec.VersionID = aws.ToString(v.VersionId)
-		bl.listedJSON(rec)
+		p.listed(rec)
 	}
 	for _, m := range markers {
 		rec := bl.listRecord(m.Key, nil, m.LastModified, nil, "", m.IsLatest)
 		rec.VersionID = aws.ToString(m.VersionId)
 		rec.DeleteMarker = true
-		bl.listedJSON(rec)
+		p.listed(rec)
 	}
+	_ = bl.put(p) // kept in writeErr
 }
 
 // listRecord is ls --output=json's record of an object. The ETag loses the quotes S3 gives it; size is left out
@@ -355,7 +376,7 @@ func (bl *BucketLister) listObjects(withSize bool) error {
 
 	processListObjectsOutputFunc := bl.processListObjectsOutput(withSize)
 
-	// ls keeps its key order, and serial is the user's choice: each lists serially.
+	// keyOrder keeps the key order, and serial is the user's choice: each lists serially.
 	workers := min(listWorkers, bl.threads)
 	if bl.keyOrder || bl.serial {
 		workers = 1
@@ -519,6 +540,12 @@ func (bl *BucketLister) List(versions bool) error {
 	} else {
 		bl.objects = make(chan []types.Object, bl.threads)
 	}
+	if !versions && !bl.serial && min(listWorkers, bl.threads) > 1 {
+		if err := bl.listInOrder(); err != nil {
+			return err
+		}
+		return bl.writeErr
+	}
 	bl.keyOrder = true // ls prints in key order (README, ls)
 	printed := make(chan struct{})
 	go func() {
@@ -539,6 +566,28 @@ func (bl *BucketLister) List(versions bool) error {
 
 	return err
 
+}
+
+// listInOrder lists the objects for ls, printing them in key order: by several key ranges at once (listOrdered), or one page
+// at a time as listRange does where the listing is bounded, in a directory bucket or done in a page.
+func (bl *BucketLister) listInOrder() error {
+	prefix, rl := bl.sel.listPrefix(bl.source), bl.sel.rangeListing(bl.source.Host)
+	render := func(objects []types.Object) lsPage {
+		kept, _ := bl.selectPage(objects)
+		return bl.objectPage(kept)
+	}
+	emit := func(objects []types.Object) { _ = bl.put(render(objects)) } // kept in writeErr, and it stops the listing
+	ordered := func(input s3.ListObjectsV2Input, first *s3.ListObjectsV2Output) error {
+		return listOrdered(bl.ctx, bl.svc, input, first, min(listWorkers, bl.threads), prefix, render, bl.put)
+	}
+	err := listRangeWith(bl.ctx, bl.svc, bl.source.Host, prefix, rl, bl.sel.levelOnly(), emit, ordered)
+	if err != nil && bl.ctx.Err() != nil {
+		err = nil // stopped on purpose (stop)
+	}
+	if err != nil {
+		err = fmt.Errorf("listing s3://%s: %w", bl.source.Host, err)
+	}
+	return err
 }
 
 func initBucketLister(source url.URL, sel *selection, versions bool, threads int) *BucketLister {
@@ -612,30 +661,53 @@ const maxFanOutFolders = 4
 // out by key range as listAllObjects does it. If the first request with a delimiter fails, every key is listed.
 func listRange(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, rl *rangeListing, level bool,
 	workers int, emit func([]types.Object)) error {
+	return listRangeWith(ctx, api, bucket, prefix, rl, level, emit, func(input s3.ListObjectsV2Input,
+		first *s3.ListObjectsV2Output) error {
+		switch {
+		case workers < 2:
+			return listSerially(ctx, api, input, first, emit)
+		case aws.ToString(input.Delimiter) != "":
+			return listWithSpans(ctx, api, input, first, 0, workers, prefix, splitGuesses, emit)
+		}
+		return listInParallel(ctx, api, input, first, workers, prefix, emit)
+	})
+}
+
+// listRangeWith is listRange, with parallel to list input from first, its first page, where more follow that may be
+// listed in parallel: not in a bounded listing or a directory bucket. The other listings give their pages to emit.
+func listRangeWith(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, prefix string, rl *rangeListing, level bool,
+	emit func([]types.Object), parallel func(input s3.ListObjectsV2Input, first *s3.ListObjectsV2Output) error) error {
 	after := rl.startAfter()
 	bounded := after != "" || rl.mayStop()
 	input := s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: nonEmpty(prefix), StartAfter: nonEmpty(after)}
+	var first *s3.ListObjectsV2Output
 	if level && !isDirectoryBucket(bucket) {
 		in := input
 		in.Delimiter = aws.String("/")
-		first, err := api.ListObjectsV2(ctx, &in)
+		page, err := api.ListObjectsV2(ctx, &in)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return err
 		case err != nil:
 			zap.S().Debugf("listing: every key under %q, as its level can't be listed alone: %v", prefix, err)
-		case bounded:
-			return listBounded(ctx, &pager{api: api, input: in, first: first}, rl, emit)
-		case workers < 2 || !aws.ToBool(first.IsTruncated):
-			return listSerially(ctx, api, in, first, emit)
 		default:
-			return listWithSpans(ctx, api, in, first, 0, workers, prefix, splitGuesses, emit)
+			input, first = in, page
 		}
 	}
-	if !bounded {
-		return listAllObjects(ctx, api, bucket, prefix, workers, emit)
+	if bounded {
+		return listBounded(ctx, &pager{api: api, input: input, first: first}, rl, emit)
 	}
-	return listBounded(ctx, newPager(api, input), rl, emit)
+	if first == nil {
+		page, err := api.ListObjectsV2(ctx, &input)
+		if err != nil {
+			return err
+		}
+		first = page
+	}
+	if isDirectoryBucket(bucket) || !aws.ToBool(first.IsTruncated) || aws.ToString(first.NextContinuationToken) == "" {
+		return listSerially(ctx, api, input, first, emit) // no new token is its failure
+	}
+	return parallel(input, first)
 }
 
 // listBounded gives emit the objects of each of pages until one ends past --stop-at (rl).
@@ -692,9 +764,16 @@ func listAllObjects(ctx context.Context, api s3.ListObjectsV2APIClient, bucket, 
 	if err != nil {
 		return err
 	}
-	switch {
-	case workers < 2 || isDirectoryBucket(bucket) || !aws.ToBool(first.IsTruncated):
+	if workers < 2 || isDirectoryBucket(bucket) || !aws.ToBool(first.IsTruncated) {
 		return listSerially(ctx, api, input, first, emit)
+	}
+	return listInParallel(ctx, api, input, first, workers, prefix, emit)
+}
+
+// listInParallel is listAllObjects from first, input's first page, with more to come.
+func listInParallel(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.ListObjectsV2Input,
+	first *s3.ListObjectsV2Output, workers int, prefix string, emit func([]types.Object)) error {
+	switch {
 	case fewBigFolders(first, prefix):
 		return listWithFolders(ctx, api, input, first, workers, emit)
 	case firstLevelFolders(first.Contents, prefix, 1) == 0:

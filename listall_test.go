@@ -705,11 +705,11 @@ func TestListObjectsParallel(t *testing.T) {
 		}
 	})
 
-	t.Run("ls keeps key order", func(t *testing.T) {
+	t.Run("ls lists in parallel and keeps key order", func(t *testing.T) {
 		b := &fakeBucket{keys: keys, pageSize: 10}
 		bl := lister(t, b)
 		var out bytes.Buffer
-		bl.json = &jsonReporter{enc: json.NewEncoder(&out), errOut: io.Discard}
+		bl.json = newReporter(outputJSON, &out, io.Discard, false).(*jsonReporter)
 		if err := bl.List(false); err != nil {
 			t.Fatal(err)
 		}
@@ -721,8 +721,8 @@ func TestListObjectsParallel(t *testing.T) {
 			}
 			got = append(got, rec.Key)
 		}
-		if !slices.Equal(got, keys) || b.delimited() != 0 {
-			t.Errorf("listed %d keys in listings %v; want all %d in key order, serially", len(got), b.lists, len(keys))
+		if !slices.Equal(got, keys) || !b.ranged() {
+			t.Errorf("listed %d keys in listings %v; want all %d in key order, by key range", len(got), b.lists, len(keys))
 		}
 	})
 
@@ -833,12 +833,12 @@ func TestListObjectsParallel(t *testing.T) {
 		}
 	})
 
-	t.Run("ls and mv of one key list a flat key space serially", func(t *testing.T) {
+	t.Run("key order and mv of one key list a flat key space serially", func(t *testing.T) {
 		b := &fakeBucket{keys: numbered("k", 100), pageSize: 10, serialDelay: -1}
 		bl := lister(t, b)
 		bl.keyOrder = true
 		if got, err := list(t, bl, false); err != nil || !slices.Equal(got, b.keys) || b.resumed() {
-			t.Errorf("ls: error %v, listed %d keys in listings %v; want all in key order, serially", err, len(got), b.lists)
+			t.Errorf("key order: error %v, listed %d keys in listings %v; want all in key order, serially", err, len(got), b.lists)
 		}
 		bl = lister(t, b)
 		bl.onlyKey = "k00050"
@@ -872,7 +872,7 @@ func TestCountObjectsParallel(t *testing.T) {
 func TestNoParallelListing(t *testing.T) {
 	defer func() { // the flags' defaults again, for the tests that read them
 		for _, args := range [][]string{{"du", "s3://b"}, {"cp", "a", "s3://b"}, {"mv", "a", "s3://b"}, {"rm", "s3://b/k"},
-			{"rb", "s3://b"}, {"restore", "s3://b/k"}, {"sync", "a", "s3://b"}, {"compare", "a", "s3://b"}} {
+			{"rb", "s3://b"}, {"restore", "s3://b/k"}, {"sync", "a", "s3://b"}, {"compare", "a", "s3://b"}, {"ls"}} {
 			if _, err := app.Parse(args); err != nil {
 				t.Error(err)
 			}
@@ -890,6 +890,7 @@ func TestNoParallelListing(t *testing.T) {
 		{"sync", "--no-merge-join", "s3://bkt/", "s3://dst/"}, // each side's whole listing
 		{"compare", "s3://bkt/", "s3://dst/"},
 		{"compare", "--no-merge-join", "s3://bkt/", "s3://dst/"},
+		{"ls", "s3://bkt/"},
 	} {
 		for _, parallel := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, parallel %v", strings.Join(args, " "), parallel), func(t *testing.T) {
@@ -914,7 +915,11 @@ func TestNoParallelListing(t *testing.T) {
 					}
 					return b.answer(r)
 				}}
-				waitOrFail(t, func() { _ = commands[name].run(offlineSessionWith(t, fake), silentReporter{}) })
+				rep := reporter(silentReporter{})
+				if name == "ls" { // which would print to stdout
+					rep = newReporter(outputJSON, io.Discard, io.Discard, false)
+				}
+				waitOrFail(t, func() { _ = commands[name].run(offlineSessionWith(t, fake), rep) })
 				b.mu.Lock()
 				lists := slices.Clone(b.lists)
 				b.mu.Unlock()

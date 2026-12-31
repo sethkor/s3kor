@@ -649,6 +649,15 @@ func (b *fakeBucket) resumed() bool {
 	return false
 }
 
+// ranged says whether a key range was listed: a listing with a start-after and no delimiter.
+func (b *fakeBucket) ranged() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.lists, func(l string) bool {
+		return strings.Contains(l, "|after=") && strings.Contains(l, "||")
+	})
+}
+
 // folderListed says whether a folder was listed on its own: a listing without a delimiter, of another prefix than the
 // serial listing's.
 func (b *fakeBucket) folderListed() bool {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,7 +160,7 @@ func newReporter(mode string, stdout, stderr io.Writer, color bool) reporter {
 	case outputJSON:
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false) // keys print as they are: no \u0026 for &
-		return &jsonReporter{enc: enc, errOut: stderr}
+		return &jsonReporter{out: stdout, enc: enc, errOut: stderr}
 	default:
 		return &chattyReporter{out: stdout, errOut: stderr}
 	}
@@ -722,7 +723,8 @@ type jsonClass struct {
 // failure, then a summary object, and nothing else on stdout (no bars, no colour). Notes go to stderr; main prints the
 // errors on stderr too (reportError), so they show the same as in the other modes. ls uses it as well (listed).
 type jsonReporter struct {
-	enc      *json.Encoder
+	out      io.Writer
+	enc      *json.Encoder // onto out
 	errOut   io.Writer
 	mu       sync.Mutex // one line at a time
 	t        tally
@@ -753,21 +755,40 @@ func (j *jsonReporter) done(ev objectEvent) {
 	_ = j.write(rec)
 }
 
-// listed reports one object (or version, or delete marker) that ls found.
-// listed writes a record of ls's, and gives the error of one that can't be written. A delete marker is counted apart: it
-// isn't an object.
-func (j *jsonReporter) listed(rec jsonRecord) error {
+// record adds rec to the page as encode writes one.
+func (p *lsPage) record(rec jsonRecord) {
+	rec.Schema = jsonSchema
+	buf := bytes.NewBuffer(p.text)
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false) // as newReporter's
+	_ = enc.Encode(rec)      // a buffer takes every write, and a jsonRecord always encodes
+	p.text = buf.Bytes()
+}
+
+// listed adds an object, version or delete marker that ls lists. A marker isn't an object: it is counted apart.
+func (p *lsPage) listed(rec jsonRecord) {
 	rec.Op = string(opList)
 	if rec.DeleteMarker {
-		j.t.markers.Add(1)
-		return j.write(rec)
+		p.markers++
+	} else {
+		p.objects++
+		p.bytes += aws.ToInt64(rec.Size)
 	}
-	var size int64
-	if rec.Size != nil {
-		size = *rec.Size
+	p.record(rec)
+}
+
+// listedPage writes a page of ls's records at once, and counts it. It gives the write's error, for ls to stop at.
+func (j *jsonReporter) listedPage(p lsPage) error {
+	j.t.markers.Add(p.markers)
+	j.t.objects.Add(p.objects)
+	j.t.bytes.Add(p.bytes)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	_, err := j.out.Write(p.text)
+	if j.writeErr == nil {
+		j.writeErr = err
 	}
-	j.t.add(objectEvent{op: opList, bytes: size})
-	return j.write(rec)
+	return err
 }
 
 func (j *jsonReporter) failed(err error) {
