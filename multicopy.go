@@ -511,9 +511,7 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 		go u.readChunk(ch)
 	}
 
-	// Send the parts (copyer.copy checked their count against MaxCopyParts), each to the first of a worker with nothing to
-	// do and a slot of ExtraSlots, held for that part only, so that objects copying at once take turns at them. A nil
-	// ExtraSlots never gives one.
+	// Send the parts (copyer.copy checked their count against MaxCopyParts)
 	own := make(semaphore, extraCopyParts)
 	var first int64
 	last := u.cfg.PartSize - 1 // ranges are inclusive: each part is bytes first..first+PartSize-1
@@ -523,16 +521,7 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 			last = aws.ToInt64(u.head.ContentLength) - 1
 		}
 		chunk := copyChunk{start: first, finish: last, num: i + 1}
-		select {
-		case ch <- chunk:
-		case own <- empty{}:
-			select {
-			case ch <- chunk:
-				own.release(1)
-			case u.cfg.ExtraSlots <- empty{}:
-				u.wg.Go(func() { u.sendExtra(chunk, own) })
-			}
-		}
+		u.dispatch(chunk, ch, own)
 		first = last + 1
 		last = last + u.cfg.PartSize
 	}
@@ -566,6 +555,27 @@ func (u *multicopyer) readChunk(ch chan copyChunk) {
 	defer u.wg.Done()
 	for data := range ch {
 		u.sendOrSkip(data)
+	}
+}
+
+// dispatch gives a part to a worker with nothing to do, or, with none, to the first of a worker and a slot of ExtraSlots
+// to come free, with a place in own. A slot is held for one part only, so that objects copying at once take turns at
+// them. A nil ExtraSlots never gives one.
+func (u *multicopyer) dispatch(chunk copyChunk, ch chan<- copyChunk, own semaphore) {
+	select {
+	case ch <- chunk:
+		return
+	default:
+	}
+	select {
+	case ch <- chunk:
+	case own <- empty{}:
+		select {
+		case ch <- chunk:
+			own.release(1)
+		case u.cfg.ExtraSlots <- empty{}:
+			u.wg.Go(func() { u.sendExtra(chunk, own) })
+		}
 	}
 }
 
