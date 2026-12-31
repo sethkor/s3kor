@@ -635,6 +635,15 @@ func (r *partReader) close() { r.cancel() }
 // client's retries.
 func fetchPart(ctx context.Context, svc *s3.Client, bucket, key string, etag *string, first, last int64) ([]byte, error) {
 	buf := make([]byte, last-first+1)
+	if err := fetchPartInto(ctx, svc, bucket, key, etag, first, buf); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+// fetchPartInto is fetchPart into buf: the len(buf) bytes of key from first.
+func fetchPartInto(ctx context.Context, svc *s3.Client, bucket, key string, etag *string, first int64, buf []byte) error {
+	last := first + int64(len(buf)) - 1
 	var err error
 	for attempt := 0; attempt < downloadWholeAttempts; attempt++ {
 		var out *s3.GetObjectOutput
@@ -645,7 +654,7 @@ func fetchPart(ctx context.Context, svc *s3.Client, bucket, key string, etag *st
 			Range:   aws.String(fmt.Sprintf("bytes=%d-%d", first, last)),
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// A server that ignores Range would answer every part with the object's start: refuse it rather than
 		// archive that, and the manifest's SHA-256 of it.
@@ -653,19 +662,19 @@ func fetchPart(ctx context.Context, svc *s3.Client, bucket, key string, etag *st
 		// if chunked) has none.
 		if want := fmt.Sprintf("bytes %d-%d/", first, last); !strings.HasPrefix(aws.ToString(out.ContentRange), want) {
 			_ = out.Body.Close()
-			return nil, fmt.Errorf("asked for bytes %d-%d, got Content-Range %q: the server ignored the range",
+			return fmt.Errorf("asked for bytes %d-%d, got Content-Range %q: the server ignored the range",
 				first, last, aws.ToString(out.ContentRange))
 		}
 		_, err = io.ReadFull(out.Body, buf)
 		_ = out.Body.Close()
 		if err == nil {
-			return buf, nil
+			return nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 	}
-	return nil, err
+	return err
 }
 
 // tarName is the archive entry name for key: the key with its empty and . segments removed and no leading /, as a

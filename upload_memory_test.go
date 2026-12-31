@@ -44,12 +44,15 @@ func newMultipartStub(partDelay time.Duration) *multipartStub {
 
 // bodySize reads r's body to the end and returns its data's size, decoding aws-chunked (the SDK's trailing checksum).
 // It streams: the stub holds no copy of a body, so the memory tests' heap is the uploader's alone.
-func bodySize(r *http.Request) (int64, error) {
+func bodySize(r *http.Request) (int64, error) { return copyBody(io.Discard, r) }
+
+// copyBody writes r's body's data to w, decoded as bodySize does, and returns its size.
+func copyBody(w io.Writer, r *http.Request) (int64, error) {
 	if r.Body == nil {
 		return 0, nil
 	}
 	if !strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") {
-		return io.Copy(io.Discard, r.Body)
+		return io.Copy(w, r.Body)
 	}
 	br := bufio.NewReader(r.Body)
 	var n int64
@@ -67,8 +70,11 @@ func bodySize(r *http.Request) (int64, error) {
 			_, err = io.Copy(io.Discard, br) // the trailer (the checksum)
 			return n, err
 		}
-		if _, err := io.CopyN(io.Discard, br, size+2); err != nil { // and its \r\n
+		if _, err := io.CopyN(w, br, size); err != nil {
 			return 0, fmt.Errorf("aws-chunked chunk: %w", err)
+		}
+		if _, err := br.Discard(2); err != nil { // its \r\n
+			return 0, fmt.Errorf("aws-chunked chunk's end: %w", err)
 		}
 		n += size
 	}

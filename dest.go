@@ -23,17 +23,39 @@ func (s transferSizes) remotePartSize(size int64) int64 {
 	return max(s.partSize(), (size+maxParts-1)/maxParts)
 }
 
-// remoteCopyParts is how many parts of large objects a --dest-profile copy has in flight at once, over all of them.
-const remoteCopyParts = 5
+// remoteObjectParts is the most parts of one large object a --dest-profile copy has in flight at once.
+const remoteObjectParts = 20
+
+// remoteCopySlots is the budget for the parts of large objects a --dest-profile copy has in flight at once, over all of
+// them, in slots of transferPartSize: 100 parts of 5 MiB, or 500 MiB of larger ones (remotePartSlots). A part is held
+// whole from its download to the end of its upload.
+const remoteCopySlots = 100
+
+// remotePartSlots is how many of remoteCopySlots a part of part bytes takes: its size, but no more than leaves room for
+// transferConcurrency parts at once. So the parts hold 500 MiB at most, or 5 parts where --part-size, or an object that
+// needs larger parts to fit in 10,000 (over about 1 TiB), makes 5 of them more than that.
+func remotePartSlots(part int64) int {
+	return int(min((part+transferPartSize-1)/transferPartSize, remoteCopySlots/transferConcurrency))
+}
+
+// objectParts is how many parts of one object the copy has in flight at once: transferConcurrency for each
+// --concurrent thread, up to remoteObjectParts, and just those of one thread under --max-bandwidth, where more would
+// only share the limit.
+func (rp *remoteCopy) objectParts() int {
+	if rp.bandwidth != nil {
+		return transferConcurrency
+	}
+	return min(transferConcurrency*max(1, cap(rp.threads)), remoteObjectParts)
+}
 
 // remoteCopy copies through this machine, for --dest-profile. Its memory has two bounds, by the size of the object:
-// chunkThreads counts the parts in flight of objects over the multipart threshold, and smallCopies the bytes of the
+// partBuffers the parts in flight of objects over the multipart threshold (remotePartSlots), and smallCopies those of the
 // objects copied whole (smallCopySlots), so that small ones run at the full --concurrent. Both are taken holding a
 // --concurrent thread, and nothing that holds either waits for a thread or for the other, so they can't deadlock.
 type remoteCopy struct {
 	*BucketCopier
-	chunkThreads semaphore
-	smallCopies  *partSemaphore
+	partBuffers *partSemaphore
+	smallCopies *partSemaphore
 }
 
 // smallCopySlots is how many of smallCopies' slots a copy of a size-byte object takes: those of an upload of twice its
@@ -52,33 +74,48 @@ func (rp *remoteCopy) copyParts(ctx context.Context, object types.Object, key, u
 	size := aws.ToInt64(object.Size)
 	done := make([]types.CompletedPart, (size+part-1)/part)
 	var wg sync.WaitGroup
+	slots, atOnce := remotePartSlots(part), make(semaphore, rp.objectParts())
+	release := func() {
+		rp.partBuffers.release(slots)
+		atOnce.release(1)
+	}
+	var buffers sync.Pool // of part bytes, for the object's next parts
 	for i := range done {
-		rp.chunkThreads.acquire(1)
+		atOnce.acquire(1)
+		rp.partBuffers.acquire(slots)
 		if err := expiredFor(rp.destSvc); err != nil { // no part can be uploaded any more, so none is downloaded
 			cancel(fmt.Errorf("not copied: %w", err))
 		}
 		if ctx.Err() != nil {
-			rp.chunkThreads.release(1)
+			release()
 			break
 		}
 		wg.Go(func() {
-			defer rp.chunkThreads.release(1)
-			first := int64(i) * part // the last part is shorter (ranges are inclusive)
-			var err error
-			if done[i], err = rp.copyPart(ctx, object, key, uploadID, int32(i+1), first, min(first+part, size)-1); err != nil {
-				cancel(err)
+			defer release()
+			first := int64(i) * part
+			buf, ok := buffers.Get().(*[]byte)
+			if !ok {
+				b := make([]byte, min(part, size-first))
+				buf = &b
 			}
+			var err error
+			// The last part is shorter, and may get another's buffer, or give a shorter one back once no part is left.
+			if done[i], err = rp.copyPart(ctx, object, key, uploadID, int32(i+1), first, (*buf)[:min(part, size-first)]); err != nil {
+				cancel(err) // and the buffer is dropped: a failed request may still be reading it
+				return
+			}
+			buffers.Put(buf)
 		})
 	}
 	wg.Wait()
 	return done, context.Cause(ctx)
 }
 
-// copyPart copies bytes first to last of object as part num of the upload.
-func (rp *remoteCopy) copyPart(ctx context.Context, object types.Object, key, uploadID *string, num int32, first, last int64) (types.CompletedPart, error) {
+// copyPart copies the len(buf) bytes of object from first as part num of the upload, through buf.
+func (rp *remoteCopy) copyPart(ctx context.Context, object types.Object, key, uploadID *string, num int32, first int64, buf []byte) (types.CompletedPart, error) {
 	// The source's client. Every part is of the listed version (as the HeadObject before it): an object overwritten
 	// mid-copy fails with 412 rather than mixing two versions' bytes.
-	body, err := fetchPart(ctx, rp.svc, rp.source.Host, aws.ToString(object.Key), object.ETag, first, last)
+	err := fetchPartInto(ctx, rp.svc, rp.source.Host, aws.ToString(object.Key), object.ETag, first, buf)
 	if err != nil {
 		return types.CompletedPart{}, err
 	}
@@ -87,7 +124,7 @@ func (rp *remoteCopy) copyPart(ctx context.Context, object types.Object, key, up
 		Key:        key,
 		UploadId:   uploadID,
 		PartNumber: aws.Int32(num),
-		Body:       bytes.NewReader(body),
+		Body:       bytes.NewReader(buf),
 	}
 	if fullObjectChecksums(rp.destSvc, rp.dest.Host) { // as remoteCopyObject created the upload
 		input.ChecksumAlgorithm = types.ChecksumAlgorithmCrc64nvme
@@ -96,7 +133,7 @@ func (rp *remoteCopy) copyPart(ctx context.Context, object types.Object, key, up
 	if err != nil {
 		return types.CompletedPart{}, err
 	}
-	rp.rep.progress(last - first + 1)
+	rp.rep.progress(int64(len(buf)))
 	return types.CompletedPart{
 		ETag:              resp.ETag,
 		PartNumber:        aws.Int32(num),
@@ -330,7 +367,7 @@ func (rp *remoteCopy) remoteCopy() {
 func newRemoteCopier(cp *BucketCopier) *remoteCopy {
 	return &remoteCopy{
 		BucketCopier: cp,
-		chunkThreads: make(semaphore, remoteCopyParts),
+		partBuffers:  newPartSemaphore(remoteCopySlots),
 		smallCopies:  newPartSemaphore(smallUploadSlotsTotal),
 	}
 }
