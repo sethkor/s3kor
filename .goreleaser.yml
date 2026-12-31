@@ -47,7 +47,8 @@ archives:
     files: # with the binary: the README and the docs/ pages it links to, so an archive has the whole manual
       - LICENSE*
       - README*
-      - docs/**/*.md
+      - docs/*.md
+      - docs/commands/*.md
       - docs/output-demo.gif
 
 homebrew_casks:
