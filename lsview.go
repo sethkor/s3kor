@@ -130,15 +130,17 @@ func (v lsView) folderLine(name string) string {
 // printLongVersions prints --all-versions --long's lines for a page: the versions, then the delete markers, as without
 // --long, each with its version ID before the key.
 func (bl *BucketLister) printLongVersions(versions []types.ObjectVersion, markers []types.DeleteMarkerEntry) {
+	var p lsPage
 	for _, o := range versions {
 		size := aws.ToInt64(o.Size)
-		bl.printLine(bl.view.longLine(o.LastModified, &size, string(o.StorageClass), aws.ToString(o.VersionId),
+		p.line(bl.view.longLine(o.LastModified, &size, string(o.StorageClass), aws.ToString(o.VersionId),
 			aws.ToString(o.Key)))
 	}
 	for _, m := range markers {
-		bl.printLine(bl.view.longLine(m.LastModified, nil, longDeleteMarker, aws.ToString(m.VersionId),
+		p.line(bl.view.longLine(m.LastModified, nil, longDeleteMarker, aws.ToString(m.VersionId),
 			aws.ToString(m.Key)))
 	}
+	_ = bl.put(p) // kept in writeErr
 }
 
 // matchFolder reports whether folder, a common prefix ending in / of a level listing of s's prefix, is listed: the
@@ -184,6 +186,7 @@ func (bl *BucketLister) listLevel() error {
 	err := bl.eachLevelPage(input, rl, func(objects []types.Object, folders []types.CommonPrefix) error {
 		// Each list is in key order, so merged the output is too. (On a server that sorts folders by their names without
 		// the /, lines can come in its order instead.)
+		var p lsPage
 		for len(objects)+len(folders) > 0 {
 			if len(folders) == 0 || len(objects) > 0 && aws.ToString(objects[0].Key) < aws.ToString(folders[0].Prefix) {
 				o := objects[0]
@@ -191,14 +194,7 @@ func (bl *BucketLister) listLevel() error {
 				if !bl.sel.matchKey(aws.ToString(o.Key)) {
 					continue
 				}
-				if bl.json != nil {
-					if err := bl.json.listed(bl.listRecord(o.Key, o.Size, o.LastModified, o.ETag, string(o.StorageClass),
-						nil)); err != nil {
-						return err
-					}
-				} else if _, err := fmt.Fprintln(bl.stdout(), bl.view.objectLine(o)); err != nil {
-					return err
-				}
+				bl.object(&p, o)
 				continue
 			}
 			name := aws.ToString(folders[0].Prefix)
@@ -208,14 +204,12 @@ func (bl *BucketLister) listLevel() error {
 			}
 			listed++
 			if bl.json != nil {
-				if err := bl.json.write(jsonRecord{Op: "folder", Src: s3URI(bl.source.Host, name), Key: name}); err != nil {
-					return err
-				}
-			} else if _, err := fmt.Fprintln(bl.stdout(), bl.view.folderLine(name)); err != nil {
-				return err
+				p.record(jsonRecord{Op: "folder", Src: s3URI(bl.source.Host, name), Key: name})
+			} else {
+				p.line(bl.view.folderLine(name))
 			}
 		}
-		return nil
+		return bl.put(p)
 	})
 	if bl.json != nil {
 		bl.json.finishFolders(listed, err)

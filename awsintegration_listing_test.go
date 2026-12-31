@@ -15,7 +15,7 @@ import (
 // TestAWSParallelListing: listing by folder (https://github.com/sethkor/s3kor/issues/188) on real S3's key order. Under
 // d/, beside a key after it (zz-readme), a folder of 1,100 keys, so the first page is truncated within one folder and
 // the listing goes down into d/ and lists folders alongside the serial listing, then 60 one-key folders with keys at
-// the level between them. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
+// the level between them. du, cp -r and rm -r must each see every key once; ls in key order.
 func TestAWSParallelListing(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)
@@ -104,7 +104,7 @@ func TestAWSParallelListing(t *testing.T) {
 
 // TestAWSFlatListing: a flat key space listed by key range (https://github.com/sethkor/s3kor/issues/188) on
 // real S3's key order: 3,300 keys in one level, in names of several shapes, some not ASCII (oddKeys), so its first two
-// pages are full and more follow. du, cp -r and rm -r must each see every key once; ls, listing serially, in key order.
+// pages are full and more follow. du, cp -r and rm -r must each see every key once; ls in key order.
 func TestAWSFlatListing(t *testing.T) {
 	needAWS(t)
 	p := testPrefix(t)

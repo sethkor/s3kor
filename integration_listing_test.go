@@ -14,7 +14,7 @@ import (
 
 // TestIntegrationParallelListing covers listing folders in parallel (issue 188): a bucket of several folders of over
 // 1,000 keys each, so the first page is truncated and spans one folder. cp and du list it by folder, every key once;
-// ls lists it one page at a time, in key order.
+// ls lists it by key range, in key order.
 func TestIntegrationParallelListing(t *testing.T) {
 	t.Parallel()
 	needServer(t)
@@ -153,8 +153,8 @@ func TestIntegrationParallelListing(t *testing.T) {
 		}
 	})
 
-	t.Run("ls keeps key order", func(t *testing.T) {
-		res := s3kor(t, "ls", "s3://"+bucket+"/")
+	for _, flag := range []string{"--parallel-listing", "--no-parallel-listing"} {
+		res := s3kor(t, "ls", flag, "s3://"+bucket+"/")
 		var got []string
 		for line := range strings.Lines(res.stdout) {
 			if f := strings.Fields(line); len(f) > 0 {
@@ -162,17 +162,17 @@ func TestIntegrationParallelListing(t *testing.T) {
 			}
 		}
 		if !slices.Equal(got, want) {
-			t.Errorf("ls listed %d keys, want the bucket's %d in key order", len(got), len(want))
+			t.Errorf("ls %s listed %d keys, want the bucket's %d in key order", flag, len(got), len(want))
 		}
-		if delimited(res) != 0 {
-			t.Errorf("ls made %d delimited listings, want none: it lists one page at a time", delimited(res))
+		if parallel := flag == "--parallel-listing"; delimited(res) > 0 != parallel {
+			t.Errorf("ls %s made %d delimited listings, to split at the folders: want some %v", flag, delimited(res), parallel)
 		}
-	})
+	}
 }
 
 // TestIntegrationFlatListing: a flat key space listed by key range (https://github.com/sethkor/s3kor/issues/188) on
 // this server's key order: 3,300 keys in one level, in names of several shapes, some not ASCII (oddKeys), so its first two
-// pages are full and more follow. du, cp -r, compare and rm -r must each see every key once; ls, listing serially, in key order.
+// pages are full and more follow. du, cp -r, compare and rm -r must each see every key once; ls in key order.
 func TestIntegrationFlatListing(t *testing.T) {
 	t.Parallel()
 	needServer(t)
@@ -209,10 +209,14 @@ func TestIntegrationFlatListing(t *testing.T) {
 	if w := fmt.Sprintf("Total Objects: %d\n   Total Size: %d\n", len(want), len(want)); res.stdout != w || ranges(res) != 0 {
 		t.Errorf("du --no-parallel-listing, %d requests from a start-after:\n%s\nwant none, and\n%s", ranges(res), res.stdout, w)
 	}
-	res = s3kor(t, "ls", "s3://"+bucket+"/")
-	if got := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n"); !slices.Equal(got, want) || ranges(res) != 0 {
-		t.Errorf("ls listed %d keys, %d requests from a start-after; want the bucket's %d in key order, serially",
-			len(got), ranges(res), len(want))
+	for _, flag := range []string{"--parallel-listing", "--no-parallel-listing"} {
+		res = s3kor(t, "ls", flag, "s3://"+bucket+"/")
+		if got := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n"); !slices.Equal(got, want) {
+			t.Errorf("ls %s listed %d keys, want the bucket's %d in key order", flag, len(got), len(want))
+		}
+		if parallel := flag == "--parallel-listing"; ranges(res) > 0 != parallel {
+			t.Errorf("ls %s made %d requests from a start-after, want some: %v", flag, ranges(res), parallel)
+		}
 	}
 	res = s3kor(t, "ls", "--folders", "s3://"+bucket+"/") // a level of several pages, none of it folders
 	if got := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n"); !slices.Equal(got, want) {

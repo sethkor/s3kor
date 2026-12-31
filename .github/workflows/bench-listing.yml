@@ -1,6 +1,7 @@
 # The listing benchmark (CONTRIBUTING.md, "Listing benchmark"; issue 199): times s3kor listing the staging bucket's
-# listing set on real S3, a branch's build against master's, and fails if du or compare on the branch is more than 10%
-# (and half a second) slower on any layout, or takes more than its Faster bound of ls's time on a layout that has one
+# listing set on real S3, a branch's build against master's, and fails if ls, du or compare on the branch is more than
+# 10% (and half a second) slower on any layout, or takes more than its Faster bound of the time one page at a time takes
+# (ls --no-parallel-listing) on a layout that has one
 # (internal/stagingset/listing.go). It then lists each layout once more, untimed, with --debug, for a table of where
 # the time goes (tools/benchlisting.sh). The role is integration-aws.yml's, through the same
 # aws-integration environment (in CodeBuild, the project's role runs the benchmark, and this job's only starts and
@@ -238,13 +239,13 @@ jobs:
           level=error
           [ "$S3KOR_BENCH_BASELINE" != 1 ] || level=notice
           if grep -q '\*\*slower\*\*' bench/listing.md 2>/dev/null; then
-            echo "::$level::du or compare on the ref is over 10% (and 0.5 s) slower than on the base (the table)"
+            echo "::$level::ls, du or compare on the ref is over 10% (and 0.5 s) slower than on the base (the table)"
           fi
           if grep -q '\*\*not faster\*\*' bench/listing.md 2>/dev/null; then
-            echo "::$level::du or compare on the ref is over a layout's Faster bound (the table)"
+            echo "::$level::ls, du or compare on the ref is over a layout's Faster bound (the table)"
           fi
           if grep -q '\*\*no trace\*\*' bench/listing.md 2>/dev/null; then
-            echo "::error::du or compare on the ref left no trace of a layout with a Faster bound (the table)"
+            echo "::error::ls, du or compare on the ref left no trace of a layout with a Faster bound (the table)"
           fi
       # On every run that got as far as its medians, a failed gate's too: unlike the benchmarks artifact, this is a
       # record to read, which nothing compares with. A re-run's attempt replaces the last attempt's;

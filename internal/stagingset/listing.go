@@ -20,8 +20,8 @@ const ListingContent = "x"
 type Layout struct {
 	Name   string // the prefix under ListingPrefix, without its /
 	Expect string // what the parallel listing should do with it, for the benchmark's summary
-	// Faster, when set, is the most du or compare on the benchmark's ref may take as a fraction of ls's time on the
-	// same build (ls lists serially in every build), once the ref traces its listing (--debug logs "list request"):
+	// Faster, when set, is the most ls, du or compare on the benchmark's ref may take as a fraction of the time that
+	// one page at a time (ls --no-parallel-listing) takes on the same build, once the ref traces its listing (--debug logs "list request"):
 	// a layout the parallel listing must speed up, so that a level judged mostly small too early, and listed
 	// serially, fails the run instead of passing as no slower than master.
 	Faster float64
@@ -51,7 +51,7 @@ func Layouts() []Layout {
 	}
 	return []Layout{
 		// The first page is all in one folder, so du lists the 16 folders at once.
-		{Name: "big", Expect: "du several times faster than ls", Faster: 0.5, Folders: folders("f", 16, 6250)},
+		{Name: "big", Expect: "several times faster", Faster: 0.5, Folders: folders("f", 16, 6250)},
 		// No folders to fan out to, so du lists it by several key ranges at once. compare joins its two sides by key range
 		// too (joinranges.go). From above, both find the one folder first, then do the same.
 		{Name: "flat", Expect: "faster: key ranges at once", Faster: 0.7,
@@ -60,7 +60,8 @@ func Layouts() []Layout {
 		// turn out small.
 		{Name: "mixed", Expect: "about the same: serial, folders alongside it until they turn out small",
 			Folders: append([]Folder{{Name: "0big", Count: 2000}}, folders("f", 3000, 1)...)},
-		// The first page spreads over 500 folders (more than 4), so du lists serially.
+		// The first page spreads over 500 folders (more than 4), so du lists serially. ls, which doesn't go by folder, splits
+		// this one by key range too (listordered.go).
 		{Name: "tiny", Expect: "about the same: serial", Folders: folders("f", 5000, 2)},
 		// The first page is all in the big folder; then a few one-key folders before folders of 1,000. The folders
 		// listed first are mostly small, but the level isn't: a judgement made on too few folders lists the big ones
@@ -75,13 +76,14 @@ func Layouts() []Layout {
 		// Over a page of keys in no folder, then 16 folders of 2,500 (named to sort after the keys). The first page has no
 		// folder, so du and compare go by key range, from above too, where the one folder is gone down into first (list.go,
 		// feedLevel), and split the ranges where the folders begin once they run into one (folderpoints.go).
-		// Faster catches only a return to nearly serial: compare has taken up to 0.45 of ls, whose own time varies by a
+		// Faster catches only a return to nearly serial: compare has taken up to 0.45 of one page at a time, which varies by a
 		// quarter between runs, and without those splits 0.31 to 0.51. For less than that, compare with the base's time.
 		{Name: "loosefirst", Expect: "faster: key ranges at once, split at the folders",
 			Above:  "faster: key ranges at once, split at the folders, once the one folder is found",
 			Faster: 0.6, Loose: 1500, Folders: folders("m", 16, 2500)},
 		// Two huge folders: far fewer than there are workers, so each is shared out among them by key range (hugefolders.go
-		// for du, folderjoin.go for compare). With one worker to a folder, du takes about half of ls's time.
+		// for du, folderjoin.go for compare). With one worker to a folder, du takes about half as long as one
+		// page at a time.
 		{Name: "twohuge", Expect: "faster: each folder's key ranges at once", Faster: 0.45, Folders: folders("f", 2, 20000)},
 	}
 }

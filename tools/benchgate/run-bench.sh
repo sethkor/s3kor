@@ -93,16 +93,16 @@ if [ "$mode" = listing ]; then
 		if [ "${S3KOR_BENCH_BASELINE:-}" != 1 ]; then # a baseline run doesn't fail on these two
 			if grep -q '\*\*slower\*\*' bench/listing.md; then
 				why=1
-				gap "the listing: du or compare on the ref is slower than on the base on a layout (the table)"
+				gap "the listing: ls, du or compare on the ref is slower than on the base on a layout (the table)"
 			fi
 			if grep -q '\*\*not faster\*\*' bench/listing.md; then
 				why=1
-				gap "the listing: du or compare on the ref is over a layout's Faster bound of its ls (the table)"
+				gap "the listing: ls, du or compare on the ref is over a layout's Faster bound (the table)"
 			fi
 		fi
 		if grep -q '\*\*no trace\*\*' bench/listing.md; then
 			why=1
-			gap "the listing: du or compare on the ref left no trace of a layout with a Faster bound (the table)"
+			gap "the listing: ls, du or compare on the ref left no trace of a layout with a Faster bound (the table)"
 		fi
 		[ -n "$why" ] || gap "the listing failed (exit $code) before its table was whole: a wrong key count, or see the log"
 		;;

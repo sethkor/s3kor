@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # The listing benchmark (issue 199; CONTRIBUTING.md, "Listing benchmark"), as bench-listing.yml runs it: times s3kor
 # listing each layout of the staging bucket's listing set, RUNS times, taking turns run by run:
-#   ls on REF_BIN (ls always lists serially), du on REF_BIN, du on BASE_BIN (master's). du lists in parallel where
-#   the build has the parallel listing (https://github.com/sethkor/s3kor/pull/194); before it, du lists serially too.
+#   ls --no-parallel-listing on REF_BIN, one page at a time: the serial baseline. (A build whose ls has no such flag, from
+#   before https://github.com/sethkor/s3kor/issues/425, always lists so.) Then ls on REF_BIN and on BASE_BIN (master's),
+#   and du on each. du lists in parallel where the build has the parallel listing
+#   (https://github.com/sethkor/s3kor/pull/194); before it, du lists serially too.
 #   Then compare of the layout with itself on REF_BIN and on BASE_BIN: compare lists both sides as sync does, and
 #   copies nothing, so it times sync's listing and comparison with nothing to copy (sync joins the two listings where
 #   the build has the merge-join, https://github.com/sethkor/s3kor/issues/211; before it, it holds the destination's).
-# Writes the medians as a Markdown table to stdout, and fails if any layout's du or compare on REF_BIN is slower than
+# Writes the medians as a Markdown table to stdout, and fails if any layout's ls, du or compare on REF_BIN is slower than
 # on BASE_BIN by more than 10% and more than half a second, or if any listing gives the wrong number of keys.
-# Then lists each layout once more with du --debug and compare --debug on REF_BIN, untimed, and writes a second table
+# Then lists each layout once more with ls, du and compare, with --debug, on REF_BIN, untimed, and writes a second table
 # from their trace ("list request" lines, logged by a build with the trace: listtrace.go): requests by kind with
 # their median latency, new connections, and when the first started and the last ended. A layout with a Faster bound
-# (internal/stagingset/listing.go) also fails the run if its du or compare on REF_BIN takes more than that fraction of
-# its own ls's time (ls lists serially in every build), or leaves no trace.
+# (internal/stagingset/listing.go) also fails the run if its ls, du or compare on REF_BIN takes more than that fraction
+# of its serial baseline's time, or leaves no trace (ls only where it lists in parallel).
 # A layout with an Above is timed a second time by its prefix without the /, with the same bound; compare
 # maps such a source's keys, their whole path kept, under the destination, so there it compares with the bucket.
 #
@@ -23,7 +25,7 @@
 #   tools/benchlisting.sh BUCKET REF_BIN BASE_BIN [RUNS [JSON]]
 #
 # JSON, a file to write, gets the first table's medians: {schema, runs, baseline, layouts: [{layout, keys, faster (0:
-# no bound), ls_ref, du_ref, du_base, du_marks, compare_ref, compare_base, compare_marks}]}, times in seconds, marks
+# no bound), ls_ref (the serial baseline), ls_parallel_ref, ls_parallel_base (plain ls), ls_marks, du_ref, du_base, du_marks, compare_ref, compare_base, compare_marks}]}, times in seconds, marks
 # the table's ("slower", "not faster", "no trace").
 #
 # Needs credentials that may read BUCKET, go (for the layouts: go run ./tools/stagingset layouts) and jq, from the
@@ -41,6 +43,13 @@ baseline=false
 # runner and network jitter on the short layouts (a few seconds, the same serial listing on both) doesn't fail a run.
 # On a layout listed in a few seconds, the floor lets through more than 10%; the table shows the ratio either way.
 limit=1.10 floor=0.5
+
+# The serial listing: ls with its flag for it, or alone where ls has none and always lists so.
+serial=(ls) ls_parallel=false
+help=$("$ref" ls --help 2>&1)
+if [[ $help == *parallel-listing* ]]; then
+	serial+=(--no-parallel-listing) ls_parallel=true
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -78,7 +87,9 @@ for run in $(seq "$runs"); do
 	while IFS=$'\t' read -r layout keys _ _; do
 		echo "run $run of $runs: $layout" >&2
 		uri="s3://$bucket/$layout" same=$(itself "$layout")
+		timed ls-serial "$layout" "$keys" "$ref" "${serial[@]}" "$uri"
 		timed ls-ref "$layout" "$keys" "$ref" ls "$uri"
+		timed ls-base "$layout" "$keys" "$base" ls "$uri"
 		timed du-ref "$layout" "$keys" "$ref" du "$uri"
 		timed du-base "$layout" "$keys" "$base" du "$uri"
 		timed cmp-ref "$layout" "$keys" "$ref" compare "$uri" "$same"
@@ -86,14 +97,14 @@ for run in $(seq "$runs"); do
 	done <"$work/layouts"
 done
 
-# The trace: one more du --debug and compare --debug on REF_BIN per layout, untimed. A build without the trace logs no
+# The trace: one more ls, du and compare with --debug on REF_BIN per layout, untimed. A build without the trace logs no
 # "list request". A trace run that fails is noted, not the end of the run: the timings above still get their table.
 traced=0 # REF_BIN traced some layout
 trace_failed=0
 while IFS=$'\t' read -r layout _ _ _; do
 	f=${layout//\//_}
 	uri="s3://$bucket/$layout"
-	for cmd in du compare; do
+	for cmd in ls du compare; do
 		echo "trace: $cmd $layout" >&2
 		args=("$uri")
 		[ "$cmd" = compare ] && args+=("$(itself "$layout")")
@@ -133,33 +144,40 @@ beyond() {
 
 failed=0 not_faster=0 no_trace=0
 
-echo "| Layout | Keys | ls, ref | du, ref | du, base | du ref / base | compare, ref | compare, base | compare ref / base | Expected |"
-echo "|---|---|---|---|---|---|---|---|---|---|"
+echo "| Layout | Keys | One page at a time, ref | ls, ref | ls, base | ls ref / base | du, ref | du, base | du ref / base | compare, ref | compare, base | compare ref / base | Expected |"
+echo "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
 while IFS=$'\t' read -r layout keys faster expect; do
 	f=${layout//\//_}
-	lsr=$(median "$work/ls-ref.$f") dur=$(median "$work/du-ref.$f") dub=$(median "$work/du-base.$f")
+	one=$(median "$work/ls-serial.$f") lsr=$(median "$work/ls-ref.$f") lsb=$(median "$work/ls-base.$f")
+	dur=$(median "$work/du-ref.$f") dub=$(median "$work/du-base.$f")
 	cmr=$(median "$work/cmp-ref.$f") cmb=$(median "$work/cmp-base.$f")
+	ls=$(versus "$lsr" "$lsb")
 	du=$(versus "$dur" "$dub")
 	cmp=$(versus "$cmr" "$cmb")
-	case "$du$cmp" in *slower*) failed=1 ;; esac
+	case "$ls$du$cmp" in *slower*) failed=1 ;; esac
 	# The Faster bound isn't applied in a baseline run of a build without the trace. In any other run, no layout traced (the
 	# log line renamed, say) fails, rather than passing everything.
 	if [ "$faster" != 0 ]; then
-		expect="$expect (du and compare at most $faster of ls)"
+		expect="$expect (ls, du and compare at most $faster of one page at a time)"
 		if [ "$traced" -eq 1 ] || [ "$baseline" = false ]; then
-			du+=$(beyond "$dur" "$lsr" "$faster" "$work/requests.du.$f")
-			cmp+=$(beyond "$cmr" "$lsr" "$faster" "$work/requests.compare.$f")
-			case "$du$cmp" in *"not faster"*) not_faster=1 ;; esac
-			case "$du$cmp" in *"no trace"*) no_trace=1 ;; esac
+			if [ "$ls_parallel" = true ]; then
+				ls+=$(beyond "$lsr" "$one" "$faster" "$work/requests.ls.$f")
+			fi
+			du+=$(beyond "$dur" "$one" "$faster" "$work/requests.du.$f")
+			cmp+=$(beyond "$cmr" "$one" "$faster" "$work/requests.compare.$f")
+			case "$ls$du$cmp" in *"not faster"*) not_faster=1 ;; esac
+			case "$ls$du$cmp" in *"no trace"*) no_trace=1 ;; esac
 		fi
 	fi
 	# shellcheck disable=SC2016 # the backticks are Markdown
-	printf '| `%s` | %d | %s s | %s s | %s s | %s | %s s | %s s | %s | %s |\n' "$layout" "$keys" "$lsr" "$dur" "$dub" \
-		"$du" "$cmr" "$cmb" "$cmp" "$expect"
-	jq -cn --arg layout "$layout" --argjson keys "$keys" --argjson faster "$faster" --argjson lsr "$lsr" \
+	printf '| `%s` | %d | %s s | %s s | %s s | %s | %s s | %s s | %s | %s s | %s s | %s | %s |\n' "$layout" "$keys" \
+		"$one" "$lsr" "$lsb" "$ls" "$dur" "$dub" "$du" "$cmr" "$cmb" "$cmp" "$expect"
+	jq -cn --arg layout "$layout" --argjson keys "$keys" --argjson faster "$faster" \
+		--argjson one "$one" --argjson lsr "$lsr" --argjson lsb "$lsb" --arg ls "$ls" \
 		--argjson dur "$dur" --argjson dub "$dub" --arg du "$du" --argjson cmr "$cmr" --argjson cmb "$cmb" \
 		--arg cmp "$cmp" 'def marks: [scan("\\*\\*([^*]+)\\*\\*") | .[0]];
-			{layout: $layout, keys: $keys, faster: $faster, ls_ref: $lsr, du_ref: $dur, du_base: $dub,
+			{layout: $layout, keys: $keys, faster: $faster, ls_ref: $one, ls_parallel_ref: $lsr, ls_parallel_base: $lsb,
+			ls_marks: ($ls | marks), du_ref: $dur, du_base: $dub,
 			du_marks: ($du | marks), compare_ref: $cmr, compare_base: $cmb, compare_marks: ($cmp | marks)}' \
 		>>"$work/medians"
 done <"$work/layouts"
@@ -168,15 +186,15 @@ if [ -n "$json" ]; then
 		'{schema: 1, runs: $runs, baseline: $baseline, layouts: .}' "$work/medians" >"$json"
 fi
 echo
-echo "Medians of $runs runs each, the five taking turns run by run. compare compares each layout with itself."
+echo "Medians of $runs runs each, the seven taking turns run by run. compare compares each layout with itself."
 if [ "$baseline" = true ]; then
 	echo
 	echo "A baseline run: the ref is the old code, the base has the change being measured. A ref marked slower or not"
 	echo "faster doesn't fail it."
 fi
 echo
-echo "Where the ref's time goes: one more du --debug and compare --debug on it, untimed (compare lists the layout twice,"
-echo "once a side). Requests by kind, each count × median latency: the first page; the delimited listings of a level;"
+echo "Where the ref's time goes: one more ls, du and compare with --debug on it, untimed (compare lists the"
+echo "layout twice, once a side). Requests by kind, each count × median latency: the first page; the delimited listings of a level;"
 echo "folders (with a level gone down into, its first page and serial pages); listings from start-after (the serial"
 echo "listing's jumps, a join's tail); serial pages after the first. New: the requests on a new connection, and their"
 echo "median TLS handshake. Start and end: the first request's start and the last one's end, since the process started."
@@ -187,7 +205,7 @@ echo "| Layout | Command | Requests | New | First | Delimited | Folders | Start-
 echo "|---|---|---|---|---|---|---|---|---|---|---|"
 while IFS=$'\t' read -r layout _ _ _; do
 	f=${layout//\//_}
-	for cmd in du compare; do
+	for cmd in ls du compare; do
 		r="$work/requests.$cmd.$f"
 		if [ ! -s "$r" ]; then
 			# shellcheck disable=SC2016 # the backticks are Markdown
@@ -217,13 +235,13 @@ fi
 level=error
 [ "$baseline" = false ] || level=notice
 if [ "$failed" -ne 0 ]; then
-	echo "::$level::du or compare on the ref is over 10% (and 0.5 s) slower than on the base (the table)" >&2
+	echo "::$level::ls, du or compare on the ref is over 10% (and 0.5 s) slower than on the base (the table)" >&2
 fi
 if [ "$not_faster" -ne 0 ]; then
-	echo "::$level::du or compare on the ref takes more than a layout's Faster bound of its ls's time (the table)" >&2
+	echo "::$level::ls, du or compare on the ref takes more than a layout's Faster bound of its time one page at a time (the table)" >&2
 fi
 if [ "$no_trace" -ne 0 ]; then
-	echo "::error::du or compare on the ref left no trace of a layout with a Faster bound (the table)" >&2
+	echo "::error::ls, du or compare on the ref left no trace of a layout with a Faster bound (the table)" >&2
 	exit 1
 fi
 if [ "$baseline" = false ] && { [ "$failed" -ne 0 ] || [ "$not_faster" -ne 0 ]; }; then

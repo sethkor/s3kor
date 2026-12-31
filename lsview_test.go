@@ -192,8 +192,8 @@ func TestLsViewWriteFails(t *testing.T) {
 	}
 }
 
-// After a line of --long that can't be written, no other is tried and the listing stops: an object listing is by
-// then at most three pages ahead of the printer (two in the channel, at lsLister's -c of 2, and one waiting to go in), a
+// After a line of --long that can't be written, no other is tried and the listing stops: an object listing one page at a
+// time (TestListOrderedStops has the other) is by then at most three pages ahead of the printer (two in the channel, at lsLister's -c of 2, and one waiting to go in), a
 // versions listing none.
 func TestLsLongWriteStops(t *testing.T) {
 	const most = 50 // pages; the listing would go on to there
@@ -214,7 +214,7 @@ func TestLsLongWriteStops(t *testing.T) {
 		}
 		bl, _ := lsLister(t, &fakeS3{answer: answer}, "s3://bkt/", nil, tc.versions, lsView{long: true})
 		disk := &fullDisk{}
-		bl.out = disk
+		bl.out, bl.serial = disk, true
 		if err := bl.List(tc.versions); err == nil || !strings.Contains(err.Error(), "disk full") {
 			t.Errorf("versions %v: error %v, want the write's", tc.versions, err)
 		}

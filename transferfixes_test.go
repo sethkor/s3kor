@@ -210,11 +210,19 @@ func TestDestProfilePartRetries(t *testing.T) {
 			return stub.Do(r)
 		})
 		rec := &recordingReporter{}
-		cp := remoteCopierFor(t, 4, func(r *http.Request) (*http.Response, error) {
+		failed := newGate() // opened once the second part has failed for the last time
+		// One thread: transferConcurrency parts at once, far fewer than the object has (objectParts).
+		cp := remoteCopierFor(t, 1, func(r *http.Request) (*http.Response, error) {
 			if r.Method == http.MethodGet && r.Header.Get("Range") != "" {
 				gets.Add(1)
-				if strings.HasPrefix(r.Header.Get("Range"), fmt.Sprintf("bytes=%d-", transferPartSize)) &&
-					(second.Add(1) == 1 || broken) {
+				isSecond := strings.HasPrefix(r.Header.Get("Range"), fmt.Sprintf("bytes=%d-", transferPartSize))
+				if broken && !isSecond {
+					failed.wait() // however slow the machine, no other part makes room for more before that
+				}
+				if isSecond && (second.Add(1) == 1 || broken) {
+					if second.Load() == downloadWholeAttempts {
+						failed.open()
+					}
 					resp := objectResponse(transferPartSize, failingBody{strings.NewReader("part of it")})
 					resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", transferPartSize, 2*transferPartSize-1, size))
 					return resp, nil
@@ -235,6 +243,9 @@ func TestDestProfilePartRetries(t *testing.T) {
 		}
 		if err == nil || len(rec.failures) != 1 || !strings.Contains(err.Error(), "s3://bucket/big") {
 			t.Errorf("a part that can't be read: %v, failures %v; want one, naming s3://bucket/big", err, rec.failures)
+		}
+		if failed.timedOut.Load() {
+			t.Errorf("the second part was read %d times in 10 s, want %d", second.Load(), downloadWholeAttempts)
 		}
 		if n := gets.Load(); n > parts/2+downloadWholeAttempts {
 			t.Errorf("%d parts read, of %d, after one had failed", n, parts)
