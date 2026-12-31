@@ -350,7 +350,9 @@ not one request's round trip; MiB/s is given only from 32 MiB up.
 **The last two run only in a by-hand run in CodeBuild** ([issue 430](https://github.com/sethkor/s3kor/issues/430);
 for `run-bench.sh`, with `S3KOR_AWS_BENCH_EXTRA=1`), not in the nightly runs or a release's, nor on GitHub's runner:
 they make each round longer, and a run stops before a round it couldn't finish inside Go's timeout, so far from the
-buckets they could leave every benchmark fewer rounds. The
+buckets they could leave every benchmark fewer rounds. The same guard applies in CodeBuild, where Go's timeout is
+35m: the first by-hand run with them there (2026-12-31) took under 14 minutes for all eleven, 5 rounds each, so there
+is room, but a run that loses a round says so in its log, and its table shows fewer samples. The
 others all work in one bucket, so they can't show a change to how connections are kept between two hosts, or to
 `mv`'s round trips; these two can, for a pull request that changes either. They are recorded, not gated, and have no
 trend (no nightly run times them). Each `mv` sample moves a tree of its own, uploaded before it, untimed.

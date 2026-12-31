@@ -61,8 +61,9 @@ type benchOp struct {
 	// from names the benchmark whose sample i this one's sample i works on: if that one's was timed and failed, it may
 	// have left only part of it, so this one's is skipped.
 	from string
-	// extra: timed only with S3KOR_AWS_BENCH_EXTRA=1, which a by-hand run sets, or named in S3KOR_AWS_BENCH_OPS: not
-	// in the nightly runs, nor a release's.
+	// extra: timed only with S3KOR_AWS_BENCH_EXTRA=1, which integration-aws.yml sets for a workflow_dispatch run that
+	// isn't a release's and benchmarks in CodeBuild, or named in S3KOR_AWS_BENCH_OPS: not in the nightly runs, nor a
+	// release's.
 	extra bool
 	// env is the timed command's environment, made before each sample, untimed; nil is this process's.
 	env     func(t *testing.T) []string
