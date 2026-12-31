@@ -154,8 +154,8 @@ func (s transferSizes) uploadPart(size int64) int64 {
 // lendUpload lends an upload of size bytes in parts, which has its place in cp.largeUploads, more places while they are
 // idle, and returns how many parts it may have in flight and how many places to give back. A place is the memory of
 // uploadPartBuffers parts, and the parts are counted at their real size, larger than --part-size for a huge file, so
-// the uploads together hold no more than without lending. It is lent only the places its parts fill, and none for less
-// than another transferConcurrency parts, which would cost another file its place for little. Not under
+// the uploads together hold no more than without lending. It is lent only the places its parts fill, and none if it has
+// fewer than another transferConcurrency parts to use them for, which would cost another file its place for little. Not under
 // --max-bandwidth: more parts would only share the limit.
 func (cp *BucketCopier) lendUpload(size int64) (parts, places int) {
 	if cp.bandwidth != nil || !cp.sizes.isLargeUpload(size) {
