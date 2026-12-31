@@ -480,6 +480,7 @@ func awsJSON(t *testing.T, v any, args ...string) {
 type awsResult struct {
 	stdout, stderr string
 	code           int
+	peakMiB        float64 // the most memory it held (peakMemory), 0 if it couldn't be read
 }
 
 // runS3korAWS runs the binary with stdin (none if nil), with --region ap-southeast-2 unless args name a Region
@@ -518,8 +519,16 @@ func runBinAWSEnv(t *testing.T, bin string, env []string, stdin []byte, args ...
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	var peak func() float64
+	err := cmd.Start()
+	if err == nil {
+		peak = peakMemory(cmd.Process.Pid)
+		err = cmd.Wait()
+	}
 	res := awsResult{stdout: stdout.String(), stderr: stderr.String()}
+	if peak != nil {
+		res.peakMiB = peak()
+	}
 	if ctx.Err() != nil {
 		t.Fatalf("s3kor %s: still running after %s\nstderr: %s", strings.Join(args, " "), awsTimeout, res.stderr)
 	}

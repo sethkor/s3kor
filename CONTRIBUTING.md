@@ -315,12 +315,13 @@ issue 198's "every run"): they take about 35 minutes, too long for a push's run.
 the tests pass, timing the s3kor command alone, without the setup or the aws CLI's checks.
 
 **An A/B, not absolute times.** Timed on GitHub's runners against the buckets in ap-southeast-2, the same build's
-times moved by a third from one run to the next (the runner's US region varies, about 200 ms from the buckets), so
-a comparison with another day's run measured mostly the runner. So each run times two binaries in the same job: this
+times moved by a third from one run to the next (the runner's US region varies, about 200 ms from the buckets), so a
+comparison with another day's run measured mostly the runner. So each run times two binaries in the same job: this
 commit's build and the **base**, the newest release tag in its history (a by-hand run's `base` input, a tag or commit,
 replaces it). It runs in **rounds**: each round runs every operation once on each binary, the two taking turns at
-going first, 5 rounds (3 for the 5.5 GiB copy), so both binaries see the same network and S3 within seconds of each
-other. The gate compares the two medians. Without a base (no release tag yet), the run only records its times.
+going first, 5 rounds (3 for the 5.5 GiB copy and the 4 GiB benchmarks), so both binaries see the same network and S3
+within seconds of each other. The gate compares the two medians. Without a base (no release tag yet), the run only
+records its times.
 
 **One benchmark at a time, everywhere.** The `benchmarks` job and
 [bench-listing.yml](.github/workflows/bench-listing.yml) share one concurrency group, `s3kor-benchmarks`, with `queue:
@@ -335,7 +336,7 @@ not one request's round trip; MiB/s is given only from 32 MiB up.
 
 | Operation | What it measures | Size | Rounds | Gated |
 |---|---|---|---:|---|
-| `copy-5.5GiB-server-side` | a multipart server-side copy (UploadPartCopy), staging to main | 1 object, 5.5 GiB | 3 | no: recorded only (its times varied by a third from run to run) |
+| `copy-5.5GiB-server-side` | a multipart server-side copy (UploadPartCopy) at s3kor's own part size, staging to main | 1 object, 5.5 GiB | 3 | no: recorded only (its times varied by a third from run to run) |
 | `upload-128MiB` | a multipart upload | 1 object, 128 MiB | 5 | yes |
 | `download-128MiB` | a ranged, parallel download | 1 object, 128 MiB | 5 | yes |
 | `upload-1000-small` | `cp -r` up of many small files | 1,000 × 1 KiB, in 10 folders | 5 | yes |
@@ -346,17 +347,28 @@ not one request's round trip; MiB/s is given only from 32 MiB up.
 | `sync-unchanged-1000-small` | a `sync` that copies nothing: listing and comparing alone | 1,000 × 1 KiB | 5 | yes |
 | `copy-1000-small-two-profiles` | `cp -r --dest-profile` between two buckets, main to scratch: each object downloaded and uploaded, through two clients | 1,000 × 1 KiB | 5 | no: by-hand runs in CodeBuild only |
 | `mv-1000-small-two-buckets` | `mv -r` between two buckets, main to scratch: a CopyObject, mv's two checks and a DeleteObject for each object | 1,000 × 1 KiB | 5 | no: by-hand runs in CodeBuild only |
+| `upload-4GiB` | one huge upload, from a sparse file | 1 object, 4 GiB | 3 | no: by-hand runs in CodeBuild only |
+| `download-4GiB` | one huge download, to `/dev/null` | 1 object, 4 GiB | 3 | no: by-hand runs in CodeBuild only |
+| `copy-4GiB-two-profiles` | `cp --dest-profile` of one huge object, main to scratch: each part downloaded and uploaded | 1 object, 4 GiB | 3 | no: by-hand runs in CodeBuild only |
 
-**The last two run only in a by-hand run in CodeBuild** ([issue 430](https://github.com/sethkor/s3kor/issues/430);
+**The last five run only in a by-hand run in CodeBuild** ([issue 430](https://github.com/sethkor/s3kor/issues/430);
 for `run-bench.sh`, with `S3KOR_AWS_BENCH_EXTRA=1`), not in the nightly runs or a release's, nor on GitHub's runner:
 they make each round longer, and a run stops before a round it couldn't finish inside Go's timeout, so far from the
-buckets they could leave every benchmark fewer rounds. The same guard applies in CodeBuild, where Go's timeout is
-35m: the first by-hand run with them there, [run 52871161438](https://github.com/sethkor/s3kor/actions/runs/52871161438)
-of 2026-12-31, took 13 minutes 35 seconds for all eleven with every round (5, and 3 for the 5.5 GiB copy), base
-binary's build included. A run that loses a round says so in its log, and its table shows fewer samples. The
-others all work in one bucket, so they can't show a change to how connections are kept between two hosts, or to
-`mv`'s round trips; these two can, for a pull request that changes either. They are recorded, not gated, and have no
-trend (no nightly run times them). Each `mv` sample moves a tree of its own, uploaded before it, untimed.
+buckets they could leave every benchmark fewer rounds. The same guard applies in CodeBuild, where Go's timeout is 35m:
+the first by-hand run with them there, [run 52871161438](https://github.com/sethkor/s3kor/actions/runs/52871161438) of
+2026-12-31, took 13 minutes 35 seconds with every round (5, and 3 for the 5.5 GiB copy), base binary's build included,
+before the 4 GiB ones were added. With them, a run with every benchmark should take 20 to 25 minutes, going by
+[run 52915068360](https://github.com/sethkor/s3kor/actions/runs/52915068360): it kept every round. A run that loses a round says so in its log, and its table shows fewer samples. The
+nightly ones, but for the 5.5 GiB copy, work in one bucket, so they can't show a change to how connections are kept
+between two hosts, or to `mv`'s round trips; the two-bucket ones can, for a pull request that changes either. Each
+`mv` sample moves a tree of its own, uploaded before it, untimed. The 4 GiB ones show a change to how many parts one
+object has in flight, which 128 MiB, over in about half a second beside the buckets, is too short for. They keep the
+disk out of the time: the file uploaded is sparse, and the download goes to `/dev/null`. All five are recorded, not
+gated, and have no trend (no nightly run times them).
+
+**Peak memory:** each benchmark also records the most memory a sample of each binary held (`peak_mib`, `base_peak_mib`:
+Linux's high-water mark of the resident set, read every 20 ms, so a command over in a few hundredths of a second may
+show a little less than it held). It is shown, never gated.
 
 Listing is benchmarked by [bench-listing.yml](.github/workflows/bench-listing.yml) (below), branch against `master`,
 so `ls-listing-big` and `du-listing-big` are no longer here. The 5.5 GiB copy reads `bench/5.5GiB.bin`, an object of
@@ -451,8 +463,8 @@ The project (`s3kor-bench-medium`, a `general1.medium`), its role and its builds
 repository. The job overrides environment variables only (the role is denied the compute type, image, source and the
 rest), and the build fetches the commit named in `S3KOR_SHA`, a full 40-hex commit. Its build timeout is 45 minutes
 and its queued timeout 5, so the job waits at most 52 and sends `TestAWSBench` a Go timeout of at most 35m, leaving
-the build time for its cleanup and its upload; a cancelled job's cleanup stops its build. Known limits: a full run
-takes about 35 minutes, so on a smaller project the slowest benchmarks may be cut short (the gate reports them as
+the build time for its cleanup and its upload; a cancelled job's cleanup stops its build. Known limits: a by-hand
+run of every benchmark should take 20 to 25 minutes, so on a smaller project the slowest benchmarks may be cut short (the gate reports them as
 holes); and with no base (no release tag in the commit's history, or a base input that isn't a tag or commit here) the
 build compares against the newest `vX.Y.Z` tag, where GitHub's runner compares against nothing. Three repository
 variables (Settings → Secrets and variables → Actions → Variables) and one secret of the `aws-integration`
@@ -485,10 +497,12 @@ rather than one in 3, so it costs about 3× that: about US$0.40 a run on GitHub'
 plus each benchmarked release. On CodeBuild the data stays in the Region, so there is no transfer out. Besides the
 S3 requests, the build's minutes are billed: US$0.01 each for `general1.medium` (ap-southeast-2 list price, December
 2026), so at most US$0.45 for a build that uses all of its 45 minutes. A second look is a build of its own.
-The two benchmarks of by-hand runs add about US$0.18 of requests to an A/B run (half that with no base binary), an
-estimate from those prices: about 30,000 PUT and COPY requests (each `mv` sample's tree is uploaded first) at
-US$0.0055 per 1,000, the GET, HEAD and DELETE requests coming to about a cent; nightly, that would be about US$5.50
-a month in requests, before the build's extra minutes.
+The two-bucket benchmarks of by-hand runs add about US$0.18 of requests to an A/B run (half that with no base
+binary), an estimate from those prices: about 30,000 PUT and COPY requests (each `mv` sample's tree is uploaded
+first) at US$0.0055 per 1,000, the GET, HEAD and DELETE requests coming to about a cent; nightly, that would be about US$5.50
+a month in requests, before the build's extra minutes. The three of 4 GiB add about US$0.06 of requests to an A/B run,
+by the same prices: about 10,700 PUT requests, a part each at 5 MiB, for 13 uploads of 4 GiB (6 timed uploads, 6 copies
+and the object the others read); CodeBuild is in the buckets' Region, so there is no transfer to pay for.
 
 To run the benchmarks yourself, as the tests above, from the repo's root (`S3KOR_BENCH_BASE` names the base, a tag or
 commit; leave it out for no A/B; `S3KOR_AWS_BENCH_N` sets the rounds, 5 by default; `S3KOR_AWS_BENCH_OPS`, a

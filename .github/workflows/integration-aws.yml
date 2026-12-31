@@ -352,7 +352,7 @@ jobs:
           # Go's own timeout, well inside the step's, leaving time for both binaries' builds. In CodeBuild,
           # codebuild.sh lowers it to 35m and waits at most 52 minutes: the project's own limits.
           S3KOR_BENCH_TIMEOUT: 45m
-          # A by-hand run in CodeBuild times the two-bucket benchmarks too (awsbench_test.go, benchOp.extra): not a
+          # A by-hand run in CodeBuild times the extra benchmarks too (awsbench_test.go, benchOp.extra): not a
           # nightly run, nor a release's (a called run has its caller's event, workflow_dispatch). Not on GitHub's
           # runner (below): its rounds are long already, and longer ones could leave every benchmark fewer rounds
           # inside Go's timeout.
