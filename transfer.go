@@ -117,7 +117,7 @@ func (s transferSizes) maxDownloadParts() int {
 // downloadPartsFor is how many parts large-object downloads may hold in flight at once with threads objects in
 // flight: as many as threads large objects would use, transferConcurrency each, up to s.maxDownloadParts. So -c 8
 // gives 40, and -c 40 or more, the default 256 included, gives 200 at the default part size: 40 objects of five or
-// more parts at once (over 20 MiB), more of smaller ones. Never below transferConcurrency, so one download's
+// more parts at once (over 20 MiB), more of smaller ones, and fewer while some are lent more (lendDownload). Never below transferConcurrency, so one download's
 // downloadPartSlots always fit. A download takes its slots before it creates its file. --concurrent still bounds the
 // objects in flight, small ones included.
 func (s transferSizes) downloadPartsFor(threads int) int {
@@ -154,16 +154,24 @@ func (s transferSizes) uploadPart(size int64) int64 {
 // lendUpload lends an upload of size bytes in parts, which has its place in cp.largeUploads, more places while they are
 // idle, and returns how many parts it may have in flight and how many places to give back. A place is the memory of
 // uploadPartBuffers parts, and the parts are counted at their real size, larger than --part-size for a huge file, so
-// the uploads together hold no more than without lending. Not under --max-bandwidth: more parts would only share the
-// limit.
+// the uploads together hold no more than without lending. It is lent only the places its parts fill, and none for less
+// than another transferConcurrency parts, which would cost another file its place for little. Not under
+// --max-bandwidth: more parts would only share the limit.
 func (cp *BucketCopier) lendUpload(size int64) (parts, places int) {
 	if cp.bandwidth != nil || !cp.sizes.isLargeUpload(size) {
 		return transferConcurrency, 0
 	}
 	part, place := cp.sizes.uploadPart(size), uploadPartBuffers*cp.sizes.partSize()
-	extra := extraParts(size, part)
-	places = cp.largeUploads.lend(int((int64(extra)*part + place - 1) / place))
-	return transferConcurrency + int(min(int64(extra), int64(places)*place/part)), places
+	extra := int64(extraParts(size, part))
+	if extra < transferConcurrency {
+		return transferConcurrency, 0
+	}
+	placesFor := func(parts int64) int { return int((parts*part + place - 1) / place) }
+	places = cp.largeUploads.lend(placesFor(extra))
+	extra = min(extra, int64(places)*place/part)
+	unused := places - placesFor(extra)
+	cp.largeUploads.release(unused)
+	return transferConcurrency + int(extra), places - unused
 }
 
 // lendDownload lends a download of size bytes in parts, which has its downloadPartSlots, more of cp.downloadParts while

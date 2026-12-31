@@ -444,9 +444,9 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 	} else {
 		// The modification time as the file is opened, for mv's check that it hasn't changed since (removeSource):
 		// the walk's could predate an edit made before the open, which is uploaded.
-		modTime := file.info.ModTime()
+		modTime, size := file.info.ModTime(), file.info.Size()
 		if info, err := f.Stat(); err == nil {
-			modTime = info.ModTime()
+			modTime, size = info.ModTime(), info.Size()
 		}
 		// Upload the file to S3.
 		input := cp.template
@@ -459,7 +459,7 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 			input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(file.info.Size()))
 		}
 		parts := &partProgress{rep: cp.rep}
-		atOnce, lent := cp.lendUpload(file.info.Size())
+		atOnce, lent := cp.lendUpload(size) // the size the transfer manager sizes its parts by
 		kept, err = cp.writeOnce(key, false, func(ifNoneMatch *string) error {
 			if _, err := f.Seek(0, io.SeekStart); err != nil { // a write again without the condition starts over
 				return err
@@ -1148,10 +1148,12 @@ func (cp *BucketCopier) copyFileToS3() {
 			cp.rep.note(attrOutNote(cp.source.Path, "copied"))
 		} else {
 			cp.rep.found(1, info.Size())
+			cp.largeUploads.acquire(1) // as the uploader does for a large file, for lendUpload; a small one doesn't mind
 			cp.copyFile(fileJob{
 				path: cp.source.Path,
 				info: info,
 			})
+			cp.largeUploads.release(1)
 		}
 
 		close(cp.errors)

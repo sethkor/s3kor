@@ -781,8 +781,8 @@ What `-c` means differs by object size when downloading from S3 (the figures her
 [Transfer sizes](#transfer-sizes---part-size---multipart-threshold) says how `--part-size` changes them). An object of up to 5 MiB is one request, so `-c` is
 how many download at once. An object over 5 MiB downloads in 5 MiB parts, 5 at once, and those downloads share
 a cap of 5 parts per `-c`, never more than 200 parts across the whole copy (about 1 GB of part buffers at most, about
-300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 256, the cap is 200 parts: 40
-objects over 20 MiB at once, more of smaller ones (up to 100 of 6 to 10 MiB). Past that a higher `-c` adds no
+300 to 500 MB estimated). So `-c 8` allows 40 parts, and from `-c 40` up, including the default 256, the cap is 200 parts: up to 40
+objects over 20 MiB at once (fewer while some have more than 5 parts, below), more of smaller ones (up to 100 of 6 to 10 MiB). Past that a higher `-c` adds no
 parallelism or memory for large objects, while still helping small ones. A large object waiting for its parts takes
 none of the `-c` places until its parts are free, so small objects later in the listing keep downloading meanwhile
 (until 1,000 large objects are waiting), and objects can finish in a different order from the listing. `sync` from S3
@@ -792,7 +792,8 @@ One large object, or a few, would leave most of that room idle, so a large downl
 half of it is taken gets more parts at once, up to 20, for as long as it runs. The other half is left for objects that start
 later, and the memory limits here stay as they are. In AWS, beside the bucket, one 4 GiB object downloaded in 3.2 s with 20
 parts at once and 9.4 s with 5, and uploaded in 4.2 s and 11.6 s; 40 was no faster. On a slower link that 5 parts already
-fill it changes nothing. `-c 1` and `--max-bandwidth` keep to 5.
+fill it changes nothing. It is 5 as before with `--max-bandwidth`, at `-c 1` or 2 (or 3, for uploads), for uploads with a
+`--part-size` over about 35 MiB, and for uploads of fewer than 10 parts.
 
 Uploads from disk work alike. A file of up to 5 MiB is one request, which s3kor reads into memory whole first, so these
 share a budget of 512 MiB by size: every file of up to 2 MiB uploads at the default 256 at once, but only about 100
@@ -2651,12 +2652,12 @@ Flags that `cp`, `mv` and `sync` share come in groups, each added to a command a
                                 Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB.
 ```
 
-Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, 5 parts at once per object, or up to 20
-while few are being copied ([Concurrency](#concurrency)).
+Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, 5 parts at once per object. One
+uploaded from or downloaded to disk has up to 20 while few are being copied ([Concurrency](#concurrency)).
 `cp`, `mv` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
 uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
 `KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts
-mean fewer requests, and faster single large files, but more memory per transfer, so s3kor keeps the memory caps of [Concurrency](#concurrency)
+mean fewer requests, and faster single large files where only 5 parts go at once, but more memory per transfer, so s3kor keeps the memory caps of [Concurrency](#concurrency)
 the same in bytes: with 64 MiB parts, 2 large uploads run at once instead of 28, and large downloads share 125 parts
 instead of 200 (a download part's buffer stops at 8 MiB). One upload always runs, so 5 GiB parts hold about 35 GiB.
 An upload that would need more than S3's 10,000 parts uses larger ones. A stream from stdin, whose size isn't known,

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"sync/atomic"
@@ -43,12 +44,14 @@ func TestLendUpload(t *testing.T) {
 		parts, places int
 	}{
 		{"one huge file", transferSizes{}, 256, 4 * gib, maxObjectParts, 3},
-		{"no more than its parts", transferSizes{}, 256, 30 * mib, 6, 1},
+		{"no more than its parts", transferSizes{}, 256, 50 * mib, 10, 1},
+		{"too few parts to gain by it", transferSizes{}, 256, 45 * mib, transferConcurrency, 0},
 		{"of 5 parts", transferSizes{}, 256, 25 * mib, transferConcurrency, 0},
 		{"in one request", transferSizes{}, 256, 5 * mib, transferConcurrency, 0},
 		{"-c 1", transferSizes{}, 1, 4 * gib, transferConcurrency, 0},
 		{"64 MiB parts, room for 2 uploads", transferSizes{part: 64 * mib}, 256, 40 * gib, transferConcurrency, 0},
-		{"1 TiB, in parts of about 105 MiB", transferSizes{}, 256, 1024 * gib, 9, 13},
+		{"1 TiB, in parts of about 105 MiB", transferSizes{}, 256, 1024 * gib, 9, 12},
+		{"5 TiB: no room for one more part", transferSizes{}, 256, 5120 * gib, transferConcurrency, 0},
 	} {
 		cp := &BucketCopier{sizes: tt.sizes, largeUploads: make(semaphore, tt.sizes.largeUploadsFor(tt.threads))}
 		cp.largeUploads.acquire(1) // its own place
@@ -59,6 +62,9 @@ func TestLendUpload(t *testing.T) {
 		if held, room := int64(parts-transferConcurrency)*tt.sizes.uploadPart(tt.size),
 			int64(places)*uploadPartBuffers*tt.sizes.partSize(); held > room {
 			t.Errorf("%s: %d MiB of extra parts in %d MiB of places", tt.name, held/mib, room/mib)
+		}
+		if got := len(cp.largeUploads); got != 1+places {
+			t.Errorf("%s: %d places in use, want its own and the %d lent", tt.name, got, places)
 		}
 	}
 	limited := &BucketCopier{largeUploads: make(semaphore, 28), bandwidth: &bandwidth{}}
@@ -90,31 +96,37 @@ func partsAtOnce(want int32, next httpClientFunc, counts func(*http.Request) boo
 // every slot is given back.
 func TestOneHugeObjectUsesIdleParts(t *testing.T) {
 	const size = 3 * maxObjectParts * transferPartSize
-	t.Run("upload", func(t *testing.T) {
-		src := t.TempDir()
-		sizes := map[string]int64{"big": size}
-		sparseFiles(t, src, sizes)
-		stub := newMultipartStub(0)
-		client, most, full := partsAtOnce(maxObjectParts, stub.Do, func(r *http.Request) bool {
-			return r.Method == http.MethodPut && r.URL.Query().Has("partNumber")
+	for _, recursive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("upload, -r %t", recursive), func(t *testing.T) {
+			src := t.TempDir()
+			sizes := map[string]int64{"big": size}
+			sparseFiles(t, src, sizes)
+			stub := newMultipartStub(0)
+			client, most, full := partsAtOnce(maxObjectParts, stub.Do, func(r *http.Request) bool {
+				return r.Method == http.MethodPut && r.URL.Query().Has("partNumber")
+			})
+			source := src
+			if !recursive {
+				source = filepath.Join(src, "big")
+			}
+			cp, err := NewBucketCopier(false, source, "s3://bucket/prefix/", DefaultTransferConcurrent, nil,
+				offlineSessionWith(t, client), uploadTemplate(), "", recursive, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitOrFail(t, func() { err = cp.copy() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkUploaded(t, stub.uploaded(), "prefix", sizes)
+			if got := most.Load(); got != maxObjectParts || full.timedOut.Load() {
+				t.Errorf("%d parts at once, want %d", got, maxObjectParts)
+			}
+			if n := len(cp.largeUploads); n != 0 {
+				t.Errorf("%d places still held after the upload", n)
+			}
 		})
-		cp, err := NewBucketCopier(false, filepath.Join(src, "big"), "s3://bucket/prefix/", DefaultTransferConcurrent, nil,
-			offlineSessionWith(t, client), uploadTemplate(), "", false, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		waitOrFail(t, func() { err = cp.copy() })
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkUploaded(t, stub.uploaded(), "prefix", sizes)
-		if got := most.Load(); got != maxObjectParts || full.timedOut.Load() {
-			t.Errorf("%d parts at once, want %d", got, maxObjectParts)
-		}
-		if n := len(cp.largeUploads); n != 0 {
-			t.Errorf("%d places still held after the upload", n)
-		}
-	})
+	}
 	t.Run("download", func(t *testing.T) {
 		dest := t.TempDir()
 		sizes := map[string]int64{"big": size}

@@ -22,7 +22,7 @@ func (s semaphore) release(n int) {
 }
 
 // lend takes up to n more slots for a holder that can go faster with them, and returns how many it took. It never
-// waits, and takes one only while fewer than half are in use, so there is always room for others to start: what is lent
+// waits, and takes one only while fewer than half are in use (or a few more, where holders ask at once), so there is room for others to start: what is lent
 // stays lent until the holder gives it back.
 func (s semaphore) lend(n int) int {
 	for got := range n {
