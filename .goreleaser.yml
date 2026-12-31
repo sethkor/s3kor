@@ -44,6 +44,11 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+    files: # with the binary: the README and the docs/ pages it links to, so an archive has the whole manual
+      - LICENSE*
+      - README*
+      - docs/**/*.md
+      - docs/output-demo.gif
 
 homebrew_casks:
   - name: s3kor
