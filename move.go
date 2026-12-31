@@ -160,10 +160,66 @@ func splitURI(uri string) (bucket, key string, ok bool) {
 // version copied (deleteObject), which in a versioned bucket adds a delete marker as aws s3 mv does, or removing the
 // local file, which is kept if its size or modification time changed since it was opened. An object copied onto
 // itself is never deleted.
+//
+// A move between two bucket names has a second check, a HeadObject of the source (checkNotSource). The two are sent
+// at the same time, a round trip less for each object (https://github.com/sethkor/s3kor/issues/423): both are reads
+// made after the copy, neither's answer decides whether the other is sent, and the delete waits for both. The copy's
+// check is still judged first, so a move that fails both gives the error it always gave; a source check whose copy
+// failed its own is stopped and its answer ignored. Where there is no second check (within one bucket name, a
+// source listed without a time, an upload, a download) nothing changes.
 func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 	if ev.src == ev.dst {
 		return fmt.Errorf("%s: not moved, as it would be copied onto itself", ev.src)
 	}
+	srcBucket, srcKey, fromS3 := splitURI(ev.src)
+	var (
+		gone   bool
+		srcErr error
+	)
+	checked := make(chan struct{}) // closed once gone and srcErr are set
+	srcCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	if fromS3 && checksSource(srcBucket, ev) {
+		go func() {
+			defer close(checked)
+			gone, srcErr = m.checkNotSource(srcCtx, srcBucket, srcKey, ev)
+		}()
+	} else {
+		close(checked)
+	}
+	err := m.checkCopy(ctx, ev)
+	if err != nil {
+		stop()
+	}
+	<-checked
+	if err != nil {
+		return err
+	}
+
+	if !fromS3 {
+		// A file that changed since it was opened for the upload keeps its change: it isn't removed. An edit that keeps
+		// the size still changes the modification time.
+		if info, err := os.Stat(ev.src); err == nil && info.Size() != ev.bytes {
+			return fmt.Errorf("%s: copied to %s, but it has changed since (%d bytes, not %d), so it is kept", ev.src, ev.dst, info.Size(), ev.bytes)
+		} else if err == nil && !ev.modTime.IsZero() && !info.ModTime().Equal(ev.modTime) {
+			return fmt.Errorf("%s: copied to %s, but it was modified since it was opened, so it is kept", ev.src, ev.dst)
+		}
+		if m.keepSource != nil && m.keepSource(ev.src) {
+			return nil
+		}
+		if err := os.Remove(ev.src); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
+		}
+		return nil
+	}
+	if srcErr != nil {
+		return srcErr
+	}
+	return m.deleteObject(ctx, srcBucket, srcKey, ev, gone)
+}
+
+// checkCopy checks that ev's destination has the source's size: removeSource's first check.
+func (m *moveReporter) checkCopy(ctx context.Context, ev objectEvent) error {
 	if bucket, key, ok := splitURI(ev.dst); ok {
 		h, err := m.cp.destSvc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err != nil {
@@ -180,30 +236,6 @@ func (m *moveReporter) removeSource(ctx context.Context, ev objectEvent) error {
 		if !info.IsDir() && info.Size() != ev.bytes {
 			return fmt.Errorf("%s: copied to %s, but the copy is %d bytes, not %d, so the source is kept", ev.src, ev.dst, info.Size(), ev.bytes)
 		}
-	}
-
-	if _, _, ok := splitURI(ev.src); !ok {
-		// A file that changed since it was opened for the upload keeps its change: it isn't removed. An edit that keeps
-		// the size still changes the modification time.
-		if info, err := os.Stat(ev.src); err == nil && info.Size() != ev.bytes {
-			return fmt.Errorf("%s: copied to %s, but it has changed since (%d bytes, not %d), so it is kept", ev.src, ev.dst, info.Size(), ev.bytes)
-		} else if err == nil && !ev.modTime.IsZero() && !info.ModTime().Equal(ev.modTime) {
-			return fmt.Errorf("%s: copied to %s, but it was modified since it was opened, so it is kept", ev.src, ev.dst)
-		}
-	}
-
-	if bucket, key, ok := splitURI(ev.src); ok {
-		gone, err := m.checkNotSource(ctx, bucket, key, ev)
-		if err != nil {
-			return err
-		}
-		return m.deleteObject(ctx, bucket, key, ev, gone)
-	}
-	if m.keepSource != nil && m.keepSource(ev.src) {
-		return nil
-	}
-	if err := os.Remove(ev.src); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%s: copied to %s, but not deleted: %w", ev.src, ev.dst, err)
 	}
 	return nil
 }
@@ -290,13 +322,12 @@ func (m *moveReporter) sourceGone(ctx context.Context, bucket, key string, err e
 // This fails closed: a source overwritten by anyone else in between is kept too, as the delete's If-Match would keep
 // most of those anyway. It can miss only in a bucket without versioning, for a copy made within the same second as
 // the source's own last write. Within one bucket name there is nothing to check (claimCopy has refused dst == src),
-// and nothing for a download, whose destination is a file. It costs one HeadObject of the source per object moved
-// between two bucket names.
+// and nothing for a download, whose destination is a file (checksSource). It costs one HeadObject of the source per
+// object moved between two bucket names, sent at the same time as the HeadObject of its copy (removeSource).
 //
 // gone reports that the HeadObject found nothing: deleteObject then never sends a plain delete.
 func (m *moveReporter) checkNotSource(ctx context.Context, bucket, key string, ev objectEvent) (gone bool, err error) {
-	dstBucket, _, ok := splitURI(ev.dst)
-	if !ok || dstBucket == bucket || ev.modTime.IsZero() {
+	if !checksSource(bucket, ev) {
 		return false, nil
 	}
 	h, err := m.cp.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
@@ -317,6 +348,13 @@ func (m *moveReporter) checkNotSource(ctx context.Context, bucket, key string, e
 			"is another name for its bucket, such as an access point alias), so it is not deleted", ev.src, ev.dst, ev.dst)
 	}
 	return false, nil
+}
+
+// checksSource reports whether checkNotSource has anything to check for ev, whose source is in bucket: its copy went
+// to another bucket name, and the listing gave the source a time to compare.
+func checksSource(bucket string, ev objectEvent) bool {
+	dstBucket, _, ok := splitURI(ev.dst)
+	return ok && dstBucket != bucket && !ev.modTime.IsZero()
 }
 
 // missingKey is the error for a one-key mv or cp (no -r) whose key the listing didn't find: aws s3 mv and cp fail there
