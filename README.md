@@ -806,8 +806,12 @@ for since the folder was walked waits for room for its new size. `sync` to S3 up
 An S3 to S3 copy with `--dest-profile` goes through s3kor, with a limit for each size. An object of up to the multipart
 threshold (`--multipart-threshold`, 5 MiB by default) is copied whole and is in memory twice while it uploads (briefly
 about three times, as the upload starts), so these share a budget of 512 MiB by twice their size: every object of up to
-1 MiB copies at the default 256 at once, but only about 50 close to 5 MiB do. Larger objects go in parts, at most 5
-parts at once across the whole copy, whatever `-c` is. An object waiting for room keeps its `-c` place.
+1 MiB copies at the default 256 at once, but only about 50 close to 5 MiB do. Larger objects go in parts, up to 20 at
+once for one object (5 per `-c` below `-c 4`, and 5 with `--max-bandwidth`), and share a budget of 500 MiB: 100 parts of
+5 MiB, fewer of larger ones, but always room for 5. The memory for these parts is used again for later ones and kept until
+the copy ends, so many large objects followed by many small ones can hold both budgets, about 1 GB. In AWS, beside the
+buckets, one 4 GiB object took 6.2 s with 20 parts at once and 24 s with 5, and s3kor's memory peaked at 216 MiB, against
+90; 40 parts were no faster. An object waiting for room keeps its `-c` place.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp`, `mv` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
@@ -1383,7 +1387,7 @@ the flag has no effect, s3kor says so on stderr (unless the output is silent).
 
 ### Supports different AWS account credentials for source and destination buckets
 
-If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 5 at once for the whole copy (one limit that every object shares), so it holds up to 5 parts in memory. An object up to the multipart threshold is copied whole instead, up to `--concurrent` at once, and held in memory twice over while it uploads, so these share a budget of 512 MiB ([Concurrency](#concurrency)); with a `--multipart-threshold` over 256 MiB, an object larger than that is copied with no other of these beside it, and holds twice its size, briefly about three times.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
+If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 20 at once for one object, and all the objects share a budget of 500 MiB of parts, or 5 parts where those are larger ([Concurrency](#concurrency)). An object up to the multipart threshold is copied whole instead, up to `--concurrent` at once, and held in memory twice over while it uploads, so these share a budget of 512 MiB ([Concurrency](#concurrency)); with a `--multipart-threshold` over 256 MiB, an object larger than that is copied with no other of these beside it, and holds twice its size, briefly about three times.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
 
 ### Progress Bar Behaviour
 `cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
@@ -2657,14 +2661,16 @@ Flags that `cp`, `mv` and `sync` share come in groups, each added to a command a
                                 Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB.
 ```
 
-Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, 5 parts at once per object. One
-uploaded from or downloaded to disk has up to 20 while few are being copied ([Concurrency](#concurrency)).
+Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, 5 parts at once per object. An object
+uploaded from or downloaded to disk has up to 20 while few are being copied, and one in a `--dest-profile` copy up to 20
+too ([Concurrency](#concurrency)).
 `cp`, `mv` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
 uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
 `KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts
 mean fewer requests, and faster single large files where only 5 parts go at once, but more memory per transfer, so s3kor keeps the memory caps of [Concurrency](#concurrency)
 the same in bytes: with 64 MiB parts, 2 large uploads run at once instead of 28, and large downloads share 125 parts
-instead of 200 (a download part's buffer stops at 8 MiB). One upload always runs, so 5 GiB parts hold about 35 GiB.
+instead of 200 (a download part's buffer stops at 8 MiB). A `--dest-profile` copy has up to 7 parts of 64 MiB in flight
+instead of 100 of 5 MiB. One upload always runs, so 5 GiB parts hold about 35 GiB.
 An upload that would need more than S3's 10,000 parts uses larger ones. A stream from stdin, whose size isn't known,
 goes in 64 MiB parts unless `--part-size` or `--expected-size` says otherwise ([Streaming stdin and stdout](#streaming-stdin-and-stdout--)). A file under the threshold is read into memory
 whole, so a high threshold uses more memory too. Server-side S3 to S3 copies (no `--dest-profile`) and `--tar` keep

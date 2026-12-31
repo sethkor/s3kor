@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -146,22 +148,7 @@ func TestDestProfileSmallObjectsMemoryBounded(t *testing.T) {
 	rp := newRemoteCopier(cp)
 	rp.smallCopies = newPartSemaphore(atOnce * cp.sizes.smallCopySlots(size))
 
-	// Given its objects here rather than by a listing, so that rp's budget can be the test's.
-	var page []types.Object
-	for key := range sizes {
-		page = append(page, types.Object{Key: aws.String(key), Size: aws.Int64(size), ETag: aws.String(`"e"`)})
-	}
-	cp.srcObjects <- page
-	close(cp.srcObjects)
-	cp.wg.Add(1)
-	heap, err := peakHeap(func() error {
-		var failed error
-		go rp.remoteCopy()
-		for e := range cp.errors {
-			failed = errors.Join(failed, e)
-		}
-		return failed
-	})
+	heap, err := peakHeap(func() error { return startRemoteCopy(rp, sizes) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,10 +161,10 @@ func TestDestProfileSmallObjectsMemoryBounded(t *testing.T) {
 	}
 }
 
-// The parts of large objects keep their own limit of remoteCopyParts, and small objects don't share it: the small
-// uploads are held until remoteCopyParts parts are in flight, then the parts until every small object is copied.
+// Small objects and large ones' parts don't wait for each other: the small uploads are held until every part is in
+// flight, more than the 5 there once were in all, then the parts until every small object is copied.
 func TestDestProfileSmallNotBehindLargeParts(t *testing.T) {
-	const small = 20
+	const small, largeParts = 20, 8
 	sizes := map[string]int64{"large-a": 4 * transferPartSize, "large-b": 4 * transferPartSize}
 	for i := range small {
 		sizes[fmt.Sprintf("s-%03d", i)] = 10
@@ -198,7 +185,7 @@ func TestDestProfileSmallNotBehindLargeParts(t *testing.T) {
 			n := parts.Add(1)
 			defer parts.Add(-1)
 			raiseTo(&most, n)
-			if n == remoteCopyParts {
+			if n == largeParts {
 				partsFull.open()
 			}
 			smallDone.wait()
@@ -217,8 +204,155 @@ func TestDestProfileSmallNotBehindLargeParts(t *testing.T) {
 	if partsFull.timedOut.Load() || smallDone.timedOut.Load() {
 		t.Error("small objects and large ones' parts waited for each other")
 	}
-	if got := most.Load(); got != remoteCopyParts {
-		t.Errorf("%d parts at once, want %d", got, remoteCopyParts)
+	if got := most.Load(); got != largeParts {
+		t.Errorf("%d parts at once, want %d", got, largeParts)
+	}
+}
+
+// startRemoteCopy runs rp over objects given to it here rather than by a listing, so that rp's budgets can be the
+// test's.
+func startRemoteCopy(rp *remoteCopy, sizes map[string]int64) error {
+	var page []types.Object
+	for key, size := range sizes {
+		page = append(page, types.Object{Key: aws.String(key), Size: aws.Int64(size), ETag: aws.String(`"e"`)})
+	}
+	rp.srcObjects <- page
+	close(rp.srcObjects)
+	rp.wg.Add(1)
+	go rp.remoteCopy()
+	var failed error
+	for e := range rp.errors {
+		failed = errors.Join(failed, e)
+	}
+	return failed
+}
+
+// One large object has up to remoteObjectParts parts in flight, and several share partBuffers' slots, however many -c
+// allows (https://github.com/sethkor/s3kor/issues/420), and no more buffers are made than there are slots. Each upload is
+// held until as many are in flight as the test wants, and a moment more, for one too many to show.
+func TestDestProfileLargePartsAtOnce(t *testing.T) {
+	const fewSlots = 12
+	for _, tt := range []struct {
+		name                string
+		objects, concurrent int
+		parts               int64
+		slots               int
+		limited             bool // --max-bandwidth, too high to slow the test
+		want                int32
+	}{
+		{"one object", 1, DefaultTransferConcurrent, 30, remoteCopySlots, false, remoteObjectParts},
+		{"one object, -c 1", 1, 1, 10, remoteCopySlots, false, transferConcurrency},
+		{"one object, --max-bandwidth", 1, DefaultTransferConcurrent, 10, remoteCopySlots, true, transferConcurrency},
+		{"many objects", 20, DefaultTransferConcurrent, 3, fewSlots, false, fewSlots},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sizes := map[string]int64{}
+			for i := range tt.objects {
+				sizes[fmt.Sprintf("large-%d", i)] = (tt.parts-1)*transferPartSize + 1 // the last part is one byte
+			}
+			var now, most atomic.Int32
+			full := newGate()
+			stub := newMultipartStub(0)
+			cp := remoteCopierFor(t, tt.concurrent, remoteCopyStub(sizes, func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPut {
+					n := now.Add(1)
+					defer now.Add(-1)
+					raiseTo(&most, n)
+					if n == tt.want {
+						time.AfterFunc(100*time.Millisecond, full.open)
+					}
+					full.wait()
+				}
+				return stub.Do(r)
+			}))
+			if tt.limited {
+				cp.bandwidth = &bandwidth{}
+			}
+			rp := newRemoteCopier(cp)
+			rp.partBuffers = newPartSemaphore(tt.slots)
+			var err error
+			waitOrFail(t, func() { err = startRemoteCopy(rp, sizes) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkUploaded(t, stub.uploaded(), "", sizes)
+			if got := most.Load(); got != tt.want || full.timedOut.Load() {
+				t.Errorf("%d parts at once, want %d", got, tt.want)
+			}
+			if got := len(rp.idleBuffers); got == 0 || got > int(tt.want) { // all that were made
+				t.Errorf("%d buffers made for %d parts at once", got, tt.want)
+			}
+		})
+	}
+}
+
+// A part's buffer is used again for later parts, so each must still upload its own range's bytes, whatever order they
+// end in: the source's bytes are its offset, eight bytes at a time.
+func TestDestProfilePartsKeepTheirBytes(t *testing.T) {
+	const parts = 3 * remoteObjectParts
+	const size = parts*transferPartSize - 8 // the last part is shorter
+	fill := func(b []byte, first int64) {
+		for i := 0; i < len(b); i += 8 {
+			binary.BigEndian.PutUint64(b[i:], uint64(first+int64(i)))
+		}
+	}
+	sizes := map[string]int64{"large": size}
+	stub := newMultipartStub(0)
+	serve := remoteCopyStub(sizes, stub.Do)
+	var wrong atomic.Int32
+	cp := remoteCopierFor(t, DefaultTransferConcurrent, func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodGet && r.Header.Get("Range") != "":
+			resp, err := serve(r)
+			if err != nil {
+				return nil, err
+			}
+			var first, last int64
+			_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &first, &last)
+			b := make([]byte, last-first+1)
+			fill(b, first)
+			resp.Body = io.NopCloser(bytes.NewReader(b))
+			return resp, nil
+		case r.Method == http.MethodPut && q.Has("partNumber"):
+			num, _ := strconv.ParseInt(q.Get("partNumber"), 10, 64)
+			first := (num - 1) * transferPartSize
+			want := make([]byte, min(transferPartSize, size-first))
+			fill(want, first)
+			var got bytes.Buffer
+			if _, err := copyBody(&got, r); err != nil {
+				return nil, err
+			}
+			if !bytes.Equal(got.Bytes(), want) {
+				wrong.Add(1)
+			}
+			resp := okResponse("")
+			resp.Header.Set("ETag", `"e"`)
+			return resp, nil
+		}
+		return serve(r)
+	})
+	var err error
+	waitOrFail(t, func() { err = cp.copy() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := wrong.Load(); n != 0 {
+		t.Errorf("%d of %d parts uploaded another range's bytes", n, parts)
+	}
+}
+
+func TestRemotePartSlots(t *testing.T) {
+	const mib = int64(1) << 20
+	for _, tt := range []struct {
+		part int64
+		want int
+	}{
+		{5 * mib, 1}, {5*mib + 1, 2}, {64 * mib, 13}, {100 * mib, 20}, {5 << 30, 20},
+	} {
+		if got := remotePartSlots(tt.part); got != tt.want {
+			t.Errorf("remotePartSlots(%d MiB) = %d, want %d", tt.part/mib, got, tt.want)
+		}
 	}
 }
 
@@ -237,5 +371,26 @@ func TestSmallCopySlots(t *testing.T) {
 	// README, Concurrency: every object of up to 1 MiB at the default --concurrent.
 	if got := smallUploadSlotsTotal / (transferSizes{}).smallCopySlots(1<<20); got != DefaultTransferConcurrent {
 		t.Errorf("%d objects of 1 MiB at once, want %d", got, DefaultTransferConcurrent)
+	}
+}
+
+// Buffers of the run's part size are used again, and a part of another size drops as many idle ones as it has slots, so
+// that both kinds stay inside the budget.
+func TestRemotePartBuffers(t *testing.T) {
+	rp := newRemoteCopier(&BucketCopier{})
+	for range remoteCopySlots {
+		rp.keepBuffer(make([]byte, transferPartSize))
+	}
+	if buf := rp.partBuffer(transferPartSize); len(buf) != transferPartSize || len(rp.idleBuffers) != remoteCopySlots-1 {
+		t.Errorf("a part's buffer: %d bytes, %d idle after; want an idle one", len(buf), len(rp.idleBuffers))
+	}
+	const larger = 3 * transferPartSize
+	buf := rp.partBuffer(larger)
+	if want := remoteCopySlots - 1 - 3; len(buf) != larger || len(rp.idleBuffers) != want {
+		t.Errorf("a larger part's buffer: %d bytes, %d idle after; want %d and %d", len(buf), len(rp.idleBuffers), larger, want)
+	}
+	rp.keepBuffer(buf)
+	if want := remoteCopySlots - 1 - 3; len(rp.idleBuffers) != want {
+		t.Errorf("%d idle once the larger part ended, want %d: its buffer isn't kept", len(rp.idleBuffers), want)
 	}
 }
