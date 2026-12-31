@@ -1,4 +1,7 @@
 # Copy - cp
+
+`--tar`, `--tar-manifest` and `--tar-split` have a page of their own: [Archiving to a tar stream](../archiving.md).
+
 Features available:
 
 - [X] Copy to S3

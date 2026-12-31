@@ -49,7 +49,7 @@ apply to `cp s3://... -`: an empty stream would pass for an empty object.
 ## Output
 
 `--output` chooses what `cp`, `mv`, `sync`, `rm`, `undelete`, `restore` and `rb --force` print on stdout (`ls` prints its listing, or with
-`--output=json` its records; `compare` its differences, or with `--output=json` their records ([Compare](commands/compare.md)); `mb`, `rb`, `du`, `head` and `presign` print their result as described under each, and
+`--output=json` its records; `compare` its differences, or with `--output=json` their records ([Compare](commands/compare.md)); `mb`, `rb`, `du`, `head` and `presign` print their result as described on [each one's page](commands/README.md), and
 refuse `--output=json`):
 
 ![pretty, chatty, summary and silent output, recorded against a local S3 server](output-demo.gif)

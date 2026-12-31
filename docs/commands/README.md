@@ -24,7 +24,7 @@ Use `--help` or `-h` on the command line to help you along the way; after a comm
 ```
 usage: s3kor [<flags>] <command> [<args> ...]
 
-s3 tools using golang concurency
+s3 tools using golang concurrency. Its docs/ pages: https://github.com/sethkor/s3kor/tree/master/docs
 
 
 Flags:

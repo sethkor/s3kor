@@ -29,7 +29,7 @@ import (
 
 // /Command line flags
 var (
-	app = kingpin.New("s3kor", "s3 tools using golang concurency")
+	app = kingpin.New("s3kor", "s3 tools using golang concurrency. Its docs/ pages: https://github.com/sethkor/s3kor/tree/master/docs")
 
 	pCustomEndpointURL = app.Flag("custom-endpoint-url", "AWS S3 Custom Endpoint URL").String()
 	pProfile           = app.Flag("profile", "AWS credentials/config file profile to use").String()

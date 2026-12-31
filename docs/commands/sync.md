@@ -1,4 +1,7 @@
 # Sync
+
+To move a bucket from one provider to another with `sync`, follow [Moving between providers](../moving-between-providers.md).
+
 Features available:
 
 - [X] Sync to S3

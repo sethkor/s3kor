@@ -19,9 +19,9 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 - **Memory stays bounded** in `cp`, whatever the size of the bucket.
 - **Two sets of credentials:** copy, sync or compare between accounts, or between S3-compatible providers, with
   `--dest-profile`.
-- **Careful with data:** an interrupted download never leaves part of a file under its name, `mv` checks each copy before it deletes the source,
+- **Careful with data:** a download goes to a temporary file, renamed once whole, `mv` checks each copy before it deletes the source,
   `compare` reports what differs between two locations, and `undelete` undoes a mistaken `rm -r` in a versioned bucket.
-- **Archives:** a bucket as one tar stream, to a file, a pipe or S3, split into a set where it is over 5 TiB.
+- **Archives:** a bucket as one tar stream, to a file, a pipe or S3. In S3, `--tar-split` makes a set of a source over 5 TiB.
 - **Scriptable:** wildcards and filters, lists of keys, JSON output, exit codes, stdin and stdout.
 
 [All the highlights](docs/highlights.md) has the details.
@@ -38,7 +38,7 @@ Downloading a bucket of 1,973 small objects (37 MB) from us-east-1 to a Mac over
 | s5cmd | default, 256 workers | 6.3 s | 8x |
 | aws CLI | default | 53.2 s | 1x |
 
-s3kor v0.4.1, s5cmd v2.3.0, medians of 3 (2026-12-18). [Performance](docs/performance.md) says how it was measured, and has
+Medians of 3 (2026-12-18). [Performance](docs/performance.md) says how it was measured, with which versions, and has
 larger objects, huge ones, listing and deleting. Every night `master` is timed against the newest release on real S3: the
 [benchmark trend page](https://sethkor.github.io/s3kor/).
 
