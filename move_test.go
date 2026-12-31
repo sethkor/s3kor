@@ -31,12 +31,14 @@ type moveFake struct {
 	code    string // the error code for ifMatch, when not deleteCodes
 	// lastModified and versionID, when set, are a HeadObject's Last-Modified and x-amz-version-id.
 	lastModified, versionID string
-	gone                    string // the path, /bucket/key, that a HeadObject finds nothing at (404)
-	goneStatus              int    // that HeadObject's status, when not 404
-	onGone                  func() // when set, called as that HeadObject is answered
-	mu                      sync.Mutex
-	reqs                    []string
-	ifMatches               []string // each DELETE's If-Match header, "" for none
+	// gone is the path, /bucket/key, that a HeadObject finds nothing at (404). Changed while requests are in flight
+	// (onGone) only with mu held: mv's two HeadObjects are in flight together.
+	gone       string
+	goneStatus int    // that HeadObject's status, when not 404
+	onGone     func() // when set, called as that HeadObject is answered
+	mu         sync.Mutex
+	reqs       []string
+	ifMatches  []string // each DELETE's If-Match header, "" for none
 }
 
 // deleteCodes are S3's error codes for the statuses moveFake answers a conditional DELETE with.
@@ -49,6 +51,7 @@ func (f *moveFake) Do(r *http.Request) (*http.Response, error) {
 	if r.Method == http.MethodDelete {
 		f.ifMatches = append(f.ifMatches, r.Header.Get("If-Match"))
 	}
+	gone := f.gone
 	f.mu.Unlock()
 	h := http.Header{}
 	status, body := 204, ""
@@ -60,7 +63,7 @@ func (f *moveFake) Do(r *http.Request) (*http.Response, error) {
 			code = f.code
 		}
 		body = "<Error><Code>" + code + "</Code></Error>"
-	case r.Method == http.MethodHead && r.URL.EscapedPath() == f.gone:
+	case r.Method == http.MethodHead && r.URL.EscapedPath() == gone:
 		status = http.StatusNotFound
 		if f.goneStatus != 0 {
 			status = f.goneStatus
@@ -564,7 +567,11 @@ func TestMoveConditionalDelete(t *testing.T) {
 	t.Run("found gone, then written again: 412 keeps it", func(t *testing.T) {
 		fake := &moveFake{size: "7", ifMatch: http.StatusPreconditionFailed, gone: "/b/k"}
 		cp, m, rec := newTestMover(t, fake)
-		fake.onGone = func() { fake.gone = "" }
+		fake.onGone = func() {
+			fake.mu.Lock()
+			fake.gone = ""
+			fake.mu.Unlock()
+		}
 		m.done(gone)
 		if got, want := fake.deleteIfMatches(), []string{etag}; !slices.Equal(got, want) {
 			t.Errorf("DELETEs with If-Match %q, want %q", got, want)
@@ -745,8 +752,14 @@ func TestMoveCheckNotSource(t *testing.T) {
 			cp, m, rec := newTestMover(t, fake)
 			m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: tc.dst, bytes: 7, modTime: listed,
 				destVersion: tc.destVersion})
-			if got := fake.requests(); !slices.Equal(got, tc.requests) {
-				t.Errorf("requests %q, want %q", got, tc.requests)
+			// The two HEADs are sent together, so in either order; a DELETE comes after both.
+			got := fake.requests()
+			if n := len(got); n >= 2 {
+				slices.Sort(got[:2])
+				slices.Reverse(got[:2]) // as tc.requests has them: /c/k, then /b/k
+			}
+			if !slices.Equal(got, tc.requests) {
+				t.Errorf("requests %q, want %q (the HEADs in either order)", got, tc.requests)
 			}
 			if tc.failure == "" {
 				if len(rec.events) != 1 || len(cp.errors) != 0 {
@@ -762,4 +775,59 @@ func TestMoveCheckNotSource(t *testing.T) {
 			}
 		})
 	}
+
+	// https://github.com/sethkor/s3kor/issues/423: the two HEADs are in flight at the same time. Each is answered only
+	// once both have arrived, so sent one after the other the first would never be answered.
+	t.Run("the two HEADs are sent together", func(t *testing.T) {
+		fake := &moveFake{size: "7", lastModified: sameSecond}
+		var (
+			mu      sync.Mutex
+			arrived int
+			both    = make(chan struct{})
+		)
+		together := httpClientFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodHead {
+				mu.Lock()
+				if arrived++; arrived == 2 {
+					close(both)
+				}
+				mu.Unlock()
+				select {
+				case <-both:
+				case <-time.After(10 * time.Second):
+					return nil, errors.New("a HEAD waited 10 s for the other: they aren't sent together")
+				}
+			}
+			return fake.Do(r)
+		})
+		svc := offlineSessionWith(t, together).s3Client()
+		rec := &doneRecorder{}
+		cp := &BucketCopier{svc: svc, destSvc: svc, errors: make(chan copyError, 10)}
+		m := &moveReporter{reporter: rec, cp: cp}
+		m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, modTime: listed})
+		if len(rec.events) != 1 || len(cp.errors) != 0 {
+			t.Errorf("reported %+v and %d failures, want one move", rec.events, len(cp.errors))
+		}
+		if got := fake.requests(); len(got) != 3 || got[2] != "DELETE /b/k" {
+			t.Errorf("requests %q, want two HEADs, then the DELETE", got)
+		}
+	})
+
+	// Both checks fail: the copy's is the one reported, as when the source was headed only after it passed.
+	t.Run("a copy of the wrong size, and a source written since: the copy's failure", func(t *testing.T) {
+		fake := &moveFake{size: "6", lastModified: later}
+		cp, m, rec := newTestMover(t, fake)
+		m.done(objectEvent{op: opCopy, src: "s3://b/k", dst: "s3://c/k", bytes: 7, modTime: listed})
+		if len(rec.events) != 0 || len(cp.errors) != 1 {
+			t.Fatalf("reported %+v and %d failures, want one failure", rec.events, len(cp.errors))
+		}
+		if err := <-cp.errors; !strings.Contains(err.Error(), "the copy is 6 bytes, not 7") {
+			t.Errorf("failure %q, want the copy's size", err)
+		}
+		for _, r := range fake.requests() {
+			if strings.HasPrefix(r, "DELETE") {
+				t.Errorf("deleted the source: %q", fake.requests())
+			}
+		}
+	})
 }
