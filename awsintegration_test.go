@@ -493,13 +493,22 @@ func runS3korAWS(t *testing.T, stdin []byte, args ...string) awsResult {
 // runBinAWS is runS3korAWS with another s3kor binary: the benchmarks' base (awsbench_test.go).
 func runBinAWS(t *testing.T, bin string, stdin []byte, args ...string) awsResult {
 	t.Helper()
+	return runBinAWSEnv(t, bin, nil, stdin, args...)
+}
+
+// runBinAWSEnv is runBinAWS in the environment env; nil is this process's.
+func runBinAWSEnv(t *testing.T, bin string, env []string, stdin []byte, args ...string) awsResult {
+	t.Helper()
+	if env == nil {
+		env = os.Environ()
+	}
 	if !slices.Contains(args, "--region") {
 		args = append([]string{"--region", awsRegion}, args...)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), awsTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = append(os.Environ(), "AWS_PAGER=")
+	cmd.Env = append(slices.Clone(env), "AWS_PAGER=")
 	if i := slices.Index(args, "--region"); i+1 < len(args) && args[i+1] == "" {
 		// Set here: the tests are parallel, so t.Setenv can't be used.
 		cmd.Env = append(cmd.Env, "AWS_REGION=", "AWS_DEFAULT_REGION=", "AWS_CONFIG_FILE="+os.DevNull)
