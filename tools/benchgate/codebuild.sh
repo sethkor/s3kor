@@ -38,7 +38,7 @@ listing)
 		fi
 	done
 	# Only the listing's settings go to the build.
-	unset S3KOR_BENCH_BASE_NAME S3KOR_AWS_BENCH_VERSION S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N
+	unset S3KOR_BENCH_BASE_NAME S3KOR_AWS_BENCH_VERSION S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N S3KOR_AWS_BENCH_EXTRA
 	;;
 *)
 	echo "codebuild: LABEL '$label': want run, confirm or listing" >&2
@@ -81,7 +81,7 @@ mkdir -p bench
 # Only the settings a run takes, as environment variables (the build's only override); an empty one is left out.
 env=()
 for name in S3KOR_AWS_RUN S3KOR_SHA GITHUB_SHA S3KOR_BENCH_BASE S3KOR_BENCH_BASE_NAME S3KOR_AWS_BENCH_VERSION \
-	S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N S3KOR_BENCH_TIMEOUT S3KOR_BENCH_MODE S3KOR_BENCH_REF \
+	S3KOR_AWS_BENCH_OPS S3KOR_AWS_BENCH_N S3KOR_AWS_BENCH_EXTRA S3KOR_BENCH_TIMEOUT S3KOR_BENCH_MODE S3KOR_BENCH_REF \
 	S3KOR_BENCH_BASELINE; do
 	[ -z "${!name:-}" ] || env+=("$(jq -cn --arg n "$name" --arg v "${!name}" '{name: $n, value: $v, type: "PLAINTEXT"}')")
 done

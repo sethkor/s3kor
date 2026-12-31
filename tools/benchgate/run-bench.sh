@@ -8,6 +8,7 @@
 #   - writes bench/context.json (where it ran) and bench/benchmarks.json and benchmarks.md, compared with the base
 #     binary alone (the workflow compares again with the trend and, in a release, a second look and the gate).
 # With S3KOR_AWS_BENCH_OPS (a second look) it times only those, into bench/confirm.jsonl, and writes nothing else.
+# With S3KOR_AWS_BENCH_EXTRA=1, a by-hand run's, it times the two-bucket benchmarks too.
 # With S3KOR_BENCH_MODE=listing (bench-listing.yml, in CodeBuild through codebuild.sh) it runs the listing benchmark
 # instead (CONTRIBUTING.md, "Listing benchmark"): this commit's tools/benchlisting.sh, S3KOR_BENCH_REF's build against
 # S3KOR_BENCH_BASE's (both full commits), on the staging bucket; it writes bench/context.json, the table to
