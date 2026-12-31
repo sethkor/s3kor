@@ -46,7 +46,7 @@ func TestAWSMaxBandwidth(t *testing.T) {
 	if partSuffix(h.ETag) != "-3" {
 		t.Errorf("ETag %s: want three parts", h.ETag)
 	}
-	checkFullChecksum(t, h) // the parts' checksums are sent after bodies the limit has paced
+	checkFullChecksum(t, h)
 	if sum := objectSum(t, awsMain, p+"body.bin"); sum != bytesSum(body) {
 		t.Errorf("uploaded SHA-256 %s, want %s", sum, bytesSum(body))
 	}

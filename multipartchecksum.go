@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"io"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/minio/crc64nvme"
 )
 
 // fullObjectChecksums reports whether an object that svc writes to bucket in parts gets a full-object CRC64NVME
@@ -45,7 +48,9 @@ func (c fullChecksumClient) UploadPart(ctx context.Context, in *s3.UploadPartInp
 	optFns ...func(*s3.Options)) (*s3.UploadPartOutput, error) {
 	if fullObjectChecksums(c.svc, aws.ToString(in.Bucket)) {
 		full := *in
-		full.ChecksumAlgorithm = types.ChecksumAlgorithmCrc64nvme
+		if err := partCRC64NVME(&full); err != nil {
+			return nil, err
+		}
 		in = &full
 	}
 	return c.S3APIClient.UploadPart(ctx, in, optFns...)
@@ -59,4 +64,29 @@ func (c fullChecksumClient) CompleteMultipartUpload(ctx context.Context, in *s3.
 		in = &full
 	}
 	return c.S3APIClient.CompleteMultipartUpload(ctx, in, optFns...)
+}
+
+// partCRC64NVME sets the CRC64NVME checksum of the part that in uploads, worked out here by a library with assembly for
+// most CPUs, and tables for the rest. The SDK would use hash/crc64, which has no assembly and takes much of the CPU of a
+// large upload (https://github.com/sethkor/s3kor/issues/427). S3 checks the part it receives against the checksum either
+// way. A body that isn't an io.ReadSeeker, so can't be read here and then sent, is left to the SDK.
+func partCRC64NVME(in *s3.UploadPartInput) error {
+	in.ChecksumAlgorithm = types.ChecksumAlgorithmCrc64nvme
+	body, ok := in.Body.(io.ReadSeeker)
+	if !ok {
+		return nil
+	}
+	start, err := body.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	sum := crc64nvme.New()
+	if _, err := io.Copy(sum, body); err != nil {
+		return err
+	}
+	if _, err := body.Seek(start, io.SeekStart); err != nil {
+		return err
+	}
+	in.ChecksumCRC64NVME = aws.String(base64.StdEncoding.EncodeToString(sum.Sum(nil)))
+	return nil
 }
