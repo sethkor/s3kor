@@ -60,6 +60,10 @@ type orderedList struct {
 	ranges map[*span]*orderedRange
 	held   int  // the bytes of every range's lines not yet written
 	over   bool // everything is printed, or the listing has failed
+	// placing is how many pages have come whose range hasn't its new points yet (place). Until there are none, no guess is
+	// begun: the workers with nothing to do wake as soon as a range moves on, and would split at what the page before
+	// gave, or, where a new range has just begun, somewhere else.
+	placing int
 
 	// folders is the folders found, sorted: starts for ranges, each with keys right after it (lookup). looked is the levels
 	// looked in, or nil once a lookup has failed: the next would most likely fail too.
@@ -100,7 +104,7 @@ func listOrdered(ctx context.Context, api s3.ListObjectsV2APIClient, input s3.Li
 	s.cond = sync.NewCond(&s.mu)
 	in := input
 	in.ContinuationToken = first.NextContinuationToken
-	o := &orderedList{s: s, ranges: map[*span]*orderedRange{serial: {pages: newPager(api, in), busy: true}},
+	o := &orderedList{s: s, ranges: map[*span]*orderedRange{serial: {pages: newPager(api, in), busy: true}}, placing: 1,
 		looked: map[string]bool{}, ctx: ctx, api: api, side: sidePool(api), input: input, level: level, render: render}
 	var wg sync.WaitGroup
 	o.look = func(level, after string) { wg.Go(func() { o.lookup(level, after) }) }
@@ -178,22 +182,37 @@ func (o *orderedList) work() {
 			r.pages, ctx = newPager(api, in), l.ctx // cancelled if a range before it gets past its start first
 		}
 		page, err := r.pages.next(ctx)
+		o.s.mu.Lock()
+		o.placing++
+		o.s.mu.Unlock()
 		if guess {
 			owned := o.s.own(l, page, err)
 			l.stop()
 			if !owned {
-				o.s.mu.Lock()
-				delete(o.ranges, l)
-				o.s.mu.Unlock()
+				o.place(l, nil)
 				continue
 			}
 		}
 		if err != nil {
+			o.place(l, nil)
 			o.note(l, orderedPage{err: err})
 			continue
 		}
 		o.took(l, page)
 	}
+}
+
+// place gives range l, whose page has come, the points its rest might be split at, or drops l if it is a guess given back.
+func (o *orderedList) place(l *span, points []splitPoint) {
+	o.s.mu.Lock()
+	defer o.s.mu.Unlock()
+	if l.owned {
+		o.ranges[l].points = points
+	} else {
+		delete(o.ranges, l)
+	}
+	o.placing--
+	o.s.changed()
 }
 
 // next waits for a page worth listing and claims it: range l's next, or the first of a guess, whose r has no pages yet. l is
@@ -218,7 +237,7 @@ func (o *orderedList) claim() (*span, *orderedRange) {
 	if len(o.folders) > 0 {
 		spare += provenSpare
 	}
-	split := room && !s.off && s.useful >= spanAfterPages && s.probing+s.wasted < spare
+	split := room && o.placing == 0 && !s.off && s.useful >= spanAfterPages && s.probing+s.wasted < spare
 	begin := func(start string) (*span, *orderedRange) {
 		g, r := s.beginAt(start), &orderedRange{busy: true}
 		o.ranges[g] = r
@@ -316,12 +335,16 @@ func (o *orderedList) took(l *span, page *s3.ListObjectsV2Output) {
 	more := aws.ToBool(page.IsTruncated)
 	give, next, end, err := o.s.pass(l, page.Contents, more, nil)
 	t := orderedPage{ended: err == nil && (next != nil || !more), err: err}
+	var points []splitPoint
 	if n := len(give); n > 0 { // before render, which filters the page in place
 		t.last = aws.ToString(give[n-1].Key)
 		t.passed, t.folders = o.foldersIn(give, t.last, end)
 		if !t.ended {
-			t.points = splitPoints(o.level, give)
+			points = splitPoints(o.level, give)
 		}
+	}
+	o.place(l, points)
+	if len(give) > 0 {
 		t.lines = o.render(give)
 	}
 	if next != nil {
@@ -358,8 +381,7 @@ func (o *orderedList) folderOf(key string) string {
 type orderedPage struct {
 	lines           lsPage
 	last            string // its last key, "" for none
-	points          []splitPoint
-	passed, folders int // foldersIn
+	passed, folders int    // foldersIn
 	ended           bool
 	err             error
 }
@@ -370,7 +392,7 @@ func (o *orderedList) note(l *span, p orderedPage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := o.ranges[l]
-	r.busy, r.ended, r.err, r.points = false, p.ended && p.err == nil, p.err, p.points
+	r.busy, r.ended, r.err = false, p.ended && p.err == nil, p.err
 	if n := len(p.lines.text); n > 0 {
 		r.wait = append(r.wait, p.lines)
 		r.held += n
