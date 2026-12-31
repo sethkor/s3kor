@@ -114,7 +114,10 @@ in ap-southeast-2), medians of 5 (2026-12-31, https://github.com/sethkor/s3kor/p
 **Night by night:** every night `master` is timed against the newest release on real S3; each benchmark's medians
 over time are on the [benchmark trend page](https://sethkor.github.io/s3kor/).
 
-**Listing large prefixes:** a prefix whose keys sit in big folders lists about 8 times as fast as one page at a
+**Listing large prefixes:** `ls` of 100,000 keys takes about 1 s, not 7 s, from v0.32.0: it lists several key ranges at
+once and still prints in key order ([its times](#listing-with-ls)).
+
+For the other commands, a prefix whose keys sit in big folders lists about 8 times as fast as one page at a
 time, by listing its folders in parallel ([Concurrency](#concurrency)); with that change other layouts listed as fast
 as before (their differences below are within the spread between runs). `du` times, beside the buckets (CodeBuild in ap-southeast-2),
 median of 3, before and after the change that brought parallel listing (2026-12-21,
@@ -143,18 +146,22 @@ with itself, in the same place, before (v0.18.0) and after the change that lists
 
 The other two layouts above take as long as before.
 
-`ls` prints in key order, and listed one page at a time until it did so by key range
-(https://github.com/sethkor/s3kor/pull/449). Before and after that change, in the same place, median of 3, taking turns
+### Listing with ls
+
+`ls` lists by key range from v0.32.0 (https://github.com/sethkor/s3kor/pull/449), and one page at a time before that, as
+`ls --no-parallel-listing` still does. Both ways, from the same build, in the same place, median of 3, taking turns
 (2026-12-31):
 
-| Layout | Keys | Before | After |
+| Layout | Keys | One page at a time | In parallel |
 |---|---:|---:|---:|
-| 16 folders of 6,250 | 100,000 | 7.19 s | **1.04 s** |
-| 2 folders of 20,000 | 40,000 | 2.34 s | **0.82 s** |
-| 1 folder of 2,000, then 200 of 150 | 32,000 | 1.72 s | **0.48 s** |
-| No folders | 20,000 | 1.15 s | **0.55 s** |
-| 5,000 folders of 2 | 10,000 | 0.70 s | 0.42 s |
-| 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.41 s | 0.34 s |
+| 16 folders of 6,250 | 100,000 | 7.13 s | **1.02 s** |
+| 2 folders of 20,000 | 40,000 | 3.00 s | **0.82 s** |
+| 1 folder of 2,000, then 200 of 150 | 32,000 | 2.17 s | **0.42 s** |
+| No folders | 20,000 | 1.08 s | **0.51 s** |
+| 5,000 folders of 2 | 10,000 | 0.76 s | 0.39 s |
+| 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.38 s | 0.30 s |
+
+### Downloading a bucket
 
 1,973 small objects, 37 MB:
 
