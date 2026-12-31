@@ -731,9 +731,11 @@ Logged errors always go to stderr. A log file is written only when you ask for o
 - `--log-file=PATH` appends an info-level log to `PATH` (created, owner-only on Unix, if it doesn't exist).
 - `--debug` makes the log debug level: to `--log-file` if given, otherwise to stderr, whatever `--output` is.
   Each retry gets a line, `retry`, with its `operation`, error `code`, the `attempt` that failed and
-  the wait before the next (`wait_ms`), which shows whether S3 is throttling. Each request gets a line too,
-  `s3 request` (`list request` for a listing), with its `operation`, when it started (`at_ms`), how long it took
-  with its retries (`ms`), and whether its connection was `reused` or new (with its TLS handshake's `tls_ms`).
+  the wait before the next (`wait_ms`), which shows whether S3 is throttling. Each request gets a line too: when
+  it started (`at_ms`), how long it took with its retries (`ms`: until the response's headers, so a download's
+  doesn't count reading the object), and whether its connection was `reused` or new (with its TLS handshake's
+  `tls_ms`). A listing's line is `list request`, with its prefix, delimiter, start-after, keys and folders; any
+  other's is `s3 request`, with its `operation`.
 
 The AWS SDK's own warnings go to that log only, with messages starting `AWS SDK:`, so without `--log-file` or
 `--debug` they aren't shown. They are about requests it carries on with; one that fails still gives its error.

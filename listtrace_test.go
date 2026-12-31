@@ -103,4 +103,16 @@ func TestTraceRequests(t *testing.T) {
 	if _, ok := req["prefix"]; ok {
 		t.Errorf("HeadBucket: a listing's fields in its line: %v", req)
 	}
+
+	// Presigning sends nothing, so it has no connection to count and no line.
+	logs = withLog(t, zapcore.DebugLevel, func() {
+		c := sessionFor(t, server.URL, false, false, false).s3Client()
+		if _, err := s3.NewPresignClient(c).PresignGetObject(context.Background(), &s3.GetObjectInput{
+			Bucket: aws.String("b"), Key: aws.String("k")}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if n := logs.FilterMessage("s3 request").Len(); n != 0 {
+		t.Errorf("presigning: %d s3 request lines, want none", n)
+	}
 }

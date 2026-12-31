@@ -19,14 +19,15 @@ import (
 var traceStart = time.Now()
 
 // traceRequests logs every request a client makes, at debug level only (--debug), with when it started (at_ms, since
-// the process started), how long it took with any retries (ms), and whether its connection was new (and its TLS
-// handshake's ms) or reused:
+// the process started), how long it took with any retries (ms: until the response's headers, so for a GetObject
+// without the time its body took to read), and whether its connection was new (and its TLS handshake's ms) or reused:
 //   - a ListObjectsV2 as "list request", with its prefix, delimiter, start-after, whether it continued a listing (a
 //     continuation token), its keys and folders. The listing benchmark (tools/benchlisting.sh) reads these lines to
 //     show where a listing's time goes.
 //   - any other as "s3 request", with its operation (GetObject, PutObject, CopyObject, HeadObject, DeleteObject and
 //     so on), so a copy's or a move's new connections can be counted against its reused ones
-//     (https://github.com/sethkor/s3kor/issues/419).
+//     (https://github.com/sethkor/s3kor/issues/419). Only one that got a connection: presigning a URL goes through
+//     the same middleware and sends nothing, and would count as a new connection.
 //
 // Without --debug it costs one level check per request.
 func traceRequests(o *s3.Options) {
@@ -46,6 +47,7 @@ func traceRequest(ctx context.Context, in middleware.InitializeInput, next middl
 	// run on the transport's goroutines.
 	var (
 		mu        sync.Mutex
+		connected bool // some attempt got a connection
 		reused    bool
 		tlsStart  time.Time
 		handshake time.Duration
@@ -53,7 +55,7 @@ func traceRequest(ctx context.Context, in middleware.InitializeInput, next middl
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(c httptrace.GotConnInfo) {
 			mu.Lock()
-			reused = c.Reused
+			connected, reused = true, c.Reused
 			if reused {
 				handshake = 0 // an earlier attempt's, or a dial this request lost to a pooled connection
 			}
@@ -93,6 +95,10 @@ func traceRequest(ctx context.Context, in middleware.InitializeInput, next middl
 		fields = []zap.Field{zap.String("operation", awsmiddleware.GetOperationName(ctx))}
 	}
 	mu.Lock()
+	if !listing && !connected {
+		mu.Unlock()
+		return out, md, err
+	}
 	fields = append(fields,
 		zap.Int64("at_ms", start.Sub(traceStart).Milliseconds()),
 		zap.Int64("ms", took.Milliseconds()),
