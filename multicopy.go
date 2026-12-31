@@ -26,13 +26,34 @@ const MinCopyPartSize int64 = 1024 * 1024 * 5
 // Amazon S3.  Should be 5GB
 const MaxCopyPartSize int64 = 1024 * 1024 * 1024 * 5
 
-// DefaultCopyPartSize is the default part size to buffer chunkThreads of a
-// payload into.
-const DefaultCopyPartSize = MaxCopyPartSize
+// DefaultCopyPartSize is the default part size of a copy. S3 copies a part at about 100 MiB/s whatever its size, so a
+// copy's speed is how many it has in flight: 128 MiB parts, 64 at once, copied 5.5 GiB in 2 s, where 5 GiB parts took
+// 56 s (https://github.com/sethkor/s3kor/issues/422).
+const DefaultCopyPartSize int64 = 128 << 20
 
-// DefaultCopyConcurrency is the default number of goroutines to spin up when
-// using Copy().
+// DefaultCopyConcurrency is how many parts of an object a copy always has in flight.
 const DefaultCopyConcurrency = 5
+
+// extraCopyParts is the most parts of an object a copy has in flight beyond those, as Copyer.ExtraSlots allows.
+const extraCopyParts = 64 - DefaultCopyConcurrency
+
+// maxExtraCopyParts is the size of a copy's ExtraSlots, which all its objects share.
+const maxExtraCopyParts = 512
+
+// extraCopySlots is ExtraSlots for a process that may have limit files open (0: no limit): each part in flight holds a
+// connection, so at most a tenth of them, beside the 80% capConcurrent leaves the objects.
+func extraCopySlots(limit uint64) semaphore {
+	if limit == 0 {
+		return make(semaphore, maxExtraCopyParts)
+	}
+	return make(semaphore, min(maxExtraCopyParts, limit/10))
+}
+
+// copyPartSize is the part size to copy an object of size bytes in: DefaultCopyPartSize, or larger where that would
+// take more than MaxCopyParts parts (over about 1.2 TiB).
+func copyPartSize(size int64) int64 {
+	return max(DefaultCopyPartSize, (size+MaxCopyParts-1)/MaxCopyParts)
+}
 
 // A MultiCopyFailure wraps a failed S3 multipart copy. An error returned
 // will satisfy this interface when a multi part copy failed to copy all
@@ -153,6 +174,10 @@ type Copyer struct {
 	//
 	// The concurrency pool is not shared between calls to Copy.
 	Concurrency int
+
+	// ExtraSlots, if set, lets a copy have up to extraCopyParts more parts in flight, each holding one of these slots,
+	// which copies running at once share. A copy never waits for one: it always has its own Concurrency.
+	ExtraSlots semaphore
 
 	// Setting this value to true will cause the SDK to avoid calling
 	// AbortMultipartCopy on a failure, leaving all successfully copyed
@@ -485,6 +510,10 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 		u.wg.Add(1)
 		go u.readChunk(ch)
 	}
+	sent := make(chan struct{}) // closed once every part has a worker, or is in ch for one
+	for range min(int64(extraCopyParts), u.copyer.parts-int64(u.cfg.Concurrency)) {
+		u.wg.Go(func() { u.readChunkExtra(ch, sent) })
+	}
 
 	// Send the parts to the workers (copyer.copy checked their count against MaxCopyParts)
 	var first int64
@@ -501,6 +530,7 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 
 	// Close the channel, wait for workers, and complete copy
 	close(ch)
+	close(sent)
 	u.wg.Wait()
 	complete := u.complete()
 
@@ -526,19 +556,34 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 // and send() them as CopyPart requests.
 func (u *multicopyer) readChunk(ch chan copyChunk) {
 	defer u.wg.Done()
-	for {
-		data, ok := <-ch
+	for u.sendNext(ch) {
+	}
+}
 
-		if !ok {
-			break
-		}
-
-		if u.geterr() == nil {
-			if err := u.send(data); err != nil {
-				u.seterr(err)
-			}
+// readChunkExtra is readChunk for a part beyond Concurrency: it takes a slot of ExtraSlots for each part, so that
+// objects copying at once take turns at them, and stops waiting for one once every part is sent. A nil ExtraSlots
+// never gives one.
+func (u *multicopyer) readChunkExtra(ch chan copyChunk, sent chan struct{}) {
+	for more := true; more; {
+		select {
+		case u.cfg.ExtraSlots <- empty{}:
+			more = u.sendNext(ch)
+			u.cfg.ExtraSlots.release(1)
+		case <-sent:
+			return
 		}
 	}
+}
+
+// sendNext copies the next part of ch, or skips it if one has failed. It returns false once ch is closed and empty.
+func (u *multicopyer) sendNext(ch chan copyChunk) bool {
+	data, ok := <-ch
+	if ok && u.geterr() == nil {
+		if err := u.send(data); err != nil {
+			u.seterr(err)
+		}
+	}
+	return ok
 }
 
 // send performs an CopyPart request and keeps track of the completed

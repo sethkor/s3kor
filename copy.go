@@ -925,6 +925,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		c.SourceS3 = cp.svc
 		c.TagsRequired = cp.requireTags
 		c.FullChecksum = fullObjectChecksums(cp.destSvc, cp.dest.Host)
+		c.ExtraSlots = extraCopySlots(openFileLimit())
 	})
 
 	return func(object types.Object) {
@@ -1009,6 +1010,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				var attempt atomic.Int64
 				return cp.interruptible(aws.ToString(copyInput.Key), func(ctx context.Context) error {
 					out, err := cm.CopyWithContext(ctx, &cmi, func(c *Copyer) {
+						c.PartSize = copyPartSize(size)
 						c.PartCopied = func(bytes int64) { parts.advance(attempt.Add(bytes)) }
 					})
 					if err == nil {
