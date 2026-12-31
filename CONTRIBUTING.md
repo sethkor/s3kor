@@ -490,7 +490,7 @@ half a second on any layout (the floor keeps jitter on the short layouts from fa
 the wrong number of keys.
 
 Then each layout is listed once more with `du --debug` and `compare --debug` on the branch, untimed. With `--debug`,
-s3kor logs every listing request as `list request` (listtrace.go): its prefix, delimiter and start-after, whether it
+s3kor logs every listing request as `list request` (listtrace.go; any other request as `s3 request`): its prefix, delimiter and start-after, whether it
 continued a listing, its keys and folders, when it started and how long it took, and whether its connection was new
 (with its TLS handshake's time). A second table counts those requests by kind (the first page, a level's delimited
 listings, folders, listings from a start-after (a flat layout's key ranges), serial pages) with their median latency,

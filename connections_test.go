@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -73,13 +74,111 @@ func TestS3ClientConnectionCap(t *testing.T) {
 		if tr.MaxConnsPerHost != want {
 			t.Errorf("%s: at most %d connections to a host, want %d", name, tr.MaxConnsPerHost, want)
 		}
+		if tr.MaxIdleConnsPerHost != want || tr.MaxIdleConns != want {
+			t.Errorf("%s: keeps %d idle connections to a host and %d in all, want %d of each", name,
+				tr.MaxIdleConnsPerHost, tr.MaxIdleConns, want)
+		}
 		var o s3.Options
 		sidePool(c).(withOptions).opt(&o)
-		if got := o.HTTPClient.(*awshttp.BuildableClient).GetTransport().MaxConnsPerHost; got != want {
+		side := o.HTTPClient.(*awshttp.BuildableClient).GetTransport()
+		if got := side.MaxConnsPerHost; got != want {
 			t.Errorf("%s: at most %d connections to a host in the side pool, want %d", name, got, want)
+		}
+		if side.MaxIdleConnsPerHost != want || side.MaxIdleConns != want || side.IdleConnTimeout != sideIdleTimeout {
+			t.Errorf("%s: the side pool keeps %d idle connections to a host and %d in all for %s, want %d of each for %s",
+				name, side.MaxIdleConnsPerHost, side.MaxIdleConns, side.IdleConnTimeout, want, sideIdleTimeout)
 		}
 		if got := tr.TLSClientConfig.InsecureSkipVerify; got != (name == "--no-verify-ssl") {
 			t.Errorf("%s: InsecureSkipVerify = %v", name, got)
+		}
+	}
+}
+
+// The idle pool follows the cap, whichever it is, and nothing else changes; a transport without a cap, and a client
+// that isn't the SDK's, are left alone.
+func TestKeepIdleConnections(t *testing.T) {
+	o := s3.Options{HTTPClient: awshttp.NewBuildableClient().WithReadTimeout(9 * time.Second)}
+	keepIdleConnections(&o)
+	got := o.HTTPClient.(*awshttp.BuildableClient)
+	tr := got.GetTransport()
+	if n := awshttp.DefaultHTTPTransportMaxConnsPerHost; tr.MaxConnsPerHost != n || tr.MaxIdleConnsPerHost != n ||
+		tr.MaxIdleConns != n || tr.IdleConnTimeout != awshttp.DefaultHTTPTransportIdleConnTimeout {
+		t.Errorf("the SDK's cap: %d at once, %d idle to a host, %d idle in all, for %s", tr.MaxConnsPerHost,
+			tr.MaxIdleConnsPerHost, tr.MaxIdleConns, tr.IdleConnTimeout)
+	}
+	if d, ok := got.GetReadTimeout(); !ok || d != 9*time.Second {
+		t.Errorf("read timeout = %v, %v, want 9s", d, ok)
+	}
+
+	limitConnections(&o, 5)
+	keepIdleConnections(&o)
+	tr = o.HTTPClient.(*awshttp.BuildableClient).GetTransport()
+	if tr.MaxConnsPerHost != 5 || tr.MaxIdleConnsPerHost != 5 || tr.MaxIdleConns != 5 {
+		t.Errorf("a cap of 5: %d at once, %d idle to a host, %d idle in all", tr.MaxConnsPerHost, tr.MaxIdleConnsPerHost,
+			tr.MaxIdleConns)
+	}
+
+	o = s3.Options{HTTPClient: awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.MaxConnsPerHost = 0
+	})}
+	keepIdleConnections(&o)
+	tr = o.HTTPClient.(*awshttp.BuildableClient).GetTransport()
+	if tr.MaxIdleConnsPerHost != awshttp.DefaultHTTPTransportMaxIdleConnsPerHost ||
+		tr.MaxIdleConns != awshttp.DefaultHTTPTransportMaxIdleConns {
+		t.Errorf("no cap: %d idle to a host, %d idle in all, want the SDK's", tr.MaxIdleConnsPerHost, tr.MaxIdleConns)
+	}
+
+	stub := httpClientFunc(func(*http.Request) (*http.Response, error) { return nil, nil })
+	o = s3.Options{HTTPClient: stub}
+	keepIdleConnections(&o)
+	if _, ok := o.HTTPClient.(httpClientFunc); !ok {
+		t.Errorf("a stub HTTP client was replaced with %T", o.HTTPClient)
+	}
+}
+
+// More requests at once than the SDK keeps idle connections (10 to a host), twice: the second lot reuses the first's
+// connections, where the SDK's own pool would have closed all but 10 and opened as many again
+// (https://github.com/sethkor/s3kor/issues/419).
+func TestIdleConnectionsReused(t *testing.T) {
+	const atOnce = 30
+	// Each lot's requests are answered together, once all have arrived, so each has a connection of its own.
+	var (
+		mu      sync.Mutex
+		waiting int
+		gate    = make(chan struct{})
+		opened  atomic.Int32
+	)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		mu.Lock()
+		g := gate
+		if waiting++; waiting == atOnce {
+			close(gate)
+			gate, waiting = make(chan struct{}), 0
+		}
+		mu.Unlock()
+		<-g
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	c := sessionFor(t, srv.URL, false, false, false).s3Client()
+	for lot := 1; lot <= 2; lot++ {
+		var wg sync.WaitGroup
+		for range atOnce {
+			wg.Go(func() {
+				if _, err := c.HeadObject(context.Background(), &s3.HeadObjectInput{
+					Bucket: aws.String("b"), Key: aws.String("k")}); err != nil {
+					t.Errorf("HeadObject: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if n := opened.Load(); n != atOnce {
+			t.Fatalf("after lot %d of %d requests at once: %d connections opened, want %d", lot, atOnce, n, atOnce)
 		}
 	}
 }

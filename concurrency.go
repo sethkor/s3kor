@@ -121,3 +121,24 @@ func limitConnections(o *s3.Options, n int) {
 	}
 	o.HTTPClient = b.WithTransportOptions(func(t *http.Transport) { t.MaxConnsPerHost = n })
 }
+
+// keepIdleConnections lets the client keep as many idle connections open as it may have at once to one host
+// (MaxConnsPerHost: limitConnections' cap, or the SDK's 2,048), so call it after limitConnections. The SDK's client
+// keeps 10 idle to a host and 100 in all (DefaultHTTPTransportMaxIdleConnsPerHost, MaxIdleConns) and closes the rest
+// as they go idle. A copy through this machine (--dest-profile) goes from the source's client to the destination's
+// for each object, and mv from one request to the next, so with more than 10 objects in flight a connection is often
+// idle for a moment, and closing it costs the next request a TCP and TLS handshake
+// (https://github.com/sethkor/s3kor/issues/419). An idle connection still closes after the transport's
+// IdleConnTimeout, and there are never more of them than the cap on open ones. A transport without a cap (not the
+// SDK's default), or a client that isn't the SDK's BuildableClient, is left alone.
+func keepIdleConnections(o *s3.Options) {
+	b, ok := o.HTTPClient.(*awshttp.BuildableClient)
+	if !ok {
+		return
+	}
+	o.HTTPClient = b.WithTransportOptions(func(t *http.Transport) {
+		if t.MaxConnsPerHost > 0 {
+			t.MaxIdleConnsPerHost, t.MaxIdleConns = t.MaxConnsPerHost, t.MaxConnsPerHost
+		}
+	})
+}
