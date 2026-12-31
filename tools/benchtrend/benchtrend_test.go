@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testGate = `{"enforce": false, "ratio": 1.25, "benchmarks": {"up": {}, "down": {"ratio": 1.1}}}`
@@ -202,6 +203,97 @@ func TestPage(t *testing.T) {
 	}
 	if !strings.Contains(read(t, filepath.Join(empty, "index.html")), "No nightly run") {
 		t.Error("the empty page doesn't say so")
+	}
+}
+
+// The by-hand runs have a history of their own: the page shows the newest result of each benchmark the nights don't
+// time, and none of it reaches the nights' history or charts.
+func TestOnDemand(t *testing.T) {
+	dir := t.TempDir()
+	gate := write(t, filepath.Join(dir, "gate.json"), testGate)
+	night := func(run, date, ops string) string { return resultsFile(t, dir, run, date, "codebuild", ops) }
+	nights := []string{
+		night("10", "2026-12-01T20:00:00Z",
+			`[{"op": "up", "median_seconds": 1}, {"op": "dropped", "median_seconds": 1}]`),
+		night("20", "2026-12-05T20:00:00Z",
+			`[{"op": "up", "median_seconds": 1}, {"op": "promoted", "median_seconds": 1}]`),
+	}
+	out1, out2 := filepath.Join(dir, "out1"), filepath.Join(dir, "out2")
+	in := inputs{add: nights, addOnDemand: []string{
+		night("11", "2026-12-02T01:00:00Z", `[{"op": "up", "median_seconds": 555}, {"op": "dropped", "median_seconds": 555},
+			{"op": "promoted", "median_seconds": 555}, {"op": "two", "median_seconds": 555},
+			{"op": "mv", "median_seconds": 3, "base_median_seconds": 4}]`),
+		"12,2026-12-02T02:00:00Z," + filepath.Join(dir, "nowhere.json"), // skipped
+	}}
+	if err := run(in, gate, "o/r", out1); err != nil {
+		t.Fatal(err)
+	}
+	// The next run reads the history back, and a newer result replaces only its own benchmark's row.
+	in = inputs{
+		history: filepath.Join(out1, "history.jsonl"), onDemand: filepath.Join(out1, "ondemand.jsonl"),
+		addOnDemand: []string{night("21", "2026-12-06T01:00:00Z", `[{"op": "two", "median_seconds": 6}]`)},
+	}
+	if err := run(in, gate, "o/r", out2); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := readHistory[Night](filepath.Join(out2, "ondemand.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 2 || runs[0].Run != 11 || runs[1].Run != 21 {
+		t.Errorf("the by-hand history: %+v", runs)
+	}
+	if read(t, filepath.Join(out1, "history.jsonl")) != read(t, filepath.Join(out2, "history.jsonl")) {
+		t.Error("adding a by-hand run changed the nights")
+	}
+
+	page := read(t, filepath.Join(out2, "index.html"))
+	row := func(op, build, base, ratio, date, run string) string {
+		return `<tr><td><code>` + op + `</code></td><td class="n">` + build + `</td><td class="n">` + base +
+			`</td><td class="n">` + ratio + `</td><td>` + date + `</td><td><a href="https://github.com/o/r/actions/runs/` +
+			run + `">` + run + `</a></td><td><a href="https://github.com/o/r/commit/0123456789abcdef"><code>0123456` +
+			`</code></a></td><td>v1.0.0 (abc1234)</td><td><code>codebuild s3kor-bench-medium</code></td></tr>` + "\n"
+	}
+	want := row("mv", "3.00 s", "4.00 s", "0.75", "2 Dec 2026", "11") + row("two", "6.00 s", "", "", "6 Dec 2026", "21") +
+		"</tbody>"
+	if !strings.Contains(page, want) {
+		t.Errorf("the page lacks\n%s", want)
+	}
+	if strings.Contains(page, "555") {
+		t.Error("the page has a result a newer one replaced, or a nightly benchmark's from a by-hand run")
+	}
+	if got := strings.Count(page, "<figure "); got != 3 {
+		t.Errorf("%d charts: want 3 (up, promoted, dropped)", got)
+	}
+
+	// With no on-demand result there is no table.
+	out3 := filepath.Join(dir, "out3")
+	if err := run(inputs{add: nights}, gate, "o/r", out3); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(read(t, filepath.Join(out3, "index.html")), "On demand") {
+		t.Error("an On demand table with nothing in it")
+	}
+	// A damaged history stops it, as the nights' does.
+	bad := write(t, filepath.Join(dir, "bad.jsonl"), "<html>\n")
+	if err := run(inputs{onDemand: bad}, gate, "o/r", filepath.Join(dir, "out4")); err == nil {
+		t.Error("a damaged by-hand history: no error")
+	}
+}
+
+// Skipping a run is a warning only while the run is new: nothing records it, so every update skips it again.
+func TestSkippedWarnsWhileNew(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	for spec, warns := range map[string]bool{
+		"1,2026-12-10T06:00:00Z,f": true,
+		"1,2026-12-08T12:00:00Z,f": true,
+		"1,2026-12-08T11:59:59Z,f": false,
+		"1,yesterday,f":            true,
+		"1":                        true,
+	} {
+		if got := strings.HasPrefix(skipped(spec, os.ErrNotExist, now), "::warning::"); got != warns {
+			t.Errorf("%s: a warning: %v, want %v", spec, got, warns)
+		}
 	}
 }
 
