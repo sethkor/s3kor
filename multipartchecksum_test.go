@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"hash/crc64"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,11 +15,24 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/minio/crc64nvme"
 )
 
+var goCRC64Table = crc64.MakeTable(0x9a6c9329ac4bc9b5)
+
+// goCRC64NVME is data's CRC64NVME by Go's own hash/crc64, to check the one sent (partCRC64NVME) against.
+func goCRC64NVME(data []byte) uint64 { return crc64.Checksum(data, goCRC64Table) }
+
+// base64CRC64 is sum as S3's headers give it.
+func base64CRC64(sum uint64) string {
+	return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint64(nil, sum))
+}
+
 // partsStub answers uploads in parts, giving each part back the checksum it was sent with and each part copied a
-// CRC64NVME one, as S3 does, and notes the checksum each request of an upload in parts asks for. Anything else goes to
-// other.
+// CRC64NVME one, as S3 does, and notes the checksum each request of an upload in parts asks for. A part's CRC64NVME is
+// checked against its body, as S3 does. Anything else goes to other.
 type partsStub struct {
 	other func(*http.Request) (*http.Response, error)
 	mu    sync.Mutex
@@ -50,10 +67,17 @@ func (s *partsStub) Do(r *http.Request) (*http.Response, error) {
 		note = "part " + trailer
 		resp = okResponse("")
 		resp.Header.Set("ETag", `"e"`)
-		switch trailer {
-		case "x-amz-checksum-crc64nvme":
-			resp.Header.Set(trailer, "AAAAAAAAAAA=")
-		case "x-amz-checksum-crc32":
+		const crc64Header = "x-amz-checksum-crc64nvme"
+		if sum := r.Header.Get(crc64Header); sum != "" {
+			note = "part " + crc64Header
+			if want := base64CRC64(goCRC64NVME(body)); sum != want || trailer != "" {
+				note += fmt.Sprintf(" %s of a body whose own is %s, trailer %q", sum, want, trailer)
+			}
+			if payload := r.Header.Get("X-Amz-Content-Sha256"); payload != "UNSIGNED-PAYLOAD" { // hashing it costs more
+				note += ", signed with its body's hash " + payload
+			}
+			resp.Header.Set(crc64Header, sum)
+		} else if trailer == "x-amz-checksum-crc32" {
 			resp.Header.Set(trailer, "AAAAAA==")
 		}
 	default:
@@ -174,5 +198,69 @@ func TestOnePartChecksum(t *testing.T) {
 		if got := strings.ToLower(h.Get("X-Amz-Trailer")); got != "x-amz-checksum-crc32" {
 			t.Errorf("%s: trailer %q, want x-amz-checksum-crc32", key, got)
 		}
+	}
+}
+
+// The checksum sent with a part agrees with CRC-64/NVME's published check value, and with Go's own hash/crc64 for every
+// length and alignment about the sizes at which the assembly changes its method (128 and 1,024 bytes), for whole parts,
+// and for data written in pieces.
+func TestCRC64NVME(t *testing.T) {
+	if got := crc64nvme.Checksum([]byte("123456789")); got != 0xae8b14860a799888 {
+		t.Errorf("the check value is %#x, want 0xae8b14860a799888", got)
+	}
+	data := make([]byte, transferPartSize+64)
+	random := rand.NewChaCha8([32]byte{})
+	_, _ = random.Read(data)
+	same := func(p []byte, from int) {
+		t.Helper()
+		if got, want := crc64nvme.Checksum(p), goCRC64NVME(p); got != want {
+			t.Fatalf("%d bytes from %d: %#x, want %#x", len(p), from, got, want)
+		}
+	}
+	for from := range 17 {
+		for size := range 1300 {
+			same(data[from:from+size], from)
+		}
+		for _, size := range []int{4095, 64<<10 + 1, transferPartSize - 1, transferPartSize} {
+			same(data[from:from+size], from)
+		}
+	}
+	for _, piece := range []int{1, 127, 1023, 32 << 10} {
+		sum := crc64nvme.New()
+		for p := range slices.Chunk(data[:100<<10], piece) {
+			_, _ = sum.Write(p)
+		}
+		if got, want := sum.Sum64(), goCRC64NVME(data[:100<<10]); got != want {
+			t.Errorf("in pieces of %d: %#x, want %#x", piece, got, want)
+		}
+	}
+}
+
+// partCRC64NVME sums what is left to send of a body and leaves it where it was, and leaves a body it can't read twice to
+// the SDK.
+func TestPartCRC64NVME(t *testing.T) {
+	data := []byte("skipped, then the part")
+	body := bytes.NewReader(data)
+	if _, err := body.Seek(9, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	in := &s3.UploadPartInput{Body: body}
+	if err := partCRC64NVME(in); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := aws.ToString(in.ChecksumCRC64NVME), base64CRC64(goCRC64NVME(data[9:])); got != want {
+		t.Errorf("checksum %q, want %q", got, want)
+	}
+	if left, err := io.ReadAll(body); err != nil || !bytes.Equal(left, data[9:]) {
+		t.Errorf("left to send: %q, %v; want %q", left, err, data[9:])
+	}
+
+	in = &s3.UploadPartInput{Body: io.MultiReader(bytes.NewReader(data))}
+	if err := partCRC64NVME(in); err != nil {
+		t.Fatal(err)
+	}
+	if in.ChecksumCRC64NVME != nil || in.ChecksumAlgorithm != types.ChecksumAlgorithmCrc64nvme {
+		t.Errorf("a body read once: checksum %q, algorithm %q; want none, for the SDK to work out as CRC64NVME",
+			aws.ToString(in.ChecksumCRC64NVME), in.ChecksumAlgorithm)
 	}
 }

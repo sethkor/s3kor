@@ -18,6 +18,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
@@ -197,38 +198,54 @@ func TestLimitedClient(t *testing.T) {
 	})
 }
 
-// A part sent with the CRC64NVME that uploads in parts have on AWS (multipartchecksum.go) reaches HTTP as it does without a
-// limit: the SDK writes that checksum after the body, as it is read.
+// A part reaches HTTP under a limit as it does without one: with its CRC64NVME in a header, as uploads in parts have on
+// AWS (multipartchecksum.go), or with the SDK's CRC32, which it writes after the body as it is read.
 func TestLimitedPartChecksum(t *testing.T) {
 	const size, rate = 100 << 10, 10 << 10 // 10 seconds
-	send := func(t *testing.T, limit int64) (trailer, body string, length int64, took time.Duration) {
+	type request struct {
+		sum, trailer, body string
+		length             int64
+	}
+	send := func(t *testing.T, limit int64, full bool) (got request, took time.Duration) {
 		t.Helper()
 		sess := offlineSessionWith(t, httpClientFunc(func(r *http.Request) (*http.Response, error) {
 			b, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Error(err)
 			}
-			trailer, body, length = r.Header.Get("X-Amz-Trailer"), string(b), r.ContentLength
+			got = request{r.Header.Get("X-Amz-Checksum-Crc64nvme"), r.Header.Get("X-Amz-Trailer"), string(b), r.ContentLength}
 			return okResponse(""), nil
 		}))
 		sess.limitBandwidth(limit)
 		start := time.Now()
-		client := fullChecksumClient{S3APIClient: sess.s3Client(), svc: sess.s3Client()}
+		var client transfermanager.S3APIClient = sess.s3Client()
+		if full {
+			client = fullChecksumClient{S3APIClient: client, svc: sess.s3Client()}
+		}
 		if _, err := client.UploadPart(t.Context(), &s3.UploadPartInput{Bucket: aws.String("b"), Key: aws.String("k"),
 			UploadId: aws.String("u"), PartNumber: aws.Int32(1), Body: bytes.NewReader(bytes.Repeat([]byte("x"), size))}); err != nil {
 			t.Error(err)
 		}
-		return trailer, body, length, time.Since(start)
+		return got, time.Since(start)
 	}
 	synctest.Test(t, func(t *testing.T) {
-		wantTrailer, wantBody, wantLength, _ := send(t, 0)
-		trailer, body, length, took := send(t, rate)
-		if trailer != "x-amz-checksum-crc64nvme" || !strings.Contains(body, trailer+":") || took < 9*time.Second {
-			t.Errorf("trailer %q, sent in %v; want the CRC64NVME after the body, in about 10s", trailer, took)
-		}
-		if trailer != wantTrailer || body != wantBody || length != wantLength || int64(len(body)) != length {
-			t.Errorf("trailer %q, %d bytes of %d; without a limit %q, %d of %d", trailer, len(body), length, wantTrailer,
-				len(wantBody), wantLength)
+		for _, full := range []bool{true, false} {
+			want, _ := send(t, 0, full)
+			got, took := send(t, rate, full)
+			if took < 9*time.Second {
+				t.Errorf("CRC64NVME %v: sent in %v, want about 10s", full, took)
+			}
+			if got != want || int64(len(got.body)) != got.length {
+				t.Errorf("CRC64NVME %v: checksum %q, trailer %q, %d bytes of %d; without a limit %q, %q, %d of %d", full, got.sum,
+					got.trailer, len(got.body), got.length, want.sum, want.trailer, len(want.body), want.length)
+			}
+			if full && (got.sum == "" || got.trailer != "" || len(got.body) != size) {
+				t.Errorf("checksum %q, trailer %q, %d bytes; want the CRC64NVME in a header and the body alone", got.sum,
+					got.trailer, len(got.body))
+			}
+			if !full && (got.trailer != "x-amz-checksum-crc32" || !strings.Contains(got.body, got.trailer+":")) {
+				t.Errorf("trailer %q; want the CRC32 after the body", got.trailer)
+			}
 		}
 	})
 }

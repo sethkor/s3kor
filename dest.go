@@ -156,9 +156,11 @@ func (rp *remoteCopy) copyPart(ctx context.Context, object types.Object, key, up
 		Body:       bytes.NewReader(buf),
 	}
 	if fullObjectChecksums(rp.destSvc, rp.dest.Host) { // as remoteCopyObject created the upload
-		input.ChecksumAlgorithm = types.ChecksumAlgorithmCrc64nvme
+		if err := partCRC64NVME(&input); err != nil {
+			return types.CompletedPart{}, err
+		}
 	}
-	resp, err := rp.destSvc.UploadPart(ctx, &input) // sends input.ChecksumAlgorithm, or the SDK's CRC32
+	resp, err := rp.destSvc.UploadPart(ctx, &input) // sends that checksum, or the SDK's CRC32
 	if err != nil {
 		return types.CompletedPart{}, err
 	}
