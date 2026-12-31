@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -266,13 +268,31 @@ func TestListing(t *testing.T) {
 		"<figcaption>listing/big/ <span>(100000 keys)</span></figcaption>",
 		`<tr><td>13 Dec 2026</td><td class="n">6.77 s</td><td class="n">0.90 s</td><td class="n">0.75 s</td>` +
 			`<td class="n">1.20</td><td class="n">1.29 s</td><td class="n">1.27 s</td>`,
-		`<code>4b6b142</code>`,
-		// The hover finds a chart's points by its place among all of them: the one nightly chart is 0.
-		`<figure class="card" data-i="0">`, `<figure class="card" data-i="1">`, `<figure class="card" data-i="2">`,
+		`<a href="https://github.com/o/r/commit/4b6b14242481"><code>4b6b142</code></a>`,
+		`<figure class="card" data-i="0">`,
+		`<figure class="card" data-i="1" data-build="du on master"`,
+		`<figure class="card" data-i="2" data-build="du on master"`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q", want)
 		}
+	}
+
+	// The hover finds a chart's points by its data-i: the one nightly chart's, then each layout's, oldest first.
+	m := regexp.MustCompile(`points = (\[\[.*\]\]);`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatal("the page has no points")
+	}
+	var points [][]struct{ D, B string }
+	if err := json.Unmarshal([]byte(m[1]), &points); err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 3 || len(points[0]) != 1 || len(points[1]) != 2 || len(points[2]) != 2 {
+		t.Fatalf("points: %+v", points)
+	}
+	if points[0][0].B != "1.30 s" || points[1][0].D != "6 Dec 2026" || points[1][1].D != "13 Dec 2026" ||
+		points[1][1].B != "0.90 s" || points[2][1].B != "0.58 s" {
+		t.Errorf("points: %+v", points)
 	}
 
 	good := read(t, filepath.Join(out1, "listing.jsonl"))

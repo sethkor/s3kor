@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// historySchema is the version of a history.jsonl line.
+// historySchema is the version of a line of history.jsonl, and of listing.jsonl.
 const historySchema = 1
 
 // Night is one nightly run's medians: one line of history.jsonl.

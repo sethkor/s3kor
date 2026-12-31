@@ -133,7 +133,7 @@ base's{{if not .Enforce}}; for now the gate only warns{{end}}.</p>
 <li><span class="key base"></span>Base release</li>
 </ul>
 <div class="grid">
-{{range $i, $c := .Charts}}<figure class="card" data-i="{{.Index}}">
+{{range .Charts}}<figure class="card" data-i="{{.Index}}">
 <figcaption>{{.Op}}{{if not .Gated}} <span>(not gated)</span>{{end}}</figcaption>
 {{template "plot" .}}
 <details>
@@ -169,16 +169,16 @@ They are in listing.jsonl.</p>{{end}}
 <li><span class="key base"></span><code>du</code> on the release</li>
 </ul>
 <div class="grid">
-{{range .Charts}}<figure class="card" data-i="{{.Chart.Index}}">
+{{range .Charts}}<figure class="card" data-i="{{.Chart.Index}}" data-build="du on master" data-base="du on the release" data-tag="Release commit">
 <figcaption>{{.Chart.Op}}{{if .Keys}} <span>({{.Keys}} keys)</span>{{end}}</figcaption>
 {{template "plot" .Chart}}
 <details>
 <summary>Table</summary>
 <div class="scroll">
 <table>
-<thead><tr><th>Week</th><th class="n"><code>ls</code></th><th class="n"><code>du</code></th><th class="n">Release's</th><th class="n">Ratio</th><th class="n"><code>compare</code></th><th class="n">Release's</th><th>Commit</th><th>Release</th></tr></thead>
+<thead><tr><th>Week</th><th class="n"><code>ls</code></th><th class="n"><code>du</code></th><th class="n">Release's</th><th class="n">Ratio</th><th class="n"><code>compare</code></th><th class="n">Release's</th><th>Commit</th><th>Release commit</th></tr></thead>
 <tbody>
-{{range .Rows}}<tr><td>{{.Date}}</td><td class="n">{{.Ls}}</td><td class="n">{{.Du}}</td><td class="n">{{.DuBase}}</td><td class="n">{{.Ratio}}</td><td class="n">{{.Compare}}</td><td class="n">{{.CompareBase}}</td><td><a href="https://github.com/{{$.Repo}}/commit/{{.Commit}}"><code>{{.Short}}</code></a></td><td><code>{{.Base}}</code></td></tr>
+{{range .Rows}}<tr><td>{{.Date}}</td><td class="n">{{.Ls}}</td><td class="n">{{.Du}}</td><td class="n">{{.DuBase}}</td><td class="n">{{.Ratio}}</td><td class="n">{{.Compare}}</td><td class="n">{{.CompareBase}}</td><td><a href="https://github.com/{{$.Repo}}/commit/{{.Commit}}"><code>{{.Short}}</code></a></td><td>{{if .BaseCommit}}<a href="https://github.com/{{$.Repo}}/commit/{{.BaseCommit}}"><code>{{.Base}}</code></a>{{end}}</td></tr>
 {{end}}</tbody>
 </table>
 </div>
@@ -195,7 +195,7 @@ runs of <a href="https://github.com/{{.Repo}}/actions/workflows/bench-listing.ym
 </main>
 {{if .Points}}<script>
 "use strict";
-// The hover: the night nearest the pointer, in each chart on its own.
+// The hover: the night or week nearest the pointer, in each chart on its own.
 const W = {{.W}}, points = {{.Points}};
 for (const fig of document.querySelectorAll("figure[data-i]")) {
   const nights = points[Number(fig.dataset.i)];
@@ -223,9 +223,9 @@ for (const fig of document.querySelectorAll("figure[data-i]")) {
     }
     const title = document.createElement("b");
     title.textContent = p.d;
-    const rows = [title, row("This build", p.b)];
-    if (p.a) rows.push(row("Base", p.a), row("Ratio", p.r));
-    if (p.n) rows.push(row("Base release", p.n));
+    const rows = [title, row(fig.dataset.build || "This build", p.b)];
+    if (p.a) rows.push(row(fig.dataset.base || "Base", p.a), row("Ratio", p.r));
+    if (p.n) rows.push(row(fig.dataset.tag || "Base release", p.n));
     rows.push(row("Commit", p.c));
     tip.replaceChildren(...rows);
     hover.removeAttribute("hidden");

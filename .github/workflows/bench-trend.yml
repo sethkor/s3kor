@@ -3,8 +3,8 @@
 #
 # Every six hours it adds the successful nightly runs of integration-aws.yml it doesn't hold yet (their benchmarks
 # artifacts), and the weekly runs of bench-listing.yml (their benchmarks-listing artifacts), to the page's two
-# histories and, if that added any, builds the page and deploys it (tools/benchtrend/update.sh). Not
-# a job of integration-aws.yml: release.yml calls that workflow, and would have to grant it Pages' permissions. Not on
+# histories and, if that added any, builds the page and deploys it (tools/benchtrend/update.sh). Not a job of
+# integration-aws.yml: release.yml calls that workflow, and would have to grant it Pages' permissions. Not on
 # workflow_run, a trigger this repository keeps away from (integration-aws.yml's header), nor at one fixed time after
 # the nightly run, which starts hours late some nights: a run with nothing new costs under a minute.
 #

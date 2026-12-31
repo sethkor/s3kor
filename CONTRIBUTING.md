@@ -414,18 +414,20 @@ one chart for each layout, `du` on `master` against the newest release's, with `
   new runs, so nothing is written to the repository, no job has `contents: write`, and they outlive the artifacts' 90
   days. Each deploy also keeps both as the run's `bench-history` artifact (90 days; only one from a run whose deploy
   succeeded counts): if the page is gone (a 404), the next run starts from the newest of those and deploys it again,
-  and with neither from the artifacts of the last 30 nightly and 30 weekly runs. Any other answer from the page, a
-  history with fewer entries than that artifact's, or a line it can't read, fails the run and deploys nothing, so a
-  damaged history never replaces a good one.
+  and with neither from the nightly and weekly runs' own artifacts (the last 30 nights, and about 13 weeks, since
+  those are kept 90 days). Any other answer from the page, a history with fewer entries than that artifact's, or a
+  line it can't read, fails the run and deploys nothing, so a damaged history never replaces a good one.
+- **A run is added once.** Re-running a weekly run that is already on the page doesn't change its line: the first
+  attempt the page saw stays. A weekly run whose files can't be read is skipped with a warning.
 - **A run that fails with "fewer than artifact":** just after a deploy it can be Pages' cache still serving the
   history from before it, and the next run passes. If it keeps failing, the published history really lost entries. To
   bring them back, turn Pages off (the page then answers 404), run the workflow by hand (its build starts from the
   artifact; its deploy fails), turn Pages on again and re-run that run's failed job. To accept the shorter history
   instead, delete every `bench-history` artifact that holds more entries than the page, not only the one named: the
   next run compares with the newest one left.
-- **Runs from another place aren't drawn.** The charts show the nights (and the weeks) that ran where the newest one did (GitHub's
-  runners, or the same CodeBuild project), as the Trend column counts them; the page says how many it left out, and
-  they stay in the history.
+- **Runs from another place aren't drawn.** The charts show the nights (and the weeks) that ran where the newest one
+  did (GitHub's runners, or the same CodeBuild project), as the Trend column counts them; the page says how many it
+  left out, and they stay in the history.
 - **Not on the page:** by-hand, release and push runs, and failed nights.
 - **Pages' settings** (the repository's, set once): **Settings → Pages → Source: GitHub Actions**. The
   `github-pages` environment GitHub then makes deploys only from `master`.
@@ -519,7 +521,7 @@ concurrency group, so it never runs beside a benchmark.
 It also runs every week (Sunday 19:43 UTC), `master` against the last release: a push that changes only the code that
 lists isn't benchmarked, so a slowdown from it, or from an updated dependency, shows there. That run fails under the
 same rule as any other (below), so a smaller slowdown, or one on a layout that takes well under half a second, shows
-only in its table. When nothing has been merged since the last release, both sides are the same code, and the run
+only in its table and, over the weeks, on [the trend page](#the-trend-page). When nothing has been merged since the last release, both sides are the same code, and the run
 shows how much S3 itself varies. Below, "the branch" is `master` in this run, and "`master`" the last release.
 
 Where it runs follows the repository variable `S3KOR_BENCH_WHERE`, as the benchmarks do ("Benchmarks on CodeBuild"
@@ -534,7 +536,8 @@ files back under the results prefix's `RUN/listing/`.
 
 Either way the table and where it ran are in the job's log and its summary, and the three files are kept as the run's
 `benchmarks-listing` artifact for 90 days: on every run that got as far as its medians, one that failed on them too.
-That differs from the `benchmarks` artifact, since nothing compares with this one.
+That differs from the `benchmarks` artifact, since no gate compares with this one; the trend page
+draws the weekly runs' from it.
 `tools/benchgate/fetch-artifact.sh RUN benchmarks-listing DIR` reads it back, if the run's latest attempt uploaded it.
 
 Each layout is listed 3 times, taking turns run by run: `ls` on the branch (always serial), `du` on the branch, `du`

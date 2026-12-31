@@ -215,7 +215,7 @@ type listChart struct {
 
 type listRow struct {
 	Date, Ls, Du, DuBase, Ratio, Compare, CompareBase string
-	Commit, Short, Base                               string
+	Commit, Short, BaseCommit, Base                   string
 }
 
 // listingOf makes the listing section from the weeks that ran in the same place as the newest one: each layout is
@@ -228,6 +228,7 @@ func listingOf(weeks []Week) *listingView {
 	}
 	var drawn []Night
 	byRun := map[int64]map[string]Layout{}
+	bases := map[int64]string{}
 	elsewhere := map[string]int{}
 	for _, w := range weeks {
 		if w.place() != newest.place() {
@@ -236,6 +237,7 @@ func listingOf(weeks []Week) *listingView {
 		}
 		n := Night{Run: w.Run, Date: w.Date, Commit: w.Commit, Base: short(w.Base)}
 		byRun[w.Run] = map[string]Layout{}
+		bases[w.Run] = w.Base
 		for _, l := range w.Layouts {
 			n.Benchmarks = append(n.Benchmarks, Timing{Op: l.Layout, Median: l.Du, BaseMedian: l.DuBase})
 			byRun[w.Run][l.Layout] = l
@@ -254,7 +256,8 @@ func listingOf(weeks []Week) *listingView {
 			}
 			lc.Rows = append(lc.Rows, listRow{
 				Date: p.Date, Ls: orNone(l.Ls), Du: p.Build, DuBase: p.Base, Ratio: p.Ratio, Compare: orNone(l.Compare),
-				CompareBase: orNone(l.CompareBase), Commit: p.Commit, Short: p.Short, Base: p.BaseTag,
+				CompareBase: orNone(l.CompareBase), Commit: p.Commit, Short: p.Short,
+				BaseCommit: bases[p.Run], Base: p.BaseTag,
 			})
 		}
 		v.Charts = append(v.Charts, lc)

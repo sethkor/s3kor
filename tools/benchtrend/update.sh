@@ -12,7 +12,8 @@
 # To history.jsonl are added the successful nightly master runs of integration-aws.yml, and to listing.jsonl the
 # weekly ones of bench-listing.yml, failed ones too (a slower listing fails the run, and is what the page is for).
 # Each time it looks at the last S3KOR_TREND_RUNS (default 30) and takes those the history doesn't hold yet whose
-# latest attempt kept its artifact (tools/benchgate/fetch-artifact.sh).
+# latest attempt kept its artifact (tools/benchgate/fetch-artifact.sh). A weekly run whose files can't be read is
+# skipped with a warning, so it doesn't hold up the nights.
 #
 # Prints changed=true or changed=false on its last line (and to GITHUB_OUTPUT, if set): whether either history
 # differs from the one so far, or was brought back from the artifact, so the page needs deploying.
@@ -124,12 +125,22 @@ done <"$work/nights"
 gh run list --repo "$repo" --workflow bench-listing.yml --branch master --event schedule --status completed \
 	--limit "$runs" --json databaseId,createdAt,headSha \
 	--jq '.[] | "\(.databaseId) \(.createdAt) \(.headSha)"' >"$work/weeks"
+# readable DIR: whether a listing run's files are what tools/benchtrend's readWeek takes.
+readable() {
+	jq -e '.schema == 1 and .baseline != true and (.layouts | length > 0)
+		and all(.layouts[]; (.layout | type == "string" and . != "") and (.du_ref | type == "number" and . > 0))' \
+		"$1/listing.json" >/dev/null && jq -e 'type == "object"' "$1/context.json" >/dev/null
+}
 while read -r run created commit; do
 	if grep -qx "$run" "$work/known.listing.jsonl"; then
 		continue
 	fi
 	if GITHUB_REPOSITORY=$repo "$here/../benchgate/fetch-artifact.sh" "$run" benchmarks-listing "$work/$run" &&
 		[ -s "$work/$run/listing.json" ] && [ -s "$work/$run/context.json" ]; then
+		if ! readable "$work/$run"; then
+			echo "::warning::listing week $run: skipped, its listing.json or context.json can't be read"
+			continue
+		fi
 		echo "listing week $run: new"
 		args+=(-add-listing "$run,$created,$commit,$work/$run/listing.json,$work/$run/context.json")
 	else
