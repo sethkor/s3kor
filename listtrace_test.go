@@ -33,8 +33,9 @@ func withLog(t *testing.T, level zapcore.Level, f func()) *observer.ObservedLogs
 	return logs
 }
 
-// With --debug, each listing request is logged as "list request", with what the listing benchmark's trace reads.
-func TestTraceListing(t *testing.T) {
+// With --debug, each listing request is logged as "list request", with what the listing benchmark's trace reads, and
+// any other request as "s3 request", with its operation and its connection.
+func TestTraceRequests(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(listPage))
 	defer server.Close()
 	api := sessionFor(t, server.URL, false, false, false).s3Client()
@@ -79,11 +80,39 @@ func TestTraceListing(t *testing.T) {
 		t.Errorf("at info level: %d lines logged, want none", n)
 	}
 
-	// Other operations aren't traced.
+	// Another operation is an "s3 request", not a listing.
 	logs = withLog(t, zapcore.DebugLevel, func() {
 		_ = headBucket(sessionFor(t, server.URL, false, false, false))
 	})
 	if n := logs.FilterMessage("list request").Len(); n != 0 {
 		t.Errorf("HeadBucket: %d list request lines, want none", n)
+	}
+	other := logs.FilterMessage("s3 request").All()
+	if len(other) == 0 {
+		t.Fatal("HeadBucket: no s3 request line")
+	}
+	req := other[0].ContextMap()
+	if req["operation"] != "HeadBucket" || req["reused"] != false {
+		t.Errorf("HeadBucket: operation = %v, reused = %v, want HeadBucket on a new connection", req["operation"], req["reused"])
+	}
+	for _, k := range []string{"at_ms", "ms", "tls_ms"} {
+		if _, ok := req[k].(int64); !ok {
+			t.Errorf("HeadBucket: %s = %v (%T), want an int64", k, req[k], req[k])
+		}
+	}
+	if _, ok := req["prefix"]; ok {
+		t.Errorf("HeadBucket: a listing's fields in its line: %v", req)
+	}
+
+	// Presigning sends nothing, so it has no connection to count and no line.
+	logs = withLog(t, zapcore.DebugLevel, func() {
+		c := sessionFor(t, server.URL, false, false, false).s3Client()
+		if _, err := s3.NewPresignClient(c).PresignGetObject(context.Background(), &s3.GetObjectInput{
+			Bucket: aws.String("b"), Key: aws.String("k")}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if n := logs.FilterMessage("s3 request").Len(); n != 0 {
+		t.Errorf("presigning: %d s3 request lines, want none", n)
 	}
 }

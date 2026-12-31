@@ -709,8 +709,8 @@ const sideIdleTimeout = 10 * time.Second
 
 // sidePool is api with an HTTP connection pool of its own, for the delimited listing and the folders listed
 // alongside the serial listing, when api is an S3 client on the SDK's BuildableClient: the same client settings
-// (proxy, TLS, timeouts) on a separate http.Transport, whose idle connections close after sideIdleTimeout.
-// Otherwise api.
+// (proxy, TLS, timeouts, the connection cap and how many it keeps idle: keepIdleConnections) on a separate
+// http.Transport, whose idle connections close after sideIdleTimeout. Otherwise api.
 //
 // The serial listing goes one request at a time, so it keeps one connection, and that connection's TCP window grows
 // with its 1,000-key pages. Sharing a pool with the folder listings, it could lose that connection to one of them,

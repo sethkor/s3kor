@@ -291,10 +291,11 @@ func (s *awsSession) s3Client(optFns ...func(*s3.Options)) *s3.Client {
 		}
 		listWholeFolders(o)
 		urlEncodeListings(o)
-		traceListing(o)
+		traceRequests(o)
 		if n := maxConnections(runtime.GOOS, threadLimit()); n > 0 {
 			limitConnections(o, n)
 		}
+		keepIdleConnections(o)
 		if s.bandwidth != nil {
 			o.HTTPClient = s.bandwidth.client(o.HTTPClient) // last: what's above sets up the SDK's own client
 		}
