@@ -1481,7 +1481,9 @@ Where each object goes is as `cp` puts it. Differences from `cp`, for safety:
   source before deleting it, and keeps it (a failure, exit 1) if its version is the one the copy made (a versioned
   bucket) or it has been written since it was listed (to the second): the copy landed on the source itself, or
   someone else replaced it. In a bucket without versioning, a copy within the same second as the source's own last
-  write isn't caught. That check costs one HeadObject of the source per object moved between two bucket names.
+  write isn't caught. That check costs one HeadObject of the source per object moved between two bucket names. It is
+  sent at the same time as the HeadObject that checks the copy, so the two take one round trip, and the delete waits
+  for both.
 - An S3 to S3 move copies headers and tags as `cp` does, and an object changed during its copy fails (412) and is kept.
   An object over 5 GiB is copied in parts, which carry its tags only if they can be read: S3 gives the tag count only
   to a caller with `s3:GetObjectTagging` on the source, so mv reads the tags of every such object (one
