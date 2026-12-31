@@ -397,10 +397,15 @@ a slow drift over weeks, or a step at one commit.
   commit, the base, where it ran and each benchmark's two medians). Each run reads the published one back and
   deploys it again with the new nights, so nothing is written to the repository, no job has `contents: write`, and
   the history outlives the artifacts' 90 days. Each deploy also keeps it as the run's `bench-history` artifact (90
-  days): if the page is gone (a 404), the next run starts from the newest of those and deploys it again, and with
-  neither from the last 30 nightly runs' artifacts. Any other answer from the page, a page with fewer nights than
-  that artifact, or a line of the history it can't read, fails the run and deploys nothing, so a damaged history
-  never replaces a good one.
+  days; only one from a run whose deploy succeeded counts): if the page is gone (a 404), the next run starts from
+  the newest of those and deploys it again, and with neither from the last 30 nightly runs' artifacts. Any other
+  answer from the page, a page with fewer nights than that artifact, or a line of the history it can't read, fails
+  the run and deploys nothing, so a damaged history never replaces a good one.
+- **A run that fails with "fewer nights than artifact":** just after a deploy it can be Pages' cache still serving
+  the history from before it, and the next run passes. If it keeps failing, the published history really lost
+  nights. To bring them back, turn Pages off (the page then answers 404), run the workflow by hand (its build starts
+  from the artifact; its deploy fails), turn Pages on again and re-run that run's failed job. To accept the shorter
+  history instead, delete that `bench-history` artifact.
 - **Runs from another place aren't drawn.** The charts show the nights that ran where the newest one did (GitHub's
   runners, or the same CodeBuild project), as the Trend column counts them; the page says how many it left out, and
   they stay in `history.jsonl`.

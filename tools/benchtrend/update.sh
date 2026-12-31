@@ -4,7 +4,7 @@
 #
 # The history so far is the published page's own history.jsonl (S3KOR_TREND_URL, the page's address): nothing is
 # written to the repository. If the page isn't there (404, before its first deploy or with Pages off), it is the
-# newest unexpired bench-history artifact of a master run instead, and with neither it starts empty. Any other answer
+# newest unexpired bench-history artifact of a master run that succeeded instead, and with neither it starts empty. Any other answer
 # from the page stops here, and so does a page with fewer nights than that artifact (an empty or cut-short answer),
 # so a history that couldn't be read is never replaced by a shorter one. To it are added the successful nightly
 # master runs of integration-aws.yml, among the last S3KOR_TREND_RUNS (default 30), that it doesn't hold yet and
@@ -33,12 +33,20 @@ trap 'rm -rf "$work"' EXIT
 nights() { grep -c . "$1" || true; }
 
 # The newest bench-history artifact of this repository's own master runs: never a fork's pull request's, whose
-# workflow could upload one by that name.
+# workflow could upload one by that name. Only a run that succeeded counts, so its deploy did: the artifact is
+# uploaded before the deploy, and one whose deploy failed holds nights the page never got.
 kept=0
-id=$(gh api "repos/$repo/actions/artifacts?name=bench-history&per_page=100" --jq '[.artifacts[]
+id=
+gh api "repos/$repo/actions/artifacts?name=bench-history&per_page=100" --jq '[.artifacts[]
 	| select((.expired | not) and .workflow_run.head_branch == "master"
 		and .workflow_run.head_repository_id == .workflow_run.repository_id)]
-	| max_by(.created_at) | .id // ""')
+	| sort_by(.created_at) | reverse | .[] | "\(.id) \(.workflow_run.id)"' >"$work/artifacts"
+while read -r artifact run; do
+	if [ "$(gh api "repos/$repo/actions/runs/$run" --jq .conclusion)" = success ]; then
+		id=$artifact
+		break
+	fi
+done <"$work/artifacts"
 if [ -n "$id" ]; then
 	gh api "repos/$repo/actions/artifacts/$id/zip" >"$work/kept.zip"
 	unzip -q "$work/kept.zip" history.jsonl -d "$work/kept"
@@ -46,12 +54,16 @@ if [ -n "$id" ]; then
 fi
 
 restored=false
-code=$(curl -sSL --retry 3 --max-time 60 -o "$work/page.jsonl" -w '%{http_code}' "${url%/}/history.jsonl")
+# The query is there only so Pages' cache, which keeps a file some minutes after a deploy, answers afresh.
+code=$(curl -sSL --retry 3 --max-time 60 -o "$work/page.jsonl" -w '%{http_code}' \
+	"${url%/}/history.jsonl?at=$(date +%s)")
 case $code in
 	200)
 		had=$(nights "$work/page.jsonl")
 		if [ "$had" -lt "$kept" ]; then
-			echo "::error::the page's history has $had nights, fewer than artifact $id's $kept: not updating the page" >&2
+			echo "::error::the page's history has $had nights, fewer than artifact $id's $kept: not updating the" \
+				"page. Just after a deploy it may be Pages' cache: run it again. Otherwise the page lost nights:" \
+				"CONTRIBUTING.md, 'The trend page'." >&2
 			exit 1
 		fi
 		cp "$work/page.jsonl" "$work/history.jsonl"
