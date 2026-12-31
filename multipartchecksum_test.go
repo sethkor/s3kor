@@ -81,8 +81,11 @@ func TestMultipartChecksums(t *testing.T) {
 	fullManager := slices.Concat([]string{"complete FULL_OBJECT: 0 CRC64NVME, 0 CRC32"}, full[1:])
 	crc32 := []string{"complete : 0 CRC64NVME, 2 CRC32", "create CRC32 ", "part x-amz-checksum-crc32", "part x-amz-checksum-crc32"}
 	none := []string{"complete : 0 CRC64NVME, 0 CRC32", "create  ", "part ", "part "}
-	fullCopy := []string{"complete FULL_OBJECT: 2 CRC64NVME, 0 CRC32", "copied part", "copied part", "create CRC64NVME FULL_OBJECT"}
-	plainCopy := []string{"complete : 0 CRC64NVME, 0 CRC32", "copied part", "copied part", "create  "}
+	const copySize = MaxCopyPartSize + 1
+	copied := slices.Repeat([]string{"copied part"}, int(copyParts(copySize, DefaultCopyPartSize)))
+	fullCopy := slices.Concat([]string{fmt.Sprintf("complete FULL_OBJECT: %d CRC64NVME, 0 CRC32", len(copied))}, copied,
+		[]string{"create CRC64NVME FULL_OBJECT"})
+	plainCopy := slices.Concat([]string{"complete : 0 CRC64NVME, 0 CRC32"}, copied, []string{"create  "})
 
 	for _, store := range []struct {
 		name, bucket, endpoint string
@@ -103,7 +106,7 @@ func TestMultipartChecksums(t *testing.T) {
 			{"upload", src, 0, true, store.managed},
 			{"stdin", "-", 0, true, store.managed},
 			{"--dest-profile", "s3://src/p/", size, false, store.sent},
-			{"server-side copy", "s3://src/p/", MaxCopyPartSize + 1, true, store.copied},
+			{"server-side copy", "s3://src/p/", copySize, true, store.copied},
 		} {
 			t.Run(store.name+" "+path.name, func(t *testing.T) {
 				rest := newDirectoryStub()

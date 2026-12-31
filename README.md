@@ -1384,7 +1384,7 @@ If you ever need to copy objects to an account which you don't own and need a se
 ### S3 to S3 Large objects over 5GB
 Large objects S3 to S3 are supported. The copy happens inside S3, which copies each part at about 100 MiB/s whatever its
 size, so `s3kor` copies in parts of 128 MiB, up to 64 at once per object: 5.5 GiB took about 2 seconds between two buckets
-in one region, where the 5 GiB parts of earlier versions took about 56. Each object always has 5 parts in flight; the
+in one region, where the 5 GiB parts of earlier versions took about 56. Up to 5 of those are the object's own; the
 rest, up to 512, are shared by all the objects being copied (fewer where the open file limit is low). An object over about
 1.2 TiB is copied in larger parts, to stay within S3's 10,000. `--part-size` doesn't change these copies.
 

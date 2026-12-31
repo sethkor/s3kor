@@ -335,7 +335,7 @@ not one request's round trip; MiB/s is given only from 32 MiB up.
 
 | Operation | What it measures | Size | Rounds | Gated |
 |---|---|---|---:|---|
-| `copy-5.5GiB-server-side` | a multipart server-side copy (UploadPartCopy), staging to main | 1 object, 5.5 GiB | 3 | no: recorded only (its times varied by a third from run to run) |
+| `copy-5.5GiB-server-side` | a multipart server-side copy (UploadPartCopy), staging to main | 1 object, 5.5 GiB | 3 | no: recorded only (in 5 GiB parts, up to v0.31.0, its times varied by a third from run to run) |
 | `upload-128MiB` | a multipart upload | 1 object, 128 MiB | 5 | yes |
 | `download-128MiB` | a ranged, parallel download | 1 object, 128 MiB | 5 | yes |
 | `upload-1000-small` | `cp -r` up of many small files | 1,000 × 1 KiB, in 10 folders | 5 | yes |
