@@ -7,7 +7,8 @@ import (
 
 // uploadPartBuffers is how many part-sized (5 MiB by default) buffers an upload of a file over the multipart threshold
 // holds while in flight, whatever the file's size: the transfer manager reads the first part into a buffer of its own, then fills a
-// pool of transferConcurrency+1 part buffers for the rest (feature/s3/transfermanager's UploadObject). About 35 MiB.
+// pool of transferConcurrency+1 part buffers for the rest (feature/s3/transfermanager's UploadObject). About 35 MiB. An
+// upload lent more parts (lendUpload) holds as many more buffers, in the places it is lent.
 const uploadPartBuffers = transferConcurrency + 2
 
 // maxLargeUploads is the ceiling on uploads of files over the multipart threshold in flight at once, at the default
