@@ -26,7 +26,7 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
   they also hold what only the destination has ([Memory and key order](#memory-and-key-order---no-merge-join)).
 - **Cross-account copy and sync** with `--dest-profile`: the destination bucket gets its own credentials, region and
   endpoint.
-- **Server-side copy of objects over 5 GiB** between buckets with the same credentials, in 5 GiB parts, 5 at once;
+- **Server-side copy of objects over 5 GiB** between buckets with the same credentials, in 128 MiB parts, up to 64 at once;
   nothing passes through your machine (with `--dest-profile`, every object does).
 - **Archives of sources over 5 TiB:** `cp -r --tar s3://...` streams a bucket into a tar archive in S3 with no disk, and
   `--tar-split` makes a numbered, indexed set of a source over 5 TiB, in memory that doesn't grow with it
@@ -1382,7 +1382,12 @@ If you ever need to copy objects to an account which you don't own and need a se
 `cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
 
 ### S3 to S3 Large objects over 5GB
-Large objects S3 to S3 are supported.  Since this happens in the AWS backend, the part size for these operations is set to 5GB for maximum performance.  `s3kor` will copy up to 5 parts concurrently per object.
+Large objects S3 to S3 are supported. The copy happens inside S3, which copies each part at about 100 MiB/s whatever its
+size, so `s3kor` copies in parts of 128 MiB, up to 64 at once per object. Between two buckets in one region, 5.5 GiB took
+2.2 seconds, against 65 with the 5 GiB parts of v0.31.1 (medians of 3 in one run, 2026-12-31). Up to 5 parts at once are
+an object's own, and up to 59 more come from a pool of 512 that all the objects being copied share (a smaller one where
+the open file limit is low). An object over about 1.2 TiB is copied in larger parts, to stay within S3's 10,000.
+`--part-size` doesn't change these copies.
 
 ### ACL
 Sets the ACL for the object when the command is performed, which needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`

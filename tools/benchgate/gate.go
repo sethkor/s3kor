@@ -30,6 +30,8 @@ type Line struct {
 	Bytes       int64     `json:"bytes"`
 	Objects     int       `json:"objects"`
 	MiBs        float64   `json:"mib_per_s,omitempty"`
+	PeakMiB     float64   `json:"peak_mib,omitempty"`      // the most memory a sample held; 0: not recorded
+	BasePeakMiB float64   `json:"base_peak_mib,omitempty"` // the base binary's
 }
 
 // Doc is benchmarks.json, kept by every benchmarked run and attached to a release that asks for it: the run's lines,
@@ -291,21 +293,27 @@ func Markdown(res Result, v Verdict, cfg Config, acceptSlower string) string {
 		fmt.Fprintf(&b, "Trend: the median of the last %d nightly runs' medians, from the same place; more than %v× "+
 			"it is a warning only.\n\n", res.Trends, cfg.TrendRatio)
 	}
-	b.WriteString("| Benchmark | Median (s) | Base (s) | Ratio | Samples | MiB/s | Trend (s) | |\n")
-	b.WriteString("|---|---:|---:|---:|---:|---:|---:|---|\n")
+	b.WriteString("| Benchmark | Median (s) | Base (s) | Ratio | Samples | MiB/s | Peak MiB (base) | Trend (s) | |\n")
+	b.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---|\n")
 	for _, r := range res.Rows {
-		mibs, base, ratio, trend := "", "", "", ""
+		mibs, base, ratio, peak, trend := "", "", "", "", ""
 		if r.MiBs > 0 && r.Bytes >= throughputMin {
 			mibs = fmt.Sprintf("%.1f", r.MiBs)
 		}
 		if r.Ratio > 0 {
 			base, ratio = fmt.Sprintf("%.2f", r.BaseMedian), fmt.Sprintf("%.2f", r.Ratio)
 		}
+		if r.PeakMiB > 0 {
+			peak = fmt.Sprintf("%.0f", r.PeakMiB)
+			if r.BasePeakMiB > 0 {
+				peak += fmt.Sprintf(" (%.0f)", r.BasePeakMiB)
+			}
+		}
 		if r.Trend > 0 {
 			trend = fmt.Sprintf("%.2f", r.Trend)
 		}
-		fmt.Fprintf(&b, "| `%s` | %.2f | %s | %s | %d | %s | %s | %s |\n", r.Op, r.Median, base, ratio,
-			len(r.Seconds), mibs, trend, status(r))
+		fmt.Fprintf(&b, "| `%s` | %.2f | %s | %s | %d | %s | %s | %s | %s |\n", r.Op, r.Median, base, ratio,
+			len(r.Seconds), mibs, peak, trend, status(r))
 	}
 	fmt.Fprintf(&b, "\nMiB/s only for benchmarks of %d MiB or more: below that, the time is mostly round trips to "+
 		"the buckets in ap-southeast-2.\n", throughputMin>>20)

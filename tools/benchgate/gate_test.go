@@ -91,6 +91,25 @@ func TestThroughputColumn(t *testing.T) {
 	}
 }
 
+// TestPeakColumn: the peak memory, with the base's beside it where both were read, and blank where neither was.
+func TestPeakColumn(t *testing.T) {
+	both, one, none := line("both", 1, 1), line("one", 1, 0), line("none", 1, 1)
+	both.PeakMiB, both.BasePeakMiB = 151.6, 90.2
+	one.PeakMiB = 64
+	md := Markdown(Compare(testCfg, []Line{both, one, none}, nil, nil, nil), Pass, testCfg, "")
+	for op, want := range map[string]string{"both": "152 (90)", "one": "64", "none": ""} {
+		found := false
+		for row := range strings.Lines(md) {
+			if cells := strings.Split(row, "|"); strings.HasPrefix(row, "| `"+op+"` ") {
+				found = len(cells) > 7 && strings.TrimSpace(cells[7]) == want
+			}
+		}
+		if !found {
+			t.Errorf("%s: want the peak %q in\n%s", op, want, md)
+		}
+	}
+}
+
 func TestDecide(t *testing.T) {
 	slow := Compare(testCfg, []Line{line("big", 100, 40), line("small", 2, 2)}, nil, nil, nil)
 	fine := Compare(testCfg, []Line{line("big", 40, 40), line("small", 2, 2)}, nil, nil, nil)
