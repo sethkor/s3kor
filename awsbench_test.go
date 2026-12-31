@@ -47,6 +47,9 @@ type benchLine struct {
 	Bytes       int64     `json:"bytes"`
 	Objects     int       `json:"objects"`
 	MiBs        float64   `json:"mib_per_s,omitempty"`
+	// The most memory any sample of each binary held (peakMemory); 0 where it can't be read.
+	PeakMiB     float64 `json:"peak_mib,omitempty"`
+	BasePeakMiB float64 `json:"base_peak_mib,omitempty"`
 }
 
 // benchOp is one named operation. prepare runs before each sample, untimed, and returns the s3kor arguments to time;
@@ -136,6 +139,7 @@ func TestAWSBench(t *testing.T) {
 		path    string
 		i       int
 		seconds *[]float64
+		peak    *float64
 	}
 	// baseFailed: the base binary failed a sample of that benchmark, so it times this build alone after that, and the
 	// gate reports the missing base as a hole rather than losing this build's times too.
@@ -157,9 +161,9 @@ func TestAWSBench(t *testing.T) {
 				continue
 			}
 			// The head's binary first in even rounds, the base's in odd ones.
-			bins := []bin{{awsBinary, 2 * round, &lines[i].Seconds}}
+			bins := []bin{{awsBinary, 2 * round, &lines[i].Seconds, &lines[i].PeakMiB}}
 			if baseBin != "" && !baseFailed[i] {
-				bins = append(bins, bin{baseBin, 2*round + 1, &lines[i].BaseSeconds})
+				bins = append(bins, bin{baseBin, 2*round + 1, &lines[i].BaseSeconds, &lines[i].BasePeakMiB})
 				if round%2 == 1 {
 					slices.Reverse(bins)
 				}
@@ -184,7 +188,7 @@ func TestAWSBench(t *testing.T) {
 					if res.code != 0 && b.path == baseBin {
 						t.Logf("the base binary: %s: exit %d, so no base for %s\nstderr: %s", strings.Join(args, " "),
 							res.code, op.name, res.stderr)
-						baseFailed[i], lines[i].BaseSeconds = true, nil
+						baseFailed[i], lines[i].BaseSeconds, lines[i].BasePeakMiB = true, nil, 0
 						continue
 					}
 					if res.code != 0 {
@@ -192,6 +196,7 @@ func TestAWSBench(t *testing.T) {
 					}
 					delete(partial, sampleKey(op.name, b.i))
 					*b.seconds = append(*b.seconds, took)
+					*b.peak = max(*b.peak, res.peakMiB)
 					if op.after != nil {
 						op.after(t, b.i)
 					}
@@ -219,15 +224,17 @@ func TestAWSBench(t *testing.T) {
 		if _, err = out.Write(append(b, '\n')); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("%s: median %.2f s of %v; base median %.2f s of %v", op.name, line.Median, line.Seconds,
-			line.BaseMedian, line.BaseSeconds)
+		t.Logf("%s: median %.2f s of %v, peak %.0f MiB; base median %.2f s of %v, peak %.0f MiB", op.name,
+			line.Median, line.Seconds, line.PeakMiB, line.BaseMedian, line.BaseSeconds, line.BasePeakMiB)
 	}
 }
 
-// benchBig is upload-128MiB's and download-128MiB's object size; benchSmall, the small tree's files.
+// benchBig is upload-128MiB's and download-128MiB's object size; benchHuge, the 4 GiB benchmarks'; benchSmall, the
+// small tree's files.
 const (
-	benchBig   = 128 << 20
-	benchSmall = 1000
+	benchBig         = 128 << 20
+	benchHuge  int64 = 4 << 30
+	benchSmall       = 1000
 )
 
 // writePattern writes size bytes of a fixed pattern to name.
@@ -288,6 +295,23 @@ func benchOps(t *testing.T) []benchOp {
 		return s3uri(awsMain, p+"up128.bin")
 	}
 
+	// The 4 GiB file is a sparse one, so it takes no room or time to write, and reading it costs the disk nothing: the
+	// time is s3kor's and S3's, not the build's disk.
+	upHugeFile := filepath.Join(t.TempDir(), "up4g.bin")
+	if err := os.WriteFile(upHugeFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(upHugeFile, benchHuge); err != nil {
+		t.Fatal(err)
+	}
+	// huge is the 4 GiB object that download-4GiB and copy-4GiB-two-profiles read, uploaded untimed by the first.
+	huge := func(t *testing.T) string {
+		if len(listKeys(t, awsMain, p+"huge.bin")) == 0 {
+			s3korAWS(t, "cp", upHugeFile, s3uri(awsMain, p+"huge.bin"))
+		}
+		return s3uri(awsMain, p+"huge.bin")
+	}
+
 	// The small tree: benchSmall files of 1 KiB in folders of 100, written once, outside every timing.
 	small := t.TempDir()
 	for i := range benchSmall {
@@ -326,7 +350,7 @@ func benchOps(t *testing.T) []benchOp {
 		{
 			name: "copy-5.5GiB-server-side", bytes: big.Size, objects: 1, throughput: true, n: 3,
 			prepare: func(*testing.T, int) []string {
-				return []string{"cp", "--part-size", "512MiB", s3uri(awsStaging, stagingset.BenchBigKey), s3uri(awsMain, p+"big.bin")}
+				return []string{"cp", s3uri(awsStaging, stagingset.BenchBigKey), s3uri(awsMain, p+"big.bin")}
 			},
 			after: empty(awsMain, awsRegion, func(int) string { return p + "big.bin" }),
 		},
@@ -402,6 +426,28 @@ func benchOps(t *testing.T) []benchOp {
 				return []string{"mv", "-r", seeded(t, "cp", fmt.Sprintf("small-mv-%d/", i)),
 					s3uri(awsScratch, fmt.Sprintf(p+"small-mv-%d/", i))}
 			},
+		},
+		// One huge object each way (https://github.com/sethkor/s3kor/issues/430): 128 MiB is over in half a second beside
+		// the buckets, too short to show how many parts are in flight. The disk is kept out of both ends.
+		{
+			name: "upload-4GiB", bytes: benchHuge, objects: 1, throughput: true, n: 3, extra: true,
+			prepare: func(_ *testing.T, i int) []string {
+				return []string{"cp", upHugeFile, s3uri(awsMain, fmt.Sprintf(p+"huge-up-%d.bin", i))}
+			},
+			after: empty(awsMain, awsRegion, func(i int) string { return fmt.Sprintf(p+"huge-up-%d.bin", i) }),
+		},
+		{
+			name: "download-4GiB", bytes: benchHuge, objects: 1, throughput: true, n: 3, extra: true,
+			prepare: func(t *testing.T, _ int) []string { return []string{"cp", huge(t), os.DevNull} },
+		},
+		{
+			name: "copy-4GiB-two-profiles", bytes: benchHuge, objects: 1, throughput: true, n: 3, extra: true,
+			env: benchProfiles,
+			prepare: func(t *testing.T, i int) []string {
+				return []string{"--profile", profAWS, "cp", huge(t),
+					s3uri(awsScratch, fmt.Sprintf(p+"huge-profiles-%d.bin", i)), "--dest-profile", profAWS}
+			},
+			after: empty(awsScratch, awsRegion, func(i int) string { return fmt.Sprintf(p+"huge-profiles-%d.bin", i) }),
 		},
 	}
 }
