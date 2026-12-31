@@ -426,9 +426,10 @@ with its date, run, commit and base, and no chart, since those runs are irregula
   page saw stays. A weekly or by-hand run whose files can't be read is skipped, with a warning for its first two days;
   after that each update still tries it, saying so only in its log, until its artifact expires or is deleted.
 - **Which benchmarks are on demand** isn't listed anywhere: a by-hand run times the nightly ones too, and the table
-  leaves out any that the newest night timed, or the last night before that run did. After taking
-  one off the nightly run, wait for the next night before running it by hand, or that result is taken for a nightly
-  one's and never shown. One removed from the code keeps its last row; to drop it, leave it out in [ondemand.go](tools/benchtrend/ondemand.go).
+  leaves out any that the newest night timed, or the last night before that run did. After taking one off the nightly
+  run, wait for the next night before running it by hand, or that result is taken for a nightly one's and never shown.
+  One removed from the code keeps its last row, with its date: there is no list to take it off, so dropping it needs a
+  line in `onDemand` ([ondemand.go](tools/benchtrend/ondemand.go)) that skips its name.
 - **A run that fails with "fewer than artifact":** just after a deploy it can be Pages' cache still serving the
   history from before it, and the next run passes. If it keeps failing, the published history really lost entries. To
   bring them back, turn Pages off (the page then answers 404), run the workflow by hand (its build starts from the
