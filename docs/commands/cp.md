@@ -2,14 +2,8 @@
 
 `--tar`, `--tar-manifest` and `--tar-split` have a page of their own: [Archiving to a tar stream](../archiving.md).
 
-Features available:
-
-- [X] Copy to S3
-- [X] Copy from S3
-- [X] Copy S3 to S3
-- [X] Copy S3 to S3 in another account with seperate credentials
-
-Please raise an issue if theres a specific feature you. would like considered or prioritised.
+Copies objects and files: to S3, from S3, and S3 to S3, to another account with credentials of its own too
+([`--dest-profile`](#supports-different-aws-account-credentials-for-source-and-destination-buckets)).
 
 ```
   -q, --[no-]quiet              Print nothing but errors: --output=silent.
@@ -149,25 +143,22 @@ the copy (exit 1). An empty ID (`--version-id ""`) is refused (exit 2). `--all-v
 `-v` names the version in each line (`copy: s3://bucket/k (version ID) to …`), and `--output=json` in each record's
 `version_id`.
 
-How fast this goes depends on `--concurrent` (see [Concurrency](../concurrency.md)), your bandwidth and the performance of the source drive.
+How fast a copy goes depends on `-c` ([Concurrency](../concurrency.md)), your bandwidth and the source drive, which has to keep up with
+many reads at once. From inside an AWS VPC, consider an S3 gateway endpoint.
 
 If you hit the open file limit, each file that couldn't be opened is reported as a failure, the exit code is 1, and s3kor suggests
 lowering `--concurrent` or raising the hard limit (`ulimit -Hn` on Linux, `kern.maxfilesperproc` on macOS): s3kor
 already raises its own soft limit to the hard one.
 
-For optimal throughput consider using a S3 VPC Gateway endpoint if you are executing s3kor from within an AWS VPC.
+As well as S3's own storage classes, `cp` and `mv` (not `sync`) take three that choose by each object's size:
 
-And remember the performance of the source storage device is important, you don't want to choke it reading lots of data at once.  Use an optimized iops device or SAN.
-
-As well as the usual S3 storage classes, `cp` and `mv` (not `sync`) take some additional classes:
 * `S3KOR_OPT_IA`: `STANDARD_IA` for objects of 128 KiB or more, `STANDARD` below
 * `S3KOR_OPT_GLACIER`: `GLACIER` for objects of 12 KiB or more, `STANDARD` below
 * `S3KOR_OPT_DEEPARCHIVE`: `DEEP_ARCHIVE` for objects of 4 KiB or more, `STANDARD` below
 
-These additional storage classes instruct s3kor to optimise the storage class based on the source object/file size.  Doing
-this when copying the object/file removes the need for a lifecycle transition event to do the transition for you which can become
-very expensive when you have a bucket with a lot of objects.  With stdin (`-`) as the source, they go by
-`--expected-size` instead ([Streaming stdin and stdout](#streaming-stdin-and-stdout--)).
+Small objects then stay out of classes where they would cost more, with no lifecycle transitions to pay for, which add up in a
+bucket of many objects. With stdin (`-`) as the source, they go by `--expected-size` instead
+([Streaming stdin and stdout](#streaming-stdin-and-stdout--)).
 
 ## Streaming stdin and stdout (-)
 
@@ -255,18 +246,32 @@ the flag has no effect, s3kor says so on stderr (unless the output is silent).
 
 ## Supports different AWS account credentials for source and destination buckets
 
-If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 20 at once for one object, and all the objects share a budget of 500 MiB of parts, or 5 parts where those are larger ([Concurrency](../concurrency.md)). An object up to the multipart threshold is copied whole instead, up to `--concurrent` at once, and held in memory twice over while it uploads, so these share a budget of 512 MiB ([Concurrency](../concurrency.md)); with a `--multipart-threshold` over 256 MiB, an object larger than that is copied with no other of these beside it, and holds twice its size, briefly about three times. The parts' memory is used again for later parts; what the objects copied whole held is freed by Go's garbage collector, which can lag, so expect a copy of many objects to use more memory than its budgets.
+`--dest-profile` gives the destination bucket credentials of its own, for a copy to an account that the source's can't write to. S3
+can't make such a copy itself, so s3kor downloads each object and uploads it again:
+
+- **Large objects** go in parts of 5 MiB (or `--part-size`), up to 20 at once for one object. All the objects share 500 MiB of
+  parts, or 5 parts where those are larger. Objects over about 48.8 GiB get larger parts, to stay within S3's 10,000: about
+  524 MiB at 5 TiB.
+- **An object up to the multipart threshold** is copied whole, up to `-c` at once, and is in memory twice while it uploads. These
+  share 512 MiB. With a `--multipart-threshold` over 256 MiB, an object larger than that is copied with no other of these beside
+  it, and holds twice its size, briefly about three times.
+- **Expect more memory than those limits** in a copy of many objects: the parts' memory is used again, but what the whole objects
+  held is freed by Go's garbage collector, which can lag.
+
+[Concurrency](../concurrency.md#s3-to-s3) has both limits.
 
 ## Progress Bar Behaviour
-`cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.
+`cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, copies inside S3 of objects
+over 5 GiB, and every copy with `--dest-profile`. Smaller objects move it once each is done. If an object fails, the parts it had
+moved stay on the bar, so it can then show more than was copied; the summary counts finished objects only. `sync` shows only the
+files bar.
 
 ## S3 to S3 Large objects over 5GB
-Large objects S3 to S3 are supported. The copy happens inside S3, which copies each part at about 100 MiB/s whatever its
-size, so `s3kor` copies in parts of 128 MiB, up to 64 at once per object. Between two buckets in one region, 5.5 GiB took
-2.2 seconds, against 65 with the 5 GiB parts of v0.31.1 (medians of 3 in one run, 2026-12-31). Up to 5 parts at once are
-an object's own, and up to 59 more come from a pool of 512 that all the objects being copied share (a smaller one where
-the open file limit is low). An object over about 1.2 TiB is copied in larger parts, to stay within S3's 10,000.
-`--part-size` doesn't change these copies.
+S3 makes these copies itself, in parts. It copies each at about 100 MiB/s whatever its size, so s3kor uses parts of 128 MiB (larger
+for an object over about 1.2 TiB, to stay within S3's 10,000), up to 64 at once per object: 5.5 GiB takes about 2 seconds between
+two buckets in one region ([Performance](../performance.md#one-huge-object)). Of those 64, 5 are the object's own and up to 59
+come from a pool of 512 that all the objects being copied share (a smaller one where the open file limit is low). `--part-size`
+doesn't change these copies.
 
 ## ACL
 Sets the ACL for the object when the command is performed, which needs `s3:PutObjectAcl` ([IAM permissions](../permissions.md#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`

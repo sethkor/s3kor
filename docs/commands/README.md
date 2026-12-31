@@ -3,23 +3,12 @@
 A page for each: [cp](cp.md), [mv](mv.md), [rm](rm.md), [undelete](undelete.md), [ls](ls.md), [mb and rb](mb-rb.md), [du](du.md),
 [cat](cat.md), [head](head.md), [presign](presign.md), [restore](restore.md), [sync](sync.md) and [compare](compare.md).
 
-The cli emulates the [aws cli s3](https://aws.amazon.com/cli/) commands as close as possible so as to be a drop in replacement.  Supported s3 operations:
+They follow [`aws s3`](https://docs.aws.amazon.com/cli/latest/reference/s3/)'s commands and common flags, but not every flag,
+path or default is the same: each page says where it differs.
 
-- [X] Copy - cp
-- [X] Remove - rm
-- [X] Undelete - undelete
-- [X] List - ls
-- [X] Syncronize - sync
-- [X] Make and remove a bucket - mb, rb
-- [X] Disk usage - du
-- [X] Object metadata - head
-- [X] Presigned URLs - presign
-- [X] Restore archived objects - restore
-- [X] Move - mv
-- [X] Compare two locations - compare
-- [X] Print an object to stdout - cat
-
-Use `--help` or `-h` on the command line to help you along the way; after a command it lists that command's flags too (`s3kor cp -h`). The block on each command's page shows only its own flags, not the global ones below; the groups `cp`, `mv` and `sync` share are under [Flag groups for cp, mv and sync](../transfer-flags.md).
+`--help` or `-h` lists the flags; after a command, that command's too (`s3kor cp -h`). The block on each command's page shows only
+its own flags, not the global ones below. The groups that `cp`, `mv` and `sync` share are under
+[Flag groups for cp, mv and sync](../transfer-flags.md).
 
 ```
 usage: s3kor [<flags>] <command> [<args> ...]

@@ -19,7 +19,7 @@ byte for byte (case matters, nothing is decoded or normalised). The pattern must
 pattern, so `s3://bucket/logs/2024-*.gz` lists `logs/2024-` and nothing else. A pattern that can only match keys of that
 one level (no `**`, no `/` after the first wildcard, and no `-r`) lists the level alone: a folder in it, `logs/2024-old/`
 say, costs one entry however much it holds
-([Listing in parallel](concurrency.md)).
+([Listing in parallel](concurrency.md#one-level-for-a-wildcard)).
 
 ```
 s3kor ls 's3://bucket/logs/*.gz'          # logs/a.gz, not logs/old/b.gz or logs.gz

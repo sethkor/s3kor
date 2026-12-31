@@ -28,7 +28,7 @@ Args:
   <S3Uri>  S3 URL
 ```
 
-It is possible to remove all versions of an object recursively in a single command which is not possible with the AWS cli.
+`--all-versions` with `-r` deletes every version of every object under a prefix in one command, which `aws s3 rm` can't.
 Without `-r`, `rm` deletes the one key given (with `--all-versions`, every version of that exact key); with `-r`,
 every key that starts with the one given. That is as text, as for `aws s3 rm --recursive`: `rm -r s3://bucket/logs`
 deletes `logs.txt` and `logs-archive/a` as well as what is in `logs/`, and `rm -r s3://bucket/logs/` only the last.
@@ -67,8 +67,6 @@ current again (for many keys, use [`undelete`](undelete.md)), but removing an ol
 say from an unset variable) is refused (exit 2), rather than taken as no flag, which would delete the current object.
 
 Deletes go in requests of up to 1,000 objects, 3 at once to begin with: more, up to `-c`, while S3 keeps up, and fewer
-when it throttles ([Concurrency](../concurrency.md)). So there is no need to lower `-c` to avoid throttling, and raising it rarely helps.
+when it throttles ([Concurrency](../concurrency.md#deletes)). So there is no need to lower `-c` to avoid throttling, and raising it rarely helps.
 
-Remember when using `--all-versions` to delete all versions of an object at once, the eventual consistency model of S3 applies.
-
-When deleting a large number of objects, the final outcome may not be reflected by `ls` immediately due to eventual consistency.
+Some S3-compatible stores may be slow to show deletes in `ls`. AWS S3 shows them at once.

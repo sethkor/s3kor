@@ -10,20 +10,27 @@ Flags that `cp`, `mv` and `sync` share come in groups, each added to a command a
                                 Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB.
 ```
 
-Uploads and downloads go in parts of 5 MiB by default, for objects over 5 MiB, 5 parts at once per object. An object
-uploaded from or downloaded to disk has up to 20 while few are being copied, and one in a `--dest-profile` copy up to 20
-too ([Concurrency](concurrency.md)).
-`cp`, `mv` and `sync` take `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) to change both, for
-uploads, downloads and `--dest-profile` copies: sizes are bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or
-`KiB` and so on; all powers of 1,024, as in the aws CLI's `multipart_chunksize`), e.g. `--part-size 64MiB`. Larger parts
-mean fewer requests, and faster single large files where only 5 parts go at once, but more memory per transfer, so s3kor keeps the memory caps of [Concurrency](concurrency.md)
-the same in bytes: with 64 MiB parts, 2 large uploads run at once instead of 28, and large downloads share 125 parts
-instead of 200 (a download part's buffer stops at 8 MiB). A `--dest-profile` copy has up to 7 parts of 64 MiB in flight
-instead of 100 of 5 MiB. One upload always runs, so 5 GiB parts hold about 35 GiB.
-An upload that would need more than S3's 10,000 parts uses larger ones. A stream from stdin, whose size isn't known,
-goes in 64 MiB parts unless `--part-size` or `--expected-size` says otherwise ([Streaming stdin and stdout](commands/cp.md#streaming-stdin-and-stdout--)). A file under the threshold is read into memory
-whole, so a high threshold uses more memory too. Server-side S3 to S3 copies (no `--dest-profile`) and `--tar` keep
-their own part sizes. At the default part size, downloads from S3 also share a cap of 200 parts in flight (5 per `-c`, so fewer below `-c 40`), and uploads share caps too; see [Concurrency](concurrency.md).
+Objects over 5 MiB go in parts of 5 MiB, 5 at once for each object, or up to 20 while few are being copied and in a `--dest-profile`
+copy. `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) change both sizes, for uploads, downloads and
+`--dest-profile` copies. A size is bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or `KiB` and so on; all powers of 1,024, as
+in the aws CLI's `multipart_chunksize`): `--part-size 64MiB`.
+
+**Larger parts** mean fewer requests, and faster single large files where only 5 parts go at once. s3kor keeps its
+[memory limits](concurrency.md) the same in bytes, so fewer go at once. With 64 MiB parts:
+
+| | 5 MiB parts | 64 MiB parts |
+|---|---:|---:|
+| Large uploads at once | 28 | 2 |
+| Parts that large downloads share | 200 (5 per `-c`, so fewer below `-c 40`) | 125 (a part's buffer stops at 8 MiB) |
+| Parts in flight in a `--dest-profile` copy | 100 | 7 |
+
+One upload always runs, so 5 GiB parts hold about 35 GiB.
+
+- **A higher threshold** uses more memory too: a file under it is read into memory whole.
+- **An upload that would need more than S3's 10,000 parts** uses larger ones.
+- **A stream from stdin,** whose size isn't known, goes in 64 MiB parts unless `--part-size` or `--expected-size` says otherwise
+  ([Streaming stdin and stdout](commands/cp.md#streaming-stdin-and-stdout--)).
+- **Copies inside S3** (no `--dest-profile`) and `--tar` keep their own part sizes.
 
 ## Limiting bandwidth (--max-bandwidth)
 `cp`, `mv`, `sync` and `cat`.
