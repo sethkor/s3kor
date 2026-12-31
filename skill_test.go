@@ -80,6 +80,9 @@ func TestSkillFlagsExist(t *testing.T) {
 	add := func(flags []*kingpin.FlagModel) {
 		for _, f := range flags {
 			have[f.Name] = true
+			if f.IsBoolFlag() {
+				have["no-"+f.Name] = true
+			}
 		}
 	}
 	model := app.Model()

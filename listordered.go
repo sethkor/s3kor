@@ -45,6 +45,11 @@ const maxRangeBytes = maxHeldBytes / listWorkers
 // need more pages held for the workers to have one each.
 const nearPages = 8
 
+// openGuesses is how many guesses may be in flight past the last range, where nothing says yet how far the keys go, for each
+// range there has been. With no limit, the guesses past the last key of a listing of a few dozen pages use up all the
+// requests that may be spare, and its ranges can't be split any more.
+const openGuesses = 2
+
 // A lookup of folders is one request for each level a listing goes through: at most maxFolderLookups to begin with, and one
 // more for every lookupPages pages listed.
 const lookupPages = 4
@@ -237,7 +242,11 @@ func (o *orderedList) claim() (*span, *orderedRange) {
 		}
 		upper, inFlight := s.left(i)
 		folders := between(o.folders, l.pos, upper)
-		if start := o.near(r, folders, l.pos, upper, inFlight); start != "" {
+		if upper == "" && len(inFlight) >= openGuesses*s.owned {
+			if len(folders) == 0 {
+				continue
+			}
+		} else if start := o.near(r, folders, l.pos, upper, inFlight); start != "" {
 			return begin(start)
 		}
 		at, n := longestRun(folders, "", inFlight)
