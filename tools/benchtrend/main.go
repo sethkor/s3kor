@@ -16,8 +16,9 @@
 // nights that ran in the same place as the newest one, the newest night's ratios beside -gate's, and one chart for
 // each layout of the listing set, du on master against the release's, from the weeks that ran where the newest did.
 //
-// It only ever adds to a history, and exits 1, writing nothing, if a line of one or a run to add can't be read: a
-// damaged history must never be published over a good one.
+// It only ever adds to a history, and exits 1, writing nothing, if a line of one or a nightly run to add can't be
+// read: a damaged history must never be published over a good one. A weekly run it can't read is skipped with a
+// warning, so that one bad artifact doesn't hold up the nights.
 package main
 
 import (
@@ -61,31 +62,38 @@ func main() {
 	}
 }
 
-// gather reads a history so far and the runs to add to it, and merges them.
-func gather[T entry](history string, add []string, read func(string) (T, error)) (all []T, before int, err error) {
+// gather reads a history so far and the runs to add to it, and merges them. A run it can't read is an error, or with
+// skip a warning, as GitHub Actions shows one.
+func gather[T entry](history string, add []string, read func(string) (T, error), skip bool) ([]T, string, error) {
 	var old []T
 	if history != "" {
+		var err error
 		if old, err = readHistory[T](history); err != nil {
-			return nil, 0, err
+			return nil, "", err
 		}
 	}
 	var added []T
 	for _, spec := range add {
 		e, err := read(spec)
+		if err != nil && skip {
+			fmt.Printf("::warning::skipped a run: %v\n", err)
+			continue
+		}
 		if err != nil {
-			return nil, 0, err
+			return nil, "", err
 		}
 		added = append(added, e)
 	}
-	return merge(old, added), len(old), nil
+	all := merge(old, added)
+	return all, fmt.Sprintf("%d (%d before, %d added)", len(all), len(old), len(added)), nil
 }
 
 func run(in inputs, gatePath, repo, out string) error {
-	nights, nightsBefore, err := gather(in.history, in.add, readNight)
+	nights, nightCount, err := gather(in.history, in.add, readNight, false)
 	if err != nil {
 		return err
 	}
-	weeks, weeksBefore, err := gather(in.listing, in.addListing, readWeek)
+	weeks, weekCount, err := gather(in.listing, in.addListing, readWeek, true)
 	if err != nil {
 		return err
 	}
@@ -109,7 +117,7 @@ func run(in inputs, gatePath, repo, out string) error {
 	if err := os.WriteFile(filepath.Join(out, "index.html"), page, 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("%d nights (%d before, %d given)\n", len(nights), nightsBefore, len(in.add))
-	fmt.Printf("%d listing weeks (%d before, %d given)\n", len(weeks), weeksBefore, len(in.addListing))
+	fmt.Println("nights:", nightCount)
+	fmt.Println("listing weeks:", weekCount)
 	return nil
 }

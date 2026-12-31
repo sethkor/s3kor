@@ -298,25 +298,47 @@ func TestListing(t *testing.T) {
 	good := read(t, filepath.Join(out1, "listing.jsonl"))
 	baseline := weekFiles(t, dir, "14", "2026-12-20T20:00:00Z", "codebuild", twoLayouts)
 	write(t, filepath.Join(dir, "14-listing.json"), `{"schema": 1, "baseline": true, "layouts": `+twoLayouts+`}`)
-	for name, in := range map[string]inputs{
-		"a night in the listing history": {listing: filepath.Join(out1, "history.jsonl")},
-		"two weeks on a line": {
-			listing: write(t, filepath.Join(dir, "joined.jsonl"), strings.ReplaceAll(good, "\n", "")),
-		},
-		"a baseline run": {addListing: []string{baseline}},
-		"no layouts":     {addListing: []string{weekFiles(t, dir, "15", "2026-12-20T20:00:00Z", "codebuild", `[]`)}},
-		"no du": {addListing: []string{weekFiles(t, dir, "16", "2026-12-20T20:00:00Z", "codebuild",
-			`[{"layout": "listing/big/", "ls_ref": 1}]`)}},
-		"no context": {addListing: []string{"17,2026-12-20T20:00:00Z,c," + filepath.Join(dir, "13-listing.json") +
-			"," + filepath.Join(dir, "nowhere.json")}},
-		"an -add-listing of 3 parts": {addListing: []string{"17,2026-12-20T20:00:00Z,c"}},
+	for name, listing := range map[string]string{
+		"a night in the listing history": filepath.Join(out1, "history.jsonl"),
+		"two weeks on a line": write(t, filepath.Join(dir, "joined.jsonl"),
+			strings.ReplaceAll(good, "\n", "")),
 	} {
 		out := filepath.Join(t.TempDir(), "out")
-		if err := run(in, gate, "o/r", out); err == nil {
+		if err := run(inputs{listing: listing}, gate, "o/r", out); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 		if _, err := os.Stat(out); !os.IsNotExist(err) {
 			t.Errorf("%s: it wrote %s all the same (%v)", name, out, err)
+		}
+	}
+
+	// A week it can't read is left out, and what else there is to add still goes in.
+	const date = "2026-12-20T20:00:00Z"
+	for name, week := range map[string]string{
+		"a baseline run": baseline,
+		"no layouts":     weekFiles(t, dir, "15", date, "codebuild", `[]`),
+		"no du":          weekFiles(t, dir, "16", date, "codebuild", `[{"layout": "listing/big/", "ls_ref": 1}]`),
+		"a layout twice": weekFiles(t, dir, "18", date, "codebuild",
+			`[{"layout": "listing/big/", "du_ref": 1}, {"layout": "listing/big/", "du_ref": 1}]`),
+		"no context": "17," + date + ",c," + filepath.Join(dir, "13-listing.json") + "," +
+			filepath.Join(dir, "nowhere.json"),
+		"an -add-listing of 3 parts": "17," + date + ",c",
+	} {
+		out := filepath.Join(t.TempDir(), "out")
+		in := inputs{
+			add:        []string{resultsFile(t, dir, "20", date, "codebuild", oneOp)},
+			listing:    filepath.Join(out1, "listing.jsonl"),
+			addListing: []string{week},
+		}
+		if err := run(in, gate, "o/r", out); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if read(t, filepath.Join(out, "listing.jsonl")) != good {
+			t.Errorf("%s: the listing history changed", name)
+		}
+		if !strings.Contains(read(t, filepath.Join(out, "history.jsonl")), `"run":20`) {
+			t.Errorf("%s: the night wasn't added", name)
 		}
 	}
 }

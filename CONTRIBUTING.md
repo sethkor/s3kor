@@ -521,8 +521,9 @@ concurrency group, so it never runs beside a benchmark.
 It also runs every week (Sunday 19:43 UTC), `master` against the last release: a push that changes only the code that
 lists isn't benchmarked, so a slowdown from it, or from an updated dependency, shows there. That run fails under the
 same rule as any other (below), so a smaller slowdown, or one on a layout that takes well under half a second, shows
-only in its table and, over the weeks, on [the trend page](#the-trend-page). When nothing has been merged since the last release, both sides are the same code, and the run
-shows how much S3 itself varies. Below, "the branch" is `master` in this run, and "`master`" the last release.
+only in its table and, over the weeks, on [the trend page](#the-trend-page). When nothing has been merged since the last
+release, both sides are the same code, and the run shows how much S3 itself varies. Below, "the branch" is `master` in
+this run, and "`master`" the last release.
 
 Where it runs follows the repository variable `S3KOR_BENCH_WHERE`, as the benchmarks do ("Benchmarks on CodeBuild"
 above): `github` (the default) on GitHub's runner, where the WAN to ap-southeast-2 is in the times, or `codebuild` in
@@ -536,9 +537,9 @@ files back under the results prefix's `RUN/listing/`.
 
 Either way the table and where it ran are in the job's log and its summary, and the three files are kept as the run's
 `benchmarks-listing` artifact for 90 days: on every run that got as far as its medians, one that failed on them too.
-That differs from the `benchmarks` artifact, since no gate compares with this one; the trend page
-draws the weekly runs' from it.
-`tools/benchgate/fetch-artifact.sh RUN benchmarks-listing DIR` reads it back, if the run's latest attempt uploaded it.
+That differs from the `benchmarks` artifact, since no gate compares with this one; the trend page draws the weekly runs'
+from it. `tools/benchgate/fetch-artifact.sh RUN benchmarks-listing DIR` reads it back, if the run's latest attempt
+uploaded it.
 
 Each layout is listed 3 times, taking turns run by run: `ls` on the branch (always serial), `du` on the branch, `du`
 on `master`, then `compare` of the layout with itself on the branch and on `master`. `compare` lists both sides as
