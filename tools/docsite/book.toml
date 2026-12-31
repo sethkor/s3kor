@@ -1,0 +1,15 @@
+# The documentation website (tools/docsite/build.sh). src/ is made by tools/docsite from README.md and docs/.
+[book]
+title = "s3kor"
+description = "Fast copy, sync, list and delete for Amazon S3 and S3-compatible storage"
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/sethkor/s3kor"
+site-url = "/s3kor/"
+no-section-label = true
+smart-punctuation = false # it would make a dash of a flag's --, and links to headings with one would break

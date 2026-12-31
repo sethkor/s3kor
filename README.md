@@ -43,7 +43,7 @@ Downloading a bucket of 1,973 small objects (37 MB) from us-east-1 to a Mac over
 
 Medians of 3 (2026-12-18). [Performance](docs/performance.md) says how it was measured, with which versions, and has
 larger objects, huge ones, listing and deleting. Every night `master` is timed against the newest release on real S3: the
-[benchmark trend page](https://sethkor.github.io/s3kor/).
+[benchmark trend page](https://sethkor.github.io/s3kor/bench/).
 
 ## Requirements
 
@@ -122,7 +122,8 @@ go install github.com/sethkor/s3kor@latest
 ## Commands
 
 `s3kor --help` lists the commands, and `s3kor cp -h` one command's flags. [Commands](docs/commands/README.md) has the flags that
-every command takes; each command below has a page with its own.
+every command takes; each command below has a page with its own. From the release after
+v0.32.1, the newest release's docs are also [a website](https://sethkor.github.io/s3kor/), with a search.
 
 ### Copy - cp
 

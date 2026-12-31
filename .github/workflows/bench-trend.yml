@@ -1,24 +1,37 @@
+# The website, published with GitHub Pages: the newest release's docs (CONTRIBUTING.md, "The website"; issue 455) and,
+# under bench/, the benchmark trend page. A repository has one Pages site, and a deploy replaces all of it, so this one
+# workflow publishes both.
+#
+# The docs job builds the docs of the newest release, never master's, which may describe a flag no release has. It runs
+# mdBook, pinned by checksum (tools/docsite/mdbook.sh), with no permission but reading the repository. Its files go
+# into the site before the trend page's, which it can't replace.
+#
+# If the docs job fails, nothing is deployed, since a deploy without the docs would take them down, and the trend page's
+# histories wait too. update.sh looks back 30 runs of each kind, so mend it within 30 nights, or set S3KOR_TREND_RUNS
+# higher in the build job for the run that catches up (the benchmarks' artifacts are kept 90 days).
+#
 # The benchmark trend page (CONTRIBUTING.md, "The trend page"; issue 429): the nightly benchmarks' medians over time,
 # one chart a benchmark, and the weekly listing benchmark's, one a layout, and the newest results of the benchmarks
-# only by-hand runs time, published with GitHub Pages.
+# only by-hand runs time.
 #
 # Every six hours it adds the successful nightly runs of integration-aws.yml it doesn't hold yet and the successful
 # by-hand ones on master (their benchmarks artifacts), and the weekly runs of bench-listing.yml (their
-# benchmarks-listing artifacts), to the page's three histories and, if that added any, builds the page and deploys it
-# (tools/benchtrend/update.sh). Not a job of integration-aws.yml: release.yml calls that workflow, and would have to
-# grant it Pages' permissions. Not on workflow_run, a trigger this repository keeps away from (integration-aws.yml's
-# header), nor at one fixed time after the nightly run, which starts hours late some nights: a run with nothing new
-# costs under a minute.
+# benchmarks-listing artifacts), to the page's three histories and, if that added any or there is a new release,
+# builds the site and deploys it (tools/benchtrend/update.sh). Not a job of integration-aws.yml: release.yml calls that
+# workflow, and would have to grant it Pages' permissions. Not on workflow_run, a trigger this repository keeps away
+# from (integration-aws.yml's header), nor at one fixed time after the nightly run, which starts hours late some
+# nights: a run with nothing new is two short jobs.
 #
 # The histories are the published page's own history.jsonl, ondemand.jsonl and listing.jsonl, read back over HTTPS and
 # deployed again with the new runs: nothing is written to the repository, so no job here has contents: write. Each
 # deploy also keeps them as the bench-history artifact (90 days): update.sh starts from it if the page is gone,
 # deploying it again, and stops if the page holds fewer entries than it.
 #
-# A push to master that changes the page's own files deploys too, and so does a run by hand (Actions → Benchmark
-# trend → Run workflow), whether or not there is a new run. It takes no AWS role and reads nothing but this
-# repository's Actions, so it runs on GitHub's runner with no environment but Pages' own.
-name: Benchmark trend
+# A push to master that changes the site's own files deploys too, and so does a run by hand (Actions → Website → Run
+# workflow), whether or not there is a new run or release. It takes no AWS role, and reads only this repository's
+# Actions and releases, the published site and mdBook's release, so it runs on GitHub's runner with no environment but
+# Pages' own.
+name: Website
 
 on:
   schedule:
@@ -28,6 +41,7 @@ on:
     paths:
       - .github/workflows/bench-trend.yml
       - tools/benchtrend/**
+      - tools/docsite/**
       - tools/benchgate/gate.json
       - tools/benchgate/fetch-artifact.sh
   workflow_dispatch:
@@ -45,7 +59,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  docs:
+    if: github.repository == 'sethkor/s3kor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.release.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # as in the build job
+      - name: Find the newest release, and whether the site has its docs
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          url="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/docs-version.txt?at=$(date +%s)"
+          code=$(curl -sSL --retry 3 --max-time 60 -o published.txt -w '%{http_code}' "$url")
+          changed=false
+          case $code in
+            200) [ "$(cat published.txt)" = "$tag" ] || changed=true ;;
+            404) changed=true ;;
+            *) echo "::warning::docs-version.txt answered $code: not taken for a new release" ;;
+          esac
+          echo "newest release $tag, changed=$changed"
+          printf 'tag=%s\nchanged=%s\n' "$tag" "$changed" >>"$GITHUB_OUTPUT"
+      - name: Install mdBook
+        run: tools/docsite/mdbook.sh "$RUNNER_TEMP/mdbook"
+      - name: Build the docs
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git fetch --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          MDBOOK="$RUNNER_TEMP/mdbook/mdbook" tools/docsite/build.sh "$TAG" docs-site
+      - name: Keep the docs for the build job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-site
+          path: docs-site
+          retention-days: 1
+
   build:
+    needs: docs
     if: github.repository == 'sethkor/s3kor'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -53,7 +115,7 @@ jobs:
       actions: read # the benchmark runs' artifacts, and the last bench-history
       contents: read
     outputs:
-      deploy: ${{ steps.update.outputs.changed == 'true' || github.event_name != 'schedule' }}
+      deploy: ${{ steps.update.outputs.changed == 'true' || needs.docs.outputs.changed == 'true' || github.event_name != 'schedule' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,27 +124,34 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false # nothing here is worth a cache, and none is read back into a job that deploys
-      - name: Update the histories and build the page
+      # First, so that nothing in it can replace the trend page or its histories: those are written over it.
+      - name: Get the docs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: site
+      - name: Update the histories and build the trend page
         id: update
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The page's address as GitHub gives every project page; with a custom domain it redirects there.
-          export S3KOR_TREND_URL="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/"
-          tools/benchtrend/update.sh site
+          export S3KOR_TREND_URL="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/bench/"
+          rm -rf site/bench # the docs have none: tools/docsite refuses a docs/bench
+          tools/benchtrend/update.sh site/bench
       # Before the deploy, but update.sh reads it back only from a run that succeeded, so one whose deploy did.
       - name: Keep the histories
-        if: steps.update.outputs.changed == 'true' || github.event_name != 'schedule'
+        if: steps.update.outputs.changed == 'true' || needs.docs.outputs.changed == 'true' || github.event_name != 'schedule'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-history
           path: |
-            site/history.jsonl
-            site/ondemand.jsonl
-            site/listing.jsonl
+            site/bench/history.jsonl
+            site/bench/ondemand.jsonl
+            site/bench/listing.jsonl
           retention-days: 90
-      - name: Upload the page
-        if: steps.update.outputs.changed == 'true' || github.event_name != 'schedule'
+      - name: Upload the site
+        if: steps.update.outputs.changed == 'true' || needs.docs.outputs.changed == 'true' || github.event_name != 'schedule'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
@@ -99,6 +168,6 @@ jobs:
       pages: write # the deploy
       id-token: write # Pages checks the deploy comes from this workflow
     steps:
-      - name: Deploy the page
+      - name: Deploy the site
         id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
