@@ -220,9 +220,9 @@ jobs:
           overwrite: true
 
   # The benchmarks (awsbench_test.go; CONTRIBUTING.md, "Benchmarks"): nightly and by hand (on any branch), never on a
-  # push (the maintainer, 2026-12-21): they took about 35 minutes then, about 12 in CodeBuild now. A release runs them only
-  # when it is asked to (release.yml's benchmark input; a called run has its caller's event, workflow_dispatch).
-  # After the tests pass, in a job of their own.
+  # push (the maintainer, 2026-12-21): they took about 35 minutes then; in CodeBuild now, about 12, or 18 to 20 by hand
+  # (CONTRIBUTING.md). A release runs them only when it is asked to (release.yml's benchmark input; a called run has its
+  # caller's event, workflow_dispatch). After the tests pass, in a job of their own.
   #
   # Each benchmark is timed on this commit's build and on the base binary (the newest release tag, or a by-hand run's
   # base input) in the same rounds, taking turns, and gated on the ratio of their medians (an A/B): the network and S3
@@ -338,8 +338,8 @@ jobs:
           aws-region: ap-southeast-2
           # The bucket names hold the account ID, in the tests' output.
           mask-aws-account-id: true
-      # About 12 minutes normally in CodeBuild. Never fatal here: a benchmark that failed is missing from run.jsonl, and one near
-      # Go's timeout stops after the rounds it finished (awsbench_test.go); a missing benchmark,
+      # In CodeBuild about 12 minutes, or 18 to 20 by hand. Never fatal here: a benchmark that failed is missing from
+      # run.jsonl, and one near Go's timeout stops after the rounds it finished (awsbench_test.go); a missing benchmark,
       # the gate reports as a hole (blocking a release only under enforce, and not with accept-slower).
       - name: Benchmarks
         id: bench
