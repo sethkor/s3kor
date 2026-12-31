@@ -21,6 +21,23 @@ func (s semaphore) release(n int) {
 	}
 }
 
+// lend takes up to n more slots for a holder that can go faster with them, and returns how many it took. It never
+// waits, and takes one only while fewer than half are in use, so there is always room for others to start: what is lent
+// stays lent until the holder gives it back.
+func (s semaphore) lend(n int) int {
+	for got := range n {
+		if len(s) >= cap(s)/2 {
+			return got
+		}
+		select {
+		case s <- empty{}:
+		default:
+			return got
+		}
+	}
+	return max(n, 0)
+}
+
 // partSemaphore is a semaphore whose acquire takes n slots as one: a waiter holds the lock while it collects its
 // slots, so two waiters never each hold some of what they need with none left for either, which acquiring one slot
 // at a time could do once several large downloads wait at once (https://github.com/sethkor/s3kor/issues/87). Waiters

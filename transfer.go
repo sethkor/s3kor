@@ -133,6 +133,48 @@ func (s transferSizes) downloadPartSlots(size int64) int {
 	return int(min((size+s.partSize()-1)/s.partSize(), transferConcurrency))
 }
 
+// maxObjectParts is the most parts one object has in flight at once, with idle slots lent to it
+// (https://github.com/sethkor/s3kor/issues/421): past it the benchmarks showed no more speed.
+const maxObjectParts = 20
+
+// extraParts is how many parts over transferConcurrency an object of size bytes can use, in parts of part bytes.
+func extraParts(size, part int64) int {
+	return int(max(0, min((size+part-1)/part, maxObjectParts)-transferConcurrency))
+}
+
+// uploadPart is the size of the parts a file of size bytes uploads in: partSize, or what the transfer manager raises it
+// to (its initSize) for a file that would need more than S3's 10,000 of them.
+func (s transferSizes) uploadPart(size int64) int64 {
+	if size/s.partSize() >= maxParts {
+		return size/maxParts + 1
+	}
+	return s.partSize()
+}
+
+// lendUpload lends an upload of size bytes in parts, which has its place in cp.largeUploads, more places while they are
+// idle, and returns how many parts it may have in flight and how many places to give back. A place is the memory of
+// uploadPartBuffers parts, and the parts are counted at their real size, larger than --part-size for a huge file, so
+// the uploads together hold no more than without lending. Not under --max-bandwidth: more parts would only share the
+// limit.
+func (cp *BucketCopier) lendUpload(size int64) (parts, places int) {
+	if cp.bandwidth != nil || !cp.sizes.isLargeUpload(size) {
+		return transferConcurrency, 0
+	}
+	part, place := cp.sizes.uploadPart(size), uploadPartBuffers*cp.sizes.partSize()
+	extra := extraParts(size, part)
+	places = cp.largeUploads.lend(int((int64(extra)*part + place - 1) / place))
+	return transferConcurrency + int(min(int64(extra), int64(places)*place/part)), places
+}
+
+// lendDownload lends a download of size bytes in parts, which has its downloadPartSlots, more of cp.downloadParts while
+// they are idle, and returns how many: a slot each, to give back. Not under --max-bandwidth, as lendUpload.
+func (cp *BucketCopier) lendDownload(size int64) int {
+	if cp.bandwidth != nil {
+		return 0
+	}
+	return cp.downloadParts.slots.lend(extraParts(size, cp.sizes.partSize()))
+}
+
 // withTransferSizes is the copierOption for --part-size and --multipart-threshold, which it checks.
 func withTransferSizes(s transferSizes) copierOption {
 	return func(cp *BucketCopier) error {
