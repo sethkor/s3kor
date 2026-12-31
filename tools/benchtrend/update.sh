@@ -5,12 +5,13 @@
 # The history so far is the published page's own history.jsonl (S3KOR_TREND_URL, the page's address): nothing is
 # written to the repository. If the page isn't there (404, before its first deploy or with Pages off), it is the
 # newest unexpired bench-history artifact of a master run instead, and with neither it starts empty. Any other answer
-# from the page stops here, so a history that couldn't be read is never replaced by a shorter one. To it are added
-# the successful nightly master runs of integration-aws.yml, among the last S3KOR_TREND_RUNS (default 30), that it
-# doesn't hold yet and whose latest attempt kept a benchmarks artifact (tools/benchgate/fetch-artifact.sh).
+# from the page stops here, and so does a page with fewer nights than that artifact (an empty or cut-short answer),
+# so a history that couldn't be read is never replaced by a shorter one. To it are added the successful nightly
+# master runs of integration-aws.yml, among the last S3KOR_TREND_RUNS (default 30), that it doesn't hold yet and
+# whose latest attempt kept a benchmarks artifact (tools/benchgate/fetch-artifact.sh).
 #
 # Prints changed=true or changed=false on its last line (and to GITHUB_OUTPUT, if set): whether history.jsonl
-# differs from the history so far.
+# differs from the history so far, or was brought back from the artifact, so the page needs deploying.
 #
 # Needs gh, logged in with read access to the repository's Actions, curl, jq and go. Writes only OUT and a
 # temporary folder.
@@ -20,7 +21,8 @@ if [ $# -ne 1 ]; then
 	echo "usage: $0 OUT" >&2
 	exit 1
 fi
-out=$1
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
 repo=${GITHUB_REPOSITORY:-sethkor/s3kor}
 url=${S3KOR_TREND_URL:?the page\'s address}
 runs=${S3KOR_TREND_RUNS:-30}
@@ -28,19 +30,38 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+nights() { grep -c . "$1" || true; }
+
+# The newest bench-history artifact of this repository's own master runs: never a fork's pull request's, whose
+# workflow could upload one by that name.
+kept=0
+id=$(gh api "repos/$repo/actions/artifacts?name=bench-history&per_page=100" --jq '[.artifacts[]
+	| select((.expired | not) and .workflow_run.head_branch == "master"
+		and .workflow_run.head_repository_id == .workflow_run.repository_id)]
+	| max_by(.created_at) | .id // ""')
+if [ -n "$id" ]; then
+	gh api "repos/$repo/actions/artifacts/$id/zip" >"$work/kept.zip"
+	unzip -q "$work/kept.zip" history.jsonl -d "$work/kept"
+	kept=$(nights "$work/kept/history.jsonl")
+fi
+
+restored=false
 code=$(curl -sSL --retry 3 --max-time 60 -o "$work/page.jsonl" -w '%{http_code}' "${url%/}/history.jsonl")
 case $code in
 	200)
+		had=$(nights "$work/page.jsonl")
+		if [ "$had" -lt "$kept" ]; then
+			echo "::error::the page's history has $had nights, fewer than artifact $id's $kept: not updating the page" >&2
+			exit 1
+		fi
 		cp "$work/page.jsonl" "$work/history.jsonl"
-		echo "the history so far: the page's, $(wc -l <"$work/history.jsonl" | tr -d ' ') nights"
+		echo "the history so far: the page's, $had nights"
 		;;
 	404)
-		id=$(gh api "repos/$repo/actions/artifacts?name=bench-history&per_page=100" --jq \
-			'[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "master")] | first | .id // ""')
 		if [ -n "$id" ]; then
-			gh api "repos/$repo/actions/artifacts/$id/zip" >"$work/history.zip"
-			unzip -q "$work/history.zip" history.jsonl -d "$work"
-			echo "the history so far: artifact $id's (the page has none), $(wc -l <"$work/history.jsonl" | tr -d ' ') nights"
+			cp "$work/kept/history.jsonl" "$work/history.jsonl"
+			restored=true
+			echo "the history so far: artifact $id's (the page has none), $kept nights"
 		else
 			echo "the history so far: none (no page and no bench-history artifact)"
 		fi
@@ -77,7 +98,10 @@ done <"$work/runs"
 
 (cd "$here/../.." && go run ./tools/benchtrend "${args[@]}")
 
+# A history brought back from the artifact is a change too: the page that held it is gone.
 changed=true
-! cmp -s "$work/history.jsonl" "$out/history.jsonl" || changed=false
+if [ "$restored" = false ] && cmp -s "$work/history.jsonl" "$out/history.jsonl"; then
+	changed=false
+fi
 [ -z "${GITHUB_OUTPUT:-}" ] || echo "changed=$changed" >>"$GITHUB_OUTPUT"
 echo "changed=$changed"

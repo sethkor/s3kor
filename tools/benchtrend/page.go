@@ -104,7 +104,7 @@ type chartView struct {
 	XTicks    []tick
 	BuildPath string
 	BasePath  string
-	Last      point // the newest night, marked
+	Last      point // its newest night, marked
 	Rows      []point
 }
 

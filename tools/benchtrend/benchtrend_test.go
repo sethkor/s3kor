@@ -107,17 +107,19 @@ func TestRunRefusesWhatItCannotRead(t *testing.T) {
 	good := `{"schema":1,"run":10,"date":"2026-12-01T20:00:00Z","commit":"c","benchmarks":[{"op":"up","median_seconds":1}]}`
 	twice := `[{"op":"up","median_seconds":1},{"op":"up","median_seconds":2}]`
 	for name, tc := range map[string]struct{ history, add string }{
-		"not JSON":           {history: good + "\n<html>404</html>\n"},
-		"another schema":     {history: strings.Replace(good, `"schema":1`, `"schema":9`, 1)},
-		"an unknown field":   {history: strings.Replace(good, `"run":10`, `"run":10,"extra":1`, 1)},
-		"no date":            {history: strings.Replace(good, `2026-12-01T20:00:00Z`, ``, 1)},
-		"no benchmarks":      {history: strings.Replace(good, `{"op":"up","median_seconds":1}`, ``, 1)},
-		"a median of zero":   {history: strings.Replace(good, `"median_seconds":1`, `"median_seconds":0`, 1)},
-		"a benchmark twice":  {add: resultsFile(t, dir, "20", "2026-12-02T20:00:00Z", "github", twice)},
-		"a run's date":       {add: resultsFile(t, dir, "21", "yesterday", "github", oneOp)},
-		"a run's ID":         {add: "x,2026-12-02T20:00:00Z,nowhere.json"},
-		"a run's file":       {add: "22,2026-12-02T20:00:00Z," + filepath.Join(dir, "nowhere.json")},
-		"an -add of 2 parts": {add: "22,2026-12-02T20:00:00Z"},
+		"not JSON":             {history: good + "\n<html>404</html>\n"},
+		"two nights on a line": {history: good + good + "\n"},
+		"more after a night":   {history: good + " x\n"},
+		"another schema":       {history: strings.Replace(good, `"schema":1`, `"schema":9`, 1)},
+		"an unknown field":     {history: strings.Replace(good, `"run":10`, `"run":10,"extra":1`, 1)},
+		"no date":              {history: strings.Replace(good, `2026-12-01T20:00:00Z`, ``, 1)},
+		"no benchmarks":        {history: strings.Replace(good, `{"op":"up","median_seconds":1}`, ``, 1)},
+		"a median of zero":     {history: strings.Replace(good, `"median_seconds":1`, `"median_seconds":0`, 1)},
+		"a benchmark twice":    {add: resultsFile(t, dir, "20", "2026-12-02T20:00:00Z", "github", twice)},
+		"a run's date":         {add: resultsFile(t, dir, "21", "yesterday", "github", oneOp)},
+		"a run's ID":           {add: "x,2026-12-02T20:00:00Z,nowhere.json"},
+		"a run's file":         {add: "22,2026-12-02T20:00:00Z," + filepath.Join(dir, "nowhere.json")},
+		"an -add of 2 parts":   {add: "22,2026-12-02T20:00:00Z"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "out")

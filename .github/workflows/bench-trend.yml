@@ -9,7 +9,8 @@
 #
 # The history is the published page's own history.jsonl, read back over HTTPS and deployed again with the new nights:
 # nothing is written to the repository, so no job here has contents: write. Each deploy also keeps it as the
-# bench-history artifact (90 days), which update.sh starts from if the page is gone.
+# bench-history artifact (90 days): update.sh starts from it if the page is gone, deploying it again, and stops if the
+# page holds fewer nights than it.
 #
 # A push to master that changes the page's own files deploys too, and so does a run by hand (Actions → Benchmark
 # trend → Run workflow), whether or not there is a new night. It takes no AWS role and reads nothing but this
@@ -31,9 +32,13 @@ on:
 permissions:
   contents: read
 
-# One at a time, none cancelled: a deploy is never cut short, and the next run reads the history it published.
+# One at a time, none cancelled, waiting or running (queue: max, as integration-aws.yml's benchmarks): a deploy is
+# never cut short, and a push's or a by-hand run's deploy isn't dropped for a later run with nothing new. Pages may
+# serve the last history for some minutes after a deploy; a night a run misses that way it adds again from the
+# artifact, the same line.
 concurrency:
   group: bench-trend
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -53,6 +58,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false # nothing here is worth a cache, and none is read back into a job that deploys
       - name: Update the history and build the page
         id: update
         env:

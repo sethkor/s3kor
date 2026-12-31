@@ -193,7 +193,8 @@ for (const fig of document.querySelectorAll("figure[data-i]")) {
     tip.replaceChildren(...rows);
     hover.removeAttribute("hidden");
     tip.hidden = false;
-    const left = svg.offsetLeft + p.x / W * box.width;
+    // Where the night is across the figure (an SVG element has no offsetLeft).
+    const left = box.left - fig.getBoundingClientRect().left - fig.clientLeft + p.x / W * box.width;
     if (p.x > W / 2) {
       tip.style.left = "";
       tip.style.right = (fig.clientWidth - left + 12) + "px";

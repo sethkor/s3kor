@@ -397,9 +397,10 @@ a slow drift over weeks, or a step at one commit.
   commit, the base, where it ran and each benchmark's two medians). Each run reads the published one back and
   deploys it again with the new nights, so nothing is written to the repository, no job has `contents: write`, and
   the history outlives the artifacts' 90 days. Each deploy also keeps it as the run's `bench-history` artifact (90
-  days): if the page is gone (a 404), the next run starts from the newest of those, and with neither from the last
-  30 nightly runs' artifacts. Any other answer from the page, or a line of the history it can't read, fails the run
-  and deploys nothing, so a damaged history never replaces a good one.
+  days): if the page is gone (a 404), the next run starts from the newest of those and deploys it again, and with
+  neither from the last 30 nightly runs' artifacts. Any other answer from the page, a page with fewer nights than
+  that artifact, or a line of the history it can't read, fails the run and deploys nothing, so a damaged history
+  never replaces a good one.
 - **Runs from another place aren't drawn.** The charts show the nights that ran where the newest one did (GitHub's
   runners, or the same CodeBuild project), as the Trend column counts them; the page says how many it left out, and
   they stay in `history.jsonl`.

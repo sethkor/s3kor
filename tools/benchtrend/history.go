@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"sort"
@@ -111,6 +112,10 @@ func readHistory(path string) ([]Night, error) {
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&n); err != nil {
 			return nil, fmt.Errorf("%s line %d: %w", path, line, err)
+		}
+		// One night a line and nothing after it: a second one joined on by a lost newline would be dropped.
+		if _, err := dec.Token(); err != io.EOF {
+			return nil, fmt.Errorf("%s line %d: more after the night", path, line)
 		}
 		if err := n.check(); err != nil {
 			return nil, fmt.Errorf("%s line %d: %w", path, line, err)
