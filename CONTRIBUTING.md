@@ -357,7 +357,8 @@ they make each round longer, and a run stops before a round it couldn't finish i
 buckets they could leave every benchmark fewer rounds. The same guard applies in CodeBuild, where Go's timeout is 35m:
 the first by-hand run with them there, [run 52871161438](https://github.com/sethkor/s3kor/actions/runs/52871161438) of
 2026-12-31, took 13 minutes 35 seconds with every round (5, and 3 for the 5.5 GiB copy), base binary's build included,
-before the 4 GiB ones were added. A run that loses a round says so in its log, and its table shows fewer samples. The
+before the 4 GiB ones were added. With them, a run with every benchmark should take 20 to 25 minutes, going by
+[run 52915068360](https://github.com/sethkor/s3kor/actions/runs/52915068360): it kept every round. A run that loses a round says so in its log, and its table shows fewer samples. The
 nightly ones, but for the 5.5 GiB copy, work in one bucket, so they can't show a change to how connections are kept
 between two hosts, or to `mv`'s round trips; the two-bucket ones can, for a pull request that changes either. Each
 `mv` sample moves a tree of its own, uploaded before it, untimed. The 4 GiB ones show a change to how many parts one
@@ -456,8 +457,8 @@ The project (`s3kor-bench-medium`, a `general1.medium`), its role and its builds
 repository. The job overrides environment variables only (the role is denied the compute type, image, source and the
 rest), and the build fetches the commit named in `S3KOR_SHA`, a full 40-hex commit. Its build timeout is 45 minutes
 and its queued timeout 5, so the job waits at most 52 and sends `TestAWSBench` a Go timeout of at most 35m, leaving
-the build time for its cleanup and its upload; a cancelled job's cleanup stops its build. Known limits: a full run
-takes about 35 minutes, so on a smaller project the slowest benchmarks may be cut short (the gate reports them as
+the build time for its cleanup and its upload; a cancelled job's cleanup stops its build. Known limits: a by-hand
+run of every benchmark should take 20 to 25 minutes, so on a smaller project the slowest benchmarks may be cut short (the gate reports them as
 holes); and with no base (no release tag in the commit's history, or a base input that isn't a tag or commit here) the
 build compares against the newest `vX.Y.Z` tag, where GitHub's runner compares against nothing. Three repository
 variables (Settings → Secrets and variables → Actions → Variables) and one secret of the `aws-integration`
