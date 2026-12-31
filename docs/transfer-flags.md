@@ -10,8 +10,8 @@ Flags that `cp`, `mv` and `sync` share come in groups, each added to a command a
                                 Files and objects over this size go in parts (default 5MiB, at most 5GiB), e.g. 64MiB.
 ```
 
-Objects over 5 MiB go in parts of 5 MiB, 5 at once for each object, or up to 20 while few are being copied and in a `--dest-profile`
-copy. `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) change both sizes, for uploads, downloads and
+Objects over 5 MiB go in parts of 5 MiB, 5 at once for each object, or up to 20 while few are being copied, and up to 20 in a
+`--dest-profile` copy. `--part-size` (5 MiB to 5 GiB) and `--multipart-threshold` (up to 5 GiB) change both sizes, for uploads, downloads and
 `--dest-profile` copies. A size is bytes, or a whole number with `KB`, `MB`, `GB` or `TB` (or `KiB` and so on; all powers of 1,024, as
 in the aws CLI's `multipart_chunksize`): `--part-size 64MiB`.
 

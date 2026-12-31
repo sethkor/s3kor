@@ -46,7 +46,7 @@ hold up smaller ones. A file that has grown since the folder was walked waits fo
 
 ## One large object, or a few
 
-A large upload or download that starts while less than half of the room above (200 parts, or 28 files) is taken gets up to 20 parts at once, not 5, for as
+A large upload or download that starts while less than half of the room above (at the default `-c`, 200 parts or 28 files) is taken gets up to 20 parts at once, not 5, for as
 long as it runs (an upload then has up to 22 part buffers). The other half is left for objects that start later, and the
 limits above stay as they are. Beside the bucket in AWS, a 4 GiB object downloaded in 3.6 s with 20 parts and 9.6 s with 5,
 and uploaded in 3.8 s and 11.3 s; 40 parts were no faster than 20. On a slower link that 5 parts fill, it changes nothing.
