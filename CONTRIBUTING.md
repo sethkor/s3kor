@@ -311,7 +311,7 @@ from a shared runner, so their timings are noisy. With no earlier `master` run's
 `TestAWSBench` (`awsbench_test.go`) times s3kor's own commands against real S3, to catch a release that makes s3kor
 slower: **nightly** on `master`, **by hand** (**Actions → Integration (AWS) → Run workflow**, on any branch), and in
 a **release that asks for them** (`benchmark`, below). Not on a push (the maintainer, 2026-12-21, departing from
-issue 198's "every run"): they take about 35 minutes, too long for a push's run. They run in the `benchmarks` job, after
+issue 198's "every run"): they took about 35 minutes then, too long for a push's run, and take about 12 in CodeBuild now. They run in the `benchmarks` job, after
 the tests pass, timing the s3kor command alone, without the setup or the aws CLI's checks.
 
 **An A/B, not absolute times.** Timed on GitHub's runners against the buckets in ap-southeast-2, the same build's
@@ -336,7 +336,7 @@ not one request's round trip; MiB/s is given only from 32 MiB up.
 
 | Operation | What it measures | Size | Rounds | Gated |
 |---|---|---|---:|---|
-| `copy-5.5GiB-server-side` | a multipart server-side copy (UploadPartCopy) at s3kor's own part size, staging to main | 1 object, 5.5 GiB | 3 | no: recorded only (its times varied by a third from run to run) |
+| `copy-5.5GiB-server-side` | a multipart server-side copy (UploadPartCopy) at s3kor's own part size, staging to main | 1 object, 5.5 GiB | 3 | no: recorded only (with the 5 GiB parts of v0.31.1 and earlier, its times varied by a third from run to run) |
 | `upload-128MiB` | a multipart upload | 1 object, 128 MiB | 5 | yes |
 | `download-128MiB` | a ranged, parallel download | 1 object, 128 MiB | 5 | yes |
 | `upload-1000-small` | `cp -r` up of many small files | 1,000 × 1 KiB, in 10 folders | 5 | yes |
@@ -655,7 +655,7 @@ Releases come only from `master`, and only the repository owner makes one: **Act
 else, any other branch, or a version that isn't above the last tag. It runs the CI checks again on that commit, then
 the real-S3 integration tests (above; `integration-aws.yml`, called from `release.yml`), and only if both pass does
 the workflow tag it. Releases are frequent, so the benchmarks run only in a release with **`benchmark`** ticked (about
-35 minutes more; the maintainer, 2026-12-21): then the release goes ahead only if, once `gate.json` enforces, no
+12 minutes more in CodeBuild; the maintainer, 2026-12-21): then the release goes ahead only if, once `gate.json` enforces, no
 benchmark is slower than on the last release's binary, timed beside it (the gate, above). A release with benchmarks
 that is meant to be slower is run with `accept-slower` set to the reason; its release notes then name the slower
 benchmarks and give that reason. Leave it empty otherwise. GoReleaser then builds the binaries, archives and

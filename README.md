@@ -15,12 +15,14 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 ## Highlights
 
 - **Many small objects, fast:** each object is mostly a round trip, and s3kor runs 256 at once by default (`-c`).
+- **Huge objects, fast:** up to 20 parts of one object at once, or 64 for a copy inside S3, which copied 5.5 GiB in about
+  2 seconds ([Performance](#performance)).
 - **Large prefixes listed in parallel:** `cp`, `mv`, `rm`, `rb --force`, `sync` (both sides), `restore` and `du` list a large prefix by folder
   (or, without folders, by key range),
   up to 16 at once: `du` of 100,000 keys in 16 folders takes under 1 s rather than about 7 s
   ([Performance](#performance)).
 - **Memory stays bounded** in `cp`, whatever the bucket size or `-c`: objects stream, and part buffers are capped
-  (about 1 GB for downloads, 1.5 GB for uploads, at the default part size). See [Concurrency](#concurrency). `sync`
+  (about 1 GB for downloads, 1.5 GB for uploads, 1 GB with `--dest-profile`, at the default part size). See [Concurrency](#concurrency). `sync`
   and `compare` join the two sides as they list them rather than holding the destination's listing: about 12 MiB at a
   million destination objects, where holding it took 96 MiB (about 100 B an object). With `--delete` or in `compare`
   they also hold what only the destination has ([Memory and key order](#memory-and-key-order---no-merge-join)).
@@ -81,8 +83,26 @@ Fast AWS S3 command line tools built in [Go](https://golang.org/) using multipar
 [s5cmd](https://github.com/peak/s5cmd)'s best was 5.5 s. At their default settings, now 256 workers each, s3kor is
 faster too: 4.8 s against 6.3 s.
 
-**Larger objects:** s3kor and s5cmd are level, all about twice as fast as the aws CLI: the link is full, so the
-setting makes little difference.
+**Larger objects:** over a home connection, s3kor and s5cmd are level, all about twice as fast as the aws CLI: the link
+is full, so the setting makes little difference.
+
+**One huge object, close to the bucket:** from v0.31.2, one large object has more parts in flight at once. Against
+s3kor v0.31.1, not another tool:
+
+| One object | v0.31.1 | v0.31.2 | Peak memory |
+|---|---:|---:|---:|
+| 5.5 GiB, S3 to S3 | 65.5 s | **2.2 s** | under 40 MiB |
+| 4 GiB upload | 11.3 s | **3.8 s** | 88 to 213 MiB |
+| 4 GiB download | 9.6 s | **3.6 s** | 87 to 158 MiB |
+| 4 GiB, S3 to S3 with `--dest-profile` | 24.0 s | **6.2 s** | 90 to 216 MiB |
+
+The first is copied inside S3, so your own link hardly matters. The others need a link that 5 parts at once don't fill,
+such as an EC2 instance's in the bucket's region; over a home connection expect little change. Medians of 3, each row
+from its own pull request's build taking turns with v0.31.1, on a 4 vCPU CodeBuild machine beside the buckets in
+ap-southeast-2. No disk is in the way: the upload is of an empty (sparse) file and the download goes to `/dev/null`
+(2026-12-31, pull requests
+[441](https://github.com/sethkor/s3kor/pull/441), [445](https://github.com/sethkor/s3kor/pull/445) and
+[446](https://github.com/sethkor/s3kor/pull/446)).
 
 **Small objects between two profiles:** `cp -r` with `--dest-profile` copied 1,000 objects of 1 KiB between two buckets
 in 0.52 s, against 0.82 s on v0.31.0, by keeping more idle connections for reuse. Measured beside the buckets (CodeBuild
@@ -790,8 +810,8 @@ downloads the same way, up to `-c` objects at once.
 
 One large object, or a few, would leave most of that room idle, so a large download or upload that starts while less than
 half of it is taken gets more parts at once, up to 20, for as long as it runs. The other half is left for objects that start
-later, and the memory limits here stay as they are. In AWS, beside the bucket, one 4 GiB object downloaded in 3.2 s with 20
-parts at once and 9.4 s with 5, and uploaded in 4.2 s and 11.6 s; 40 was no faster. On a slower link that 5 parts already
+later, and the memory limits here stay as they are. In AWS, beside the bucket, one 4 GiB object downloaded in 3.6 s with 20
+parts at once and 9.6 s with 5, and uploaded in 3.8 s and 11.3 s; in a sweep, 40 was no faster than 20. On a slower link that 5 parts already
 fill it changes nothing. It is 5 as before with `--max-bandwidth`, at `-c 1` or 2 (or 3, for uploads), for uploads with a
 `--part-size` over about 35 MiB, and for uploads of fewer than 10 parts.
 
@@ -1387,7 +1407,7 @@ the flag has no effect, s3kor says so on stderr (unless the output is silent).
 
 ### Supports different AWS account credentials for source and destination buckets
 
-If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 20 at once for one object, and all the objects share a budget of 500 MiB of parts, or 5 parts where those are larger ([Concurrency](#concurrency)). An object up to the multipart threshold is copied whole instead, up to `--concurrent` at once, and held in memory twice over while it uploads, so these share a budget of 512 MiB ([Concurrency](#concurrency)); with a `--multipart-threshold` over 256 MiB, an object larger than that is copied with no other of these beside it, and holds twice its size, briefly about three times.  This relies on GO garbage collector to tidy things up promptly which doesn't always happen.  Some further optimizations are WIP but expect this operation to consume a bit of memory.
+If you ever need to copy objects to an account which you don't own and need a seperate set of AWS credentials to access it, s3kor is perfect for the job.  For S3 to S3 with different AWS credentials, objects must be downloaded from the source first and then uploaded.  To cater for large objects and to limit memory usage this is done in parts of 5 MiB (or `--part-size`; larger for objects over about 48.8 GiB, to stay within S3's 10,000 parts: about 524 MiB at 5 TiB), up to 20 at once for one object, and all the objects share a budget of 500 MiB of parts, or 5 parts where those are larger ([Concurrency](#concurrency)). An object up to the multipart threshold is copied whole instead, up to `--concurrent` at once, and held in memory twice over while it uploads, so these share a budget of 512 MiB ([Concurrency](#concurrency)); with a `--multipart-threshold` over 256 MiB, an object larger than that is copied with no other of these beside it, and holds twice its size, briefly about three times. The parts' memory is used again for later parts; what the objects copied whole held is freed by Go's garbage collector, which can lag, so expect a copy of many objects to use more memory than its budgets.
 
 ### Progress Bar Behaviour
 `cp`'s size bar follows a large object's parts as they move: uploads and downloads of objects over 5 MiB, server-side S3 to S3 copies of objects over 5 GiB, and every S3 to S3 copy with `--dest-profile`. Smaller objects move it once each is done. A part already moved stays on the bar if its object then fails, so after failures the bar can show more than was copied; the summary counts finished objects only. `sync` shows only the files bar.

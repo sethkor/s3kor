@@ -31,7 +31,7 @@ on:
         required: true
         type: string
       benchmark:
-        description: "Run the real-S3 benchmarks and their gate too, and attach benchmarks.json (about 35 minutes more)"
+        description: "Run the real-S3 benchmarks and their gate too, and attach benchmarks.json (about 12 minutes more)"
         required: false
         type: boolean
         default: false
