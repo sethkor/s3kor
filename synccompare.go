@@ -10,8 +10,8 @@ import (
 	"github.com/sethkor/s3kor/internal/checksum"
 )
 
-// compareMode is how sync decides whether a source differs from its destination (README: Choosing what sync copies,
-// https://github.com/sethkor/s3kor/issues/116).
+// compareMode is how sync decides whether a source differs from its destination (docs/commands/sync.md, Choosing what sync
+// copies, https://github.com/sethkor/s3kor/issues/116).
 type compareMode int
 
 const (
@@ -127,7 +127,7 @@ func (c *contentChecker) fellBack(name, why string, sizeOnly bool) {
 	}
 	c.warn.Do(func() {
 		c.rep.note(fmt.Sprintf("--checksum: %s can't be compared by content (%s); it and any others like it are "+
-			"compared by %s instead (README: Comparing with --checksum)", name, why, instead))
+			"compared by %s instead (docs/commands/sync.md, Comparing with --checksum)", name, why, instead))
 	})
 }
 

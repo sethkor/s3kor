@@ -21,7 +21,7 @@ import (
 //   - those a local path cleans to one file (a//b and a/b, x/../a), and those joinKey makes one key (/a and a);
 //   - in a folder that ignores case (macOS's and Windows's by default), those that differ only in case, and on Windows in
 //     trailing dots or spaces (a. and a). Keys that differ only in Unicode normalisation (é as one code point or two),
-//     which macOS stores as one file too, aren't seen as one (the README says so).
+//     which macOS stores as one file too, aren't seen as one (docs/commands/cp.md says so).
 //
 // mv holds every destination for the whole run (every), and compares local ones as localClaim folds them everywhere,
 // which on Linux refuses a few moves that were safe. That is about 100 bytes and both names for each object, more than cp

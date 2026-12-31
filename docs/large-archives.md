@@ -8,8 +8,8 @@ s3kor cp -r s3://src-bucket/ --tar s3://dest-bucket/src.tar --tar-split 1TiB --t
 ```
 
 This page is about choosing the size, how much memory it takes, how long it runs, and getting the data back. The flags
-that `--tar` to S3 takes are in the README's
-[Archiving to S3](../README.md#archiving-to-s3---tar-s3bucketkey), and all of them work with `--tar-split`.
+that `--tar` to S3 takes are in
+[Archiving to S3](archiving.md#archiving-to-s3---tar-s3bucketkey), and all of them work with `--tar-split`.
 
 **In short:** use `--tar-split 1TiB` on a machine with 2 GiB of memory to spare, in the source bucket's Region, and read
 on only if that doesn't suit.
@@ -144,7 +144,7 @@ link. Small objects are slower still: each is a request of its own.
 - **Run it in the source bucket's Region,** on EC2 for example: the data passes through the machine that runs s3kor, so
   anywhere else you pay for the transfer out of AWS as well as waiting for it.
 - **Credentials have to last.** A run of hours outlives a session's token: see
-  [Long runs and expiring credentials](../README.md#long-runs-and-expiring-credentials).
+  [Long runs and expiring credentials](permissions.md#long-runs-and-expiring-credentials).
 - **Run several at once** to go faster, each with a range of the keys and a name of its own, on one machine or several.
   Each makes its own set, with its own index:
 
@@ -221,7 +221,7 @@ s3kor cat s3://dest-bucket/src-00031.tar | tar -xf - 'logs/2026/08/31/host-7.gz'
 
 That names the archive the key would be in (from a directory bucket, perhaps several); its manifest says whether the key
 really is. For a set in `GLACIER` or
-`DEEP_ARCHIVE`, [restore](../README.md#restore-archived-objects---restore) that archive first. The index and the
+`DEEP_ARCHIVE`, [restore](commands/restore.md) that archive first. The index and the
 `--tar-manifest` manifests are always in `STANDARD` (in a directory bucket, its own class), so you can look without restoring anything.
 
 ## The index

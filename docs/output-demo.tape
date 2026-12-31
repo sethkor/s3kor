@@ -1,4 +1,4 @@
-# The README's Output demo (docs/output-demo.gif), recorded with vhs (https://github.com/charmbracelet/vhs):
+# docs/output.md's demo (docs/output-demo.gif), recorded with vhs (https://github.com/charmbracelet/vhs):
 #
 #   vhs docs/output-demo.tape
 #

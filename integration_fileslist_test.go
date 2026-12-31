@@ -174,7 +174,7 @@ func TestIntegrationFilesFrom(t *testing.T) {
 		}
 	})
 
-	// README's retry: the failed objects of a JSON report, relative to the source, are the next run's list.
+	// docs/filters.md's retry: the failed objects of a JSON report, relative to the source, are the next run's list.
 	t.Run("retry what failed", func(t *testing.T) {
 		bucket := newBucket(t, false)
 		putFixture(t, bucket, "p/")

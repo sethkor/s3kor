@@ -14,9 +14,9 @@ import (
 // DefaultConcurrent is the default for rm's and ls's --concurrent flag, and DefaultTransferConcurrent cp's and sync's:
 // how many objects or files s3kor works on at once. Each one holds at least one open file descriptor (a network
 // connection, plus the local file for cp and sync to or from disk), so it is bounded by the process's open file limit
-// (ulimit -n; capConcurrent); see the README. A copy of many small objects is mostly round trips, so it keeps getting
+// (ulimit -n; capConcurrent); see docs/concurrency.md. A copy of many small objects is mostly round trips, so it keeps getting
 // faster well past 30 at once (sethkor/s3kor#73 measured 2.5 times faster at 100 than at 30). 256 is s5cmd's default
-// worker count, which made it faster than s3kor's old 100 on many small objects (README, Performance); the part caps
+// worker count, which made it faster than s3kor's old 100 on many small objects (docs/performance.md); the part caps
 // (maxDownloadParts, maxLargeUploads) keep memory bounded for large ones however high it goes.
 const (
 	DefaultConcurrent         = 30
@@ -53,7 +53,7 @@ func concurrentFlag(cmd *kingpin.CmdClause, def int, help string) *int {
 func parallelListingFlag(cmd *kingpin.CmdClause) *bool {
 	return cmd.Flag("parallel-listing", "List a large prefix by several folders or key ranges at once; "+
 		"--no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order "+
-		"(README: Concurrency)").Default("true").Bool()
+		"(docs/concurrency.md)").Default("true").Bool()
 }
 
 // maxServerSideCopies caps the server-side copies in flight of an S3 to S3 copy with the same credentials: 1,000
@@ -72,7 +72,7 @@ func serverSideCopies(threads int) int {
 var openFileLimit = readOpenFileLimit
 
 // capConcurrent returns n, or less if n would come near the open file limit: at most 80% of limit, which leaves room
-// for the files and connections s3kor holds besides its workers (README, Concurrency). A limit of 0 is unknown or
+// for the files and connections s3kor holds besides its workers (docs/concurrency.md). A limit of 0 is unknown or
 // unlimited, and caps nothing.
 func capConcurrent(n int, limit uint64) int {
 	if limit == 0 {

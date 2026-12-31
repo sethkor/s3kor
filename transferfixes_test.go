@@ -530,7 +530,7 @@ func TestTarRenameFails(t *testing.T) {
 	}
 }
 
-// A source with nothing but its own top folder's marker has nothing under it: exit 2, as the README says.
+// A source with nothing but its own top folder's marker has nothing under it: exit 2, as docs/archiving.md says.
 func TestTarOnlyTopMarker(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.tar")
 	cp, err := NewTarCopier(false, "s3://bucket/", path, "", 2, nil,

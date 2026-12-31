@@ -67,7 +67,7 @@ func keyListFlagsFor(cmd *kingpin.CmdClause, more string) *keyListFlags {
 	f := &keyListFlags{}
 	cmd.Flag("files-from", "Work on the keys that FILE lists (- for stdin), and on nothing else: one per line, each "+
 		"relative to the source, * and ? part of the key. An empty list does nothing. "+more+
-		"(README: Working from a list of keys)").PlaceHolder("FILE").SetValue(keyListFile{&f.file})
+		"(docs/filters.md, Working from a list of keys)").PlaceHolder("FILE").SetValue(keyListFile{&f.file})
 	cmd.Flag("from0", "The --files-from list has a NUL after each key rather than a newline, so a key can have "+
 		"newlines in it.").BoolVar(&f.nul)
 	return f

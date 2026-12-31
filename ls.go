@@ -7,7 +7,7 @@ var (
 		"not the objects: when each started, its storage class, parts, "+
 		"size so far, upload ID and key").Default("false").Bool()
 	lsLong = ls.Flag("long", "Before each key, its modification time (UTC), size in bytes and storage class, with tabs between "+
-		"(README: List); without an S3 URL, each bucket's creation date and Region").Short('l').Default("false").Bool()
+		"(docs/commands/ls.md); without an S3 URL, each bucket's creation date and Region").Short('l').Default("false").Bool()
 	lsHumanize = ls.Flag("humanize", "With --long, sizes in binary units (KiB, MiB, GiB), rather than bytes").Default("false").Bool()
 	lsFolders  = ls.Flag("folders", "List one level only: the folders directly under the prefix, each ending in /, and the "+
 		"objects beside them").Default("false").Bool()
@@ -15,7 +15,7 @@ var (
 		"beside the first (never more than 16).")
 	lsParallelListing = ls.Flag("parallel-listing", "List a large prefix by several key ranges at once, still printed in key "+
 		"order; --no-parallel-listing lists one page at a time instead, for a store that doesn't list keys in byte order "+
-		"(README: Concurrency)").Default("true").Bool()
+		"(docs/concurrency.md)").Default("true").Bool()
 	lsPath   = optionalArg(ls.Arg("S3Uri", "S3 URL. Without one, ls lists your buckets."))
 	lsSelect = selectFlagsFor(ls)
 )

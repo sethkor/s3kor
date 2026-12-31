@@ -169,7 +169,7 @@ func (cp *BucketCopier) keepFile(path string, srcSize int64, srcTime time.Time) 
 // ConditionalRequestConflict (another write of the key in flight at once) fails the object, with a message saying so.
 // A write that succeeded but whose response was lost is retried by the SDK and refused with 412, so it counts as kept
 // though it was written: only the count is wrong, and it can't be told from another writer, so it is accepted
-// (https://github.com/sethkor/s3kor/issues/140; the README says so).
+// (https://github.com/sethkor/s3kor/issues/140; docs/transfer-flags.md says so).
 func (cp *BucketCopier) writeOnce(key string, sourceCondition bool, write func(ifNoneMatch *string) error) (kept bool,
 	err error) {
 	if !cp.overwrite.noClobber {

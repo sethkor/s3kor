@@ -583,7 +583,7 @@ func TestSyncDeleteDownload(t *testing.T) {
 		}
 		ops := map[op]int{}
 		for _, ev := range rec.events {
-			// A skip changes nothing either way, so it carries no dry_run (the README's dry_run row).
+			// A skip changes nothing either way, so it carries no dry_run (docs/output.md's dry_run row).
 			if ev.dryRun == (ev.op == opSkip) {
 				t.Errorf("event %+v: want only a copy or delete marked as a dry run", ev)
 			}
@@ -1227,8 +1227,8 @@ func TestSyncDeleteS3ToS3(t *testing.T) {
 }
 
 // https://github.com/sethkor/s3kor/issues/146: sync --delete --dry-run between buckets, as --output=json writes it.
-// The copy and the delete it would do carry dry_run; the skip, which changes nothing either way, doesn't (the README's
-// dry_run row). Nothing is copied or deleted.
+// The copy and the delete it would do carry dry_run; the skip, which changes nothing either way, doesn't
+// (docs/output.md's dry_run row). Nothing is copied or deleted.
 func TestSyncDeleteS3ToS3DryRunJSON(t *testing.T) {
 	const old, newer = "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"
 	stub := &bucketsStub{buckets: map[string][]stubObject{

@@ -174,7 +174,7 @@ func (f ruleFlag) IsCumulative() bool { return true }
 func selectFlagsFor(cmd *kingpin.CmdClause) *selectFlags {
 	sf := &selectFlags{}
 	cmd.Flag("include", "Work on the keys or files that match PATTERN after all, even if an earlier --exclude "+
-		"left them out; repeatable, the last one that matches decides (README: Wildcards and filters).").
+		"left them out; repeatable, the last one that matches decides (docs/filters.md).").
 		PlaceHolder("PATTERN").SetValue(ruleFlag{sf: sf, include: true})
 	cmd.Flag("exclude", "Leave out the keys or files that match PATTERN; repeatable, the last --include or "+
 		"--exclude that matches decides.").PlaceHolder("PATTERN").SetValue(ruleFlag{sf: sf})
