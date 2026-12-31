@@ -2,13 +2,6 @@
 
 To move a bucket from one provider to another with `sync`, follow [Moving between providers](../moving-between-providers.md).
 
-Features available:
-
-- [X] Sync to S3
-- [X] Sync from S3
-- [X] Sync S3 to S3
-- [X] Copy S3 to S3 in another account with seperate credentials
-
 `sync` copies every source object or file except one whose destination has the same size and a modification time
 (Last-Modified on S3) that is newer or, unless both sides are S3, the same; or, from S3 to a local folder, a folder
 marker (an empty object whose key ends in `/`) whose folder already exists. `--size-only` or `--checksum` changes that
@@ -276,39 +269,32 @@ an end.
 
 ## Memory and key order (--no-merge-join)
 
-`sync` and `compare` compare the two sides as they list them, rather than holding either side's whole listing first.
-S3 lists keys in byte order, and a local folder is walked in that same order (`a.b` before `a/b`, as `.` sorts before
-`/`), so the two listings can be joined in one pass: each key is compared once both listings have reached it. Each
-side's first page decides how, as the parallel listing decides for `cp` ([Performance](../performance.md)): when it holds
-part of the keys and they fall in a few folders, the first level below the source and the destination is listed once
-on each side, then each folder either side has is joined by one of up to 16 workers (fewer if `-c` is lower), each
-listing that folder on both sides a page at a time by the folder's own prefix (or, where a policy refuses a folder's
-prefix, from the side's own). A worker with no folder left to take helps with one still being joined, by key range
-(below), so a few huge folders keep all of them busy. That goes on until at least 32 folders have been joined and 3 in
-4 of them prove small (under 100 keys), when the rest of the level is listed serially. When the first page holds part
-of the keys and they fall in no folder, the two sides are joined by key range (below), as they are when everything on
-both sides is in one folder and those keys fall in no folder inside it. Otherwise (small folders, few keys, `-c 1` or
-`--no-parallel-listing`) both sides are listed serially, a page at a time each. A local side walked serially has its
-next folders read ahead, up to 8 at once (fewer if `-c` is lower, none with `-c 1`).
-Memory is then a few pages per worker, whatever the size of the destination, and for a local side walked serially, the
-names and sizes of at most about 50,000 files and folders read ahead: at a million destination objects, S3 to S3, about
-12 MiB at its peak with 4 workers, where holding the destination's listing took 96 MiB; each further worker
-holds a few more pages.
+`sync` and `compare` join the two sides as they list them, rather than holding a whole listing first. S3 lists keys in byte order, and
+a local folder is walked in the same order (`a.b` before `a/b`, as `.` sorts before `/`), so each key can be compared once both
+listings have reached it.
 
-**By key range:** thousands of keys in one level are cut into ranges, each joined on both sides by one of the same
-workers. A worker with nothing to do takes the far part of a range being joined, at a guess made from its keys
-([Concurrency](../concurrency.md)), or where a folder begins if folders follow the keys, so every key is in exactly one
-range whatever the guesses, and no range waits for another. It takes a few more listing requests on each side than one
-page at a time. A key range's listing that fails fails the command, and so does a store that turns out not to list in
-byte order where two ranges meet. If the store ignores `start-after`, no more ranges are begun, and those that have
-joined nothing yet go to the range before where they can. It isn't used with `--start-after` or `--stop-at`, or where a
-local side holds a folder beside those files: both sides are then listed serially, or, inside the one folder, that
-level's keys a page at a time and its folders each on their own.
+Memory is therefore a few pages of keys for each worker, however large the destination: about 12 MiB at its peak for a million
+destination objects, S3 to S3 with 4 workers, where holding the listing took 96 MiB.
 
-A huge folder among several is split into ranges the same way, once it has given two pages and only while no other
-folder waits for a worker. It is left to its one worker with `--start-after` or `--stop-at`, where a local side's folder
-holds a folder of its own, or once a policy has refused a folder's own prefix. It is split at guesses made from its keys,
-not at the folders inside it.
+Each side's first page of keys decides how the work is shared among up to 16 workers (fewer if `-c` is lower):
+
+- **By folder,** where the keys fall in a few folders: each worker joins one folder on both sides. Once at least 32 have been
+  joined and 3 in 4 of them were small (under 100 keys), the rest of the level is joined serially.
+- **By key range,** where thousands of keys are in one level, the prefix's own or that of the one folder that holds everything. The
+  ranges are cut at guesses made from the keys, or where folders that follow them begin, and every key is in exactly one range
+  whatever the guesses. It takes a few more listing requests on each side.
+- **A huge folder among several** is cut into ranges too, once it has given two pages and no other folder waits for a worker.
+- **Serially,** one page at a time on each side, for everything else: small folders, few keys, `-c 1` or `--no-parallel-listing`. A
+  local side then has its next folders read ahead, up to 8 at once (fewer if `-c` is lower, none with `-c 1`), at most about
+  50,000 names.
+
+Ranges aren't used with `--start-after` or `--stop-at`, or where the local side has a folder beside the files. Nor is a huge
+folder cut into them once a policy has refused a folder's own prefix. A range's listing that fails fails the command. If the store
+ignores `start-after`, no more ranges are begun.
+
+Joining by folder asks for a level's folders with `/` as the delimiter. If an IAM policy refuses that, the command fails: give
+`--no-parallel-listing`. A policy that refuses only a folder's own prefix doesn't stop it: such folders are listed from the prefix
+you gave.
 
 Some memory still grows:
 
@@ -330,10 +316,10 @@ Some syncs hold the destination's whole listing in memory and look each source u
   (`P/` for the source's `p/`, on a file system that ignores case);
 - from a local source that isn't a folder.
 
-`--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order: without it, such
-a store fails the sync with "the listing's keys aren't in ascending order". Every key a listing reads is checked, but
-a listing that stops early (at the end of a folder, or at `--stop-at`) can't check the keys it never reads: give
-`--no-merge-join` for such a store rather than rely on the check, and `--no-parallel-listing` with it, as
-`--no-merge-join` alone lists each side in parallel, which needs key order as well ([Concurrency](../concurrency.md)).
-Neither flag implies the other: `--no-parallel-listing` alone still joins the two sides, as one listing each rather than folder by
-folder or by key range.
+`--no-merge-join` asks for that too, for an S3-compatible store that doesn't list keys in byte order. Without it, such a store fails the
+sync with "the listing's keys aren't in ascending order". Don't rely on that check: it sees only the keys that a listing reads, and
+one can stop early (at the end of a folder, or at `--stop-at`).
+
+Give `--no-parallel-listing` as well for such a store. Neither flag implies the other: `--no-merge-join` alone still lists each side
+in parallel, which needs key order too, and `--no-parallel-listing` alone still joins the two sides, as one listing each
+([Concurrency](../concurrency.md#listing-one-page-at-a-time)).

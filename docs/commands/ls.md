@@ -22,7 +22,7 @@ the whole list, so with none set `ls` asks `us-east-1`; AWS GovCloud (US) and Ch
 set one of their own Regions ([Tested with](../../README.md#tested-with)). Directory buckets (S3 Express One Zone) aren't in the list: S3
 lists those with a separate API and permission.
 
-You can list all versions if you like, the version id is outputted first:
+`--all-versions` lists every version, its version ID before the key.
 
 ```
       --[no-]all-versions   List all versions

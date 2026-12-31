@@ -10,7 +10,10 @@
 
 **Up to 13 times faster than the aws CLI** on buckets of many small objects (11 times at the default settings; see [Performance](docs/performance.md)).
 
-Fast AWS S3 command line tools built in [Go](https://golang.org/) using multiparts and multiple threads for fast parallel actions like copy, list and remove to AWS S3 and S3-compatible storage.  Also supported is copying or syncing to a destination bucket with a separate set of credentials which is not a feature of the aws cli.  It follows the [aws cli s3](https://docs.aws.amazon.com/cli/latest/reference/s3/cp.html) commands (`cp`, `sync`, `rm`, `ls`) and their common flags, with a few new ones; see [Not supported yet](#not-supported-yet) for what it doesn't do.
+s3kor copies, syncs, lists, compares and deletes objects in Amazon S3 and S3-compatible storage, many at once. It's one binary,
+written in [Go](https://go.dev/). Its commands (`cp`, `sync`, `mv`, `rm`, `ls` and more) and their common flags follow
+[`aws s3`](https://docs.aws.amazon.com/cli/latest/reference/s3/)'s, with some of its own, such as a second set of credentials for the
+destination bucket. [Not supported yet](#not-supported-yet) says what it doesn't do.
 
 ## Highlights
 
@@ -52,9 +55,7 @@ larger objects, huge ones, listing and deleting. Every night `master` is timed a
 A read-only first check, once installed: `s3kor ls` lists your buckets, and `s3kor ls s3://<a bucket you can read>/`
 what's in one, without changing anything.
 
-Easiest way to install if you're on a Mac or Linux (amd64 or arm64)  is to use [Homebrew](https://brew.sh/)
-
-Type:
+On a Mac or Linux (amd64 or arm64), use [Homebrew](https://brew.sh/):
 
 ```
 brew update
@@ -88,7 +89,7 @@ winget install sethkor.s3kor
 
 `winget upgrade sethkor.s3kor` upgrades it.
 
-For other platforms take a look at the releases in Github.  I build binaries for:
+Or download a binary from the [releases](https://github.com/sethkor/s3kor/releases/latest):
 
 |OS            | Architecture                             |
 |:------------ |:---------------------------------------- |
@@ -96,7 +97,7 @@ For other platforms take a look at the releases in Github.  I build binaries for
 |Linux         | amd64, arm64, 386 (32 bit), arm (v6, v7) |
 |Windows       | amd64, arm64                             |
 
-Let me know if you would like a particular os/arch binary regularly built.
+For another platform, please raise an issue.
 
 ### Verifying a download
 
