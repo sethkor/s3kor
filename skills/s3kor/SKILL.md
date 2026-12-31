@@ -102,8 +102,9 @@ Show the user what would change, and get their go-ahead unless they've already a
 - `--output=json` gives a JSON object per line, the last one a summary, for `cp`, `mv`, `sync`, `rm`, `undelete`, `restore`, `ls`
   and `compare`. `ls` gives sizes and dates in it already, and refuses `--long` with it. `du` doesn't have it, and `head`
   always prints JSON.
-- On a big prefix, start with `du` or `ls --folders`: `ls` prints every key, in key order. After 0.31.2 it lists several key
-  ranges at once; on a store that doesn't list keys in byte order it can then fail: give `--no-parallel-listing`.
+- On a big prefix, start with `du` or `ls --folders`: `ls` prints every key, in key order. Where its
+  `--help` shows `--no-parallel-listing`, it lists several key ranges at once, and can fail on a store that doesn't list
+  keys in byte order: give that flag there.
 - To retry only what failed, make a list of the failed keys from the JSON `error` records and give it to `--files-from`,
   each without the source's prefix (README, "Working from a list of keys").
 - The default concurrency is already high. Lower `-c` if the machine struggles, or give `--max-bandwidth 20MB/s` (bytes, not

@@ -143,6 +143,19 @@ with itself, in the same place, before (v0.18.0) and after the change that lists
 
 The other two layouts above take as long as before.
 
+`ls` prints in key order, and listed one page at a time until it did so by key range
+(https://github.com/sethkor/s3kor/pull/449). Before and after that change, in the same place, median of 3, taking turns
+(2026-12-31):
+
+| Layout | Keys | Before | After |
+|---|---:|---:|---:|
+| 16 folders of 6,250 | 100,000 | 7.19 s | **1.04 s** |
+| 2 folders of 20,000 | 40,000 | 2.34 s | **0.82 s** |
+| 1 folder of 2,000, then 200 of 150 | 32,000 | 1.72 s | **0.48 s** |
+| No folders | 20,000 | 1.15 s | **0.55 s** |
+| 5,000 folders of 2 | 10,000 | 0.70 s | 0.42 s |
+| 1 folder of 2,000, then 3,000 of 1 | 5,000 | 0.41 s | 0.34 s |
+
 1,973 small objects, 37 MB:
 
 | Tool | Setting | Time | vs aws CLI |
