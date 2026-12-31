@@ -485,8 +485,8 @@ and its queued timeout 5, so the job waits at most 52 and sends `TestAWSBench` a
 the build time for its cleanup and its upload; a cancelled job's cleanup stops its build. Known limits: a by-hand
 run of every benchmark takes 18 to 20 minutes, so on a smaller project the slowest benchmarks may be cut short (the
 gate reports them as holes); and with no base (no release tag in the commit's history, or a base input that isn't a
-tag or commit here) the build compares against the newest `vX.Y.Z` tag, where GitHub's runner compares against nothing. Three repository
-variables (Settings → Secrets and variables → Actions → Variables) and one secret of the `aws-integration`
+tag or commit here) the build compares against the newest `vX.Y.Z` tag, where GitHub's runner compares against nothing.
+Three repository variables (Settings → Secrets and variables → Actions → Variables) and one secret of the `aws-integration`
 environment, the results bucket, a secret because its name holds the account ID (as `S3KOR_INTEGRATION_ROLE_ARN` is).
 A release reaches it only because release.yml passes it to the called workflow by name, as it does the role's ARN: a
 new CodeBuild setting kept as a secret needs the same.
