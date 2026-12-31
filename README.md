@@ -800,7 +800,7 @@ by asking `us-east-1`, which can't answer for AWS GovCloud (US) or China account
 Every command (`cp`, `mv`, `sync`, `rm`, `undelete`, `restore` and `ls`) takes `-c` or `--concurrent`, with a default of 256 for `cp`, `mv` and
 `sync` and 30 for `rm`, `undelete`, `restore` and `ls`. For `cp`, `mv` and `sync` it is the most objects or files copied at once; for `rm`, `undelete` and `sync --delete` to S3, the most delete
 requests (each of up to 1,000 objects) at once, which adapts to S3 (**Deletes**, below); for `restore`, the most RestoreObject requests at once. For `ls` it is the most
-key ranges of a large prefix listed at once, beside the first (never more than 16). The other commands list a large prefix in parallel too, by folder or by key range (below).
+key ranges of a large prefix listed at once, beside the first (never more than 16). Where `ls` lists one page at a time, it is how many pages are buffered. The other commands list a large prefix in parallel too, by folder or by key range (below).
 
 `-c` is the main tuning knob for a copy of many small objects: each one is mostly a round trip, so the copy keeps getting
 faster well past 100. Measured from S3 in us-east-1 to a Mac over a home connection (2026-12-18), each figure the
