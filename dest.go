@@ -160,7 +160,7 @@ func (rp *remoteCopy) copyPart(ctx context.Context, object types.Object, key, up
 			return types.CompletedPart{}, err
 		}
 	}
-	resp, err := rp.destSvc.UploadPart(ctx, &input) // sends that checksum, or the SDK's CRC32
+	resp, err := rp.destSvc.UploadPart(ctx, &input) // with that checksum, the SDK's CRC32 or none (remoteCopyObject)
 	if err != nil {
 		return types.CompletedPart{}, err
 	}

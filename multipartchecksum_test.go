@@ -101,8 +101,7 @@ func TestMultipartChecksums(t *testing.T) {
 
 	// Worked out by s3kor and sent before the body (partCRC64NVME), not by the SDK after it.
 	const partSum = "part, sum in the header x-amz-checksum-crc64nvme"
-	full := []string{"complete FULL_OBJECT: 2 CRC64NVME, 0 CRC32", "create CRC64NVME FULL_OBJECT",
-		partSum, partSum}
+	full := []string{"complete FULL_OBJECT: 2 CRC64NVME, 0 CRC32", "create CRC64NVME FULL_OBJECT", partSum, partSum}
 	// The transfer manager's: it completes an upload without its parts' CRC64NVME (fullChecksumClient).
 	fullManager := slices.Concat([]string{"complete FULL_OBJECT: 0 CRC64NVME, 0 CRC32"}, full[1:])
 	crc32 := []string{"complete : 0 CRC64NVME, 2 CRC32", "create CRC32 ", "part x-amz-checksum-crc32", "part x-amz-checksum-crc32"}
