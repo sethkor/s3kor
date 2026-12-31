@@ -398,31 +398,35 @@ renaming one starts its history again.
 The nightly runs' medians over time are published at <https://sethkor.github.io/s3kor/>
 ([issue 429](https://github.com/sethkor/s3kor/issues/429)): one chart for each benchmark, this build's median against
 the base binary's, and the newest night's ratios beside the gate's. It shows what the Trend column's 7 nights can't:
-a slow drift over weeks, or a step at one commit.
+a slow drift over weeks, or a step at one commit. Below them is the weekly [listing benchmark](#listing-benchmark):
+one chart for each layout, `du` on `master` against the newest release's, with `ls` and `compare` in its table.
 
 - **What builds it:** [bench-trend.yml](.github/workflows/bench-trend.yml), every six hours, runs
   [tools/benchtrend/update.sh](tools/benchtrend/update.sh): it adds each successful nightly run it doesn't hold yet
-  (the run's `benchmarks` artifact, so only nights where every benchmark was timed) to the history, and
-  [tools/benchtrend](tools/benchtrend) draws the page from it, as plain HTML and SVG with no outside script or font.
-  It deploys with GitHub Pages only when a night was added, on a push to `master` that changes the page's own files,
-  or by hand (**Actions → Benchmark trend → Run workflow**).
-- **Where the history lives:** in the page itself, as its `history.jsonl`, one line a night (the run, its date and
-  commit, the base, where it ran and each benchmark's two medians). Each run reads the published one back and
-  deploys it again with the new nights, so nothing is written to the repository, no job has `contents: write`, and
-  the history outlives the artifacts' 90 days. Each deploy also keeps it as the run's `bench-history` artifact (90
-  days; only one from a run whose deploy succeeded counts): if the page is gone (a 404), the next run starts from
-  the newest of those and deploys it again, and with neither from the last 30 nightly runs' artifacts. Any other
-  answer from the page, a page with fewer nights than that artifact, or a line of the history it can't read, fails
-  the run and deploys nothing, so a damaged history never replaces a good one.
-- **A run that fails with "fewer nights than artifact":** just after a deploy it can be Pages' cache still serving
-  the history from before it, and the next run passes. If it keeps failing, the published history really lost
-  nights. To bring them back, turn Pages off (the page then answers 404), run the workflow by hand (its build starts
-  from the artifact; its deploy fails), turn Pages on again and re-run that run's failed job. To accept the shorter
-  history instead, delete that `bench-history` artifact.
-- **Runs from another place aren't drawn.** The charts show the nights that ran where the newest one did (GitHub's
+  (the run's `benchmarks` artifact, so only nights where every benchmark was timed) and each weekly listing run (its
+  `benchmarks-listing` artifact, a failed run's too: a slower listing fails the run) to the histories, and
+  [tools/benchtrend](tools/benchtrend) draws the page from them, as plain HTML and SVG with no outside script or
+  font. It deploys with GitHub Pages only when a night or a week was added, on a push to `master` that changes the
+  page's own files, or by hand (**Actions → Benchmark trend → Run workflow**).
+- **Where the histories live:** in the page itself: `history.jsonl`, one line a night (the run, its date and commit,
+  the base, where it ran and each benchmark's two medians), and `listing.jsonl`, one line a week (the same, with each
+  layout's `ls`, `du` and `compare` medians). Each run reads the published ones back and deploys them again with the
+  new runs, so nothing is written to the repository, no job has `contents: write`, and they outlive the artifacts' 90
+  days. Each deploy also keeps both as the run's `bench-history` artifact (90 days; only one from a run whose deploy
+  succeeded counts): if the page is gone (a 404), the next run starts from the newest of those and deploys it again,
+  and with neither from the artifacts of the last 30 nightly and 30 weekly runs. Any other answer from the page, a
+  history with fewer entries than that artifact's, or a line it can't read, fails the run and deploys nothing, so a
+  damaged history never replaces a good one.
+- **A run that fails with "fewer than artifact":** just after a deploy it can be Pages' cache still serving the
+  history from before it, and the next run passes. If it keeps failing, the published history really lost entries. To
+  bring them back, turn Pages off (the page then answers 404), run the workflow by hand (its build starts from the
+  artifact; its deploy fails), turn Pages on again and re-run that run's failed job. To accept the shorter history
+  instead, delete every `bench-history` artifact that holds more entries than the page, not only the one named: the
+  next run compares with the newest one left.
+- **Runs from another place aren't drawn.** The charts show the nights (and the weeks) that ran where the newest one did (GitHub's
   runners, or the same CodeBuild project), as the Trend column counts them; the page says how many it left out, and
-  they stay in `history.jsonl`.
-- **Not on the page:** by-hand and release runs, failed nights, and the listing benchmark.
+  they stay in the history.
+- **Not on the page:** by-hand, release and push runs, and failed nights.
 - **Pages' settings** (the repository's, set once): **Settings → Pages → Source: GitHub Actions**. The
   `github-pages` environment GitHub then makes deploys only from `master`.
 - **To see the page before a change merges:** `S3KOR_TREND_URL=https://sethkor.github.io/s3kor/
