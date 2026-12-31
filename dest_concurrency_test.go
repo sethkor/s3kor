@@ -148,22 +148,7 @@ func TestDestProfileSmallObjectsMemoryBounded(t *testing.T) {
 	rp := newRemoteCopier(cp)
 	rp.smallCopies = newPartSemaphore(atOnce * cp.sizes.smallCopySlots(size))
 
-	// Given its objects here rather than by a listing, so that rp's budget can be the test's.
-	var page []types.Object
-	for key := range sizes {
-		page = append(page, types.Object{Key: aws.String(key), Size: aws.Int64(size), ETag: aws.String(`"e"`)})
-	}
-	cp.srcObjects <- page
-	close(cp.srcObjects)
-	cp.wg.Add(1)
-	heap, err := peakHeap(func() error {
-		var failed error
-		go rp.remoteCopy()
-		for e := range cp.errors {
-			failed = errors.Join(failed, e)
-		}
-		return failed
-	})
+	heap, err := peakHeap(func() error { return startRemoteCopy(rp, sizes) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,24 +209,46 @@ func TestDestProfileSmallNotBehindLargeParts(t *testing.T) {
 	}
 }
 
-// One large object has remoteObjectParts parts in flight, and several share remoteCopySlots, however many -c allows
-// (https://github.com/sethkor/s3kor/issues/420). Each upload is held until as many are in flight as the test wants, and
-// a moment more, for one too many to show.
+// startRemoteCopy runs rp over objects given to it here rather than by a listing, so that rp's budgets can be the
+// test's.
+func startRemoteCopy(rp *remoteCopy, sizes map[string]int64) error {
+	var page []types.Object
+	for key, size := range sizes {
+		page = append(page, types.Object{Key: aws.String(key), Size: aws.Int64(size), ETag: aws.String(`"e"`)})
+	}
+	rp.srcObjects <- page
+	close(rp.srcObjects)
+	rp.wg.Add(1)
+	go rp.remoteCopy()
+	var failed error
+	for e := range rp.errors {
+		failed = errors.Join(failed, e)
+	}
+	return failed
+}
+
+// One large object has up to remoteObjectParts parts in flight, and several share partBuffers' slots, however many -c
+// allows (https://github.com/sethkor/s3kor/issues/420), and no more buffers are made than there are slots. Each upload is
+// held until as many are in flight as the test wants, and a moment more, for one too many to show.
 func TestDestProfileLargePartsAtOnce(t *testing.T) {
+	const fewSlots = 12
 	for _, tt := range []struct {
 		name                string
 		objects, concurrent int
 		parts               int64
+		slots               int
+		limited             bool // --max-bandwidth, too high to slow the test
 		want                int32
 	}{
-		{"one object", 1, DefaultTransferConcurrent, 30, remoteObjectParts},
-		{"one object, -c 1", 1, 1, 10, transferConcurrency},
-		{"many objects", 8, DefaultTransferConcurrent, 20, remoteCopySlots},
+		{"one object", 1, DefaultTransferConcurrent, 30, remoteCopySlots, false, remoteObjectParts},
+		{"one object, -c 1", 1, 1, 10, remoteCopySlots, false, transferConcurrency},
+		{"one object, --max-bandwidth", 1, DefaultTransferConcurrent, 10, remoteCopySlots, true, transferConcurrency},
+		{"many objects", 20, DefaultTransferConcurrent, 3, fewSlots, false, fewSlots},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sizes := map[string]int64{}
 			for i := range tt.objects {
-				sizes[fmt.Sprintf("large-%d", i)] = tt.parts * transferPartSize
+				sizes[fmt.Sprintf("large-%d", i)] = (tt.parts-1)*transferPartSize + 1 // the last part is one byte
 			}
 			var now, most atomic.Int32
 			full := newGate()
@@ -258,14 +265,22 @@ func TestDestProfileLargePartsAtOnce(t *testing.T) {
 				}
 				return stub.Do(r)
 			}))
+			if tt.limited {
+				cp.bandwidth = &bandwidth{}
+			}
+			rp := newRemoteCopier(cp)
+			rp.partBuffers = newPartSemaphore(tt.slots)
 			var err error
-			waitOrFail(t, func() { err = cp.copy() })
+			waitOrFail(t, func() { err = startRemoteCopy(rp, sizes) })
 			if err != nil {
 				t.Fatal(err)
 			}
 			checkUploaded(t, stub.uploaded(), "", sizes)
 			if got := most.Load(); got != tt.want || full.timedOut.Load() {
 				t.Errorf("%d parts at once, want %d", got, tt.want)
+			}
+			if got := len(rp.idleBuffers); got == 0 || got > int(tt.want) { // all that were made
+				t.Errorf("%d buffers made for %d parts at once", got, tt.want)
 			}
 		})
 	}

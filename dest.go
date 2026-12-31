@@ -38,6 +38,31 @@ func remotePartSlots(part int64) int {
 	return int(min((part+transferPartSize-1)/transferPartSize, remoteCopySlots/transferConcurrency))
 }
 
+// partBuffer gives a buffer of part bytes to a part that holds its slots of partBuffers: one an earlier part has finished
+// with, of any object, or else a new one. Buffers are only ever of whole parts, and only of the run's part size, the one
+// nearly every object has, are kept: a part gives its buffer back before its slots, so there are never more of them than
+// the slots allow. An object that needs larger parts (over about 48.8 GiB) has new ones.
+func (rp *remoteCopy) partBuffer(part int64) []byte {
+	if part == rp.sizes.partSize() {
+		select {
+		case buf := <-rp.idleBuffers:
+			return buf
+		default:
+		}
+	}
+	return make([]byte, part)
+}
+
+// keepBuffer gives buf, from partBuffer, to a later part.
+func (rp *remoteCopy) keepBuffer(buf []byte) {
+	if int64(len(buf)) == rp.sizes.partSize() {
+		select {
+		case rp.idleBuffers <- buf:
+		default:
+		}
+	}
+}
+
 // objectParts is how many parts of one object the copy has in flight at once: transferConcurrency for each
 // --concurrent thread, up to remoteObjectParts, and just those of one thread under --max-bandwidth, where more would
 // only share the limit.
@@ -49,12 +74,13 @@ func (rp *remoteCopy) objectParts() int {
 }
 
 // remoteCopy copies through this machine, for --dest-profile. Its memory has two bounds, by the size of the object:
-// partBuffers the parts in flight of objects over the multipart threshold (remotePartSlots), and smallCopies those of the
-// objects copied whole (smallCopySlots), so that small ones run at the full --concurrent. Both are taken holding a
+// partBuffers the parts in flight of objects over the multipart threshold (remotePartSlots), and smallCopies the
+// bytes of the objects copied whole (smallCopySlots), so that small ones run at the full --concurrent. Both are taken holding a
 // --concurrent thread, and nothing that holds either waits for a thread or for the other, so they can't deadlock.
 type remoteCopy struct {
 	*BucketCopier
 	partBuffers *partSemaphore
+	idleBuffers chan []byte // of partBuffers' parts, for the next ones (partBuffer)
 	smallCopies *partSemaphore
 }
 
@@ -79,7 +105,6 @@ func (rp *remoteCopy) copyParts(ctx context.Context, object types.Object, key, u
 		rp.partBuffers.release(slots)
 		atOnce.release(1)
 	}
-	var buffers sync.Pool // of part bytes, for the object's next parts
 	for i := range done {
 		atOnce.acquire(1)
 		rp.partBuffers.acquire(slots)
@@ -93,18 +118,14 @@ func (rp *remoteCopy) copyParts(ctx context.Context, object types.Object, key, u
 		wg.Go(func() {
 			defer release()
 			first := int64(i) * part
-			buf, ok := buffers.Get().(*[]byte)
-			if !ok {
-				b := make([]byte, min(part, size-first))
-				buf = &b
-			}
+			buf := rp.partBuffer(part)
 			var err error
-			// The last part is shorter, and may get another's buffer, or give a shorter one back once no part is left.
-			if done[i], err = rp.copyPart(ctx, object, key, uploadID, int32(i+1), first, (*buf)[:min(part, size-first)]); err != nil {
-				cancel(err) // and the buffer is dropped: a failed request may still be reading it
+			// The last part is shorter.
+			if done[i], err = rp.copyPart(ctx, object, key, uploadID, int32(i+1), first, buf[:min(part, size-first)]); err != nil {
+				cancel(err)
 				return
 			}
-			buffers.Put(buf)
+			rp.keepBuffer(buf)
 		})
 	}
 	wg.Wait()
@@ -368,6 +389,7 @@ func newRemoteCopier(cp *BucketCopier) *remoteCopy {
 	return &remoteCopy{
 		BucketCopier: cp,
 		partBuffers:  newPartSemaphore(remoteCopySlots),
+		idleBuffers:  make(chan []byte, remoteCopySlots),
 		smallCopies:  newPartSemaphore(smallUploadSlotsTotal),
 	}
 }
