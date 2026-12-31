@@ -126,7 +126,20 @@ base's{{if not .Enforce}}; for now the gate only warns{{end}}.</p>
 </div>
 {{end}}
 
-<h2>Every night</h2>
+{{if .OnDemand}}<h2>On demand</h2>
+<p class="note">These benchmarks aren't timed every night, only when someone runs them by hand on <code>master</code>:
+each row is that benchmark's newest result, and can be older than the night's above. They aren't gated. The numbers:
+<a href="ondemand.jsonl">ondemand.jsonl</a>.</p>
+<div class="card scroll">
+<table>
+<thead><tr><th>Benchmark</th><th class="n">This build</th><th class="n">Base</th><th class="n">Ratio</th><th>Date</th><th>Run</th><th>Commit</th><th>Compared with</th><th>Ran on</th></tr></thead>
+<tbody>
+{{range .OnDemand}}<tr><td><code>{{.Op}}</code></td><td class="n">{{.Build}}</td><td class="n">{{.Base}}</td><td class="n">{{.Ratio}}</td><td>{{.Date}}</td><td><a href="https://github.com/{{$.Repo}}/actions/runs/{{.Run}}">{{.Run}}</a></td><td><a href="https://github.com/{{$.Repo}}/commit/{{.Commit}}"><code>{{.Short}}</code></a></td><td>{{.BaseTag}}</td><td><code>{{.Place}}</code></td></tr>
+{{end}}</tbody>
+</table>
+</div>
+
+{{end}}<h2>Every night</h2>
 <p class="note">Median seconds, lower is faster. Each chart has its own scale, from zero.</p>
 <ul class="legend">
 <li><span class="key build"></span>This build</li>
@@ -188,7 +201,7 @@ They are in listing.jsonl.</p>{{end}}
 {{end}}
 <footer class="note">
 <p>Built by <a href="https://github.com/{{.Repo}}/blob/master/.github/workflows/bench-trend.yml">bench-trend.yml</a>
-from the nightly runs of
+from the nightly and by-hand runs of
 <a href="https://github.com/{{.Repo}}/actions/workflows/integration-aws.yml">Integration (AWS)</a> and the weekly
 runs of <a href="https://github.com/{{.Repo}}/actions/workflows/bench-listing.yml">Benchmark listing</a>.</p>
 </footer>
