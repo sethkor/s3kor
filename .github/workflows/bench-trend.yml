@@ -1,0 +1,98 @@
+# The benchmark trend page (CONTRIBUTING.md, "The trend page"; issue 429): the nightly benchmarks' medians over time,
+# one chart a benchmark, published with GitHub Pages.
+#
+# Every six hours it adds the successful nightly runs of integration-aws.yml it doesn't hold yet (their benchmarks
+# artifacts) to the history and, if that added any, builds the page and deploys it (tools/benchtrend/update.sh). Not
+# a job of integration-aws.yml: release.yml calls that workflow, and would have to grant it Pages' permissions. Not on
+# workflow_run, a trigger this repository keeps away from (integration-aws.yml's header), nor at one fixed time after
+# the nightly run, which starts hours late some nights: a run with nothing new costs under a minute.
+#
+# The history is the published page's own history.jsonl, read back over HTTPS and deployed again with the new nights:
+# nothing is written to the repository, so no job here has contents: write. Each deploy also keeps it as the
+# bench-history artifact (90 days): update.sh starts from it if the page is gone, deploying it again, and stops if the
+# page holds fewer nights than it.
+#
+# A push to master that changes the page's own files deploys too, and so does a run by hand (Actions → Benchmark
+# trend → Run workflow), whether or not there is a new night. It takes no AWS role and reads nothing but this
+# repository's Actions, so it runs on GitHub's runner with no environment but Pages' own.
+name: Benchmark trend
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/bench-trend.yml
+      - tools/benchtrend/**
+      - tools/benchgate/gate.json
+      - tools/benchgate/fetch-artifact.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, none cancelled, waiting or running (queue: max, as integration-aws.yml's benchmarks): a deploy is
+# never cut short, and a push's or a by-hand run's deploy isn't dropped for a later run with nothing new. If Pages
+# still serves the history from before the last deploy (its cache keeps a file some minutes; update.sh asks past it),
+# the run fails, deploying nothing, and the next one goes ahead.
+concurrency:
+  group: bench-trend
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'sethkor/s3kor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read # the nightly runs' benchmarks artifacts, and the last bench-history
+      contents: read
+    outputs:
+      deploy: ${{ steps.update.outputs.changed == 'true' || github.event_name != 'schedule' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # nothing here is worth a cache, and none is read back into a job that deploys
+      - name: Update the history and build the page
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The page's address as GitHub gives every project page; with a custom domain it redirects there.
+          export S3KOR_TREND_URL="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/"
+          tools/benchtrend/update.sh site
+      # Before the deploy, but update.sh reads it back only from a run that succeeded, so one whose deploy did.
+      - name: Keep the history
+        if: steps.update.outputs.changed == 'true' || github.event_name != 'schedule'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-history
+          path: site/history.jsonl
+          retention-days: 90
+      - name: Upload the page
+        if: steps.update.outputs.changed == 'true' || github.event_name != 'schedule'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      pages: write # the deploy
+      id-token: write # Pages checks the deploy comes from this workflow
+    steps:
+      - name: Deploy the page
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
