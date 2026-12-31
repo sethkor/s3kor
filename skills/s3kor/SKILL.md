@@ -8,8 +8,8 @@ description: Work with Amazon S3 or S3-compatible storage using the s3kor CLI - 
 s3kor is a fast S3 command line tool. Its commands look like `aws s3`'s, but don't assume that a flag or default is the same.
 
 1. Run `s3kor --version`, then `s3kor COMMAND --help` for each command you're about to use. **The installed help wins over
-   this page**, which may be newer. For more detail, search the [README](https://github.com/sethkor/s3kor#readme); it's
-   too long to read whole.
+   this page**, which may be newer. For more detail, read the command's page in
+   [docs/commands](https://github.com/sethkor/s3kor/tree/master/docs/commands).
 2. Not installed? Say so and point to the README's install steps. Don't install it unasked.
 3. s3kor uses the usual AWS credentials (`--profile`, environment, SSO). It handles objects, and making and removing buckets;
    for a bucket's policy, lifecycle, versioning or encryption, use something else.
@@ -106,6 +106,6 @@ Show the user what would change, and get their go-ahead unless they've already a
   `--help` shows `--no-parallel-listing`, it lists several key ranges at once, and can fail on a store that doesn't list
   keys in byte order: give that flag there.
 - To retry only what failed, make a list of the failed keys from the JSON `error` records and give it to `--files-from`,
-  each without the source's prefix (README, "Working from a list of keys").
+  each without the source's prefix ([Working from a list of keys](https://github.com/sethkor/s3kor/blob/master/docs/filters.md#working-from-a-list-of-keys---files-from)).
 - The default concurrency is already high. Lower `-c` if the machine struggles, or give `--max-bandwidth 20MB/s` (bytes, not
   bits; 0.30.0) to leave room on the link.

@@ -27,13 +27,14 @@ When they do open:
 - **Go that the linters accept:** `gofmt`-formatted, every error handled, and clean under golangci-lint
   (`.golangci.yml`). Fix a warning rather than silencing it; a `//nolint` says why on the same line.
 - **Compatible with `aws s3`:** where s3kor mirrors an `aws s3` command, its flags and output stay the same. A new or
-  changed flag goes in README.md in the same PR.
+  changed flag goes in the docs in the same PR: its command's page in [docs/commands](docs/commands/README.md), and the
+  page under `docs/` for its subject, if it has one. README.md stays short: an example or two for each command, and links.
 - **A new AWS call is in the IAM table:** a change that makes a new SDK call, or an existing one from a new command or
-  flag, updates README.md's [IAM permissions](README.md#iam-permissions) table (and its example policies, if the
+  flag, updates the [IAM permissions](docs/permissions.md#iam-permissions) table (and its example policies, if the
   call is one they cover) in the same PR.
 - **The agent skill stays true:** a change that makes a line of [skills/s3kor/SKILL.md](skills/s3kor/SKILL.md) wrong
   fixes it in the same PR, with the version a new feature comes in. `skill_test.go` checks only that its commands and
-  flags exist. Keep it to one page: `--help` and README.md have the rest.
+  flags exist. Keep it to one page: `--help` and the docs have the rest.
 - **CI must pass:** the tests on Linux, macOS and Windows, golangci-lint, govulncheck, the integration tests, CodeQL
   (`analyze`) and zizmor (on the workflows) are required to merge to `master`. OpenSSF Scorecard also runs, and
   `goreleaser`, the build a release makes, published nowhere: it isn't a required check, but a release needs it.
@@ -171,7 +172,7 @@ environment's variable `S3KOR_B2_READY` to `1`: a missing key then fails the tes
 down, or refusing requests past a daily cap, fails the run too, and a nightly run then skips its benchmarks.
 
 **Any two providers** (`tools/providertest.sh`): the same kind of move by hand, for a provider CI has no account with.
-It needs only an s3kor binary and a profile for each side (README, "Moving between providers"):
+It needs only an s3kor binary and a profile for each side ([Moving between providers](docs/moving-between-providers.md)):
 
 ```
 SEED_PROFILE=old-rw tools/providertest.sh s3kor old s3://OLD_BUCKET new s3://NEW_BUCKET
@@ -181,7 +182,7 @@ or, with the last two arguments left out, to a local folder. It uploads files of
 with `sync`, checks them against the originals, then deletes that prefix, every version, on both sides. With
 `SEED_PROFILE` (a profile that may write to the old bucket), `old` can be read-only. Its `info` lines show whether
 two `--no-clobber` uploads of one key at once can both write it. Use buckets that hold nothing you need, and add what
-passed to the README's table of moves tested.
+passed to that page's table of moves tested.
 
 **Real restores** (`awsrestore_test.go`) cost money, so they run only where the workflow asks for them. Each run
 uploads its own objects of a few bytes straight into an archive class (a PutObject with the storage class archives at
@@ -658,7 +659,7 @@ tools/benchrm.sh time TEST_BUCKET ./s3kor 100000                             # 3
 Versions follow [semver](https://semver.org/), where only a major version may break something from 1.0. For 0.x, where
 semver promises nothing, the rule here is that a minor version may and a patch version never does. The version number
 is the breaking-change signal, so there is no separate notice in the release notes. What a user has to do about a
-breaking change goes in the README.
+breaking change goes in the docs, on the page of what it changes (**Upgrading**).
 
 Releases come only from `master`, and only the repository owner makes one: **Actions → Release → Run workflow** on
 `master` with a version such as `v0.1.0`. A tag push on its own releases nothing, and the workflow refuses anyone

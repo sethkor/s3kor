@@ -306,8 +306,8 @@ func printedFlag(goos, name, value string) string {
 func shellQuote(s string) string { return quoteFor(runtime.GOOS, s) }
 
 // quoteFor is shellQuote for the platform goos. A " can't be quoted for every PowerShell: before 7.3 it passes one inside
-// an argument to a program unescaped, and escaping it here would break it from 7.3 on (README, Long runs and
-// expiring credentials).
+// an argument to a program unescaped, and escaping it here would break it from 7.3 on (docs/permissions.md,
+// Long runs and expiring credentials).
 func quoteFor(goos, s string) string {
 	symbols, quote := "-_./:@%+=,", `'\''`
 	if goos == "windows" {

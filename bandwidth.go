@@ -71,7 +71,7 @@ func maxBandwidthFlag(cmd *kingpin.CmdClause) *int64 {
 	v := new(rateValue)
 	cmd.Flag("max-bandwidth", "Use at most RATE of the link, in bytes per second, e.g. 20MB/s (powers of 1,024, as "+
 		"sizes are): one limit for the whole run, applied to what it uploads and to what it downloads separately "+
-		"(README: Limiting bandwidth)").PlaceHolder("RATE").SetValue(v)
+		"(docs/transfer-flags.md, Limiting bandwidth)").PlaceHolder("RATE").SetValue(v)
 	return (*int64)(v)
 }
 

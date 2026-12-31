@@ -368,7 +368,7 @@ func TestSmallCopySlots(t *testing.T) {
 			t.Errorf("smallCopySlots(%d) = %d, want %d", tt.size, got, tt.want)
 		}
 	}
-	// README, Concurrency: every object of up to 1 MiB at the default --concurrent.
+	// docs/concurrency.md: every object of up to 1 MiB at the default --concurrent.
 	if got := smallUploadSlotsTotal / (transferSizes{}).smallCopySlots(1<<20); got != DefaultTransferConcurrent {
 		t.Errorf("%d objects of 1 MiB at once, want %d", got, DefaultTransferConcurrent)
 	}

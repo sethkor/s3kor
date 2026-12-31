@@ -27,7 +27,7 @@ import (
 // followSymlinksFlag adds --follow-symlinks to cmd.
 func followSymlinksFlag(cmd *kingpin.CmdClause) *bool {
 	return cmd.Flag("follow-symlinks", "Follow the symbolic links in a local source folder: each is taken as the file "+
-		"or folder it points to, under its own name. Without it they are skipped, with a note (README: Symbolic links).").
+		"or folder it points to, under its own name. Without it they are skipped, with a note (docs/commands/sync.md, Symbolic links).").
 		Default("false").Bool()
 }
 

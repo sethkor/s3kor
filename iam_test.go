@@ -17,13 +17,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-// Keeping README's "IAM permissions" true to the code (https://github.com/sethkor/s3kor/issues/223).
+// Keeping docs/permissions.md's "IAM permissions" true to the code (https://github.com/sethkor/s3kor/issues/223).
 //
 // iamActions is every AWS API operation s3kor calls, with the IAM actions it can need, including those that only a
 // flag or the bucket brings (a version ID, tags, an ACL, SSE-KMS). TestIAMActionsCoverCalls fails when the code calls
-// an operation this table lacks, and TestIAMActionsInREADME when an action here is missing from README's IAM
+// an operation this table lacks, and TestIAMActionsInDocs when an action here is missing from the docs' IAM
 // permissions section, or that section names one that isn't here. So a new SDK call fails the tests until it is
-// added here, and its actions to README's table (which says which command and flag needs each).
+// added here, and its actions to the docs' table (which says which command and flag needs each).
 var iamActions = map[string][]string{
 	// s3kor's own calls.
 	"AbortMultipartUpload":    {"s3:AbortMultipartUpload"},
@@ -40,7 +40,7 @@ var iamActions = map[string][]string{
 	"GetObject":             {"s3:GetObject", "s3:GetObjectVersion", "kms:Decrypt"},
 	"GetObjectTagging":      {"s3:GetObjectTagging", "s3:GetObjectVersionTagging"},
 	"HeadBucket":            {}, // unsigned, to find a bucket's Region (common.go): no permission
-	// s3:ListBucket too: without it S3 answers a missing key with 403, not 404 (README).
+	// s3:ListBucket too: without it S3 answers a missing key with 403, not 404 (docs/permissions.md).
 	"HeadObject":           {"s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket"},
 	"ListBuckets":          {"s3:ListAllMyBuckets"},
 	"ListMultipartUploads": {"s3:ListBucketMultipartUploads"},
@@ -143,7 +143,7 @@ func TestIAMActionsCoverCalls(t *testing.T) {
 	}
 	for op, files := range called {
 		if _, ok := iamActions[op]; !ok {
-			t.Errorf("%s (called in %s) isn't in iamActions: add its IAM actions there, and to README's IAM "+
+			t.Errorf("%s (called in %s) isn't in iamActions: add its IAM actions there, and to the IAM "+
 				"permissions table", op, strings.Join(files, ", "))
 		}
 	}
@@ -164,30 +164,33 @@ func TestIAMActionsCoverCalls(t *testing.T) {
 	}
 }
 
-// iamAction is an IAM action as README writes it: s3:GetObject, kms:Decrypt, pricing:GetProducts. An ARN's s3::: and
+// iamAction is an IAM action as docs/permissions.md writes it: s3:GetObject, kms:Decrypt, pricing:GetProducts. An ARN's s3::: and
 // a wildcard's *Version don't match.
 var iamAction = regexp.MustCompile(`\b(?:s3|kms|pricing):[A-Z][A-Za-z]*`)
 
-// readmeIAMSection is README's "IAM permissions" section: from its heading to the next.
-func readmeIAMSection(t *testing.T) string {
+// iamDocs is the page that has the IAM permissions.
+const iamDocs = "docs/permissions.md"
+
+// iamSection is iamDocs' "IAM permissions" section: from its heading to the next.
+func iamSection(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile("README.md")
+	b, err := os.ReadFile(iamDocs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A Windows checkout may have CRLF line ends.
-	_, rest, ok := strings.Cut(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n### IAM permissions\n")
+	_, rest, ok := strings.Cut(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n## IAM permissions\n")
 	if !ok {
-		t.Fatal(`README.md has no "### IAM permissions" section`)
+		t.Fatalf(`%s has no "## IAM permissions" section`, iamDocs)
 	}
 	section, _, _ := strings.Cut(rest, "\n#")
 	return section
 }
 
-// README's IAM permissions section names every IAM action iamActions has, and no other: an action the code needs is
+// The docs' IAM permissions section names every IAM action iamActions has, and no other: an action the code needs is
 // documented, and one the docs ask for is one the code can need.
-func TestIAMActionsInREADME(t *testing.T) {
-	section := readmeIAMSection(t)
+func TestIAMActionsInDocs(t *testing.T) {
+	section := iamSection(t)
 	documented := map[string]bool{}
 	for _, a := range iamAction.FindAllString(section, -1) {
 		documented[a] = true
@@ -201,12 +204,12 @@ func TestIAMActionsInREADME(t *testing.T) {
 	for a, ops := range needed {
 		if !documented[a] {
 			slices.Sort(ops)
-			t.Errorf("README's IAM permissions don't mention %s, which %s can need", a, strings.Join(ops, ", "))
+			t.Errorf("%s's IAM permissions don't mention %s, which %s can need", iamDocs, a, strings.Join(ops, ", "))
 		}
 	}
 	for a := range documented {
 		if _, ok := needed[a]; !ok {
-			t.Errorf("README's IAM permissions name %s, which no operation in iamActions needs", a)
+			t.Errorf("%s's IAM permissions name %s, which no operation in iamActions needs", iamDocs, a)
 		}
 	}
 }

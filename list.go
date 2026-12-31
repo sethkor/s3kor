@@ -548,7 +548,7 @@ func (bl *BucketLister) List(versions bool) error {
 		}
 		return bl.writeErr
 	}
-	bl.keyOrder = true // ls prints in key order (README, ls)
+	bl.keyOrder = true // ls prints in key order (docs/commands/ls.md)
 	printed := make(chan struct{})
 	go func() {
 		defer close(printed)

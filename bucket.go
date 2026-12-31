@@ -36,7 +36,7 @@ func init() {
 	rbForce = rbCmd.Flag("force", "Empty the bucket first: delete every object, object version and delete marker, "+
 		"and abort its multipart uploads, as rm -r --all-versions --multi-part does").Default("false").Bool()
 	rbConcurrent = concurrentFlag(rbCmd, DefaultConcurrent, "With --force: for deletes, the most requests at once, starting at 3 and adapting to S3's "+
-		"throttling. A value below 16 also lists fewer folders or key ranges at once (README: Concurrency).")
+		"throttling. A value below 16 also lists fewer folders or key ranges at once (docs/concurrency.md).")
 	rbParallelListing = parallelListingFlag(rbCmd)
 	rbPath = rbCmd.Arg("S3Uri", "s3://bucket").Required().String()
 	// rb --force reports its deletes through rep, as rm does.

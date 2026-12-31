@@ -735,8 +735,8 @@ func awsFiles(t *testing.T, dir string) []string {
 	return got
 }
 
-// downloaded is where a sync from S3 into dir puts the objects under keyPrefix: it keeps each key's whole path (README,
-// "sync --delete"), where aws s3 sync, and s3kor's cp and mv, drop the source's prefix.
+// downloaded is where a sync from S3 into dir puts the objects under keyPrefix: it keeps each key's whole path
+// (docs/commands/sync.md, "Deleting with --delete"), where aws s3 sync, and s3kor's cp and mv, drop the source's prefix.
 func downloaded(dir, keyPrefix string) string {
 	return filepath.Join(dir, filepath.FromSlash(strings.TrimSuffix(keyPrefix, "/")))
 }

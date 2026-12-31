@@ -17,7 +17,7 @@ import (
 	"github.com/vbauerster/mpb/v8/decor"
 )
 
-// The output modes (--output). See newReporter and README "Output".
+// The output modes (--output). See newReporter and docs/output.md.
 const (
 	outputSilent  = "silent"  // nothing on stdout; errors on stderr
 	outputSummary = "summary" // the summary line only; the default when stdout isn't a terminal
@@ -610,11 +610,11 @@ func (p *prettyReporter) finish() {
 // jsonSchema is the version of --output=json's schema, in every line's "schema" field. It goes up whenever a script
 // reading the old output could now get a wrong answer: a field or op removed, a field's meaning or a count's scope
 // changed, a case moved to another reason, or a kind of record no longer written. New fields, ops and reasons for
-// cases not reported before keep it (README "JSON output").
+// cases not reported before keep it (docs/output.md, "JSON output").
 // 2: restore's records (v0.15.0 and PR 247, https://github.com/sethkor/s3kor/pull/247); every other command's output
-// is unchanged from 1 (README "Upgrading: schema 2").
+// is unchanged from 1 (docs/output.md, "Upgrading: schema 2").
 // 3: the summary of ls --all-versions, whose objects no longer counts delete markers, and failed, which counts each key of
-// a DeleteObjects that failed as a whole (README "Upgrading: schema 3").
+// a DeleteObjects that failed as a whole (docs/output.md, "Upgrading: schema 3").
 const jsonSchema = 3
 
 // jsonRecord is one line of --output=json: an object done (op is the objectEvent's), an object listed (op list), an

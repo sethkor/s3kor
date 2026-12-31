@@ -200,17 +200,17 @@ Flags:
                                  that rm selects, and delete no object
       --upload-id=ID             With --multi-part-only, abort the upload with
                                  this ID alone (ls --multi-part gives them)
-  -c, --concurrent=30            With -r, --all-versions or a wildcard: for
-                                 deletes, the most requests, each of up to 1,000
-                                 objects, at once, starting at 3 and adapting
-                                 to S3's throttling. A value below 16 also lists
-                                 fewer folders or key ranges at once (README:
-                                 Concurrency).
-      --[no-]parallel-listing    List a large prefix by several folders or key
-                                 ranges at once; --no-parallel-listing lists
-                                 one page at a time instead, for a store that
-                                 doesn't list keys in byte order (README:
-                                 Concurrency)
+  -c, --concurrent=30            With -r, --all-versions or a wildcard:
+                                 for deletes, the most requests, each of up
+                                 to 1,000 objects, at once, starting at 3 and
+                                 adapting to S3's throttling. A value below 16
+                                 also lists fewer folders or key ranges at once
+                                 (docs/concurrency.md).
+      --[no-]parallel-listing    List a large prefix by several folders or
+                                 key ranges at once; --no-parallel-listing
+                                 lists one page at a time instead, for a
+                                 store that doesn't list keys in byte order
+                                 (docs/concurrency.md)
       --version-id=ID            Delete this version of the object for good
                                  (or this delete marker: if it's the current
                                  version, the version before it becomes
@@ -219,7 +219,7 @@ Flags:
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -248,8 +248,8 @@ Flags:
                                  each relative to the source, * and ? part
                                  of the key. An empty list does nothing. A
                                  listed key that isn't there counts as deleted,
-                                 as S3 doesn't say. (README: Working from a list
-                                 of keys)
+                                 as S3 doesn't say. (docs/filters.md, Working
+                                 from a list of keys)
       --[no-]from0               The --files-from list has a NUL after each
                                  key rather than a newline, so a key can have
                                  newlines in it.
@@ -312,7 +312,7 @@ Flags:
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -390,8 +390,8 @@ Flags:
                                  upload ID and key
   -l, --[no-]long                Before each key, its modification time (UTC),
                                  size in bytes and storage class, with tabs
-                                 between (README: List); without an S3 URL,
-                                 each bucket's creation date and Region
+                                 between (docs/commands/ls.md); without an S3
+                                 URL, each bucket's creation date and Region
       --[no-]humanize            With --long, sizes in binary units (KiB, MiB,
                                  GiB), rather than bytes
       --[no-]folders             List one level only: the folders directly under
@@ -404,11 +404,11 @@ Flags:
                                  at once, still printed in key order;
                                  --no-parallel-listing lists one page at a time
                                  instead, for a store that doesn't list keys in
-                                 byte order (README: Concurrency)
+                                 byte order (docs/concurrency.md)
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -489,11 +489,11 @@ Flags:
                                  parts per thread, 200 in all; uploads of files
                                  over 5 MiB run at most 28 at once, smaller ones
                                  share 512 MiB.
-      --[no-]parallel-listing    List a large prefix by several folders or key
-                                 ranges at once; --no-parallel-listing lists
-                                 one page at a time instead, for a store that
-                                 doesn't list keys in byte order (README:
-                                 Concurrency)
+      --[no-]parallel-listing    List a large prefix by several folders or
+                                 key ranges at once; --no-parallel-listing
+                                 lists one page at a time instead, for a
+                                 store that doesn't list keys in byte order
+                                 (docs/concurrency.md)
       --sse=AES256|aws:kms       Specifies server-side encryption of the object
                                  in S3. Valid values are AES256 and aws:kms.
                                  Without it, the bucket's default encryption
@@ -551,11 +551,11 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
-      --[no-]follow-symlinks     Follow the symbolic links in a local source
-                                 folder: each is taken as the file or folder
-                                 it points to, under its own name. Without
-                                 it they are skipped, with a note (README:
-                                 Symbolic links).
+      --[no-]follow-symlinks     Follow the symbolic links in a local
+                                 source folder: each is taken as the file
+                                 or folder it points to, under its own name.
+                                 Without it they are skipped, with a note
+                                 (docs/commands/sync.md, Symbolic links).
       --tar=FILE                 With -r from S3: write the objects as
                                  one tar archive to FILE (- for stdout,
                                  or s3://bucket/key to upload it) instead of a
@@ -581,7 +581,7 @@ Flags:
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -605,18 +605,19 @@ Flags:
                                  the S3 listing stops there. Splits a job:
                                  --stop-at KEY on one run, --start-after KEY on
                                  the next.
-      --max-bandwidth=RATE       Use at most RATE of the link, in bytes per
-                                 second, e.g. 20MB/s (powers of 1,024, as sizes
-                                 are): one limit for the whole run, applied
-                                 to what it uploads and to what it downloads
-                                 separately (README: Limiting bandwidth)
+      --max-bandwidth=RATE       Use at most RATE of the link, in bytes
+                                 per second, e.g. 20MB/s (powers of 1,024,
+                                 as sizes are): one limit for the whole run,
+                                 applied to what it uploads and to what it
+                                 downloads separately (docs/transfer-flags.md,
+                                 Limiting bandwidth)
       --files-from=FILE          Work on the keys that FILE lists (- for
                                  stdin), and on nothing else: one per line,
                                  each relative to the source, * and ? part
                                  of the key. An empty list does nothing.
                                  A listed key that isn't there fails on its own,
-                                 and the others go ahead. (README: Working from
-                                 a list of keys)
+                                 and the others go ahead. (docs/filters.md,
+                                 Working from a list of keys)
       --[no-]from0               The --files-from list has a NUL after each
                                  key rather than a newline, so a key can have
                                  newlines in it.
@@ -681,11 +682,12 @@ Flags:
       --version-id=ID            Write this version of the object rather than
                                  its current one
       --[no-]force               Write to stdout even when it's a terminal.
-      --max-bandwidth=RATE       Use at most RATE of the link, in bytes per
-                                 second, e.g. 20MB/s (powers of 1,024, as sizes
-                                 are): one limit for the whole run, applied
-                                 to what it uploads and to what it downloads
-                                 separately (README: Limiting bandwidth)
+      --max-bandwidth=RATE       Use at most RATE of the link, in bytes
+                                 per second, e.g. 20MB/s (powers of 1,024,
+                                 as sizes are): one limit for the whole run,
+                                 applied to what it uploads and to what it
+                                 downloads separately (docs/transfer-flags.md,
+                                 Limiting bandwidth)
 
 Args:
   <S3Uri>  s3://bucket/key
@@ -742,11 +744,11 @@ Flags:
                                  parts per thread, 200 in all; uploads of files
                                  over 5 MiB run at most 28 at once, smaller ones
                                  share 512 MiB.
-      --[no-]parallel-listing    List a large prefix by several folders or key
-                                 ranges at once; --no-parallel-listing lists
-                                 one page at a time instead, for a store that
-                                 doesn't list keys in byte order (README:
-                                 Concurrency)
+      --[no-]parallel-listing    List a large prefix by several folders or
+                                 key ranges at once; --no-parallel-listing
+                                 lists one page at a time instead, for a
+                                 store that doesn't list keys in byte order
+                                 (docs/concurrency.md)
       --sse=AES256|aws:kms       Specifies server-side encryption of the object
                                  in S3. Valid values are AES256 and aws:kms.
                                  Without it, the bucket's default encryption
@@ -797,27 +799,28 @@ Flags:
       --[no-]delete              Once every copy has succeeded, delete what
                                  the destination has and the source doesn't,
                                  within the part of the destination the source
-                                 maps onto (README: Deleting with --delete).
-                                 Nothing is deleted if anything failed.
+                                 maps onto (docs/commands/sync.md, Deleting
+                                 with --delete). Nothing is deleted if anything
+                                 failed.
       --[no-]size-only           Copy only what differs in size from its
                                  destination, whatever the modification times
       --[no-]checksum            Compare same-sized pairs by content (an S3
                                  checksum or ETag, reading local files),
-                                 not modification times (README: Comparing with
-                                 --checksum)
+                                 not modification times (docs/commands/sync.md,
+                                 Comparing with --checksum)
       --[no-]skip-archived       Skip a source object S3 won't read until
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
-      --[no-]follow-symlinks     Follow the symbolic links in a local source
-                                 folder: each is taken as the file or folder
-                                 it points to, under its own name. Without
-                                 it they are skipped, with a note (README:
-                                 Symbolic links).
+      --[no-]follow-symlinks     Follow the symbolic links in a local
+                                 source folder: each is taken as the file
+                                 or folder it points to, under its own name.
+                                 Without it they are skipped, with a note
+                                 (docs/commands/sync.md, Symbolic links).
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -845,12 +848,13 @@ Flags:
                                  in key order; --no-merge-join holds the
                                  destination's whole listing in memory instead,
                                  for a store that doesn't list keys in order
-                                 (README: Memory and key order)
-      --max-bandwidth=RATE       Use at most RATE of the link, in bytes per
-                                 second, e.g. 20MB/s (powers of 1,024, as sizes
-                                 are): one limit for the whole run, applied
-                                 to what it uploads and to what it downloads
-                                 separately (README: Limiting bandwidth)
+                                 (docs/commands/sync.md, Memory and key order)
+      --max-bandwidth=RATE       Use at most RATE of the link, in bytes
+                                 per second, e.g. 20MB/s (powers of 1,024,
+                                 as sizes are): one limit for the whole run,
+                                 applied to what it uploads and to what it
+                                 downloads separately (docs/transfer-flags.md,
+                                 Limiting bandwidth)
       --max-delete=N             With --delete, delete nothing (and exit 1) if
                                  there are more than N to delete
 
@@ -906,11 +910,11 @@ Flags:
                                  The exit code still says whether they match.
   -c, --concurrent=30            Maximum number of objects to work on at once;
                                  --checksum compares at most 16 at once.
-      --[no-]parallel-listing    List a large prefix by several folders or key
-                                 ranges at once; --no-parallel-listing lists
-                                 one page at a time instead, for a store that
-                                 doesn't list keys in byte order (README:
-                                 Concurrency)
+      --[no-]parallel-listing    List a large prefix by several folders or
+                                 key ranges at once; --no-parallel-listing
+                                 lists one page at a time instead, for a
+                                 store that doesn't list keys in byte order
+                                 (docs/concurrency.md)
       --dest-profile=DEST-PROFILE  
                                  Destination bucket AWS credentials/config file
                                  profile to use if different from --profile
@@ -919,23 +923,23 @@ Flags:
                                  --checksum does; without it, pairs are compared
                                  by size alone
       --[no-]strict              With --checksum, a same-sized pair that can't
-                                 be compared by content (README: Comparing with
-                                 --checksum) is a failure, exit 2, rather than
-                                 the same by size alone
+                                 be compared by content (docs/commands/sync.md,
+                                 Comparing with --checksum) is a failure,
+                                 exit 2, rather than the same by size alone
       --[no-]merge-join          Compare the two sides as they are listed,
                                  in key order; --no-merge-join holds the
                                  destination's whole listing in memory instead,
                                  for a store that doesn't list keys in order
-                                 (README: Memory and key order)
-      --[no-]follow-symlinks     Follow the symbolic links in a local source
-                                 folder: each is taken as the file or folder
-                                 it points to, under its own name. Without
-                                 it they are skipped, with a note (README:
-                                 Symbolic links).
+                                 (docs/commands/sync.md, Memory and key order)
+      --[no-]follow-symlinks     Follow the symbolic links in a local
+                                 source folder: each is taken as the file
+                                 or folder it points to, under its own name.
+                                 Without it they are skipped, with a note
+                                 (docs/commands/sync.md, Symbolic links).
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -1062,15 +1066,15 @@ Flags:
                                  its multipart uploads, as rm -r --all-versions
                                  --multi-part does
   -c, --concurrent=30            With --force: for deletes, the most requests
-                                 at once, starting at 3 and adapting to S3's
-                                 throttling. A value below 16 also lists
-                                 fewer folders or key ranges at once (README:
-                                 Concurrency).
-      --[no-]parallel-listing    List a large prefix by several folders or key
-                                 ranges at once; --no-parallel-listing lists
-                                 one page at a time instead, for a store that
-                                 doesn't list keys in byte order (README:
-                                 Concurrency)
+                                 at once, starting at 3 and adapting to
+                                 S3's throttling. A value below 16 also
+                                 lists fewer folders or key ranges at once
+                                 (docs/concurrency.md).
+      --[no-]parallel-listing    List a large prefix by several folders or
+                                 key ranges at once; --no-parallel-listing
+                                 lists one page at a time instead, for a
+                                 store that doesn't list keys in byte order
+                                 (docs/concurrency.md)
 
 Args:
   <S3Uri>  s3://bucket
@@ -1129,15 +1133,15 @@ Flags:
                                  the prefix too: how many, and the size of their
                                  parts so far, which are billed, on lines of
                                  their own after the totals
-      --[no-]parallel-listing    List a large prefix by several folders or key
-                                 ranges at once; --no-parallel-listing lists
-                                 one page at a time instead, for a store that
-                                 doesn't list keys in byte order (README:
-                                 Concurrency)
+      --[no-]parallel-listing    List a large prefix by several folders or
+                                 key ranges at once; --no-parallel-listing
+                                 lists one page at a time instead, for a
+                                 store that doesn't list keys in byte order
+                                 (docs/concurrency.md)
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -1269,11 +1273,11 @@ Flags:
                                  parts per thread, 200 in all; uploads of files
                                  over 5 MiB run at most 28 at once, smaller ones
                                  share 512 MiB.
-      --[no-]parallel-listing    List a large prefix by several folders or key
-                                 ranges at once; --no-parallel-listing lists
-                                 one page at a time instead, for a store that
-                                 doesn't list keys in byte order (README:
-                                 Concurrency)
+      --[no-]parallel-listing    List a large prefix by several folders or
+                                 key ranges at once; --no-parallel-listing
+                                 lists one page at a time instead, for a
+                                 store that doesn't list keys in byte order
+                                 (docs/concurrency.md)
       --sse=AES256|aws:kms       Specifies server-side encryption of the object
                                  in S3. Valid values are AES256 and aws:kms.
                                  Without it, the bucket's default encryption
@@ -1318,7 +1322,7 @@ Flags:
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -1352,26 +1356,27 @@ Flags:
                                  it's restored (GLACIER, DEEP_ARCHIVE, an
                                  Intelligent-Tiering archive tier), with a note,
                                  rather than failing it (exit 1).
-      --[no-]follow-symlinks     Follow the symbolic links in a local source
-                                 folder: each is taken as the file or folder
-                                 it points to, under its own name. Without
-                                 it they are skipped, with a note (README:
-                                 Symbolic links).
+      --[no-]follow-symlinks     Follow the symbolic links in a local
+                                 source folder: each is taken as the file
+                                 or folder it points to, under its own name.
+                                 Without it they are skipped, with a note
+                                 (docs/commands/sync.md, Symbolic links).
       --version-id=VERSION-ID    Refused (exit 2): a move of one version would
                                  delete it for good. Run cp --version-id,
                                  then rm --version-id.
-      --max-bandwidth=RATE       Use at most RATE of the link, in bytes per
-                                 second, e.g. 20MB/s (powers of 1,024, as sizes
-                                 are): one limit for the whole run, applied
-                                 to what it uploads and to what it downloads
-                                 separately (README: Limiting bandwidth)
+      --max-bandwidth=RATE       Use at most RATE of the link, in bytes
+                                 per second, e.g. 20MB/s (powers of 1,024,
+                                 as sizes are): one limit for the whole run,
+                                 applied to what it uploads and to what it
+                                 downloads separately (docs/transfer-flags.md,
+                                 Limiting bandwidth)
       --files-from=FILE          Work on the keys that FILE lists (- for
                                  stdin), and on nothing else: one per line,
                                  each relative to the source, * and ? part
                                  of the key. An empty list does nothing.
                                  A listed key that isn't there fails on its own,
-                                 and the others go ahead. (README: Working from
-                                 a list of keys)
+                                 and the others go ahead. (docs/filters.md,
+                                 Working from a list of keys)
       --[no-]from0               The --files-from list has a NUL after each
                                  key rather than a newline, so a key can have
                                  newlines in it.
@@ -1501,16 +1506,16 @@ Flags:
                                  AWS Price List (needs pricing:GetProducts);
                                  never stops the restore
   -c, --concurrent=30            Maximum number of objects to work on at once.
-      --[no-]parallel-listing    List a large prefix by several folders or key
-                                 ranges at once; --no-parallel-listing lists
-                                 one page at a time instead, for a store that
-                                 doesn't list keys in byte order (README:
-                                 Concurrency)
+      --[no-]parallel-listing    List a large prefix by several folders or
+                                 key ranges at once; --no-parallel-listing
+                                 lists one page at a time instead, for a
+                                 store that doesn't list keys in byte order
+                                 (docs/concurrency.md)
       --version-id=ID            Restore this version of the object; without -r
       --include=PATTERN ...      Work on the keys or files that match PATTERN
                                  after all, even if an earlier --exclude left
                                  them out; repeatable, the last one that matches
-                                 decides (README: Wildcards and filters).
+                                 decides (docs/filters.md).
       --exclude=PATTERN ...      Leave out the keys or files that match PATTERN;
                                  repeatable, the last --include or --exclude
                                  that matches decides.
@@ -1539,8 +1544,8 @@ Flags:
                                  each relative to the source, * and ? part
                                  of the key. An empty list does nothing.
                                  A listed key that isn't there fails on its own,
-                                 and the others go ahead. (README: Working from
-                                 a list of keys)
+                                 and the others go ahead. (docs/filters.md,
+                                 Working from a list of keys)
       --[no-]from0               The --files-from list has a NUL after each
                                  key rather than a newline, so a key can have
                                  newlines in it.
