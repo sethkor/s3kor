@@ -27,8 +27,8 @@ const MinCopyPartSize int64 = 1024 * 1024 * 5
 const MaxCopyPartSize int64 = 1024 * 1024 * 1024 * 5
 
 // DefaultCopyPartSize is the default part size of a copy. S3 copies a part at about 100 MiB/s whatever its size, so a
-// copy's speed is how many it has in flight: 128 MiB parts, 64 at once, copied 5.5 GiB in 2 s, where 5 GiB parts took
-// 56 s (https://github.com/sethkor/s3kor/issues/422).
+// copy's speed is how many it has in flight: 128 MiB parts, 64 at once, copied 5.5 GiB in about 2 s, where 5 GiB parts
+// took 55 to 65 s (https://github.com/sethkor/s3kor/issues/422).
 const DefaultCopyPartSize int64 = 128 << 20
 
 // DefaultCopyConcurrency is how many parts of an object a copy has in flight without ExtraSlots.

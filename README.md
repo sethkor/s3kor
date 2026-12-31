@@ -1383,10 +1383,11 @@ If you ever need to copy objects to an account which you don't own and need a se
 
 ### S3 to S3 Large objects over 5GB
 Large objects S3 to S3 are supported. The copy happens inside S3, which copies each part at about 100 MiB/s whatever its
-size, so `s3kor` copies in parts of 128 MiB, up to 64 at once per object: 5.5 GiB took about 2 seconds between two buckets
-in one region, where the 5 GiB parts of earlier versions took about 56. Up to 5 of those are the object's own; the
-rest, up to 512, are shared by all the objects being copied (fewer where the open file limit is low). An object over about
-1.2 TiB is copied in larger parts, to stay within S3's 10,000. `--part-size` doesn't change these copies.
+size, so `s3kor` copies in parts of 128 MiB, up to 64 at once per object. Between two buckets in one region, 5.5 GiB took
+2.2 seconds, against 65 with the 5 GiB parts of v0.31.1 (medians of 3 in one run, 2026-12-31). Up to 5 parts at once are
+an object's own, and up to 59 more come from a pool of 512 that all the objects being copied share (a smaller one where
+the open file limit is low). An object over about 1.2 TiB is copied in larger parts, to stay within S3's 10,000.
+`--part-size` doesn't change these copies.
 
 ### ACL
 Sets the ACL for the object when the command is performed, which needs `s3:PutObjectAcl` ([IAM permissions](#iam-permissions)).  Only accepts values of `private`, `public-read`, `public-read-write`, `authenticated-read`, `aws-exec-read`, `bucket-owner-read` and `bucket-owner-full-control`
