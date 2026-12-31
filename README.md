@@ -87,6 +87,9 @@ setting makes little difference.
 **Deleting many objects:** `rm -r` deleted 100,000 objects in 38 s at its default settings, 8.7 times as fast as
 `aws s3 rm --recursive` ([below](#deleting-many-objects)).
 
+**Night by night:** every night `master` is timed against the newest release on real S3; each benchmark's medians
+over time are on the [benchmark trend page](https://sethkor.github.io/s3kor/).
+
 **Listing large prefixes:** a prefix whose keys sit in big folders lists about 8 times as fast as one page at a
 time, by listing its folders in parallel ([Concurrency](#concurrency)); with that change other layouts listed as fast
 as before (their differences below are within the spread between runs). `du` times, beside the buckets (CodeBuild in ap-southeast-2),
