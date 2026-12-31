@@ -444,9 +444,9 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 	} else {
 		// The modification time as the file is opened, for mv's check that it hasn't changed since (removeSource):
 		// the walk's could predate an edit made before the open, which is uploaded.
-		modTime := file.info.ModTime()
+		modTime, size := file.info.ModTime(), file.info.Size()
 		if info, err := f.Stat(); err == nil {
-			modTime = info.ModTime()
+			modTime, size = info.ModTime(), info.Size()
 		}
 		// Upload the file to S3.
 		input := cp.template
@@ -459,16 +459,18 @@ func (cp *BucketCopier) copyFile(file fileJob) {
 			input.StorageClass = tmtypes.StorageClass(cp.optimizeStorageClass(file.info.Size()))
 		}
 		parts := &partProgress{rep: cp.rep}
+		atOnce, lent := cp.lendUpload(size) // the size the transfer manager sizes its parts by
 		kept, err = cp.writeOnce(key, false, func(ifNoneMatch *string) error {
 			if _, err := f.Seek(0, io.SeekStart); err != nil { // a write again without the condition starts over
 				return err
 			}
 			input.IfNoneMatch = ifNoneMatch // on the PutObject, or the CompleteMultipartUpload of a file in parts
 			return cp.interruptible(key, func(ctx context.Context) error {
-				_, err := cp.uploadManager.UploadObject(ctx, &input, parts.listen)
+				_, err := cp.uploadManager.UploadObject(ctx, &input, parts.listen, withParts(atOnce))
 				return err
 			})
 		})
+		cp.largeUploads.release(lent)
 		closeErr := f.Close()
 
 		// One failure per object: a failed upload's Close error adds nothing, and a failed Close isn't done.
@@ -649,7 +651,7 @@ func (cp *BucketCopier) downloadObjects() func(object types.Object) {
 		var size, reported int64
 		var etag *string // the version read, which mv's delete of the source is conditional on
 		if large {
-			size, reported, etag, err = cp.downloadLarge(&downloadInput)
+			size, reported, etag, err = cp.downloadLarge(&downloadInput, aws.ToInt64(object.Size))
 		} else {
 			size, etag, err = downloadWhole(context.Background(), cp.svc, cp.source.Host, key, theFile)
 		}
@@ -709,10 +711,13 @@ const maxDownloadParts = 200
 // downloadLarge downloads an object over one part through the transfer manager and returns its size, how many of
 // its bytes it reported to cp.rep as progress, part by part, and the ETag of the version read (the transfer manager
 // pins every part to the first one's). The caller holds the object's downloadPartSlots of cp.downloadParts while it
-// runs.
-func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput) (size, reported int64, etag *string, err error) {
+// runs, and it takes more itself while they are idle (lendDownload). listed is the object's size in the listing, 0 if it
+// gave none.
+func (cp *BucketCopier) downloadLarge(in *transfermanager.DownloadObjectInput, listed int64) (size, reported int64, etag *string, err error) {
 	parts := &partProgress{rep: cp.rep}
-	out, err := cp.downloadManager.DownloadObject(context.Background(), in, parts.listen)
+	lent := cp.lendDownload(listed)
+	defer cp.downloadParts.release(lent)
+	out, err := cp.downloadManager.DownloadObject(context.Background(), in, parts.listen, withParts(transferConcurrency+lent))
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -752,6 +757,11 @@ func (p *partProgress) advance(total int64) {
 // listen is a transfer manager option that registers p for one call (the call's options are a copy).
 func (p *partProgress) listen(o *transfermanager.Options) {
 	o.ObjectProgressListeners.Register(p)
+}
+
+// withParts is a transfer manager option for one call: up to n parts at once.
+func withParts(n int) func(*transfermanager.Options) {
+	return func(o *transfermanager.Options) { o.Concurrency = n }
 }
 
 // wholeTarget is where downloadWhole writes: the download's file (a destFile, or an *os.File in tests).
@@ -925,6 +935,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 		c.SourceS3 = cp.svc
 		c.TagsRequired = cp.requireTags
 		c.FullChecksum = fullObjectChecksums(cp.destSvc, cp.dest.Host)
+		c.ExtraSlots = extraCopySlots(openFileLimit())
 	})
 
 	return func(object types.Object) {
@@ -1009,6 +1020,7 @@ func (cp *BucketCopier) copyObjects() func(object types.Object) {
 				var attempt atomic.Int64
 				return cp.interruptible(aws.ToString(copyInput.Key), func(ctx context.Context) error {
 					out, err := cm.CopyWithContext(ctx, &cmi, func(c *Copyer) {
+						c.PartSize = copyPartSize(size)
 						c.PartCopied = func(bytes int64) { parts.advance(attempt.Add(bytes)) }
 					})
 					if err == nil {
@@ -1138,10 +1150,12 @@ func (cp *BucketCopier) copyFileToS3() {
 			cp.rep.note(attrOutNote(cp.source.Path, "copied"))
 		} else {
 			cp.rep.found(1, info.Size())
+			cp.largeUploads.acquire(1) // as the uploader does for a large file, for lendUpload; a small one doesn't mind
 			cp.copyFile(fileJob{
 				path: cp.source.Path,
 				info: info,
 			})
+			cp.largeUploads.release(1)
 		}
 
 		close(cp.errors)

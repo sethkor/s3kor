@@ -117,7 +117,7 @@ func (s transferSizes) maxDownloadParts() int {
 // downloadPartsFor is how many parts large-object downloads may hold in flight at once with threads objects in
 // flight: as many as threads large objects would use, transferConcurrency each, up to s.maxDownloadParts. So -c 8
 // gives 40, and -c 40 or more, the default 256 included, gives 200 at the default part size: 40 objects of five or
-// more parts at once (over 20 MiB), more of smaller ones. Never below transferConcurrency, so one download's
+// more parts at once (over 20 MiB), more of smaller ones, and fewer while some are lent more (lendDownload). Never below transferConcurrency, so one download's
 // downloadPartSlots always fit. A download takes its slots before it creates its file. --concurrent still bounds the
 // objects in flight, small ones included.
 func (s transferSizes) downloadPartsFor(threads int) int {
@@ -131,6 +131,56 @@ func (s transferSizes) downloadPartSlots(size int64) int {
 		return transferConcurrency
 	}
 	return int(min((size+s.partSize()-1)/s.partSize(), transferConcurrency))
+}
+
+// maxObjectParts is the most parts one object has in flight at once, with idle slots lent to it
+// (https://github.com/sethkor/s3kor/issues/421): past it the benchmarks showed no more speed.
+const maxObjectParts = 20
+
+// extraParts is how many parts over transferConcurrency an object of size bytes can use, in parts of part bytes.
+func extraParts(size, part int64) int {
+	return int(max(0, min((size+part-1)/part, maxObjectParts)-transferConcurrency))
+}
+
+// uploadPart is the size of the parts a file of size bytes uploads in: partSize, or what the transfer manager raises it
+// to (its initSize) for a file that would need more than S3's 10,000 of them.
+func (s transferSizes) uploadPart(size int64) int64 {
+	if size/s.partSize() >= maxParts {
+		return size/maxParts + 1
+	}
+	return s.partSize()
+}
+
+// lendUpload lends an upload of size bytes in parts, which has its place in cp.largeUploads, more places while they are
+// idle, and returns how many parts it may have in flight and how many places to give back. A place is the memory of
+// uploadPartBuffers parts, and the parts are counted at their real size, larger than --part-size for a huge file, so
+// the uploads together hold no more than without lending. It is lent only the places its parts fill, and none if it has
+// fewer than another transferConcurrency parts to use them for, which would cost another file its place for little. Not under
+// --max-bandwidth: more parts would only share the limit.
+func (cp *BucketCopier) lendUpload(size int64) (parts, places int) {
+	if cp.bandwidth != nil || !cp.sizes.isLargeUpload(size) {
+		return transferConcurrency, 0
+	}
+	part, place := cp.sizes.uploadPart(size), uploadPartBuffers*cp.sizes.partSize()
+	extra := int64(extraParts(size, part))
+	if extra < transferConcurrency {
+		return transferConcurrency, 0
+	}
+	placesFor := func(parts int64) int { return int((parts*part + place - 1) / place) }
+	places = cp.largeUploads.lend(placesFor(extra))
+	extra = min(extra, int64(places)*place/part)
+	unused := places - placesFor(extra)
+	cp.largeUploads.release(unused)
+	return transferConcurrency + int(extra), places - unused
+}
+
+// lendDownload lends a download of size bytes in parts, which has its downloadPartSlots, more of cp.downloadParts while
+// they are idle, and returns how many: a slot each, to give back. Not under --max-bandwidth, as lendUpload.
+func (cp *BucketCopier) lendDownload(size int64) int {
+	if cp.bandwidth != nil {
+		return 0
+	}
+	return cp.downloadParts.slots.lend(extraParts(size, cp.sizes.partSize()))
 }
 
 // withTransferSizes is the copierOption for --part-size and --multipart-threshold, which it checks.
