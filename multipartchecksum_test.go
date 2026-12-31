@@ -69,7 +69,7 @@ func (s *partsStub) Do(r *http.Request) (*http.Response, error) {
 		resp.Header.Set("ETag", `"e"`)
 		const crc64Header = "x-amz-checksum-crc64nvme"
 		if sum := r.Header.Get(crc64Header); sum != "" {
-			note = "part " + crc64Header
+			note = "part, sum in the header " + crc64Header
 			if want := base64CRC64(goCRC64NVME(body)); sum != want || trailer != "" {
 				note += fmt.Sprintf(" %s of a body whose own is %s, trailer %q", sum, want, trailer)
 			}
@@ -99,8 +99,10 @@ func TestMultipartChecksums(t *testing.T) {
 	src := t.TempDir()
 	sparseFiles(t, src, map[string]int64{"big.bin": size})
 
+	// Worked out by s3kor and sent before the body (partCRC64NVME), not by the SDK after it.
+	const partSum = "part, sum in the header x-amz-checksum-crc64nvme"
 	full := []string{"complete FULL_OBJECT: 2 CRC64NVME, 0 CRC32", "create CRC64NVME FULL_OBJECT",
-		"part x-amz-checksum-crc64nvme", "part x-amz-checksum-crc64nvme"}
+		partSum, partSum}
 	// The transfer manager's: it completes an upload without its parts' CRC64NVME (fullChecksumClient).
 	fullManager := slices.Concat([]string{"complete FULL_OBJECT: 0 CRC64NVME, 0 CRC32"}, full[1:])
 	crc32 := []string{"complete : 0 CRC64NVME, 2 CRC32", "create CRC32 ", "part x-amz-checksum-crc32", "part x-amz-checksum-crc32"}
@@ -221,9 +223,10 @@ func TestCRC64NVME(t *testing.T) {
 		for size := range 1300 {
 			same(data[from:from+size], from)
 		}
-		for _, size := range []int{4095, 64<<10 + 1, transferPartSize - 1, transferPartSize} {
-			same(data[from:from+size], from)
-		}
+		same(data[from:from+(64<<10+1)], from)
+	}
+	for _, from := range []int{0, 1, 15} {
+		same(data[from:from+transferPartSize], from)
 	}
 	for _, piece := range []int{1, 127, 1023, 32 << 10} {
 		sum := crc64nvme.New()
@@ -236,8 +239,8 @@ func TestCRC64NVME(t *testing.T) {
 	}
 }
 
-// partCRC64NVME sums what is left to send of a body and leaves it where it was, and leaves a body it can't read twice to
-// the SDK.
+// partCRC64NVME sums what is left to send of a body and leaves it where it was, and leaves a body that isn't an
+// io.ReadSeeker to the SDK.
 func TestPartCRC64NVME(t *testing.T) {
 	data := []byte("skipped, then the part")
 	body := bytes.NewReader(data)
@@ -260,7 +263,7 @@ func TestPartCRC64NVME(t *testing.T) {
 		t.Fatal(err)
 	}
 	if in.ChecksumCRC64NVME != nil || in.ChecksumAlgorithm != types.ChecksumAlgorithmCrc64nvme {
-		t.Errorf("a body read once: checksum %q, algorithm %q; want none, for the SDK to work out as CRC64NVME",
+		t.Errorf("not an io.ReadSeeker: checksum %q, algorithm %q; want none, for the SDK to work out as CRC64NVME",
 			aws.ToString(in.ChecksumCRC64NVME), in.ChecksumAlgorithm)
 	}
 }

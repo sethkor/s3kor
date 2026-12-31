@@ -66,10 +66,10 @@ func (c fullChecksumClient) CompleteMultipartUpload(ctx context.Context, in *s3.
 	return c.S3APIClient.CompleteMultipartUpload(ctx, in, optFns...)
 }
 
-// partCRC64NVME gives the part in its CRC64NVME checksum, worked out here with the CPU's carry-less multiplication
-// where it has it. The SDK would use hash/crc64, which has no assembly and took over a third of the CPU of a large upload
+// partCRC64NVME gives the part in its CRC64NVME checksum, worked out here by a library with assembly for most CPUs, and
+// tables for the rest. The SDK would use hash/crc64, which has no assembly and takes much of the CPU of a large upload
 // (https://github.com/sethkor/s3kor/issues/427). S3 checks the part it receives against the checksum either way. A body
-// that can't be read twice is left to the SDK.
+// that isn't an io.ReadSeeker, so can't be read here and then sent, is left to the SDK.
 func partCRC64NVME(in *s3.UploadPartInput) error {
 	in.ChecksumAlgorithm = types.ChecksumAlgorithmCrc64nvme
 	body, ok := in.Body.(io.ReadSeeker)

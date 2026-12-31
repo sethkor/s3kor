@@ -18,9 +18,9 @@ import (
 
 // --max-bandwidth: one limit on the bytes a run sends, and one on those it receives
 // (https://github.com/sethkor/s3kor/issues/370). It paces the bodies of requests and responses as they pass through the
-// HTTP client, below the SDK, so the signature, the checksums (before the body or after it) and the Content-Length are as
-// they are without a limit. Each retry is a request of its own there, and counts like any other. Headers and TLS aren't
-// counted.
+// HTTP client, below the SDK, so the signature, the checksums (before the body or after it) and the Content-Length are
+// as they are without a limit. Each retry is a request of its own there, and counts like any other. Headers and TLS
+// aren't counted.
 
 const (
 	// minBandwidth is the least --max-bandwidth: S3 closes a connection that has sent nothing for about 20 seconds, so
