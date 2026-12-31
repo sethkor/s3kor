@@ -216,6 +216,7 @@ func TestLimitedPartChecksum(t *testing.T) {
 			got = request{r.Header.Get("X-Amz-Checksum-Crc64nvme"), r.Header.Get("X-Amz-Trailer"), string(b), r.ContentLength}
 			return okResponse(""), nil
 		}))
+		sess.cfg.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenSupported // as a loaded config has
 		sess.limitBandwidth(limit)
 		start := time.Now()
 		var client transfermanager.S3APIClient = sess.s3Client()
