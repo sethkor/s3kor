@@ -801,9 +801,10 @@ threshold (`--multipart-threshold`, 5 MiB by default) is copied whole and is in 
 about three times, as the upload starts), so these share a budget of 512 MiB by twice their size: every object of up to
 1 MiB copies at the default 256 at once, but only about 50 close to 5 MiB do. Larger objects go in parts, up to 20 at
 once for one object (5 per `-c` below `-c 4`, and 5 with `--max-bandwidth`), and share a budget of 500 MiB: 100 parts of
-5 MiB, fewer of larger ones, but always room for 5. s3kor's memory peaks above the budget in use: at about 265 MiB for one
-object with 20 parts of 5 MiB at once. In AWS, beside the buckets, one 4 GiB object took 6.1 s with 20 parts at once and
-21 s with 5; 40 was no faster. An object waiting for room keeps its `-c` place.
+5 MiB, fewer of larger ones, but always room for 5. The memory for these parts is used again for later ones and kept until
+the copy ends, so many large objects followed by many small ones can hold both budgets, about 1 GB. In AWS, beside the
+buckets, one 4 GiB object took 6.2 s with 20 parts at once and 24 s with 5, and s3kor's memory peaked at 216 MiB, against
+90; 40 parts were no faster. An object waiting for room keeps its `-c` place.
 
 Each one in flight holds at least one open file descriptor (its network connection, and for `cp`, `mv` and `sync` to or from
 disk the local file too), and walking the local file system holds more, so the value is limited by the open file limit
