@@ -344,11 +344,13 @@ not one request's round trip; MiB/s is given only from 32 MiB up.
 | `rm-1000-small` | `rm -r --all-versions` of many objects | 1,000 objects | 5 | yes |
 | `sync-up-1000-small` | `sync` up to an empty prefix | 1,000 × 1 KiB | 5 | yes |
 | `sync-unchanged-1000-small` | a `sync` that copies nothing: listing and comparing alone | 1,000 × 1 KiB | 5 | yes |
-| `copy-1000-small-two-profiles` | `cp -r --dest-profile` between two buckets, main to scratch: each object downloaded and uploaded, through two clients | 1,000 × 1 KiB | 5 | no: only when asked for |
-| `mv-1000-small-two-buckets` | `mv -r` between two buckets, main to scratch: a CopyObject, mv's two checks and a DeleteObject for each object | 1,000 × 1 KiB | 5 | no: only when asked for |
+| `copy-1000-small-two-profiles` | `cp -r --dest-profile` between two buckets, main to scratch: each object downloaded and uploaded, through two clients | 1,000 × 1 KiB | 5 | no: by-hand runs in CodeBuild only |
+| `mv-1000-small-two-buckets` | `mv -r` between two buckets, main to scratch: a CopyObject, mv's two checks and a DeleteObject for each object | 1,000 × 1 KiB | 5 | no: by-hand runs in CodeBuild only |
 
-**The last two run only when asked for** ([issue 430](https://github.com/sethkor/s3kor/issues/430)): a by-hand run
-with `bench_extra` ticked (`S3KOR_AWS_BENCH_EXTRA=1` for `run-bench.sh`), not the nightly runs or a release's. The
+**The last two run only in a by-hand run in CodeBuild** ([issue 430](https://github.com/sethkor/s3kor/issues/430);
+for `run-bench.sh`, with `S3KOR_AWS_BENCH_EXTRA=1`), not in the nightly runs or a release's, nor on GitHub's runner:
+they make each round longer, and a run stops before a round it couldn't finish inside Go's timeout, so far from the
+buckets they could leave every benchmark fewer rounds. The
 others all work in one bucket, so they can't show a change to how connections are kept between two hosts, or to
 `mv`'s round trips; these two can, for a pull request that changes either. They are recorded, not gated, and have no
 trend (no nightly run times them). Each `mv` sample moves a tree of its own, uploaded before it, untimed.
@@ -438,7 +440,7 @@ rather than one in 3, so it costs about 3× that: about US$0.40 a run on GitHub'
 plus each benchmarked release. On CodeBuild the data stays in the Region, so there is no transfer out. Besides the
 S3 requests, the build's minutes are billed: US$0.01 each for `general1.medium` (ap-southeast-2 list price, December
 2026), so at most US$0.45 for a build that uses all of its 45 minutes. A second look is a build of its own.
-The two benchmarks that run only when asked for add about US$0.18 of requests to a run, an estimate from those
+The two benchmarks of by-hand runs add about US$0.18 of requests to each, an estimate from those
 prices: about 30,000 PUT and COPY requests (each `mv` sample's tree is uploaded first) at US$0.0055 per 1,000, the
 GET, HEAD and DELETE requests coming to about a cent; nightly, that would be about US$5.50 a month in requests,
 before the build's extra minutes.

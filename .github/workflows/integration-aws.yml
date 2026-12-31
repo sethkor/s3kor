@@ -34,10 +34,6 @@ on:
         description: "With codebuild: the project, s3kor-bench-NAME (empty: the S3KOR_BENCH_CODEBUILD_PROJECT variable)"
         type: string
         default: ""
-      bench_extra:
-        description: "Time the two-bucket benchmarks too (about US$0.18 more a run; best with bench_where codebuild)"
-        type: boolean
-        default: false
   workflow_call:
     outputs:
       benchmarks-json:
@@ -356,13 +352,16 @@ jobs:
           # Go's own timeout, well inside the step's, leaving time for both binaries' builds. In CodeBuild,
           # codebuild.sh lowers it to 35m and waits at most 52 minutes: the project's own limits.
           S3KOR_BENCH_TIMEOUT: 45m
-          # A by-hand run's bench_extra: the benchmarks that run only when asked for (awsbench_test.go, benchOp.extra).
-          S3KOR_AWS_BENCH_EXTRA: ${{ inputs.bench_extra && '1' || '' }}
+          # A by-hand run in CodeBuild times the two-bucket benchmarks too (awsbench_test.go, benchOp.extra): not a
+          # nightly run, nor a release's (a called run has its caller's event, workflow_dispatch). Not on GitHub's
+          # runner (below): its rounds are long already, and longer ones could leave every benchmark fewer rounds
+          # inside Go's timeout.
+          S3KOR_AWS_BENCH_EXTRA: ${{ github.event_name == 'workflow_dispatch' && !inputs.release && '1' || '' }}
         run: |
           if [ "$WHERE" = codebuild ]; then
             tools/benchgate/codebuild.sh run 52
           else
-            tools/benchgate/run-bench.sh
+            S3KOR_AWS_BENCH_EXTRA='' tools/benchgate/run-bench.sh
           fi
       # The context the gate records: where (run-bench.sh's, and codebuild.sh's project and compute type), and the
       # other runs in progress at the start and the end.
