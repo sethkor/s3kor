@@ -84,6 +84,10 @@ faster too: 4.8 s against 6.3 s.
 **Larger objects:** s3kor and s5cmd are level, all about twice as fast as the aws CLI: the link is full, so the
 setting makes little difference.
 
+**Small objects between two profiles:** `cp -r` with `--dest-profile` copied 1,000 objects of 1 KiB between two buckets
+in 0.52 s, against 0.82 s on v0.31.0, by keeping more idle connections for reuse. Measured beside the buckets (CodeBuild
+in ap-southeast-2), medians of 5 (2026-12-31, https://github.com/sethkor/s3kor/pull/432).
+
 **Deleting many objects:** `rm -r` deleted 100,000 objects in 38 s at its default settings, 8.7 times as fast as
 `aws s3 rm --recursive` ([below](#deleting-many-objects)).
 
@@ -735,7 +739,7 @@ Logged errors always go to stderr. A log file is written only when you ask for o
 - `--debug` makes the log debug level: to `--log-file` if given, otherwise to stderr, whatever `--output` is.
   Each retry gets a line, `retry`, with its `operation`, error `code`, the `attempt` that failed and
   the wait before the next (`wait_ms`), which shows whether S3 is throttling. Each request that got a connection
-  gets a line too (one that failed before it had one gives only its error): when
+  gets a line too (one that failed before it had one gives only its error, unless it's a listing's): when
   it started (`at_ms`), how long it took with its retries (`ms`: until the response's headers, so a download's
   doesn't count reading the object), and whether its connection was `reused` or new (with its TLS handshake's
   `tls_ms`). A listing's line is `list request`, with its prefix, delimiter, start-after, keys and folders; any
