@@ -413,7 +413,7 @@ renaming one starts its history again.
 
 #### The trend page
 
-The nightly runs' medians over time are published at <https://sethkor.github.io/s3kor/>
+The nightly runs' medians over time are published at <https://sethkor.github.io/s3kor/bench/>
 ([issue 429](https://github.com/sethkor/s3kor/issues/429)): one chart for each benchmark, this build's median against
 the base binary's, and the newest night's ratios beside the gate's. It shows what the Trend column's 7 nights can't:
 a slow drift over weeks, or a step at one commit. Below them is the weekly [listing benchmark](#listing-benchmark):
@@ -428,8 +428,9 @@ with its date, run, commit and base, and no chart, since those runs are irregula
   run's `benchmarks` artifact, so only nights where every benchmark was timed), each successful by-hand run on `master`
   (the same artifact) and each weekly listing run (its `benchmarks-listing` artifact, a failed run's too: a slower
   listing fails the run) to the histories, and [tools/benchtrend](tools/benchtrend) draws the page from them, as plain
-  HTML and SVG with no outside script or font. It deploys with GitHub Pages only when a run was added, on a push to
-  `master` that changes the page's own files, or by hand (**Actions → Benchmark trend → Run workflow**).
+  HTML and SVG with no outside script or font. It deploys with GitHub Pages, with [the website](#the-website), only when a run was
+  added or there is a new release, on a push to `master` that changes the site's own files, or by hand (**Actions → Website →
+  Run workflow**).
 - **Where the histories live:** in the page itself: `history.jsonl`, one line a night (the run, its date and commit, the
   base, where it ran and each benchmark's two medians), `ondemand.jsonl`, the same for the by-hand runs, kept apart so
   they never enter the nightly charts, and `listing.jsonl`, one line a week (the same, with each layout's `ls`, `du` and
@@ -463,9 +464,28 @@ with its date, run, commit and base, and no chart, since those runs are irregula
   and nights or by-hand runs that failed.
 - **Pages' settings** (the repository's, set once): **Settings → Pages → Source: GitHub Actions**. The
   `github-pages` environment GitHub then makes deploys only from `master`.
-- **To see the page before a change merges:** `S3KOR_TREND_URL=https://sethkor.github.io/s3kor/
+- **To see the page before a change merges:** `S3KOR_TREND_URL=https://sethkor.github.io/s3kor/bench/
   tools/benchtrend/update.sh /tmp/trend` builds it from the published history (it needs `gh`, logged in), and
   `go test ./tools/benchtrend` covers the history's rules and what the page draws.
+
+#### The website
+
+<https://sethkor.github.io/s3kor/> is README.md and `docs/` as a website, with a menu and a search
+([issue 455](https://github.com/sethkor/s3kor/issues/455)). It shows **the newest release's docs**, not `master`'s, so a docs
+change is on it after the next release: within six hours, or at once by hand (**Actions → Website → Run workflow**).
+
+- **Adding a page:** list it in [docs/SUMMARY.md](docs/SUMMARY.md), the site's menu. CI fails if a page isn't there, if a
+  relative link in README.md or `docs/` names a file that doesn't exist, or if one isn't written as `[text](target)`, the
+  only form [tools/docsite](tools/docsite) rewrites. It doesn't check a link's `#heading`.
+- **What builds it:** [tools/docsite/build.sh](tools/docsite/build.sh), in the same workflow as the trend page, as a
+  repository has only one Pages site. It rewrites the links and runs [mdBook](https://rust-lang.github.io/mdBook/), pinned
+  by version and checksum in [mdbook.sh](tools/docsite/mdbook.sh). Dependabot doesn't update that pin. CI's `test` on Linux
+  builds the site too, on every pull request.
+- **If its `docs` job keeps failing,** nothing is deployed and the trend page's histories wait. Mend it within 30 nights: an
+  update looks back only 30 runs of each kind. After longer, set `S3KOR_TREND_RUNS` higher in
+  [bench-trend.yml](.github/workflows/bench-trend.yml)'s build job for one run (the runs' artifacts are kept 90 days).
+- **To see it before a release:** with mdBook installed, `tools/docsite/build.sh HEAD /tmp/site` builds the last commit's
+  docs, in a folder that must not exist yet.
 
 #### Benchmarks on CodeBuild
 

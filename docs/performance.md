@@ -1,7 +1,7 @@
 # Performance
 
 Each section says how its figures were measured. Every night `master` is timed against the newest release on real S3:
-the [benchmark trend page](https://sethkor.github.io/s3kor/) has each benchmark's medians over time.
+the [benchmark trend page](https://sethkor.github.io/s3kor/bench/) has each benchmark's medians over time.
 
 | What | s3kor | Compared with |
 |---|---:|---|
