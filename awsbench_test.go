@@ -12,6 +12,7 @@
 // base's if there is one, its bytes and objects, and MiB/s where it applies. Only the s3kor command is timed; the
 // setup before it and the aws CLI's checks and removals after it are not. S3KOR_AWS_BENCH_OPS, a comma-separated list
 // of names, runs only those (the release's second look at a benchmark over the line), and appends to the file.
+// S3KOR_AWS_BENCH_EXTRA=1 adds the benchmarks that run only when asked for (benchOp.extra).
 package main
 
 import (
@@ -59,7 +60,12 @@ type benchOp struct {
 	n          int  // rounds, if fewer than S3KOR_AWS_BENCH_N's
 	// from names the benchmark whose sample i this one's sample i works on: if that one's was timed and failed, it may
 	// have left only part of it, so this one's is skipped.
-	from    string
+	from string
+	// extra: timed only when asked for, S3KOR_AWS_BENCH_EXTRA=1 or named in S3KOR_AWS_BENCH_OPS: not in the nightly
+	// runs, nor a release's.
+	extra bool
+	// env is the timed command's environment, made before each sample, untimed; nil is this process's.
+	env     func(t *testing.T) []string
 	prepare func(t *testing.T, i int) []string
 	after   func(t *testing.T, i int)
 }
@@ -111,9 +117,10 @@ func TestAWSBench(t *testing.T) {
 			t.Fatalf("S3KOR_AWS_BENCH_OPS: no benchmark %q", name)
 		}
 	}
+	extra := os.Getenv("S3KOR_AWS_BENCH_EXTRA") == "1"
 	var ops []benchOp
 	for _, op := range all {
-		if only == nil || slices.Contains(only, op.name) {
+		if slices.Contains(only, op.name) || (only == nil && (extra || !op.extra)) {
 			ops = append(ops, op)
 		}
 	}
@@ -165,9 +172,13 @@ func TestAWSBench(t *testing.T) {
 						continue
 					}
 					args := op.prepare(t, b.i)
+					var env []string
+					if op.env != nil {
+						env = op.env(t)
+					}
 					partial[sampleKey(op.name, b.i)] = true
 					start := time.Now()
-					res := runBinAWS(t, b.path, nil, args...)
+					res := runBinAWSEnv(t, b.path, env, nil, args...)
 					took := time.Since(start).Seconds()
 					if res.code != 0 && b.path == baseBin {
 						t.Logf("the base binary: %s: exit %d, so no base for %s\nstderr: %s", strings.Join(args, " "),
@@ -227,6 +238,25 @@ func writePattern(t *testing.T, name string, size int) {
 	if err := os.WriteFile(name, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// benchProfiles is the environment for a benchmark that names the profile profAWS on both sides (providersEnv), with
+// the test account's keys from the environment, as GitHub's runner has them, or else from the aws CLI, which reads
+// a CodeBuild build's role: fresh for each sample, as a role's keys expire.
+func benchProfiles(t *testing.T) []string {
+	t.Helper()
+	if os.Getenv("AWS_ACCESS_KEY_ID") != "" && os.Getenv("AWS_SECRET_ACCESS_KEY") != "" {
+		return providersEnv(t, "unused", "unused")
+	}
+	out, err := awsOut(nil, "configure", "export-credentials", "--format", "process")
+	if err != nil {
+		t.Fatalf("the test account's credentials, for the profiles: %v", err)
+	}
+	var keys struct{ AccessKeyId, SecretAccessKey, SessionToken string }
+	if err := json.Unmarshal(out, &keys); err != nil || keys.AccessKeyId == "" || keys.SecretAccessKey == "" {
+		t.Fatalf("aws configure export-credentials: no keys in its output (%v)", err)
+	}
+	return providersEnvKeys(t, keys.AccessKeyId, keys.SecretAccessKey, keys.SessionToken, "unused", "unused")
 }
 
 func median(xs []float64) float64 {
@@ -348,6 +378,28 @@ func benchOps(t *testing.T) []benchOp {
 			name: "sync-unchanged-1000-small", objects: benchSmall,
 			prepare: func(t *testing.T, _ int) []string {
 				return []string{"sync", small, seeded(t, "sync", "small-unchanged/")}
+			},
+		},
+		// The two between two buckets, main to scratch (https://github.com/sethkor/s3kor/issues/430): the ones above
+		// have one bucket, so one host's connections, and no mv.
+		{
+			// Through this machine, a GetObject then a PutObject for each object: two clients, the source's and the
+			// destination's, each worker going from one to the other.
+			name: "copy-1000-small-two-profiles", bytes: smallBytes, objects: benchSmall, extra: true,
+			env: benchProfiles,
+			prepare: func(t *testing.T, i int) []string {
+				return []string{"--profile", profAWS, "cp", "-r", seeded(t, "cp", "small/"),
+					s3uri(awsScratch, fmt.Sprintf(p+"small-profiles-%d/", i)), "--dest-profile", profAWS}
+			},
+		},
+		{
+			// Each object: a CopyObject, mv's checks of the copy and of the source, then a DeleteObject. Every sample
+			// moves a tree of its own, seeded untimed; the move leaves main's prefix with no current object, so a
+			// second look seeds it again.
+			name: "mv-1000-small-two-buckets", bytes: smallBytes, objects: benchSmall, extra: true,
+			prepare: func(t *testing.T, i int) []string {
+				return []string{"mv", "-r", seeded(t, "cp", fmt.Sprintf("small-mv-%d/", i)),
+					s3uri(awsScratch, fmt.Sprintf(p+"small-mv-%d/", i))}
 			},
 		},
 	}
