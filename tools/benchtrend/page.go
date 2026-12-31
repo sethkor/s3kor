@@ -61,6 +61,11 @@ const (
 	plotLeft, plotRight, plotTop, plotBottom = 44, chartW - 14, 12, chartH - 26
 )
 
+// geo is a chart's size and its plot's edges, for the template.
+type geo struct{ W, H, Left, Right, Top, Bottom int }
+
+var plotGeo = geo{chartW, chartH, plotLeft, plotRight, plotTop, plotBottom}
+
 type pageData struct {
 	Repo        string
 	Nights      int // the nights drawn
@@ -71,15 +76,14 @@ type pageData struct {
 	Elsewhere   []placeCount // nights that ran somewhere else, and so aren't drawn
 	Latest      *latestView
 	Charts      []chartView
-	Points      [][]point // each chart's nights, for the hover
-	W, H        int
-	Left, Right int
-	Top, Bottom int
+	Listing     *listingView
+	Points      [][]point // each chart's nights or weeks, the nightly charts' then the listing's, for the hover
+	W           int
 }
 
 type placeCount struct {
-	Place  string
-	Nights int
+	Place string
+	Runs  int
 }
 
 type latestView struct {
@@ -98,6 +102,9 @@ type latestRow struct {
 }
 
 type chartView struct {
+	Index     int // its place in the page's Points
+	Geo       geo
+	Label     string // what the chart is, for a reader who can't see it
 	Op        string
 	Gated     bool
 	YTicks    []tick
@@ -116,6 +123,7 @@ type tick struct {
 
 // point is one night of one benchmark: where it is drawn, and what the hover and the table say of it.
 type point struct {
+	Run     int64   `json:"-"`
 	X       float64 `json:"x"`
 	Y       float64 `json:"y"`            // this build's median
 	BaseY   float64 `json:"by,omitempty"` // the base binary's; 0: none
@@ -128,11 +136,10 @@ type point struct {
 	BaseTag string  `json:"n,omitempty"`
 }
 
-// render draws the page from the nights that ran in the same place as the newest one.
-func render(nights []Night, g gate, repo string) ([]byte, error) {
-	d := pageData{
-		Repo: repo, W: chartW, H: chartH, Left: plotLeft, Right: plotRight, Top: plotTop, Bottom: plotBottom,
-	}
+// render draws the page: the nights that ran in the same place as the newest one, then the listing weeks that ran
+// where the newest of those did.
+func render(nights []Night, weeks []Week, g gate, repo string) ([]byte, error) {
+	d := pageData{Repo: repo, W: chartW}
 	if len(nights) > 0 {
 		newest := nights[len(nights)-1]
 		var drawn []Night
@@ -144,19 +151,24 @@ func render(nights []Night, g gate, repo string) ([]byte, error) {
 				elsewhere[n.place()]++
 			}
 		}
-		for p, c := range elsewhere {
-			d.Elsewhere = append(d.Elsewhere, placeCount{p, c})
-		}
-		sort.Slice(d.Elsewhere, func(i, j int) bool { return d.Elsewhere[i].Place < d.Elsewhere[j].Place })
+		d.Elsewhere = counts(elsewhere)
 		d.Nights = len(drawn)
 		d.First, d.Last = day(drawn[0].time()), day(newest.time())
 		d.Place, d.Location, d.Compute = newest.place(), newest.Location, newest.Compute
 		d.Latest = latest(newest, g)
 		d.Charts = charts(drawn, g)
-		for _, c := range d.Charts {
-			rows := append([]point(nil), c.Rows...)
-			sort.SliceStable(rows, func(i, j int) bool { return rows[i].X < rows[j].X })
-			d.Points = append(d.Points, rows)
+		for i := range d.Charts {
+			c := &d.Charts[i]
+			c.Label = c.Op + ": median seconds each night, this build and the base release. The table below has the numbers."
+			d.add(c)
+		}
+	}
+	if len(weeks) > 0 {
+		d.Listing = listingOf(weeks)
+		for i := range d.Listing.Charts {
+			c := &d.Listing.Charts[i].Chart
+			c.Label = c.Op + ": du's median seconds each week, on master and on the release. The table below has the numbers."
+			d.add(c)
 		}
 	}
 	var b bytes.Buffer
@@ -164,6 +176,101 @@ func render(nights []Night, g gate, repo string) ([]byte, error) {
 		return nil, err
 	}
 	return b.Bytes(), nil
+}
+
+// add gives a chart its place in the page's Points, oldest first for the hover.
+func (d *pageData) add(c *chartView) {
+	c.Index = len(d.Points)
+	rows := append([]point(nil), c.Rows...)
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].X < rows[j].X })
+	d.Points = append(d.Points, rows)
+}
+
+func counts(by map[string]int) []placeCount {
+	var out []placeCount
+	for p, c := range by {
+		out = append(out, placeCount{p, c})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Place < out[j].Place })
+	return out
+}
+
+type listingView struct {
+	Weeks       int // the weeks drawn
+	First, Last string
+	Place       string
+	Location    string
+	Compute     string
+	Elsewhere   []placeCount
+	Run         int64 // the newest week's
+	Charts      []listChart
+}
+
+// listChart is one layout's chart, du on master against the release's, and its table, which has ls and compare too.
+type listChart struct {
+	Chart chartView
+	Keys  int
+	Rows  []listRow // newest first
+}
+
+type listRow struct {
+	Date, Ls, Du, DuBase, Ratio, Compare, CompareBase string
+	Commit, Short, BaseCommit, Base                   string
+}
+
+// listingOf makes the listing section from the weeks that ran in the same place as the newest one: each layout is
+// drawn as a benchmark is, du on master as this build and du on the release as the base.
+func listingOf(weeks []Week) *listingView {
+	newest := weeks[len(weeks)-1]
+	v := &listingView{
+		Place: newest.place(), Location: newest.Location, Compute: newest.Compute, Run: newest.Run,
+		Last: day(newest.time()),
+	}
+	var drawn []Night
+	byRun := map[int64]map[string]Layout{}
+	bases := map[int64]string{}
+	elsewhere := map[string]int{}
+	for _, w := range weeks {
+		if w.place() != newest.place() {
+			elsewhere[w.place()]++
+			continue
+		}
+		n := Night{Run: w.Run, Date: w.Date, Commit: w.Commit, Base: short(w.Base)}
+		byRun[w.Run] = map[string]Layout{}
+		bases[w.Run] = w.Base
+		for _, l := range w.Layouts {
+			n.Benchmarks = append(n.Benchmarks, Timing{Op: l.Layout, Median: l.Du, BaseMedian: l.DuBase})
+			byRun[w.Run][l.Layout] = l
+		}
+		drawn = append(drawn, n)
+	}
+	v.Elsewhere = counts(elsewhere)
+	v.Weeks = len(drawn)
+	v.First = day(drawn[0].time())
+	for _, c := range charts(drawn, gate{}) {
+		lc := listChart{Chart: c}
+		for i, p := range c.Rows {
+			l := byRun[p.Run][c.Op]
+			if i == 0 {
+				lc.Keys = l.Keys
+			}
+			lc.Rows = append(lc.Rows, listRow{
+				Date: p.Date, Ls: orNone(l.Ls), Du: p.Build, DuBase: p.Base, Ratio: p.Ratio, Compare: orNone(l.Compare),
+				CompareBase: orNone(l.CompareBase), Commit: p.Commit, Short: p.Short,
+				BaseCommit: bases[p.Run], Base: p.BaseTag,
+			})
+		}
+		v.Charts = append(v.Charts, lc)
+	}
+	return v
+}
+
+// orNone prints a median, or nothing for one that wasn't timed.
+func orNone(s float64) string {
+	if s > 0 {
+		return seconds(s)
+	}
+	return ""
 }
 
 func latest(n Night, g gate) *latestView {
@@ -221,13 +328,15 @@ func charts(nights []Night, g gate) []chartView {
 		return round1(plotLeft + float64(t.Sub(from))/float64(to.Sub(from))*(plotRight-plotLeft))
 	}
 	xTicks := []tick{{At: num(x(from)), Label: shortDay(from, to), Anchor: "start"}}
-	if to.After(from) {
+	if !to.After(from) {
+		xTicks[0].Anchor = "middle"
+	} else {
 		xTicks = append(xTicks, tick{At: num(x(to)), Label: shortDay(to, from), Anchor: "end"})
 	}
 
 	var out []chartView
 	for _, op := range ops {
-		c := chartView{Op: op, XTicks: xTicks}
+		c := chartView{Geo: plotGeo, Op: op, XTicks: xTicks}
 		_, c.Gated = g.line(op)
 		top := 0.0
 		type timed struct {
@@ -252,7 +361,8 @@ func charts(nights []Night, g gate) []chartView {
 		var build, base strings.Builder
 		for _, t := range ts {
 			p := point{
-				X: x(t.n.time()), Y: y(t.b.Median), Date: day(t.n.time()), Build: seconds(t.b.Median),
+				Run: t.n.Run,
+				X:   x(t.n.time()), Y: y(t.b.Median), Date: day(t.n.time()), Build: seconds(t.b.Median),
 				Commit: t.n.Commit, Short: short(t.n.Commit), BaseTag: t.n.Base,
 			}
 			segment(&build, p.X, p.Y)

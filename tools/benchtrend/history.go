@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// historySchema is the version of a history.jsonl line.
+// historySchema is the version of a line of history.jsonl, and of listing.jsonl.
 const historySchema = 1
 
 // Night is one nightly run's medians: one line of history.jsonl.
@@ -50,14 +50,18 @@ type results struct {
 
 // place is where a night ran, as tools/benchgate's place has it: github (the default, and every run before the
 // context was recorded), or codebuild and its project, since each project fixes its own compute type.
-func (n Night) place() string {
-	switch n.Where {
+func (n Night) place() string { return place(n.Where, n.Project) }
+
+func place(where, project string) string {
+	switch where {
 	case "", "github":
 		return "github"
 	default:
-		return strings.TrimSpace(n.Where + " " + n.Project)
+		return strings.TrimSpace(where + " " + project)
 	}
 }
+
+func (n Night) id() int64 { return n.Run }
 
 func (n Night) time() time.Time {
 	t, _ := time.Parse(time.RFC3339, n.Date) // check has parsed it
@@ -94,38 +98,45 @@ func (n Night) check() error {
 	return nil
 }
 
-// readHistory reads a history.jsonl. Any line it can't read, or that fails check, is an error.
-func readHistory(path string) ([]Night, error) {
+// entry is a line of a history: a night of history.jsonl, or a week of listing.jsonl.
+type entry interface {
+	check() error
+	id() int64
+	time() time.Time
+}
+
+// readHistory reads a history, one entry a line. Any line it can't read, or that fails check, is an error.
+func readHistory[T entry](path string) ([]T, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var nights []Night
+	var all []T
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(nil, 1<<20)
 	for line := 1; sc.Scan(); line++ {
 		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
 			continue
 		}
-		var n Night
+		var e T
 		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&n); err != nil {
+		if err := dec.Decode(&e); err != nil {
 			return nil, fmt.Errorf("%s line %d: %w", path, line, err)
 		}
-		// One night a line and nothing after it: a second one joined on by a lost newline would be dropped.
+		// One entry a line and nothing after it: a second one joined on by a lost newline would be dropped.
 		if _, err := dec.Token(); err != io.EOF {
-			return nil, fmt.Errorf("%s line %d: more after the night", path, line)
+			return nil, fmt.Errorf("%s line %d: more after the entry", path, line)
 		}
-		if err := n.check(); err != nil {
+		if err := e.check(); err != nil {
 			return nil, fmt.Errorf("%s line %d: %w", path, line, err)
 		}
-		nights = append(nights, n)
+		all = append(all, e)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return nights, nil
+	return all, nil
 }
 
 // readNight makes a night from an -add value, RUN,DATE,FILE: the run's ID, when it was created and its
@@ -161,35 +172,35 @@ func readNight(spec string) (Night, error) {
 	return n, nil
 }
 
-// merge adds nights to a history, one line a run (an added night replaces the history's own for the same run),
+// merge adds entries to a history, one line a run (an added entry replaces the history's own for the same run),
 // oldest first.
-func merge(history, added []Night) []Night {
-	byRun := map[int64]Night{}
-	for _, n := range history {
-		byRun[n.Run] = n
+func merge[T entry](history, added []T) []T {
+	byRun := map[int64]T{}
+	for _, e := range history {
+		byRun[e.id()] = e
 	}
-	for _, n := range added {
-		byRun[n.Run] = n
+	for _, e := range added {
+		byRun[e.id()] = e
 	}
-	out := make([]Night, 0, len(byRun))
-	for _, n := range byRun {
-		out = append(out, n)
+	out := make([]T, 0, len(byRun))
+	for _, e := range byRun {
+		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if ti, tj := out[i].time(), out[j].time(); !ti.Equal(tj) {
 			return ti.Before(tj)
 		}
-		return out[i].Run < out[j].Run
+		return out[i].id() < out[j].id()
 	})
 	return out
 }
 
-// writeHistory writes a history.jsonl, one night a line.
-func writeHistory(path string, nights []Night) error {
+// writeHistory writes a history, one entry a line.
+func writeHistory[T entry](path string, all []T) error {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
-	for _, n := range nights {
-		if err := enc.Encode(n); err != nil {
+	for _, e := range all {
+		if err := enc.Encode(e); err != nil {
 			return err
 		}
 	}
