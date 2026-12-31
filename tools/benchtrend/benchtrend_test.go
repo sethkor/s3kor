@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -57,10 +59,10 @@ func TestRunAddsToHistory(t *testing.T) {
 		resultsFile(t, dir, "20", "2026-12-02T20:00:00Z", "codebuild", threeOps),
 		resultsFile(t, dir, "10", "2026-12-01T20:00:00Z", "codebuild", oneOp),
 	}
-	if err := run("", add, gate, "o/r", out1); err != nil {
+	if err := run(inputs{add: add}, gate, "o/r", out1); err != nil {
 		t.Fatal(err)
 	}
-	first, err := readHistory(filepath.Join(out1, "history.jsonl"))
+	first, err := readHistory[Night](filepath.Join(out1, "history.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,10 +81,10 @@ func TestRunAddsToHistory(t *testing.T) {
 		resultsFile(t, dir, "30", "2026-12-03T20:00:00Z", "codebuild", threeOps),
 		resultsFile(t, dir, "10", "2026-12-01T20:00:00Z", "codebuild", `[{"op": "up", "median_seconds": 9}]`),
 	}
-	if err := run(filepath.Join(out1, "history.jsonl"), add, gate, "o/r", out2); err != nil {
+	if err := run(inputs{history: filepath.Join(out1, "history.jsonl"), add: add}, gate, "o/r", out2); err != nil {
 		t.Fatal(err)
 	}
-	second, err := readHistory(filepath.Join(out2, "history.jsonl"))
+	second, err := readHistory[Night](filepath.Join(out2, "history.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +94,7 @@ func TestRunAddsToHistory(t *testing.T) {
 
 	// With nothing to add, the history comes out byte for byte the same: bench-trend.yml deploys only on a change.
 	out3 := filepath.Join(dir, "out3")
-	if err := run(filepath.Join(out2, "history.jsonl"), nil, gate, "o/r", out3); err != nil {
+	if err := run(inputs{history: filepath.Join(out2, "history.jsonl")}, gate, "o/r", out3); err != nil {
 		t.Fatal(err)
 	}
 	if read(t, filepath.Join(out3, "history.jsonl")) != read(t, filepath.Join(out2, "history.jsonl")) {
@@ -131,7 +133,7 @@ func TestRunRefusesWhatItCannotRead(t *testing.T) {
 			if tc.add != "" {
 				add = []string{tc.add}
 			}
-			if err := run(history, add, gate, "o/r", out); err == nil {
+			if err := run(inputs{history: history, add: add}, gate, "o/r", out); err == nil {
 				t.Error("no error")
 			}
 			if _, err := os.Stat(out); !os.IsNotExist(err) {
@@ -139,7 +141,7 @@ func TestRunRefusesWhatItCannotRead(t *testing.T) {
 			}
 		})
 	}
-	if err := run(filepath.Join(dir, "missing.jsonl"), nil, gate, "o/r", filepath.Join(dir, "out")); err == nil {
+	if err := run(inputs{history: filepath.Join(dir, "missing.jsonl")}, gate, "o/r", filepath.Join(dir, "out")); err == nil {
 		t.Error("a -history that doesn't exist: no error")
 	}
 }
@@ -155,7 +157,7 @@ func TestPage(t *testing.T) {
 		resultsFile(t, dir, "10", "2026-12-01T20:00:00Z", "codebuild", `[{"op": "old <b>", "median_seconds": 4}]`),
 		resultsFile(t, dir, "20", "2027-01-02T20:00:00Z", "codebuild", threeOps),
 	}
-	if err := run("", add, gate, "o/r", out); err != nil {
+	if err := run(inputs{add: add}, gate, "o/r", out); err != nil {
 		t.Fatal(err)
 	}
 	page := read(t, filepath.Join(out, "index.html"))
@@ -195,11 +197,149 @@ func TestPage(t *testing.T) {
 
 	// An empty history still makes a page.
 	empty := filepath.Join(dir, "empty")
-	if err := run("", nil, gate, "o/r", empty); err != nil {
+	if err := run(inputs{}, gate, "o/r", empty); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(read(t, filepath.Join(empty, "index.html")), "No nightly run") {
 		t.Error("the empty page doesn't say so")
+	}
+}
+
+// weekFiles writes a listing.json and a context.json as bench-listing.yml keeps them, and returns an -add-listing
+// value for them.
+func weekFiles(t *testing.T, dir, run, date, where, layouts string) string {
+	t.Helper()
+	l := write(t, filepath.Join(dir, run+"-listing.json"),
+		`{"schema": 1, "runs": 3, "baseline": false, "layouts": `+layouts+`}`)
+	c := write(t, filepath.Join(dir, run+"-context.json"), `{"where": "`+where+`", "project": "s3kor-bench-medium",
+		"location": "ap-southeast-2", "build": "x:1", "ref": "fedcba987654", "base": "4b6b14242481"}`)
+	return run + "," + date + ",fedcba9876543210," + l + "," + c
+}
+
+const twoLayouts = `[{"layout": "listing/big/", "keys": 100000, "faster": 0.5, "ls_ref": 6.77, "du_ref": 0.9,
+	"du_base": 0.75, "du_marks": ["slower"], "compare_ref": 1.29, "compare_base": 1.27, "compare_marks": []},
+	{"layout": "listing/flat", "keys": 20000, "faster": 0.7, "ls_ref": 1.18, "du_ref": 0.58, "du_base": 0.56,
+	"du_marks": [], "compare_ref": 0.61, "compare_base": 0.65, "compare_marks": []}]`
+
+// The listing weeks have a history of their own, beside the nights', and a section of the page.
+func TestListing(t *testing.T) {
+	dir := t.TempDir()
+	gate := write(t, filepath.Join(dir, "gate.json"), testGate)
+	out1, out2 := filepath.Join(dir, "out1"), filepath.Join(dir, "out2")
+	in := inputs{
+		add: []string{resultsFile(t, dir, "10", "2026-12-01T20:00:00Z", "codebuild", oneOp)},
+		addListing: []string{
+			weekFiles(t, dir, "11", "2026-11-29T20:00:00Z", "github", twoLayouts),
+			weekFiles(t, dir, "12", "2026-12-06T20:00:00Z", "codebuild", twoLayouts),
+		},
+	}
+	if err := run(in, gate, "o/r", out1); err != nil {
+		t.Fatal(err)
+	}
+	// The next run reads both back and adds a week.
+	in = inputs{
+		history: filepath.Join(out1, "history.jsonl"), listing: filepath.Join(out1, "listing.jsonl"),
+		addListing: []string{weekFiles(t, dir, "13", "2026-12-13T20:00:00Z", "codebuild", twoLayouts)},
+	}
+	if err := run(in, gate, "o/r", out2); err != nil {
+		t.Fatal(err)
+	}
+	weeks, err := readHistory[Week](filepath.Join(out2, "listing.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(weeks) != 3 || weeks[0].Run != 11 || weeks[2].Run != 13 {
+		t.Fatalf("the listing history: %+v", weeks)
+	}
+	if w := weeks[2]; w.Commit != "fedcba9876543210" || w.Base != "4b6b14242481" ||
+		w.place() != "codebuild s3kor-bench-medium" || len(w.Layouts) != 2 ||
+		w.Layouts[0] != (Layout{"listing/big/", 100000, 6.77, 0.9, 0.75, 1.29, 1.27}) {
+		t.Errorf("week 13: %+v", w)
+	}
+	if read(t, filepath.Join(out1, "history.jsonl")) != read(t, filepath.Join(out2, "history.jsonl")) {
+		t.Error("adding a week changed the nights")
+	}
+
+	page := read(t, filepath.Join(out2, "index.html"))
+	for _, want := range []string{
+		"from\n6 Dec 2026 to 13 Dec 2026: 2 weeks",
+		"1 on <code>github</code>",
+		`href="https://github.com/o/r/actions/runs/13"`,
+		"<figcaption>listing/big/ <span>(100000 keys)</span></figcaption>",
+		`<tr><td>13 Dec 2026</td><td class="n">6.77 s</td><td class="n">0.90 s</td><td class="n">0.75 s</td>` +
+			`<td class="n">1.20</td><td class="n">1.29 s</td><td class="n">1.27 s</td>`,
+		`<a href="https://github.com/o/r/commit/4b6b14242481"><code>4b6b142</code></a>`,
+		`<figure class="card" data-i="0">`,
+		`<figure class="card" data-i="1" data-build="du on master"`,
+		`<figure class="card" data-i="2" data-build="du on master"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+
+	// The hover finds a chart's points by its data-i: the one nightly chart's, then each layout's, oldest first.
+	m := regexp.MustCompile(`points = (\[\[.*\]\]);`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatal("the page has no points")
+	}
+	var points [][]struct{ D, B string }
+	if err := json.Unmarshal([]byte(m[1]), &points); err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 3 || len(points[0]) != 1 || len(points[1]) != 2 || len(points[2]) != 2 {
+		t.Fatalf("points: %+v", points)
+	}
+	if points[0][0].B != "1.30 s" || points[1][0].D != "6 Dec 2026" || points[1][1].D != "13 Dec 2026" ||
+		points[1][1].B != "0.90 s" || points[2][1].B != "0.58 s" {
+		t.Errorf("points: %+v", points)
+	}
+
+	good := read(t, filepath.Join(out1, "listing.jsonl"))
+	baseline := weekFiles(t, dir, "14", "2026-12-20T20:00:00Z", "codebuild", twoLayouts)
+	write(t, filepath.Join(dir, "14-listing.json"), `{"schema": 1, "baseline": true, "layouts": `+twoLayouts+`}`)
+	for name, listing := range map[string]string{
+		"a night in the listing history": filepath.Join(out1, "history.jsonl"),
+		"two weeks on a line": write(t, filepath.Join(dir, "joined.jsonl"),
+			strings.ReplaceAll(good, "\n", "")),
+	} {
+		out := filepath.Join(t.TempDir(), "out")
+		if err := run(inputs{listing: listing}, gate, "o/r", out); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Errorf("%s: it wrote %s all the same (%v)", name, out, err)
+		}
+	}
+
+	// A week it can't read is left out, and what else there is to add still goes in.
+	const date = "2026-12-20T20:00:00Z"
+	for name, week := range map[string]string{
+		"a baseline run": baseline,
+		"no layouts":     weekFiles(t, dir, "15", date, "codebuild", `[]`),
+		"no du":          weekFiles(t, dir, "16", date, "codebuild", `[{"layout": "listing/big/", "ls_ref": 1}]`),
+		"a layout twice": weekFiles(t, dir, "18", date, "codebuild",
+			`[{"layout": "listing/big/", "du_ref": 1}, {"layout": "listing/big/", "du_ref": 1}]`),
+		"no context": "17," + date + ",c," + filepath.Join(dir, "13-listing.json") + "," +
+			filepath.Join(dir, "nowhere.json"),
+		"an -add-listing of 3 parts": "17," + date + ",c",
+	} {
+		out := filepath.Join(t.TempDir(), "out")
+		in := inputs{
+			add:        []string{resultsFile(t, dir, "20", date, "codebuild", oneOp)},
+			listing:    filepath.Join(out1, "listing.jsonl"),
+			addListing: []string{week},
+		}
+		if err := run(in, gate, "o/r", out); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if read(t, filepath.Join(out, "listing.jsonl")) != good {
+			t.Errorf("%s: the listing history changed", name)
+		}
+		if !strings.Contains(read(t, filepath.Join(out, "history.jsonl")), `"run":20`) {
+			t.Errorf("%s: the night wasn't added", name)
+		}
 	}
 }
 

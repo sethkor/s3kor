@@ -296,18 +296,25 @@ func benchOps(t *testing.T) []benchOp {
 	}
 
 	// The 4 GiB file is a sparse one, so it takes no room or time to write, and reading it costs the disk nothing: the
-	// time is s3kor's and S3's, not the build's disk.
-	upHugeFile := filepath.Join(t.TempDir(), "up4g.bin")
-	if err := os.WriteFile(upHugeFile, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Truncate(upHugeFile, benchHuge); err != nil {
-		t.Fatal(err)
+	// time is s3kor's and S3's, not the build's disk. Made only for a run that uses it, since a file system without
+	// sparse files would write all of it.
+	hugeFile := filepath.Join(t.TempDir(), "up4g.bin")
+	upHugeFile := func(t *testing.T) string {
+		if _, err := os.Stat(hugeFile); err == nil {
+			return hugeFile
+		}
+		if err := os.WriteFile(hugeFile, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(hugeFile, benchHuge); err != nil {
+			t.Fatal(err)
+		}
+		return hugeFile
 	}
 	// huge is the 4 GiB object that download-4GiB and copy-4GiB-two-profiles read, uploaded untimed by the first.
 	huge := func(t *testing.T) string {
 		if len(listKeys(t, awsMain, p+"huge.bin")) == 0 {
-			s3korAWS(t, "cp", upHugeFile, s3uri(awsMain, p+"huge.bin"))
+			s3korAWS(t, "cp", upHugeFile(t), s3uri(awsMain, p+"huge.bin"))
 		}
 		return s3uri(awsMain, p+"huge.bin")
 	}
@@ -431,8 +438,8 @@ func benchOps(t *testing.T) []benchOp {
 		// the buckets, too short to show how many parts are in flight. The disk is kept out of both ends.
 		{
 			name: "upload-4GiB", bytes: benchHuge, objects: 1, throughput: true, n: 3, extra: true,
-			prepare: func(_ *testing.T, i int) []string {
-				return []string{"cp", upHugeFile, s3uri(awsMain, fmt.Sprintf(p+"huge-up-%d.bin", i))}
+			prepare: func(t *testing.T, i int) []string {
+				return []string{"cp", upHugeFile(t), s3uri(awsMain, fmt.Sprintf(p+"huge-up-%d.bin", i))}
 			},
 			after: empty(awsMain, awsRegion, func(i int) string { return fmt.Sprintf(p+"huge-up-%d.bin", i) }),
 		},
