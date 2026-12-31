@@ -373,3 +373,24 @@ func TestSmallCopySlots(t *testing.T) {
 		t.Errorf("%d objects of 1 MiB at once, want %d", got, DefaultTransferConcurrent)
 	}
 }
+
+// Buffers of the run's part size are used again, and a part of another size drops as many idle ones as it has slots, so
+// that both kinds stay inside the budget.
+func TestRemotePartBuffers(t *testing.T) {
+	rp := newRemoteCopier(&BucketCopier{})
+	for range remoteCopySlots {
+		rp.keepBuffer(make([]byte, transferPartSize))
+	}
+	if buf := rp.partBuffer(transferPartSize); len(buf) != transferPartSize || len(rp.idleBuffers) != remoteCopySlots-1 {
+		t.Errorf("a part's buffer: %d bytes, %d idle after; want an idle one", len(buf), len(rp.idleBuffers))
+	}
+	const larger = 3 * transferPartSize
+	buf := rp.partBuffer(larger)
+	if want := remoteCopySlots - 1 - 3; len(buf) != larger || len(rp.idleBuffers) != want {
+		t.Errorf("a larger part's buffer: %d bytes, %d idle after; want %d and %d", len(buf), len(rp.idleBuffers), larger, want)
+	}
+	rp.keepBuffer(buf)
+	if want := remoteCopySlots - 1 - 3; len(rp.idleBuffers) != want {
+		t.Errorf("%d idle once the larger part ended, want %d: its buffer isn't kept", len(rp.idleBuffers), want)
+	}
+}

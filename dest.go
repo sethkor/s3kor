@@ -40,13 +40,21 @@ func remotePartSlots(part int64) int {
 
 // partBuffer gives a buffer of part bytes to a part that holds its slots of partBuffers: one an earlier part has finished
 // with, of any object, or else a new one. Buffers are only ever of whole parts, and only of the run's part size, the one
-// nearly every object has, are kept: a part gives its buffer back before its slots, so there are never more of them than
-// the slots allow. An object that needs larger parts (over about 48.8 GiB) has new ones.
+// nearly every object has, are kept, until the run ends: a part gives its buffer back before its slots, so there are
+// never more of them than the slots allow. A part of an object that needs larger ones (over about 48.8 GiB) has a new
+// buffer, and drops an idle one for each slot it holds, so that the two kinds together stay inside the slots too.
 func (rp *remoteCopy) partBuffer(part int64) []byte {
 	if part == rp.sizes.partSize() {
 		select {
 		case buf := <-rp.idleBuffers:
 			return buf
+		default:
+		}
+		return make([]byte, part)
+	}
+	for range remotePartSlots(part) {
+		select {
+		case <-rp.idleBuffers:
 		default:
 		}
 	}
