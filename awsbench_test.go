@@ -129,8 +129,9 @@ func TestAWSBench(t *testing.T) {
 		}
 	}
 	lines := make([]benchLine, len(ops))
-	failed := make([]bool, len(ops))
+	runs := make([]benchRun, len(ops))
 	for i, op := range ops {
+		runs[i].rounds = op.n
 		lines[i] = benchLine{Schema: benchSchema, Op: op.name, Run: awsRun, Commit: os.Getenv("GITHUB_SHA"),
 			Version: os.Getenv("S3KOR_AWS_BENCH_VERSION"), Bytes: op.bytes, Objects: op.objects}
 	}
@@ -147,19 +148,19 @@ func TestAWSBench(t *testing.T) {
 	// partial holds the samples that started and didn't succeed, by sampleKey (benchOp.from).
 	partial := map[string]bool{}
 	sampleKey := func(op string, i int) string { return fmt.Sprintf("%s/%d", op, i) }
-	var last time.Duration // the last round's time
 	for round := range n {
 		// Go's -timeout panics and loses every line; stop before a round that wouldn't finish, and keep the rest.
-		if dl, ok := t.Deadline(); ok && round > 0 && time.Until(dl) < last*3/2 {
-			t.Logf("stopping after %d rounds: another would take about %s, and %s is left", round, last,
-				time.Until(dl).Round(time.Second))
+		next := roundTime(runs, round)
+		if dl, ok := t.Deadline(); ok && round > 0 && time.Until(dl) < next*3/2 {
+			t.Logf("stopping after %d rounds: another would take about %s, and %s is left", round,
+				next.Round(time.Second), time.Until(dl).Round(time.Second))
 			break
 		}
-		roundStart := time.Now()
 		for i, op := range ops {
-			if failed[i] || (op.n > 0 && round >= op.n) {
+			if !runs[i].in(round) {
 				continue
 			}
+			opStart := time.Now()
 			// The head's binary first in even rounds, the base's in odd ones.
 			bins := []bin{{awsBinary, 2 * round, &lines[i].Seconds, &lines[i].PeakMiB}}
 			if baseBin != "" && !baseFailed[i] {
@@ -170,7 +171,7 @@ func TestAWSBench(t *testing.T) {
 			}
 			// A benchmark that fails is left out of the file, and out of the rounds after it: the gate reports it as
 			// a hole.
-			failed[i] = !t.Run(fmt.Sprintf("%s-round%d", op.name, round+1), func(t *testing.T) {
+			runs[i].failed = !t.Run(fmt.Sprintf("%s-round%d", op.name, round+1), func(t *testing.T) {
 				for _, b := range bins {
 					if op.from != "" && partial[sampleKey(op.from, b.i)] {
 						t.Logf("no sample %d: %s's failed, and may have left only part of it", b.i, op.from)
@@ -202,12 +203,12 @@ func TestAWSBench(t *testing.T) {
 					}
 				}
 			})
+			runs[i].last = time.Since(opStart)
 		}
-		last = time.Since(roundStart)
 	}
 	for i, op := range ops {
 		line := lines[i]
-		if failed[i] || len(line.Seconds) == 0 {
+		if runs[i].failed || len(line.Seconds) == 0 {
 			continue
 		}
 		line.Median = median(line.Seconds)

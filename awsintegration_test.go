@@ -522,7 +522,7 @@ func runBinAWSEnv(t *testing.T, bin string, env []string, stdin []byte, args ...
 	var peak func() float64
 	err := cmd.Start()
 	if err == nil {
-		peak = peakMemory(cmd.Process.Pid)
+		peak = peakMemory(cmd.Process.Pid, filepath.Base(bin))
 		err = cmd.Wait()
 	}
 	res := awsResult{stdout: stdout.String(), stderr: stderr.String()}

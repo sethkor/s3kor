@@ -288,8 +288,10 @@ func (bl *BucketLister) objectPage(objects []types.Object) lsPage {
 }
 
 // put writes a page of ls's. The first that can't be written stops the listing, and no more are tried. One goroutine
-// calls it: List's printer, or with --all-versions and json or --long the listing's own (listObjectVersions). List reads
-// writeErr once both are done.
+// calls it: for objects, List's caller (listInOrder: its own pages, or listOrdered's printer), or with
+// --no-parallel-listing or one worker List's printer (printAllObjects); for versions, that printer too, or with json or
+// --long List's caller (listedVersions, printLongVersions); with --folders, listLevel's caller. No other goroutine
+// reads writeErr until the listing is done.
 func (bl *BucketLister) put(p lsPage) error {
 	if bl.writeErr != nil || len(p.text) == 0 {
 		return bl.writeErr
