@@ -1,17 +1,24 @@
-// Command benchtrend keeps the nightly benchmarks' history and draws the trend page from it (CONTRIBUTING.md,
-// "The trend page"; .github/workflows/bench-trend.yml).
+// Command benchtrend keeps the benchmarks' history and draws the trend page from it (CONTRIBUTING.md, "The trend
+// page"; .github/workflows/bench-trend.yml).
 //
 //	go run ./tools/benchtrend [-history history.jsonl] [-add RUN,DATE,benchmarks.json -add ...] \
+//	    [-listing listing.jsonl] [-add-listing RUN,DATE,COMMIT,listing.json,context.json -add-listing ...] \
 //	    [-gate tools/benchgate/gate.json] [-repo OWNER/NAME] -out DIR
 //
-// -history is the history so far, one night a line; without it the history starts empty. -add, given once for each
-// nightly run to add, names the run's ID, when it was created (RFC 3339) and its benchmarks.json (tools/benchgate's);
-// a run already in the history replaces its line. It writes DIR/history.jsonl, the two together, oldest first, and
-// DIR/index.html, the page: one chart for each benchmark, this build's median against the base binary's, from the
-// nights that ran in the same place as the newest one, and the newest night's ratios beside -gate's.
+// -history is the nightly history so far, one night a line; without it the history starts empty. -add, given once
+// for each nightly run to add, names the run's ID, when it was created (RFC 3339) and its benchmarks.json
+// (tools/benchgate's); a run already in the history replaces its line. -listing and -add-listing are the same for
+// the weekly listing benchmark, one week a line: the run's ID, when it was created, the commit it ran on, and its
+// listing.json (tools/benchlisting.sh's) and context.json.
 //
-// It only ever adds to the history, and exits 1, writing nothing, if a line of -history or an -add can't be read:
-// a damaged history must never be published over a good one.
+// It writes DIR/history.jsonl and DIR/listing.jsonl, each history with what was added, oldest first, and
+// DIR/index.html, the page: one chart for each benchmark, this build's median against the base binary's, from the
+// nights that ran in the same place as the newest one, the newest night's ratios beside -gate's, and one chart for
+// each layout of the listing set, du on master against the release's, from the weeks that ran where the newest did.
+//
+// It only ever adds to a history, and exits 1, writing nothing, if a line of one or a nightly run to add can't be
+// read: a damaged history must never be published over a good one. A weekly run it can't read is skipped with a
+// warning, so that one bad artifact doesn't hold up the nights.
 package main
 
 import (
@@ -26,46 +33,75 @@ type adds []string
 func (a *adds) String() string     { return fmt.Sprint(*a) }
 func (a *adds) Set(s string) error { *a = append(*a, s); return nil }
 
+// inputs are the histories so far and the runs to add to each.
+type inputs struct {
+	history    string
+	add        []string
+	listing    string
+	addListing []string
+}
+
 func main() {
-	var add adds
-	history := flag.String("history", "", "the history so far (history.jsonl); empty: none")
-	flag.Var(&add, "add", "a nightly run to add: RUN,DATE,benchmarks.json (repeatable)")
+	var in inputs
+	flag.StringVar(&in.history, "history", "", "the nightly history so far (history.jsonl); empty: none")
+	flag.Var((*adds)(&in.add), "add", "a nightly run to add: RUN,DATE,benchmarks.json (repeatable)")
+	flag.StringVar(&in.listing, "listing", "", "the listing history so far (listing.jsonl); empty: none")
+	flag.Var((*adds)(&in.addListing), "add-listing",
+		"a weekly listing run to add: RUN,DATE,COMMIT,listing.json,context.json (repeatable)")
 	gate := flag.String("gate", "tools/benchgate/gate.json", "the gate's settings")
 	repo := flag.String("repo", "sethkor/s3kor", "the repository, for the page's links")
-	out := flag.String("out", "", "the folder to write history.jsonl and index.html to")
+	out := flag.String("out", "", "the folder to write history.jsonl, listing.jsonl and index.html to")
 	flag.Parse()
 	if *out == "" || flag.NArg() > 0 {
 		flag.Usage()
 		os.Exit(1)
 	}
-	if err := run(*history, add, *gate, *repo, *out); err != nil {
+	if err := run(in, *gate, *repo, *out); err != nil {
 		fmt.Fprintln(os.Stderr, "benchtrend:", err)
 		os.Exit(1)
 	}
 }
 
-func run(history string, add []string, gatePath, repo, out string) error {
-	var old []Night
+// gather reads a history so far and the runs to add to it, and merges them. A run it can't read is an error, or with
+// skip a warning, as GitHub Actions shows one.
+func gather[T entry](history string, add []string, read func(string) (T, error), skip bool) ([]T, string, error) {
+	var old []T
 	if history != "" {
 		var err error
-		if old, err = readHistory(history); err != nil {
-			return err
+		if old, err = readHistory[T](history); err != nil {
+			return nil, "", err
 		}
 	}
-	var added []Night
+	var added []T
 	for _, spec := range add {
-		n, err := readNight(spec)
-		if err != nil {
-			return err
+		e, err := read(spec)
+		if err != nil && skip {
+			fmt.Printf("::warning::skipped a run: %v\n", err)
+			continue
 		}
-		added = append(added, n)
+		if err != nil {
+			return nil, "", err
+		}
+		added = append(added, e)
+	}
+	all := merge(old, added)
+	return all, fmt.Sprintf("%d (%d before, %d added)", len(all), len(old), len(added)), nil
+}
+
+func run(in inputs, gatePath, repo, out string) error {
+	nights, nightCount, err := gather(in.history, in.add, readNight, false)
+	if err != nil {
+		return err
+	}
+	weeks, weekCount, err := gather(in.listing, in.addListing, readWeek, true)
+	if err != nil {
+		return err
 	}
 	g, err := readGate(gatePath)
 	if err != nil {
 		return err
 	}
-	nights := merge(old, added)
-	page, err := render(nights, g, repo)
+	page, err := render(nights, weeks, g, repo)
 	if err != nil {
 		return err
 	}
@@ -75,9 +111,13 @@ func run(history string, add []string, gatePath, repo, out string) error {
 	if err := writeHistory(filepath.Join(out, "history.jsonl"), nights); err != nil {
 		return err
 	}
+	if err := writeHistory(filepath.Join(out, "listing.jsonl"), weeks); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(out, "index.html"), page, 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("%d nights (%d before, %d given)\n", len(nights), len(old), len(added))
+	fmt.Println("nights:", nightCount)
+	fmt.Println("listing weeks:", weekCount)
 	return nil
 }

@@ -1,19 +1,20 @@
 # The benchmark trend page (CONTRIBUTING.md, "The trend page"; issue 429): the nightly benchmarks' medians over time,
-# one chart a benchmark, published with GitHub Pages.
+# one chart a benchmark, and the weekly listing benchmark's, one a layout, published with GitHub Pages.
 #
 # Every six hours it adds the successful nightly runs of integration-aws.yml it doesn't hold yet (their benchmarks
-# artifacts) to the history and, if that added any, builds the page and deploys it (tools/benchtrend/update.sh). Not
-# a job of integration-aws.yml: release.yml calls that workflow, and would have to grant it Pages' permissions. Not on
+# artifacts), and the weekly runs of bench-listing.yml (their benchmarks-listing artifacts), to the page's two
+# histories and, if that added any, builds the page and deploys it (tools/benchtrend/update.sh). Not a job of
+# integration-aws.yml: release.yml calls that workflow, and would have to grant it Pages' permissions. Not on
 # workflow_run, a trigger this repository keeps away from (integration-aws.yml's header), nor at one fixed time after
 # the nightly run, which starts hours late some nights: a run with nothing new costs under a minute.
 #
-# The history is the published page's own history.jsonl, read back over HTTPS and deployed again with the new nights:
-# nothing is written to the repository, so no job here has contents: write. Each deploy also keeps it as the
-# bench-history artifact (90 days): update.sh starts from it if the page is gone, deploying it again, and stops if the
-# page holds fewer nights than it.
+# The histories are the published page's own history.jsonl and listing.jsonl, read back over HTTPS and deployed again
+# with the new runs: nothing is written to the repository, so no job here has contents: write. Each deploy also keeps
+# them as the bench-history artifact (90 days): update.sh starts from it if the page is gone, deploying it again, and
+# stops if the page holds fewer entries than it.
 #
 # A push to master that changes the page's own files deploys too, and so does a run by hand (Actions → Benchmark
-# trend → Run workflow), whether or not there is a new night. It takes no AWS role and reads nothing but this
+# trend → Run workflow), whether or not there is a new run. It takes no AWS role and reads nothing but this
 # repository's Actions, so it runs on GitHub's runner with no environment but Pages' own.
 name: Benchmark trend
 
@@ -47,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      actions: read # the nightly runs' benchmarks artifacts, and the last bench-history
+      actions: read # the benchmark runs' artifacts, and the last bench-history
       contents: read
     outputs:
       deploy: ${{ steps.update.outputs.changed == 'true' || github.event_name != 'schedule' }}
@@ -59,7 +60,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false # nothing here is worth a cache, and none is read back into a job that deploys
-      - name: Update the history and build the page
+      - name: Update the histories and build the page
         id: update
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,12 +69,14 @@ jobs:
           export S3KOR_TREND_URL="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/"
           tools/benchtrend/update.sh site
       # Before the deploy, but update.sh reads it back only from a run that succeeded, so one whose deploy did.
-      - name: Keep the history
+      - name: Keep the histories
         if: steps.update.outputs.changed == 'true' || github.event_name != 'schedule'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-history
-          path: site/history.jsonl
+          path: |
+            site/history.jsonl
+            site/listing.jsonl
           retention-days: 90
       - name: Upload the page
         if: steps.update.outputs.changed == 'true' || github.event_name != 'schedule'
