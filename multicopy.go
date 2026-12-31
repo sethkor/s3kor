@@ -26,13 +26,34 @@ const MinCopyPartSize int64 = 1024 * 1024 * 5
 // Amazon S3.  Should be 5GB
 const MaxCopyPartSize int64 = 1024 * 1024 * 1024 * 5
 
-// DefaultCopyPartSize is the default part size to buffer chunkThreads of a
-// payload into.
-const DefaultCopyPartSize = MaxCopyPartSize
+// DefaultCopyPartSize is the default part size of a copy. S3 copies a part at about 100 MiB/s whatever its size, so a
+// copy's speed is how many it has in flight: 128 MiB parts, 64 at once, copied 5.5 GiB in about 2 s, where 5 GiB parts
+// took 55 to 65 s (https://github.com/sethkor/s3kor/issues/422).
+const DefaultCopyPartSize int64 = 128 << 20
 
-// DefaultCopyConcurrency is the default number of goroutines to spin up when
-// using Copy().
+// DefaultCopyConcurrency is how many parts of an object a copy has in flight without ExtraSlots.
 const DefaultCopyConcurrency = 5
+
+// extraCopyParts is the most parts of an object a copy has in flight beyond those, as Copyer.ExtraSlots allows.
+const extraCopyParts = 64 - DefaultCopyConcurrency
+
+// maxExtraCopyParts is the size of a copy's ExtraSlots, which all its objects share.
+const maxExtraCopyParts = 512
+
+// extraCopySlots is ExtraSlots for a process that may have limit files open (0: no limit): each part in flight holds a
+// connection, so at most a tenth of them, beside the 80% capConcurrent leaves the objects.
+func extraCopySlots(limit uint64) semaphore {
+	if limit == 0 {
+		return make(semaphore, maxExtraCopyParts)
+	}
+	return make(semaphore, min(maxExtraCopyParts, limit/10))
+}
+
+// copyPartSize is the part size to copy an object of size bytes in: DefaultCopyPartSize, or larger where that would
+// take more than MaxCopyParts parts (over about 1.2 TiB).
+func copyPartSize(size int64) int64 {
+	return max(DefaultCopyPartSize, (size+MaxCopyParts-1)/MaxCopyParts)
+}
 
 // A MultiCopyFailure wraps a failed S3 multipart copy. An error returned
 // will satisfy this interface when a multi part copy failed to copy all
@@ -153,6 +174,10 @@ type Copyer struct {
 	//
 	// The concurrency pool is not shared between calls to Copy.
 	Concurrency int
+
+	// ExtraSlots, if set, lets a copy have up to extraCopyParts more parts in flight, each holding one of these slots,
+	// which copies running at once share. A copy never waits for one: it always has its own Concurrency.
+	ExtraSlots semaphore
 
 	// Setting this value to true will cause the SDK to avoid calling
 	// AbortMultipartCopy on a failure, leaving all successfully copyed
@@ -480,13 +505,14 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 	u.uploadID = *resp.UploadId
 
 	// Create the workers
-	ch := make(chan copyChunk, u.cfg.Concurrency)
+	ch := make(chan copyChunk)
 	for i := 0; i < u.cfg.Concurrency; i++ {
 		u.wg.Add(1)
 		go u.readChunk(ch)
 	}
 
-	// Send the parts to the workers (copyer.copy checked their count against MaxCopyParts)
+	// Send the parts (copyer.copy checked their count against MaxCopyParts)
+	own := make(semaphore, extraCopyParts)
 	var first int64
 	last := u.cfg.PartSize - 1 // ranges are inclusive: each part is bytes first..first+PartSize-1
 	for i := int32(0); int64(i) < u.copyer.parts; i++ {
@@ -494,7 +520,8 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 		if last >= aws.ToInt64(u.head.ContentLength) {
 			last = aws.ToInt64(u.head.ContentLength) - 1
 		}
-		ch <- copyChunk{start: first, finish: last, num: i + 1}
+		chunk := copyChunk{start: first, finish: last, num: i + 1}
+		u.dispatch(chunk, ch, own)
 		first = last + 1
 		last = last + u.cfg.PartSize
 	}
@@ -526,17 +553,44 @@ func (u *multicopyer) copy() (*CopyOutput, error) {
 // and send() them as CopyPart requests.
 func (u *multicopyer) readChunk(ch chan copyChunk) {
 	defer u.wg.Done()
-	for {
-		data, ok := <-ch
+	for data := range ch {
+		u.sendOrSkip(data)
+	}
+}
 
-		if !ok {
-			break
+// dispatch gives a part to a worker with nothing to do, or, with none, to the first of a worker and a slot of ExtraSlots
+// to come free, with a place in own. A slot is held for one part only, so that objects copying at once take turns at
+// them. A nil ExtraSlots never gives one.
+func (u *multicopyer) dispatch(chunk copyChunk, ch chan<- copyChunk, own semaphore) {
+	select {
+	case ch <- chunk:
+		return
+	default:
+	}
+	select {
+	case ch <- chunk:
+	case own <- empty{}:
+		select {
+		case ch <- chunk:
+			own.release(1)
+		case u.cfg.ExtraSlots <- empty{}:
+			u.wg.Go(func() { u.sendExtra(chunk, own) })
 		}
+	}
+}
 
-		if u.geterr() == nil {
-			if err := u.send(data); err != nil {
-				u.seterr(err)
-			}
+// sendExtra copies one part beyond Concurrency, then gives back the place in own and the slot of ExtraSlots it holds.
+func (u *multicopyer) sendExtra(data copyChunk, own semaphore) {
+	defer own.release(1)
+	defer u.cfg.ExtraSlots.release(1)
+	u.sendOrSkip(data)
+}
+
+// sendOrSkip copies a part, or skips it if one has failed.
+func (u *multicopyer) sendOrSkip(data copyChunk) {
+	if u.geterr() == nil {
+		if err := u.send(data); err != nil {
+			u.seterr(err)
 		}
 	}
 }

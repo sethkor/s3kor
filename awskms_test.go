@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -95,17 +96,17 @@ func TestAWSKMS(t *testing.T) {
 	}
 
 	// s3kor copies in parts only over 5 GiB, so this takes the 5.5 GiB object, as TestAWSBigCopy does: in-Region, and
-	// removed at once. Read back only across its two parts' boundary, at 5 GiB, since the whole would cost its transfer out.
+	// removed at once. Read back only across one boundary between parts, at 5 GiB, since the whole would cost its transfer out.
 	t.Run("sse multipart copy", func(t *testing.T) {
 		key := p + "big/big.bin"
 		s3korAWS(t, "cp", "--sse", "aws:kms", s3uri(awsStaging, stagingset.BigKey), s3uri(awsMain, key))
 		h, want := checkKMS(t, key, true), manifest(t)[stagingset.BigKey].Size
-		if h.ContentLength != want || partSuffix(h.ETag) != "-2" {
-			t.Errorf("copy: %d bytes, ETag %s; want %d bytes in two parts", h.ContentLength, h.ETag, want)
+		if parts := fmt.Sprintf("-%d", copyParts(want, DefaultCopyPartSize)); h.ContentLength != want || partSuffix(h.ETag) != parts {
+			t.Errorf("copy: %d bytes, ETag %s; want %d bytes and %s", h.ContentLength, h.ETag, want, parts)
 		}
 		across := []string{"--range", "bytes=5368708608-5368709631"} // 512 bytes either side of 5 GiB
 		if got, want := objectSum(t, awsMain, key, across...), objectSum(t, awsStaging, stagingset.BigKey, across...); got != want {
-			t.Errorf("SHA-256 across the two parts %s, want the source's %s", got, want)
+			t.Errorf("SHA-256 across two parts %s, want the source's %s", got, want)
 		}
 		s3korAWS(t, "rm", "-r", "--all-versions", s3uri(awsMain, p+"big/"))
 	})
