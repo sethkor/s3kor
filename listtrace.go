@@ -27,7 +27,9 @@ var traceStart = time.Now()
 //   - any other as "s3 request", with its operation (GetObject, PutObject, CopyObject, HeadObject, DeleteObject and
 //     so on), so a copy's or a move's new connections can be counted against its reused ones
 //     (https://github.com/sethkor/s3kor/issues/419). Only one that got a connection: presigning a URL goes through
-//     the same middleware and sends nothing, and would count as a new connection.
+//     the same middleware and sends nothing, and would count as a new connection. So one whose every attempt failed
+//     before it had a connection (the name not found, the connection refused, stopped while waiting for one under
+//     the cap) has no line either; its error is reported as any other.
 //
 // Without --debug it costs one level check per request.
 func traceRequests(o *s3.Options) {
