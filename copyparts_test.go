@@ -66,6 +66,7 @@ func (h *heldCopyClient) UploadPartCopy(ctx context.Context, in *s3.UploadPartCo
 // A server-side copy has as many parts in flight as ExtraSlots has room for, up to 64, and its own 5 when there is
 // none: it neither waits for a slot nor keeps one.
 func TestMultipartCopyPartsAtOnce(t *testing.T) {
+	const part = MinCopyPartSize + 1 // the least a Copyer takes
 	for _, tt := range []struct {
 		name  string
 		parts int64
@@ -83,11 +84,11 @@ func TestMultipartCopyPartsAtOnce(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.slots.acquire(tt.used)
-			client := &heldCopyClient{stubCopyClient: &stubCopyClient{size: tt.parts * MinCopyPartSize},
+			client := &heldCopyClient{stubCopyClient: &stubCopyClient{size: tt.parts * part},
 				want: tt.want, full: newGate(), err: tt.err}
 			in := copyObjectTemplate(kmsTemplate(), "dest")
 			in.Key = aws.String("big")
-			c := NewCopyerWithClient(client, func(c *Copyer) { c.PartSize = MinCopyPartSize; c.ExtraSlots = tt.slots })
+			c := NewCopyerWithClient(client, func(c *Copyer) { c.PartSize = part; c.ExtraSlots = tt.slots })
 			var err error
 			waitOrFail(t, func() {
 				_, err = c.Copy(&MultiCopyInput{Input: &in, Bucket: aws.String("src"), Key: aws.String("big")})
