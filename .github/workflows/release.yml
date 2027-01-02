@@ -358,7 +358,7 @@ jobs:
       - name: Open the winget pull request
         # Last, as it is the one that waits on Microsoft: pushes the manifest GoReleaser wrote to the fork of
         # microsoft/winget-pkgs owned by the account named in WINGET_FORK_OWNER (a variable of the release
-        # environment), as one commit on microsoft's master on a branch s3kor-<version>, and opens its pull request
+        # environment), as one commit on the fork's master on a branch s3kor-<version>, and opens its pull request
         # to microsoft/winget-pkgs.
         # Skipped, with a notice, until both WINGET_FORK_OWNER and WINGET_GITHUB_TOKEN are set.
         # This job can be re-run alone, which skips the other jobs' owner checks, so it makes its own.
@@ -433,10 +433,17 @@ jobs:
               fi
             done
           fi
-          # One commit with the three files on microsoft's master, made through the API (no clone of the very large
-          # winget-pkgs): a fork shares its parent's objects, so the fork's own master is never read or moved.
-          base=$(gh api "$upstream/git/ref/heads/master" --jq .object.sha)
-          base_tree=$(gh api "$upstream/git/commits/$base" --jq .tree.sha)
+          # One commit with the three files on the fork's own master, made through the API (no clone of the very large
+          # winget-pkgs). Not on microsoft's: once that has new or changed workflow files the fork lacks, GitHub
+          # refuses the branch (a bare 404) to a token without the workflow scope, which this one shouldn't have. The
+          # fork's master may be far behind, as the pull request shows only what was added since the two parted; but it
+          # mustn't have commits of its own, which the pull request would bring along.
+          base=$(gh api "$fork/git/ref/heads/master" --jq .object.sha)
+          # In this direction only: the other way, GitHub works out everything the fork lacks, and gives up on that.
+          ahead=$(gh api "$upstream/compare/master...$base?per_page=1" --jq .ahead_by) ||
+            fail "couldn't compare $FORK_OWNER/winget-pkgs's master with microsoft/winget-pkgs's (gh's error is above)"
+          [ "$ahead" = 0 ] || fail "$FORK_OWNER/winget-pkgs's master has commits microsoft/winget-pkgs's doesn't: sync the fork, discarding them, then re-run this job"
+          base_tree=$(gh api "$fork/git/commits/$base" --jq .tree.sha)
           for f in "${files[@]}"; do
             jq -n --arg path "$pkg/$version/$f" --rawfile content "$dir/$f" \
               '{path: $path, mode: "100644", type: "blob", content: $content}'

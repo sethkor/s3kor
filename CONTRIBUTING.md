@@ -697,9 +697,9 @@ published, and only then is the Homebrew cask (`Casks/s3kor.rb` in sethkor/homeb
 has the old `Formula/s3kor.rb`, that step then adds `"s3kor": "s3kor"` to the tap's `tap_migrations.json` (which moves
 formula installs to the cask on their next `brew update`, where the user trusts the cask) and deletes the formula,
 once. Then the Scoop manifest goes to the same repository as `bucket/s3kor.json`. Last, the winget manifest GoReleaser
-wrote (`dist/winget/manifests/s/sethkor/s3kor/<version>/`, three files) is pushed as one commit, on microsoft's
+wrote (`dist/winget/manifests/s/sethkor/s3kor/<version>/`, three files) is pushed as one commit, on the fork's own
 `master`, to a branch `s3kor-<version>` of the fork of microsoft/winget-pkgs that the account named in the `release`
-environment's variable `WINGET_FORK_OWNER` owns (the fork's own `master` is never used), and a pull request to
+environment's variable `WINGET_FORK_OWNER` owns, and a pull request to
 microsoft/winget-pkgs is opened from it ("New package" the first time, then "New version"), its description following
 winget-pkgs' pull request template, with only the true boxes ticked (the manifest isn't run through `winget validate`,
 which needs Windows); a re-run that finds this version's pull request open moves it to the new commit and leaves its
@@ -708,7 +708,10 @@ Until Microsoft has accepted the package, a release whose "New package" pull req
 version's still-open one opens none (a notice says so): the first release after Microsoft accepts the package brings
 winget up to date. Until the variable and the secret `WINGET_GITHUB_TOKEN` are both set, that job does nothing but say
 so in a notice. Once only, on that account's first pull request: Microsoft's CLA bot asks it to agree to Microsoft's
-Contributor License Agreement in a comment, and the pull request waits until it has.
+Contributor License Agreement in a comment, and the pull request waits until it has. The fork doesn't need syncing for
+a release: its `master` can be behind microsoft's, but must have no commits of its own, or the job stops. It doesn't
+build on microsoft's `master`, because GitHub won't let a token without the `workflow` scope make a branch that brings
+in new or changed workflow files the fork lacks.
 
 A run that fails after tagging leaves the tag. If it has no release yet, not even a draft, and no higher version has
 been tagged since, the owner's "Re-run failed jobs" goes on from there. Otherwise delete any draft and release again
